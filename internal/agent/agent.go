@@ -1,0 +1,579 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+)
+
+const (
+	pollInterval = 500 * time.Millisecond
+	pollBatch    = 16
+	// grantWindow는 허락을 요청한 때부터 실행을 시작할 수 있는 시간이다. 서버의 허락 제한 시간보다 짧다.
+	grantWindow     = 5 * time.Second
+	observeInterval = 300 * time.Millisecond
+	// grantRetryDelay는 허락 요청이 실패했을 때 한 번 더 묻기 전에 기다리는 시간이다.
+	grantRetryDelay = 200 * time.Millisecond
+	// grantAttemptTimeout은 허락 요청 한 번을 기다리는 시간이다. 응답이 오지 않을 때 다시 묻는 것까지 grantWindow 안에 끝나야 한다.
+	grantAttemptTimeout = 2 * time.Second
+	reportTimeout       = 30 * time.Second
+	// abortTimeout은 허락받은 abort를 끝내는 데 쓰는 시간이다. 에이전트가 멈추는 중에도 정지한 컨테이너를 그대로 두지 않는다.
+	abortTimeout = 30 * time.Second
+	unpauseTries = 3
+	// callTimeout은 따로 제한이 없는 Docker·프록시 호출 한 번을 기다리는 시간이다(kubelet runtimeRequestTimeout의 기본값).
+	// 응답하지 않는 호출을 실행 중으로 계속 알리면 서버가 에이전트 유실을 알아채지 못해 그 앱의 작업 차례가 풀리지 않는다.
+	callTimeout = 2 * time.Minute
+)
+
+// abortSettleDelay는 새 컨테이너를 일시 정지한 뒤 프록시의 대상을 다시 읽기 전에 기다리는 시간이다.
+// 정지 직전에 통과한 헬스체크가 대상 설치로 이어질 시간이다. 시험에서 줄일 수 있게 변수로 둔다.
+var abortSettleDelay = 2 * time.Second
+
+// unpauseDelay는 정지를 풀지 못했을 때 다시 시도하기 전에 기다리는 시간이다.
+var unpauseDelay = 500 * time.Millisecond
+
+// Server는 에이전트가 쓰는 서버 API다.
+type Server interface {
+	Poll(ctx context.Context, req PollRequest) (PollResponse, error)
+	Grant(ctx context.Context, commandID string, req GrantRequest) (GrantResponse, error)
+	Result(ctx context.Context, commandID string, req ResultRequest) error
+}
+
+// ProxyDriver는 에이전트가 프록시를 다루는 방법이다. 전환 호출은 준비하고, 허락받은 뒤 시작하고, 조회한다.
+type ProxyDriver interface {
+	// Instance는 프록시 프로세스를 구별하는 값을 돌려준다.
+	Instance(ctx context.Context) (string, error)
+	PrepareSwitch(ctx context.Context, callID string, req deploy.SwitchRequest) (handle string, err error)
+	StartSwitch(ctx context.Context, handle string) error
+	Observe(ctx context.Context, callID, handle, appName string) (deploy.SwitchObservation, error)
+	// Target은 앱의 현재 대상 컨테이너를 돌려준다. 없으면 빈 값이다.
+	Target(ctx context.Context, appName string) (string, error)
+	// Timeouts는 헬스체크 대기 시간과 드레인 시간이다.
+	Timeouts() (deployTimeout, drainTimeout time.Duration)
+}
+
+// ContainerLister는 한 앱의 컨테이너 이름을 돌려준다(멈춘 것 포함). 남은 컨테이너 정리에 쓴다.
+type ContainerLister interface {
+	List(ctx context.Context, appID int64, appName string) ([]string, error)
+}
+
+// ContainerFreezer는 컨테이너를 일시 정지하고 푼다. 끝났는지 모르는 전환의 확정에 쓴다.
+type ContainerFreezer interface {
+	// Pause는 이미 정지돼 있거나 컨테이너가 없으면 성공이다.
+	Pause(ctx context.Context, name string) error
+	// Unpause는 정지돼 있지 않으면 성공이다.
+	Unpause(ctx context.Context, name string) error
+}
+
+// Agent는 명령을 가져와 실행한다.
+type Agent struct {
+	Server  Server
+	Builder deploy.Builder
+	Runtime deploy.Runtime
+	// Containers가 없으면 sweep 명령은 실패로 답한다.
+	Containers ContainerLister
+	// Freezer가 없으면 abort 명령은 실패로 답한다.
+	Freezer    ContainerFreezer
+	Proxy      ProxyDriver
+	InstanceID string
+	Log        *slog.Logger
+	// Hold는 시험 전용 중단 지점이다. 정해진 지점에서 불리고, 돌아올 때까지 그 명령의 실행이 멈춘다.
+	Hold func(ctx context.Context, point string)
+
+	mu      sync.Mutex
+	running map[string]struct{}
+	wg      sync.WaitGroup
+}
+
+// Run은 ctx가 끝날 때까지 명령을 가져와 실행한다. 명령은 동시에 실행하므로 오래 걸리는 빌드가 다른 명령을 막지 않는다.
+func (a *Agent) Run(ctx context.Context) {
+	a.running = map[string]struct{}{}
+	for ctx.Err() == nil {
+		resp, err := a.Server.Poll(ctx, PollRequest{InstanceID: a.InstanceID, Running: a.runningIDs()})
+		if err != nil {
+			if ctx.Err() == nil {
+				a.Log.Warn("poll failed", "error", err)
+			}
+			sleep(ctx, 2*pollInterval)
+			continue
+		}
+		for _, cmd := range resp.Commands {
+			a.mu.Lock()
+			a.running[cmd.ID] = struct{}{}
+			a.mu.Unlock()
+			a.wg.Add(1)
+			go func() {
+				defer a.wg.Done()
+				defer func() {
+					a.mu.Lock()
+					delete(a.running, cmd.ID)
+					a.mu.Unlock()
+				}()
+				a.execute(ctx, cmd)
+			}()
+		}
+		if len(resp.Commands) == 0 {
+			sleep(ctx, pollInterval)
+		}
+	}
+	a.wg.Wait()
+}
+
+func (a *Agent) hold(ctx context.Context, point string) {
+	if a.Hold != nil {
+		a.Hold(ctx, point)
+	}
+}
+
+func (a *Agent) runningIDs() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ids := make([]string, 0, len(a.running))
+	for id := range a.running {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func sleep(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+func (a *Agent) execute(ctx context.Context, cmd CommandMessage) {
+	log := a.Log.With("command", cmd.ID, "kind", cmd.Kind)
+	log.Info("command received")
+	var (
+		result  any
+		err     error
+		skipped bool // 허락받지 못해 실행하지 않았다. 결과를 보내지 않는다.
+	)
+	switch cmd.Kind {
+	case KindBuild:
+		result, err = a.build(ctx, cmd)
+	case KindStart:
+		skipped, err = a.start(ctx, cmd)
+	case KindRemove:
+		skipped, err = a.remove(ctx, cmd)
+	case KindSwitch, KindRegister:
+		result, skipped, err = a.switchTraffic(ctx, cmd)
+	case KindObserve:
+		result, err = a.observe(ctx, cmd)
+	case KindSweep:
+		result, skipped, err = a.sweep(ctx, cmd)
+	case KindAbort:
+		result, skipped, err = a.abort(ctx, cmd)
+	default:
+		err = deploy.Failf("unknown command kind %q", cmd.Kind)
+	}
+	if skipped {
+		log.Info("command not granted; nothing was done")
+		return
+	}
+	a.report(ctx, log, cmd.ID, result, err)
+}
+
+func (a *Agent) build(ctx context.Context, cmd CommandMessage) (any, error) {
+	var req deploy.BuildRequest
+	if err := json.Unmarshal(cmd.Payload, &req); err != nil {
+		return nil, deploy.Failf("invalid build payload: %v", err)
+	}
+	a.hold(ctx, "build")
+	image, err := a.Builder.Build(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return BuildResult{Image: image}, nil
+}
+
+func (a *Agent) start(ctx context.Context, cmd CommandMessage) (skipped bool, err error) {
+	var spec deploy.ContainerSpec
+	if err := json.Unmarshal(cmd.Payload, &spec); err != nil {
+		return false, deploy.Failf("invalid start payload: %v", err)
+	}
+	if granted, err := a.grant(ctx, cmd.ID, "", nil); err != nil || !granted {
+		return !granted && err == nil, err
+	}
+	// 제한 시간을 넘기면 Docker가 처리했을 수 있으므로 확실한 실패로 바꾸지 않는다(결과 모름).
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if err := a.Runtime.Start(callCtx, spec); err != nil {
+		return false, err
+	}
+	a.hold(ctx, "started")
+	return false, nil
+}
+
+func (a *Agent) remove(ctx context.Context, cmd CommandMessage) (skipped bool, err error) {
+	var payload RemovePayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+		return false, deploy.Failf("invalid remove payload: %v", err)
+	}
+	asked := time.Now()
+	if granted, err := a.grant(ctx, cmd.ID, "", nil); err != nil || !granted {
+		return !granted && err == nil, err
+	}
+	// 지우기 직전에 프록시의 현재 대상인지 확인한다. 대상이면 서비스 중이므로 지우지 않는다.
+	// 조회가 돌아오지 않아도 허락 제한 시간에서 멈춘다. 그 뒤로는 어차피 지우지 않는다.
+	targetCtx, cancel := context.WithDeadline(ctx, asked.Add(grantWindow))
+	defer cancel()
+	target, err := a.Proxy.Target(targetCtx, payload.AppName)
+	if err != nil {
+		return false, deploy.Failf("container not removed: cannot read proxy target: %v", err)
+	}
+	if target == payload.Container {
+		// 서비스 중이다. 끝났는지 모르는 전환을 막으려고 정지해 둔 컨테이너가 그 뒤에 대상이 됐을 수 있으므로 풀어 둔다.
+		if a.Freezer != nil {
+			if err := a.unpause(ctx, payload.Container); err != nil {
+				return false, fmt.Errorf("the current proxy target may be left paused: %w", err)
+			}
+		}
+		return false, deploy.Failf("container not removed: %s is the current proxy target", payload.Container)
+	}
+	// 대상을 조회하느라 허락 제한 시간이 지났으면 지우지 않는다. 그 뒤에는 다른 서버가 차례를 넘겨받았을 수 있다.
+	if elapsedSince(asked) > grantWindow {
+		return false, deploy.Failf("container not removed: more than %s passed since permission was requested", grantWindow)
+	}
+	removeCtx, cancelRemove := context.WithTimeout(ctx, callTimeout)
+	defer cancelRemove()
+	return false, a.Runtime.Remove(removeCtx, payload.Container)
+}
+
+// observe는 전환 호출의 상태와 프록시의 현재 대상을 조회한다. 아무것도 바꾸지 않으므로 허락이 필요 없다.
+func (a *Agent) observe(ctx context.Context, cmd CommandMessage) (any, error) {
+	var payload ObservePayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+		return nil, deploy.Failf("invalid observe payload: %v", err)
+	}
+	a.hold(ctx, "observe")
+	// 조회마다 제한 시간을 건다. 넘기면 조회 실패로 알리고 서버의 확정이 다시 시도한다.
+	if payload.CallID != "" {
+		observeCtx, cancel := context.WithTimeout(ctx, callTimeout)
+		defer cancel()
+		obs, err := a.Proxy.Observe(observeCtx, payload.CallID, payload.Handle, payload.AppName)
+		if err != nil {
+			return nil, deploy.Failf("proxy could not be observed: %v", err)
+		}
+		return obs, nil
+	}
+	instanceCtx, cancelInstance := context.WithTimeout(ctx, callTimeout)
+	defer cancelInstance()
+	instance, err := a.Proxy.Instance(instanceCtx)
+	if err != nil {
+		return nil, deploy.Failf("proxy could not be observed: %v", err)
+	}
+	obs := deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: instance}
+	targetCtx, cancelTarget := context.WithTimeout(ctx, callTimeout)
+	defer cancelTarget()
+	if target, err := a.Proxy.Target(targetCtx, payload.AppName); err == nil {
+		obs.Target, obs.TargetKnown = target, true
+	}
+	return obs, nil
+}
+
+// sweep은 서버가 정해 보낸 후보 컨테이너만 지운다. 후보가 아닌 컨테이너는 앱의 것이어도 지우지 않고,
+// 프록시의 현재 대상은 후보여도 지우지 않는다. 후보 가운데 이미 없는 것은 없다고 답한다.
+func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
+	var payload SweepPayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+		return nil, false, deploy.Failf("invalid sweep payload: %v", err)
+	}
+	if a.Containers == nil {
+		return nil, false, deploy.Failf("nothing removed: this agent cannot list containers")
+	}
+	asked := time.Now()
+	if granted, err := a.grant(ctx, cmd.ID, "", nil); err != nil || !granted {
+		return nil, !granted && err == nil, err
+	}
+	// 조회가 돌아오지 않아도 허락 제한 시간에서 멈춘다. 그 뒤로는 어차피 지우지 않는다.
+	readCtx, cancel := context.WithDeadline(ctx, asked.Add(grantWindow))
+	defer cancel()
+	instance, err := a.Proxy.Instance(readCtx)
+	if err != nil {
+		return nil, false, deploy.Failf("nothing removed: cannot read the proxy instance: %v", err)
+	}
+	target, err := a.Proxy.Target(readCtx, payload.AppName)
+	if err != nil {
+		return nil, false, deploy.Failf("nothing removed: cannot read proxy target: %v", err)
+	}
+	names, err := a.Containers.List(readCtx, payload.AppID, payload.AppName)
+	if err != nil {
+		return nil, false, deploy.Failf("nothing removed: cannot list containers: %v", err)
+	}
+	a.hold(ctx, "sweep")
+	candidates := slices.Clone(payload.Remove)
+	for _, name := range slices.Sorted(maps.Keys(payload.RemoveUnlessProxy)) {
+		if payload.RemoveUnlessProxy[name] != instance {
+			candidates = append(candidates, name)
+		}
+	}
+	// 목록에 없는 후보는 이미 없다. 후보는 컨테이너 실행 명령이 끝난 기록의 것이라 목록을 읽은 뒤에 새로 생기지 않는다.
+	res := SweepResult{Removed: []string{}, Absent: []string{}}
+	present := make([]string, 0, len(candidates))
+	for _, name := range candidates {
+		if slices.Contains(names, name) {
+			present = append(present, name)
+		} else {
+			res.Absent = append(res.Absent, name)
+		}
+	}
+	for _, name := range present {
+		if name == target {
+			continue
+		}
+		// 지우기 직전마다 대상을 다시 읽는다. 여러 개를 지우는 사이에 대상이 바뀔 수 있다.
+		if target, err = a.Proxy.Target(readCtx, payload.AppName); err != nil {
+			a.Log.Warn("sweep stopped: cannot read proxy target", "error", err)
+			break
+		}
+		// 허락은 그때 작업 차례를 잡은 서버가 준 것이다. 제한 시간이 지나면 다른 서버가 차례를 넘겨받아 새 컨테이너를
+		// 띄웠을 수 있으므로 더 지우지 않는다. 남은 것은 다음 정리가 지운다. 대상 조회가 오래 걸렸을 수 있으므로
+		// 조회한 뒤, 지우기 직전에 본다.
+		if elapsedSince(asked) > grantWindow {
+			a.Log.Warn("sweep stopped: the grant window has passed", "command", cmd.ID)
+			break
+		}
+		if name == target {
+			continue
+		}
+		// 제한 시간을 넘긴 후보는 지워졌는지 모르므로 어느 쪽에도 넣지 않는다.
+		removeCtx, cancelRemove := context.WithTimeout(ctx, callTimeout)
+		err := a.Runtime.Remove(removeCtx, name)
+		cancelRemove()
+		if err != nil {
+			a.Log.Warn("sweep could not remove a container", "container", name, "error", err)
+			continue
+		}
+		res.Removed = append(res.Removed, name)
+	}
+	return res, false, nil
+}
+
+// abort는 끝났는지 모르는 전환의 결과를 확정한다. 프록시는 헬스체크를 통과한 대상만 설치하므로, 새 컨테이너를
+// 일시 정지하면 그 뒤로는 그 컨테이너로 전환될 수 없다. 정지한 뒤에도 프록시의 대상이 아니면 정지한 채로 두고
+// (전환되지 않음. 서버가 결과를 기록한 뒤 지운다), 대상이면 풀어 그대로 둔다(전환됨).
+// 정지를 풀어야 하는데 풀지 못했으면 결과를 모른다고 알린다. 서비스 중인 컨테이너가 멈춰 있을 수 있어서다.
+func (a *Agent) abort(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
+	var payload AbortPayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+		return nil, false, deploy.Failf("invalid abort payload: %v", err)
+	}
+	if a.Freezer == nil {
+		return nil, false, deploy.Failf("nothing changed: this agent cannot pause containers")
+	}
+	if granted, err := a.grant(ctx, cmd.ID, "", nil); err != nil || !granted {
+		return nil, !granted && err == nil, err
+	}
+	// 에이전트가 멈추는 중이어도 대상인 컨테이너를 정지한 채로 두지 않도록 끝까지 진행한다.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abortTimeout)
+	defer cancel()
+
+	// undo는 정지를 풀고 아무것도 바꾸지 않았다고 답한다. 풀지 못했으면 결과를 모른다.
+	undo := func(format string, args ...any) error {
+		if err := a.unpause(ctx, payload.Container); err != nil {
+			return fmt.Errorf("container %s may be left paused: %w", payload.Container, err)
+		}
+		return deploy.Failf(format, args...)
+	}
+	target, err := a.Proxy.Target(ctx, payload.AppName)
+	if err != nil {
+		return nil, false, deploy.Failf("nothing changed: cannot read proxy target: %v", err)
+	}
+	if target != payload.Container {
+		if err := a.Freezer.Pause(ctx, payload.Container); err != nil {
+			// 정지 요청이 처리됐는지 알 수 없을 수 있으므로 풀어 둔다.
+			return nil, false, undo("nothing changed: %v", err)
+		}
+		sleep(ctx, abortSettleDelay)
+		if target, err = a.Proxy.Target(ctx, payload.AppName); err != nil {
+			return nil, false, undo("nothing changed: cannot read proxy target after pausing: %v", err)
+		}
+	}
+	if target == payload.Container {
+		// 서비스 중인 컨테이너다. 앞선 abort가 정지한 채 중단됐을 수 있으므로 처음부터 대상이었어도 푼다.
+		if err := a.unpause(ctx, payload.Container); err != nil {
+			return nil, false, fmt.Errorf("the current proxy target may be left paused: %w", err)
+		}
+		return AbortResult{Switched: true}, false, nil
+	}
+	return AbortResult{Switched: false}, false, nil
+}
+
+// unpause는 일시 정지를 푼다. 서비스 중인 컨테이너일 수 있으므로 몇 번 다시 시도한다.
+func (a *Agent) unpause(ctx context.Context, name string) error {
+	var err error
+	for try := 0; try < unpauseTries; try++ {
+		if try > 0 {
+			time.Sleep(unpauseDelay)
+		}
+		callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+		err = a.Freezer.Unpause(callCtx, name)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		a.Log.Warn("could not unpause a container", "container", name, "try", try+1, "error", err)
+	}
+	return err
+}
+
+// switchTraffic은 전환(switch)과 다시 등록(register)을 실행한다. 둘 다 프록시에 대상을 설치하는 같은 호출이다.
+func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
+	var req deploy.SwitchRequest
+	if err := json.Unmarshal(cmd.Payload, &req); err != nil {
+		return nil, false, deploy.Failf("invalid switch payload: %v", err)
+	}
+	a.hold(ctx, "switch")
+	// 여기서 실패하면 전환 호출은 시작되지 않았으므로 확실한 실패다. 제한 시간을 넘긴 것도 같다.
+	prepareCtx, cancelPrepare := context.WithTimeout(ctx, callTimeout)
+	defer cancelPrepare()
+	handle, err := a.Proxy.PrepareSwitch(prepareCtx, cmd.ID, req)
+	if err != nil {
+		return nil, false, deploy.Failf("switch could not be prepared: %v", err)
+	}
+	// 프록시 인스턴스는 허락을 구하기 직전에 읽는다. 읽은 뒤 호출 전에 프록시가 재시작하면, 서버는 새 프록시에서
+	// 도는 호출을 재시작으로 사라진 것으로 볼 수 있다.
+	instanceCtx, cancelInstance := context.WithTimeout(ctx, callTimeout)
+	defer cancelInstance()
+	instance, err := a.Proxy.Instance(instanceCtx)
+	if err != nil {
+		return nil, false, deploy.Failf("proxy is not available: %v", err)
+	}
+	deployTimeout, drainTimeout := a.Proxy.Timeouts()
+	info, _ := json.Marshal(SwitchGrantInfo{ProxyInstance: instance, DeployTimeout: deployTimeout, DrainTimeout: drainTimeout})
+	if granted, err := a.grant(ctx, cmd.ID, handle, info); err != nil || !granted {
+		return nil, !granted && err == nil, err
+	}
+	// 허락받은 뒤에는 결과를 알 수 없는 오류를 확실한 실패로 보고하지 않는다. 판정은 서버가 조회 결과로 한다.
+	// 시작한 뒤의 일은 판정 기한 안에서 한다. 조회가 오류로 돌아오든 돌아오지 않든 기한에서 끝나고 결과를 모른다고
+	// 알린다(서버는 기록을 확인 중으로 둔다). 서버는 허락한 때부터 같은 길이를 재므로 지금부터 재면 서버보다 먼저
+	// 끝나지 않고, context의 기한은 단조 시계로 흐르므로 벽시계가 바뀌어도 일찍 끝나지 않는다.
+	started := time.Now()
+	limit := deploy.SwitchDeadline(started, deployTimeout, drainTimeout).Sub(started)
+	switchCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	startErr := a.Proxy.StartSwitch(switchCtx, handle)
+	if startErr != nil {
+		a.Log.Warn("switch start returned an error; observing", "command", cmd.ID, "error", startErr)
+	}
+	var observeErr error
+	for {
+		obs, err := a.Proxy.Observe(switchCtx, cmd.ID, handle, req.AppName)
+		if err == nil && !obs.TargetKnown {
+			err = errors.New("proxy target could not be read")
+		}
+		observeErr = err
+		switch {
+		case err != nil:
+			a.Log.Warn("observe switch failed; retrying", "command", cmd.ID, "error", err)
+		case obs.Call == deploy.CallRunning:
+			// 아직 정할 수 없다. 계속 본다.
+		case obs.Call == deploy.CallNotStarted && (startErr == nil || elapsedSince(started) < grantWindow):
+			// 시작 요청이 아직 반영되지 않았을 수 있다.
+		case obs.Call == deploy.CallSucceeded, obs.Call == deploy.CallRejected:
+			a.hold(ctx, "switched")
+			return obs, false, nil
+		default:
+			// 호출이 끝나는 것을 보지 못했다(유실, 정보 없음, 시작 실패). 프록시 안에서 계속될 수 있으므로 끝난 명령의
+			// 결과로 보내지 않는다. 결과를 모른다고 알리면 서버가 이 호출을 열린 채로 두고 확정 절차가 조회로 정한다.
+			return nil, false, fmt.Errorf("switch call was not seen to finish (call %s)", obs.Call)
+		}
+		select {
+		case <-switchCtx.Done():
+		case <-time.After(observeInterval):
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil, false, fmt.Errorf("switch interrupted: %w", ctx.Err())
+		}
+		reason := "the switch call did not finish"
+		if observeErr != nil {
+			reason = observeErr.Error()
+		}
+		return nil, false, fmt.Errorf("switch result unknown: no result within %s after the switch started: %s", limit, reason)
+	}
+}
+
+// grant는 실행을 시작해도 되는지 서버에 묻는다. 물은 때부터 grantWindow가 지났으면 허락받았더라도 실행하지 않는다.
+// 허락받지 못했으면 (false, nil), 물어볼 수 없었거나 늦었으면 확실한 실패를 돌려준다(어느 쪽이든 아무것도 실행하지 않은 것이다).
+// 시간은 돌려주기 직전에, 곧 호출한 쪽이 실행을 시작하기 직전에 잰다.
+func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.RawMessage) (bool, error) {
+	asked := time.Now()
+	req := GrantRequest{InstanceID: a.InstanceID, Handle: handle, Info: info}
+	ask := func() (GrantResponse, error) {
+		attempt, cancel := context.WithTimeout(ctx, grantAttemptTimeout)
+		defer cancel()
+		return a.Server.Grant(attempt, commandID, req)
+	}
+	resp, err := ask()
+	if err != nil && ctx.Err() == nil {
+		// 응답만 유실됐을 수 있다. 서버는 같은 인스턴스의 같은 명령에 허락 제한 시간 안에서 같은 답을 다시 주므로 한 번 더 묻는다.
+		a.Log.Warn("asking for permission failed; asking once more", "command", commandID, "error", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(grantRetryDelay):
+		}
+		resp, err = ask()
+	}
+	if err != nil {
+		return false, deploy.Failf("not started: could not ask the server for permission: %v", err)
+	}
+	if !resp.Granted {
+		return false, nil
+	}
+	a.hold(ctx, "granted")
+	if elapsedSince(asked) > grantWindow {
+		return false, deploy.Failf("not started: more than %s passed since permission was requested", grantWindow)
+	}
+	return true, nil
+}
+
+// elapsedSince는 단조 시계와 벽시계 가운데 더 많이 흐른 쪽으로 잰다. 절전 중에는 단조 시계가 멈출 수 있다.
+func elapsedSince(start time.Time) time.Duration {
+	monotonic := time.Since(start)
+	wall := time.Now().Round(0).Sub(start.Round(0))
+	return max(monotonic, wall)
+}
+
+// report는 결과를 서버에 보낸다. 서버가 같은 결과를 한 번만 반영하므로 성공할 때까지 다시 보낸다.
+func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, result any, execErr error) {
+	req := ResultRequest{InstanceID: a.InstanceID, Outcome: OutcomeOK}
+	var failure *deploy.Failure
+	switch {
+	case execErr == nil:
+		if result != nil {
+			req.Result, _ = json.Marshal(result)
+		}
+	case errors.As(execErr, &failure):
+		req.Outcome, req.Reason = OutcomeFailed, failure.Reason
+	default:
+		req.Outcome, req.Reason = OutcomeUnknown, execErr.Error()
+	}
+	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)
+
+	// 에이전트가 멈추는 중에도 이미 끝난 일의 결과는 보낸다.
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		err := a.Server.Result(sendCtx, commandID, req)
+		if err == nil {
+			return
+		}
+		log.Warn("sending result failed", "attempt", attempt+1, "error", err)
+		select {
+		case <-sendCtx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}

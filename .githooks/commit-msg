@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# core/git-hooks/commit-msg → 각 repo .githooks/commit-msg — plan에 없는 파일이 바뀐 커밋을 알린다.
+# 모드: git config harness.planSync off|observe|enforce (기본 observe)
+mode=$(git config --get harness.planSync || echo observe); [ "$mode" = off ] && exit 0
+gd=$(git rev-parse --git-dir); common=$(git rev-parse --git-common-dir)   # 기록은 worktree를 지워도 남도록 공통 .git에
+for h in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do [ -e "$gd/$h" ] && exit 0; done   # merge 등은 검사하지 않음
+branch=$(git branch --show-current); [ -n "$branch" ] || exit 0                         # detached HEAD
+slug=$(git config --get "branch.$branch.sstackName")                                   # 작업 이름 규칙(work-docs.sh --name과 같음): 연결한 이름
+[ -n "$slug" ] || { slug=${branch#worktree-}; slug=${slug//\//-}; }
+plan="plan/$slug.md"; [ -f "$plan" ] || exit 0                                          # plan 없는 작업은 검사하지 않음
+cnt_file="$gd/plan-sync.blocks"
+staged=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRD)
+sec() { awk '/^## (바뀌는 파일|결정·메모)/{f=1;print;next} /^## /{f=0} f'; }              # 계획 변경을 기록하는 두 섹션
+if printf '%s\n' "$staged" | grep -qxF "$plan"; then                                      # plan을 함께 고쳤고
+  [ "$(git show "HEAD:$plan" 2>/dev/null | sec)" != "$(git show ":$plan" | sec)" ] && { rm -f "$cnt_file"; exit 0; }  # 두 섹션이 바뀌었으면 통과(체크박스만 바뀐 것은 통과 아님)
+fi
+skip='(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|gradle\.lockfile|[^/]*\.lock)$'
+listed=$(awk '/^## (바뀌는 파일|테스트)/{f=1;next} /^## /{f=0} f' "$plan" | grep -o '`[^`]*`' | tr -d '`')
+off=""
+while IFS= read -r p; do
+  [ -z "$p" ] && continue
+  case "$p" in intent/*|units/*|spec/*|plan/*) continue;; esac
+  printf '%s\n' "$p" | grep -qE "$skip" && continue
+  hit=""
+  while IFS= read -r l; do
+    [ -z "$l" ] && continue
+    if [ "$p" = "$l" ] || { [ "${l%/}" != "$l" ] && [ "${p#"$l"}" != "$p" ]; }; then hit=1; break; fi
+  done <<< "$listed"
+  [ -n "$hit" ] || off="$off  $p"$'\n'
+done <<< "$staged"
+if [ -z "$off" ]; then rm -f "$cnt_file"; exit 0; fi
+{ echo "$(date '+%F %T') [$mode] $branch"; printf '%s' "$off"; } >> "$common/plan-sync.log" # observe 기록
+{ echo "plan에 없는 파일이 바뀌었다:"; printf '%s' "$off"
+  echo "계획과 달라졌다면 $plan 의 '바뀌는 파일'과 '결정·메모'를 같은 커밋에서 고친다."; } >&2
+[ "$mode" = enforce ] || exit 0
+if grep -q '^plan-unchanged:' "$1"; then rm -f "$cnt_file"; exit 0; fi                       # 이유를 적으면 통과
+cnt=$(cat "$cnt_file" 2>/dev/null || echo 0)
+if [ "$cnt" -ge 2 ]; then rm -f "$cnt_file"; echo "연속 두 번 막혀 이번 커밋은 통과시킨다." >&2; exit 0; fi
+echo $((cnt+1)) > "$cnt_file"
+echo "계획과 무관한 변경이면 커밋 메시지에 'plan-unchanged: <이유>' 줄을 넣는다." >&2
+exit 1

@@ -1,0 +1,296 @@
+package queue
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sena-1212/liftoff/internal/store"
+)
+
+// 사용자의 요청(롤백, 재개, 다시 배포)을 거절하는 까닭. 거절한 요청은 아무것도 바꾸지 않는다.
+var (
+	ErrDeploymentNotFound = errors.New("queue: the app has no such deployment")
+	ErrNeverServed        = errors.New("queue: the deployment has never served traffic")
+	ErrAlreadyServing     = errors.New("queue: the image of the deployment is serving now")
+	ErrRollbackUnfinished = errors.New("queue: the app has a rollback that has not finished")
+	ErrSwitchSent         = errors.New("queue: the running deployment has already sent its switch command")
+	ErrVerifying          = errors.New("queue: the outcome of a deployment is being verified")
+	ErrNotRedeployable    = errors.New("queue: only a failed auto deployment or redeploy can be redeployed")
+	ErrUnfinishedWork     = errors.New("queue: the app has work that has not finished")
+)
+
+// lockAppRow는 앱 행을 잠근다. 앱이 없으면 store.ErrNotFound를 돌려준다.
+func lockAppRow(ctx context.Context, tx pgx.Tx, appID int64) (servingID *int64, proxyMismatch bool, err error) {
+	err = tx.QueryRow(ctx, `
+		SELECT serving_deployment_id, proxy_mismatch FROM apps WHERE id = $1 FOR NO KEY UPDATE`,
+		appID).Scan(&servingID, &proxyMismatch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, store.ErrNotFound
+	}
+	return servingID, proxyMismatch, err
+}
+
+func hasUnfinishedRollback(ctx context.Context, tx pgx.Tx, appID int64) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM deployments
+		               WHERE app_id = $1 AND kind = 'rollback' AND status IN ('queued', 'running', 'verifying'))`,
+		appID).Scan(&exists)
+	return exists, err
+}
+
+// RequestRollback은 targetID 기록이 서비스했던 이미지로 되돌리는 롤백을 접수하고 그 롤백 기록의 ID를 돌려준다.
+//
+// 접수하면 같은 트랜잭션에서 그 앱의 자동 배포를 멈추고, 대기 중인 기록은 건너뜀으로,
+// 아직 전환 명령을 만들지 않은 진행 중 기록은 취소로 바꾼다. 취소할 때 세대를 올리므로 취소된 실행은
+// 더는 명령을 만들거나 기록을 바꿀 수 없다. 전환 명령 생성도 같은 앱 행 잠금 안에서 세대를 확인하므로,
+// 취소와 전환 명령 가운데 먼저 잠근 쪽만 이긴다.
+func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64) (int64, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	servingID, proxyMismatch, err := lockAppRow(ctx, tx, appID)
+	if err != nil {
+		return 0, err
+	}
+
+	var (
+		status    store.Status
+		image     *string
+		commitSHA string
+	)
+	err = tx.QueryRow(ctx, `SELECT status, image, commit_sha FROM deployments WHERE id = $1 AND app_id = $2`,
+		targetID, appID).Scan(&status, &image, &commitSHA)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrDeploymentNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	// 성공으로 끝난 기록만 트래픽을 받은 적이 있다.
+	if status != store.StatusSucceeded || image == nil {
+		return 0, ErrNeverServed
+	}
+	// 프록시의 대상이 기록과 다른 동안에는 기록상 서비스 중인 버전으로도 되돌릴 수 있다(요구 18).
+	if servingID != nil && !proxyMismatch {
+		var servingImage *string
+		if err := tx.QueryRow(ctx, `SELECT image FROM deployments WHERE id = $1`, *servingID).Scan(&servingImage); err != nil {
+			return 0, err
+		}
+		if servingImage != nil && *servingImage == *image {
+			return 0, ErrAlreadyServing
+		}
+	}
+	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
+		return 0, err
+	} else if unfinished {
+		return 0, ErrRollbackUnfinished
+	}
+
+	var (
+		activeID     int64
+		activeStatus store.Status
+		hasActive    = true
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT id, status FROM deployments WHERE app_id = $1 AND status IN ('running', 'verifying')`,
+		appID).Scan(&activeID, &activeStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		hasActive = false
+	} else if err != nil {
+		return 0, err
+	}
+	if hasActive {
+		if activeStatus == store.StatusVerifying {
+			return 0, ErrVerifying
+		}
+		var switchSent bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'switch')`,
+			activeID).Scan(&switchSent); err != nil {
+			return 0, err
+		}
+		if switchSent {
+			return 0, ErrSwitchSent
+		}
+	}
+
+	// 여기부터는 접수다.
+	var rollbackID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id, image)
+		VALUES ($1, $2, 'rollback', 'queued', $3, $4)
+		RETURNING id`, appID, commitSHA, targetID, *image).Scan(&rollbackID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE apps SET auto_deploy_paused = true WHERE id = $1`, appID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE deployments
+		SET status = 'skipped', finished_at = now(), waiting_reason = NULL, held_by_pause = (kind = 'auto')
+		WHERE app_id = $1 AND status = 'queued' AND id <> $2`, appID, rollbackID); err != nil {
+		return 0, err
+	}
+	if hasActive {
+		tag, err := tx.Exec(ctx, `
+			UPDATE deployments
+			SET status = 'canceled', finished_at = now(), canceled_by_id = $2, held_by_pause = (kind = 'auto')
+			WHERE id = $1 AND status = 'running'`, activeID, rollbackID)
+		if err != nil {
+			return 0, err
+		}
+		if tag.RowsAffected() != 1 {
+			return 0, errors.New("queue: running deployment changed while the app row was locked")
+		}
+		if err := bumpGeneration(ctx, tx, appID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return rollbackID, nil
+}
+
+// ResumeAutoDeploy는 멈춘 자동 배포를 재개한다. deployLatest면, 멈춰 있어서 건너뛰거나 취소한 자동 배포 가운데
+// push를 가장 나중에 받은 한 건의 커밋으로 새 자동 배포를 만들고 그 기록의 ID를 돌려준다(그런 기록이 없으면 nil).
+// push 접수와 같은 앱 행 잠금을 쓰므로, 동시에 도착한 push는 건너뜀과 배포 중 하나로만 기록된다.
+func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool) (*int64, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := lockAppRow(ctx, tx, appID); err != nil {
+		return nil, err
+	}
+	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
+		return nil, err
+	} else if unfinished {
+		return nil, ErrRollbackUnfinished
+	}
+
+	var created *int64
+	if deployLatest {
+		var (
+			heldID    int64
+			commitSHA string
+		)
+		err := tx.QueryRow(ctx, `
+			SELECT id, commit_sha FROM deployments
+			WHERE app_id = $1 AND kind = 'auto' AND held_by_pause
+			ORDER BY id DESC LIMIT 1`, appID).Scan(&heldID, &commitSHA)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return nil, err
+		default:
+			var id int64
+			if err := tx.QueryRow(ctx, `
+				INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id)
+				VALUES ($1, $2, 'auto', 'queued', $3)
+				RETURNING id`, appID, commitSHA, heldID).Scan(&id); err != nil {
+				return nil, err
+			}
+			created = &id
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE apps SET auto_deploy_paused = false WHERE id = $1`, appID); err != nil {
+		return nil, err
+	}
+	// 후보 표시는 이번 멈춤에만 쓴다. 다음에 멈췄을 때 예전 기록을 고르지 않게 지운다.
+	if _, err := tx.Exec(ctx, `UPDATE deployments SET held_by_pause = false WHERE app_id = $1 AND held_by_pause`, appID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// RequestRedeploy는 실패한 자동 배포나 다시 배포(sourceID)의 커밋으로 새 기록을 만들어 대기시키고 그 ID를 돌려준다.
+// 자동 배포가 멈춰 있어도 만들며, 멈춤은 그대로다.
+func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := lockAppRow(ctx, tx, appID); err != nil {
+		return 0, err
+	}
+	var (
+		kind      store.Kind
+		status    store.Status
+		commitSHA string
+	)
+	err = tx.QueryRow(ctx, `SELECT kind, status, commit_sha FROM deployments WHERE id = $1 AND app_id = $2`,
+		sourceID, appID).Scan(&kind, &status, &commitSHA)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrDeploymentNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if status != store.StatusFailed || (kind != store.KindAuto && kind != store.KindRedeploy) {
+		return 0, ErrNotRedeployable
+	}
+	var unfinished bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM deployments WHERE app_id = $1 AND status IN ('queued', 'running', 'verifying'))`,
+		appID).Scan(&unfinished); err != nil {
+		return 0, err
+	}
+	if unfinished {
+		return 0, ErrUnfinishedWork
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id)
+		VALUES ($1, $2, 'redeploy', 'queued', $3)
+		RETURNING id`, appID, commitSHA, sourceID).Scan(&id); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// CanceledBy는 job(롤백)이 접수될 때 취소한 기록의 ID를 돌려준다. 그 기록들의 컨테이너는 이 롤백이 지운다.
+func (q *Queue) CanceledBy(ctx context.Context, job Job) ([]int64, error) {
+	rows, err := q.pool.Query(ctx, `SELECT id FROM deployments WHERE canceled_by_id = $1 ORDER BY id`, job.DeploymentID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// sqlStartOpen은 기록 d의 컨테이너 실행 명령 가운데 허락받고 아직 결과가 없는 것이 있는지다.
+// 그런 명령이 남아 있으면 컨테이너가 지금 만들어지는 중일 수 있다. 명령을 가져간 에이전트가 이미 재시작했으면
+// 그 명령은 더는 실행 중일 수 없으므로 세지 않는다. 남은 컨테이너 정리의 후보도 이 조건으로 거른다.
+const sqlStartOpen = `EXISTS (
+	SELECT 1 FROM commands c JOIN machines m ON m.id = c.machine_id
+	WHERE c.deployment_id = d.id AND c.kind = 'start' AND c.status = 'started'
+	  AND c.agent_instance_id IS NOT DISTINCT FROM m.agent_instance_id)`
+
+// sqlStartKnown은 기록 d의 컨테이너 실행 결과가 확실한지다: 허락받은 컨테이너 실행 명령이 모두 성공이나 확실한 실패로
+// 끝났다(허락받은 것이 없으면 참). 에이전트는 Docker가 거절한 오류만 확실한 실패로 알린다. 결과를 모르면(에이전트가 재시작했거나
+// 연결 오류) Docker가 생성 요청을 뒤늦게 처리해 컨테이너가 나중에 생길 수 있다. 정리가 "없음"을 표시하는 조건이다.
+const sqlStartKnown = `NOT EXISTS (
+	SELECT 1 FROM commands c
+	WHERE c.deployment_id = d.id AND c.kind = 'start' AND c.granted_at IS NOT NULL
+	  AND NOT (c.status = 'finished' AND COALESCE(c.outcome, '') IN ('ok', 'failed')))`
+
+// StartSettled는 그 기록의 컨테이너 실행 명령 가운데 허락받고 아직 결과가 없는 것이 없는지다(sqlStartOpen).
+func (q *Queue) StartSettled(ctx context.Context, deploymentID int64) (bool, error) {
+	var settled bool
+	err := q.pool.QueryRow(ctx, `SELECT NOT `+sqlStartOpen+` FROM (SELECT $1::bigint AS id) d`,
+		deploymentID).Scan(&settled)
+	return settled, err
+}

@@ -1,0 +1,785 @@
+package queue_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
+)
+
+// serve는 push 한 건을 성공으로 끝내 서비스 중으로 만든다. 이미지와 컨테이너 이름은 기록 ID로 만든다.
+func (f *fixture) serve(app store.App) store.Deployment {
+	f.t.Helper()
+	dep := f.push(app)
+	job := f.claim()
+	if job == nil || job.DeploymentID != dep.ID {
+		f.t.Fatalf("claim = %+v, want deployment %d", job, dep.ID)
+	}
+	f.finish(*job, deploy.Succeeded)
+	return dep
+}
+
+func image(id int64) string { return fmt.Sprintf("sha256:image-%d", id) }
+
+// finish는 job의 결과를 기록하고 작업 차례를 놓는다. 롤백이 아니면 이미지는 기록 ID로 만든다.
+func (f *fixture) finish(job queue.Job, outcome deploy.Outcome) {
+	f.t.Helper()
+	ctx := context.Background()
+	res := deploy.Result{Outcome: outcome, Image: job.Image, Container: deploy.ContainerName(job.AppName, job.DeploymentID)}
+	if res.Image == "" {
+		res.Image = image(job.DeploymentID)
+	}
+	if outcome == deploy.Failed {
+		res.Stage, res.Reason = deploy.StageBuild, "it failed"
+	}
+	if err := f.q.Finish(ctx, job, res); err != nil {
+		f.t.Fatalf("finish deployment %d: %v", job.DeploymentID, err)
+	}
+	if err := f.q.Release(ctx, job); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) paused(app store.App) bool {
+	f.t.Helper()
+	got, err := f.st.AppByName(context.Background(), app.Name)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return got.AutoDeployPaused
+}
+
+func (f *fixture) serving(app store.App) int64 {
+	f.t.Helper()
+	got, err := f.st.AppByName(context.Background(), app.Name)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if got.ServingDeploymentID == nil {
+		return 0
+	}
+	return *got.ServingDeploymentID
+}
+
+// snapshot은 앱의 자동 배포 설정, 서비스 중인 기록, 모든 기록의 상태를 한 줄로 만든다.
+func (f *fixture) snapshot(app store.App) string {
+	f.t.Helper()
+	list, err := f.st.ListDeployments(context.Background(), app.ID, 0, 200)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	s := fmt.Sprintf("paused=%t serving=%d", f.paused(app), f.serving(app))
+	for _, d := range list {
+		s += fmt.Sprintf(" %d:%s:%s", d.ID, d.Kind, d.Status)
+	}
+	return s
+}
+
+func (f *fixture) deployment(app store.App, id int64) store.Deployment {
+	f.t.Helper()
+	list, err := f.st.ListDeployments(context.Background(), app.ID, 0, 200)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, d := range list {
+		if d.ID == id {
+			return d
+		}
+	}
+	f.t.Fatalf("deployment %d not found", id)
+	return store.Deployment{}
+}
+
+// 요구 9·10: 롤백 대상은 같은 앱에서 서비스된 적이 있고 지금 서비스 중인 이미지와 다른 기록이다.
+// 거절한 요청은 아무것도 바꾸지 않는다.
+func TestRollbackTargetRules(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog, shop := f.app("blog"), f.app("shop")
+	a, b := f.serve(blog), f.serve(blog)
+	failed := f.push(blog)
+	f.finish(*f.claim(), deploy.Failed)
+	skipped := f.push(blog)
+	queued := f.push(blog) // skipped를 건너뜀으로 만든다
+	f.finish(*f.claim(), deploy.Failed)
+	other := f.serve(shop)
+	f.serve(shop)
+
+	before := f.snapshot(blog)
+	rejections := []struct {
+		name   string
+		app    int64
+		target int64
+		want   error
+	}{
+		{"serving now", blog.ID, b.ID, queue.ErrAlreadyServing},
+		{"failed", blog.ID, failed.ID, queue.ErrNeverServed},
+		{"skipped", blog.ID, skipped.ID, queue.ErrNeverServed},
+		{"failed later", blog.ID, queued.ID, queue.ErrNeverServed},
+		{"of another app", blog.ID, other.ID, queue.ErrDeploymentNotFound},
+		{"missing", blog.ID, 1 << 40, queue.ErrDeploymentNotFound},
+		{"missing app", 1 << 40, a.ID, store.ErrNotFound},
+	}
+	for _, r := range rejections {
+		if _, err := f.q.RequestRollback(ctx, r.app, r.target); !errors.Is(err, r.want) {
+			t.Fatalf("rollback to a deployment that is %s: %v, want %v", r.name, err, r.want)
+		}
+		if after := f.snapshot(blog); after != before {
+			t.Fatalf("rejected rollback (%s) changed the app:\n before %s\n after  %s", r.name, before, after)
+		}
+	}
+
+	id, err := f.q.RequestRollback(ctx, blog.ID, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := f.deployment(blog, id)
+	if rec.Kind != store.KindRollback || rec.Status != store.StatusQueued || rec.CommitSHA != a.CommitSHA ||
+		rec.SourceDeploymentID == nil || *rec.SourceDeploymentID != a.ID {
+		t.Fatalf("rollback record = %+v", rec)
+	}
+	if !f.paused(blog) {
+		t.Fatal("accepting a rollback did not pause auto deploy")
+	}
+	// 끝나지 않은 롤백이 있으면 다음 롤백과 재개를 거절한다.
+	before = f.snapshot(blog)
+	if _, err := f.q.RequestRollback(ctx, blog.ID, a.ID); !errors.Is(err, queue.ErrRollbackUnfinished) {
+		t.Fatalf("second rollback: %v, want ErrRollbackUnfinished", err)
+	}
+	if _, err := f.q.ResumeAutoDeploy(ctx, blog.ID, true); !errors.Is(err, queue.ErrRollbackUnfinished) {
+		t.Fatalf("resume during a rollback: %v, want ErrRollbackUnfinished", err)
+	}
+	if after := f.snapshot(blog); after != before {
+		t.Fatalf("rejected requests changed the app:\n before %s\n after  %s", before, after)
+	}
+
+	// 롤백은 빌드하지 않고 대상 기록의 이미지를 쓰며, 지금 서비스 중인 컨테이너를 이전 것으로 안다.
+	job := f.claim()
+	if job == nil || job.DeploymentID != id || job.Kind != store.KindRollback || job.Image != image(a.ID) ||
+		job.PreviousContainer != deploy.ContainerName("blog", b.ID) {
+		t.Fatalf("rollback job = %+v", job)
+	}
+	if got := job.DeployJob().Image; got != image(a.ID) {
+		t.Fatalf("deploy job image = %q, want the image of the target", got)
+	}
+	f.finish(*job, deploy.Succeeded)
+	if f.serving(blog) != id {
+		t.Fatalf("serving = %d, want the rollback %d", f.serving(blog), id)
+	}
+	// 롤백 기록이 A의 이미지를 서비스하므로 A는 대상이 될 수 없고, B와 롤백 기록 자신은 규칙대로다.
+	if _, err := f.q.RequestRollback(ctx, blog.ID, a.ID); !errors.Is(err, queue.ErrAlreadyServing) {
+		t.Fatalf("rollback to the image that serves now: %v, want ErrAlreadyServing", err)
+	}
+	if _, err := f.q.RequestRollback(ctx, blog.ID, id); !errors.Is(err, queue.ErrAlreadyServing) {
+		t.Fatalf("rollback to the serving rollback record: %v, want ErrAlreadyServing", err)
+	}
+	if _, err := f.q.RequestRollback(ctx, blog.ID, b.ID); err != nil {
+		t.Fatalf("rollback to B: %v", err)
+	}
+}
+
+// 요구 11: 롤백을 접수하면 대기 중인 기록은 건너뜀으로, 전환 명령 전인 진행 중 기록은 취소로 바꾸고,
+// 취소된 실행은 더는 기록하거나 명령을 만들지 못한다.
+func TestRollbackCancelsWorkBeforeSwitch(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	a := f.serve(blog)
+	f.serve(blog)
+
+	running := f.push(blog)
+	job := f.claim()
+	buildCmd, err := f.q.CreateCommand(ctx, *job, queue.CommandBuild, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	waiting := f.push(blog)
+
+	id, err := f.q.RequestRollback(ctx, blog.ID, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.status(running.ID); got != store.StatusCanceled {
+		t.Fatalf("running deployment is %s, want canceled", got)
+	}
+	if got := f.status(waiting.ID); got != store.StatusSkipped {
+		t.Fatalf("queued deployment is %s, want skipped", got)
+	}
+	// 취소된 실행의 늦은 결과와 명령은 받아들이지 않는다.
+	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, "img", ""); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("StageCompleted after cancel: %v, want ErrLost", err)
+	}
+	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("Finish after cancel: %v, want ErrLost", err)
+	}
+	for _, kind := range []queue.CommandKind{queue.CommandStart, queue.CommandSwitch, queue.CommandRemove} {
+		if _, err := f.q.CreateCommand(ctx, *job, kind, map[string]string{}); !errors.Is(err, queue.ErrLost) {
+			t.Fatalf("CreateCommand(%s) after cancel: %v, want ErrLost", kind, err)
+		}
+	}
+	if cmd, _ := f.q.WaitCommand(ctx, buildCmd); cmd.Status != queue.CommandVoid {
+		t.Fatalf("build command of the canceled deployment is %s, want void", cmd.Status)
+	}
+	if got := f.status(running.ID); got != store.StatusCanceled {
+		t.Fatalf("canceled deployment became %s", got)
+	}
+
+	// 취소된 배포의 빌드가 남아 있어도 롤백은 바로 시작할 수 있고, 취소한 기록의 컨테이너를 정리할 수 있게 안다.
+	rollback := f.claim()
+	if rollback == nil || rollback.DeploymentID != id {
+		t.Fatalf("claim after cancel = %+v, want the rollback %d", rollback, id)
+	}
+	canceled, err := f.q.CanceledBy(ctx, *rollback)
+	if err != nil || len(canceled) != 1 || canceled[0] != running.ID {
+		t.Fatalf("CanceledBy = %v, %v; want [%d]", canceled, err, running.ID)
+	}
+	// 멈춘 동안의 push는 건너뜀으로 기록되고 가져갈 것이 없다.
+	later := f.push(blog)
+	if later.Status != store.StatusSkipped || later.FinishedAt == nil {
+		t.Fatalf("push while paused = %+v, want skipped", later)
+	}
+	f.finish(*rollback, deploy.Failed)
+	if !f.paused(blog) {
+		t.Fatal("auto deploy resumed by itself after a failed rollback")
+	}
+	if next := f.claim(); next != nil {
+		t.Fatalf("claimed %+v while auto deploy is paused", next)
+	}
+}
+
+// 요구 10: 진행 중인 작업이 전환 명령을 이미 만들었거나 확인 중이면 롤백을 거절하고 아무것도 바꾸지 않는다.
+func TestRollbackRejectedOnceSwitchIsSent(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	a := f.serve(blog)
+	f.serve(blog)
+	f.push(blog)
+	job := f.claim()
+	f.push(blog)
+	if _, err := f.q.CreateCommand(ctx, *job, queue.CommandSwitch, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+
+	before := f.snapshot(blog)
+	if _, err := f.q.RequestRollback(ctx, blog.ID, a.ID); !errors.Is(err, queue.ErrSwitchSent) {
+		t.Fatalf("rollback after the switch command: %v, want ErrSwitchSent", err)
+	}
+	if after := f.snapshot(blog); after != before {
+		t.Fatalf("rejected rollback changed the app:\n before %s\n after  %s", before, after)
+	}
+
+	if err := f.q.MarkVerifying(ctx, *job, "unknown"); err != nil {
+		t.Fatal(err)
+	}
+	before = f.snapshot(blog)
+	if _, err := f.q.RequestRollback(ctx, blog.ID, a.ID); !errors.Is(err, queue.ErrVerifying) {
+		t.Fatalf("rollback while verifying: %v, want ErrVerifying", err)
+	}
+	if after := f.snapshot(blog); after != before {
+		t.Fatalf("rejected rollback changed the app:\n before %s\n after  %s", before, after)
+	}
+}
+
+// 전환 명령 생성과 롤백의 취소가 동시에 오면 하나만 이긴다.
+func TestRollbackAndSwitchCommandRace(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	rollbackWon, switchWon := 0, 0
+	for i := 0; i < 24; i++ {
+		app := f.app(fmt.Sprintf("race-%d", i))
+		a := f.serve(app)
+		f.serve(app)
+		running := f.push(app)
+		job := f.claim()
+
+		var (
+			wg                   sync.WaitGroup
+			switchErr, cancelErr error
+		)
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, switchErr = f.q.CreateCommand(ctx, *job, queue.CommandSwitch, map[string]string{})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, cancelErr = f.q.RequestRollback(ctx, app.ID, a.ID)
+		}()
+		close(start)
+		wg.Wait()
+
+		switch {
+		case switchErr == nil && errors.Is(cancelErr, queue.ErrSwitchSent):
+			switchWon++
+			if got := f.status(running.ID); got != store.StatusRunning || f.paused(app) {
+				t.Fatalf("switch won but deployment is %s, paused %t", got, f.paused(app))
+			}
+		case cancelErr == nil && errors.Is(switchErr, queue.ErrLost):
+			rollbackWon++
+			if got := f.status(running.ID); got != store.StatusCanceled || !f.paused(app) {
+				t.Fatalf("rollback won but deployment is %s, paused %t", got, f.paused(app))
+			}
+		default:
+			t.Fatalf("both or neither won: switch command %v, rollback %v", switchErr, cancelErr)
+		}
+		// 다음 앱의 준비가 이 앱의 남은 작업을 가져가지 않게 끝낸다.
+		if cancelErr != nil {
+			f.finish(*job, deploy.Succeeded)
+		}
+		for rest := f.claim(); rest != nil; rest = f.claim() {
+			f.finish(*rest, deploy.Succeeded)
+		}
+	}
+	t.Logf("rollback won %d times, switch command won %d times", rollbackWon, switchWon)
+}
+
+// 요구 12: 재개하면 그 뒤의 push부터 배포한다. 지정하면 멈춰서 배포하지 않은 자동 배포 가운데
+// push를 가장 나중에 받은 한 건의 커밋을 함께 배포한다.
+func TestResumeAutoDeploy(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	a, b := f.serve(blog), f.serve(blog)
+
+	// rollback은 target으로 롤백을 접수해 성공으로 끝낸다.
+	rollback := func(target store.Deployment) {
+		t.Helper()
+		id, err := f.q.RequestRollback(ctx, blog.ID, target.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := f.claim()
+		if job == nil || job.DeploymentID != id {
+			t.Fatalf("claim = %+v, want the rollback %d", job, id)
+		}
+		f.finish(*job, deploy.Succeeded)
+	}
+	count := func() int {
+		list, _ := f.st.ListDeployments(ctx, blog.ID, 0, 200)
+		return len(list)
+	}
+
+	// 멈춘 동안 push 두 건 → 지정해 재개하면 나중 push의 커밋을 배포한다.
+	rollback(a)
+	f.push(blog)
+	last := f.push(blog)
+	created, err := f.q.ResumeAutoDeploy(ctx, blog.ID, true)
+	if err != nil || created == nil {
+		t.Fatalf("resume = %v, %v; want a new deployment", created, err)
+	}
+	rec := f.deployment(blog, *created)
+	if rec.Kind != store.KindAuto || rec.Status != store.StatusQueued || rec.CommitSHA != last.CommitSHA ||
+		rec.SourceDeploymentID == nil || *rec.SourceDeploymentID != last.ID {
+		t.Fatalf("resumed deployment = %+v, want the commit %s of push %d", rec, last.CommitSHA, last.ID)
+	}
+	if f.paused(blog) {
+		t.Fatal("still paused after resume")
+	}
+	f.finish(*f.claim(), deploy.Succeeded)
+	// 재개한 뒤의 push는 배포된다.
+	if next := f.push(blog); next.Status != store.StatusQueued {
+		t.Fatalf("push after resume is %s, want queued", next.Status)
+	}
+	f.finish(*f.claim(), deploy.Succeeded)
+
+	// 다음 멈춤에서 push가 없으면 예전 멈춤의 기록을 고르지 않는다. 지정하지 않으면 새 기록이 없다.
+	rollback(b)
+	n := count()
+	if created, err := f.q.ResumeAutoDeploy(ctx, blog.ID, true); err != nil || created != nil {
+		t.Fatalf("resume with nothing held = %v, %v; want no deployment", created, err)
+	}
+	rollback(a)
+	f.push(blog)
+	n = count()
+	if created, err := f.q.ResumeAutoDeploy(ctx, blog.ID, false); err != nil || created != nil || count() != n || f.paused(blog) {
+		t.Fatalf("plain resume = %v, %v; records %d → %d; paused %t", created, err, n, count(), f.paused(blog))
+	}
+	// 지정하지 않고 재개한 뒤에는 그때의 기록도 더는 후보가 아니다.
+	if created, _ := f.q.ResumeAutoDeploy(ctx, blog.ID, true); created != nil {
+		t.Fatalf("resume of an app that is not paused created deployment %d", *created)
+	}
+
+	// 롤백 접수 때 대기에서 건너뛴 자동 배포도 고른다.
+	waiting := f.push(blog)
+	rollback(b)
+	if got := f.status(waiting.ID); got != store.StatusSkipped {
+		t.Fatalf("queued auto deployment is %s, want skipped", got)
+	}
+	created, err = f.q.ResumeAutoDeploy(ctx, blog.ID, true)
+	if err != nil || created == nil || f.deployment(blog, *created).CommitSHA != waiting.CommitSHA {
+		t.Fatalf("resume = %v, %v; want the commit of the deployment skipped at the rollback", created, err)
+	}
+	f.finish(*f.claim(), deploy.Succeeded)
+
+	// 롤백 접수 때 취소한 자동 배포가 마지막이면 그 커밋을 고른다.
+	canceled := f.push(blog)
+	f.claim()
+	rollback(b)
+	if got := f.status(canceled.ID); got != store.StatusCanceled {
+		t.Fatalf("running auto deployment is %s, want canceled", got)
+	}
+	created, err = f.q.ResumeAutoDeploy(ctx, blog.ID, true)
+	if err != nil || created == nil || f.deployment(blog, *created).CommitSHA != canceled.CommitSHA {
+		t.Fatalf("resume = %v, %v; want the commit of the canceled deployment", created, err)
+	}
+	f.finish(*f.claim(), deploy.Failed)
+
+	// 취소한 것이 다시 배포뿐이면 고를 것이 없다.
+	redeploy, err := f.q.RequestRedeploy(ctx, blog.ID, *created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.claim()
+	rollback(a)
+	if got := f.status(redeploy); got != store.StatusCanceled {
+		t.Fatalf("running redeploy is %s, want canceled", got)
+	}
+	n = count()
+	if created, err := f.q.ResumeAutoDeploy(ctx, blog.ID, true); err != nil || created != nil || count() != n {
+		t.Fatalf("resume after only a redeploy was canceled = %v, %v; records %d → %d", created, err, n, count())
+	}
+}
+
+// 요구 13: 실패한 자동 배포나 다시 배포만 다시 배포할 수 있고, 끝나지 않은 작업이 있으면 거절한다.
+// 자동 배포가 멈춰 있어도 실행하며 멈춤은 그대로다.
+func TestRedeployRules(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog, shop := f.app("blog"), f.app("shop")
+	a := f.serve(blog)
+	b := f.serve(blog)
+	failed := f.push(blog)
+	f.finish(*f.claim(), deploy.Failed)
+	other := f.push(shop)
+	f.finish(*f.claim(), deploy.Failed)
+
+	before := f.snapshot(blog)
+	for name, c := range map[string]struct {
+		source int64
+		want   error
+	}{
+		"succeeded":      {b.ID, queue.ErrNotRedeployable},
+		"of another app": {other.ID, queue.ErrDeploymentNotFound},
+		"missing":        {1 << 40, queue.ErrDeploymentNotFound},
+	} {
+		if _, err := f.q.RequestRedeploy(ctx, blog.ID, c.source); !errors.Is(err, c.want) {
+			t.Fatalf("redeploy of a deployment that is %s: %v, want %v", name, err, c.want)
+		}
+	}
+	if after := f.snapshot(blog); after != before {
+		t.Fatalf("rejected redeploys changed the app:\n before %s\n after  %s", before, after)
+	}
+
+	first, err := f.q.RequestRedeploy(ctx, blog.ID, failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := f.deployment(blog, first)
+	if rec.Kind != store.KindRedeploy || rec.Status != store.StatusQueued || rec.CommitSHA != failed.CommitSHA {
+		t.Fatalf("redeploy record = %+v", rec)
+	}
+	// 끝나지 않은 작업이 있으면(대기 중, 진행 중) 거절한다.
+	for _, phase := range []string{"queued", "running"} {
+		before = f.snapshot(blog)
+		if _, err := f.q.RequestRedeploy(ctx, blog.ID, failed.ID); !errors.Is(err, queue.ErrUnfinishedWork) {
+			t.Fatalf("redeploy while another is %s: %v, want ErrUnfinishedWork", phase, err)
+		}
+		if after := f.snapshot(blog); after != before {
+			t.Fatalf("rejected redeploy changed the app:\n before %s\n after  %s", before, after)
+		}
+		if phase == "queued" {
+			if job := f.claim(); job == nil || job.Kind != store.KindRedeploy || job.Image != "" {
+				t.Fatalf("redeploy job = %+v, want a job that builds", job)
+			}
+		}
+	}
+	// 실패한 다시 배포도 다시 배포할 수 있다.
+	var job queue.Job
+	if err := f.st.Pool().QueryRow(ctx, `
+		SELECT d.id, d.app_id, a.generation, a.name FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.id = $1`,
+		first).Scan(&job.DeploymentID, &job.AppID, &job.Generation, &job.AppName); err != nil {
+		t.Fatal(err)
+	}
+	f.finish(job, deploy.Failed)
+	second, err := f.q.RequestRedeploy(ctx, blog.ID, first)
+	if err != nil {
+		t.Fatalf("redeploy of a failed redeploy: %v", err)
+	}
+	f.finish(*f.claim(), deploy.Succeeded)
+	if f.serving(blog) != second {
+		t.Fatalf("serving = %d, want the redeploy %d", f.serving(blog), second)
+	}
+
+	// 실패한 롤백은 다시 배포 대상이 아니다. 멈춘 동안에도 실패한 배포는 다시 배포할 수 있고 멈춤은 그대로다.
+	rollbackID, err := f.q.RequestRollback(ctx, blog.ID, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.finish(*f.claim(), deploy.Failed)
+	if _, err := f.q.RequestRedeploy(ctx, blog.ID, rollbackID); !errors.Is(err, queue.ErrNotRedeployable) {
+		t.Fatalf("redeploy of a failed rollback: %v, want ErrNotRedeployable", err)
+	}
+	third, err := f.q.RequestRedeploy(ctx, blog.ID, failed.ID)
+	if err != nil {
+		t.Fatalf("redeploy while paused: %v", err)
+	}
+	if job := f.claim(); job == nil || job.DeploymentID != third {
+		t.Fatalf("claim while paused = %+v, want the redeploy %d", job, third)
+	} else {
+		f.finish(*job, deploy.Succeeded)
+	}
+	if !f.paused(blog) || f.serving(blog) != third {
+		t.Fatalf("after a redeploy while paused: paused %t, serving %d (want %d)", f.paused(blog), f.serving(blog), third)
+	}
+}
+
+// 요구 12: 재개와 동시에 도착한 push는 건너뜀과 배포 중 하나로만 기록된다.
+func TestResumeAndPushConcurrently(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	skipped, queued := 0, 0
+	for i := 0; i < 30; i++ {
+		if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET auto_deploy_paused = true WHERE id = $1`, blog.ID); err != nil {
+			t.Fatal(err)
+		}
+		var (
+			wg        sync.WaitGroup
+			pushed    []store.Deployment
+			pushErr   error
+			resumeErr error
+		)
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			pushed, pushErr = f.st.CreateAutoDeployments(ctx, store.Push{
+				DeliveryID: fmt.Sprintf("race-%d", i), RepoKey: blog.RepoKey, Branch: "main", CommitSHA: fmt.Sprintf("sha-%d", i),
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, resumeErr = f.q.ResumeAutoDeploy(ctx, blog.ID, false)
+		}()
+		close(start)
+		wg.Wait()
+		if pushErr != nil || resumeErr != nil || len(pushed) != 1 {
+			t.Fatalf("push %v (%d records), resume %v", pushErr, len(pushed), resumeErr)
+		}
+		var records int
+		if err := f.st.Pool().QueryRow(ctx, `SELECT count(*) FROM deployments WHERE delivery_id = $1`,
+			fmt.Sprintf("race-%d", i)).Scan(&records); err != nil || records != 1 {
+			t.Fatalf("%d records for one push (%v)", records, err)
+		}
+		switch got := f.status(pushed[0].ID); got {
+		case store.StatusSkipped:
+			skipped++
+		case store.StatusQueued:
+			queued++
+			f.finish(*f.claim(), deploy.Succeeded)
+		default:
+			t.Fatalf("push is %s, want skipped or queued", got)
+		}
+	}
+	t.Logf("%d pushes were skipped, %d were deployed", skipped, queued)
+}
+
+// 여러 고루틴이 같은 앱에 접수, 가져가기, 롤백(취소), 재개, 다시 배포, 넘겨받기를 섞어 반복해도
+// DB 제약을 어기는 일이 없고, 한 기록이 두 번 끝나거나 뒤 세대보다 늦게 끝나지 않는다.
+func TestMixedOperationsKeepInvariants(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	blog := f.app("blog")
+	a, b := f.serve(blog), f.serve(blog)
+	pool := f.st.Pool()
+
+	// 시험이 도는 동안 에이전트가 연결된 것으로 둔다.
+	if _, err := pool.Exec(ctx, `UPDATE machines SET agent_seen_at = now() + interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+
+	allowed := func(err error, ok ...error) bool {
+		if err == nil {
+			return true
+		}
+		for _, e := range ok {
+			if errors.Is(err, e) {
+				return true
+			}
+		}
+		return false
+	}
+	var (
+		mu       sync.Mutex
+		finished = map[int64]int64{} // 기록 ID → 끝낸 세대
+		lastGen  int64
+		wg       sync.WaitGroup
+	)
+	stop := time.Now().Add(4 * time.Second)
+	run := func(fn func(r *rand.Rand)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
+			for time.Now().Before(stop) && !t.Failed() {
+				fn(r)
+			}
+		}()
+	}
+
+	for i := 0; i < 2; i++ {
+		run(func(r *rand.Rand) {
+			n := f.n.Add(1)
+			_, err := f.st.CreateAutoDeployments(ctx, store.Push{
+				DeliveryID: fmt.Sprintf("mix-%d", n), RepoKey: blog.RepoKey, Branch: "main", CommitSHA: fmt.Sprintf("sha-%d", n),
+			})
+			if err != nil {
+				t.Errorf("push: %v", err)
+			}
+			time.Sleep(time.Duration(r.IntN(8)) * time.Millisecond)
+		})
+	}
+	for i := 0; i < 3; i++ {
+		q := queue.New(pool, fmt.Sprintf("worker-%d", i))
+		run(func(r *rand.Rand) {
+			job, err := q.ClaimNext(ctx)
+			if err != nil {
+				t.Errorf("claim: %v", err)
+				return
+			}
+			if job == nil {
+				time.Sleep(2 * time.Millisecond)
+				return
+			}
+			time.Sleep(time.Duration(r.IntN(6)) * time.Millisecond)
+			if err := q.StageCompleted(ctx, *job, deploy.StageBuild, "img", ""); !allowed(err, queue.ErrLost) {
+				t.Errorf("stage: %v", err)
+			}
+			if r.IntN(2) == 0 {
+				if _, err := q.CreateCommand(ctx, *job, queue.CommandSwitch, map[string]string{}); !allowed(err, queue.ErrLost) {
+					t.Errorf("switch command: %v", err)
+				}
+			}
+			time.Sleep(time.Duration(r.IntN(6)) * time.Millisecond)
+			res := deploy.Result{Outcome: deploy.Succeeded, Image: job.Image, Container: deploy.ContainerName("blog", job.DeploymentID)}
+			if res.Image == "" {
+				res.Image = image(job.DeploymentID)
+			}
+			if r.IntN(3) == 0 {
+				res = deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Reason: "it failed"}
+			}
+			// 끝낸 순서를 DB에 기록된 순서대로 보려고, 기록과 그 관찰을 한 잠금 안에서 한다.
+			// 잠금 밖에서 관찰하면 기록한 뒤 이 고루틴이 늦어지는 사이에 다음 세대가 먼저 관찰될 수 있다.
+			mu.Lock()
+			err = q.Finish(ctx, *job, res)
+			if !allowed(err, queue.ErrLost) {
+				t.Errorf("finish: %v", err)
+			}
+			if err == nil {
+				if gen, dup := finished[job.DeploymentID]; dup {
+					t.Errorf("deployment %d finished twice (generations %d and %d)", job.DeploymentID, gen, job.Generation)
+				}
+				if job.Generation <= lastGen {
+					t.Errorf("deployment %d of generation %d finished after generation %d", job.DeploymentID, job.Generation, lastGen)
+				}
+				finished[job.DeploymentID], lastGen = job.Generation, job.Generation
+			}
+			mu.Unlock()
+			if err := q.Release(ctx, *job); err != nil {
+				t.Errorf("release: %v", err)
+			}
+		})
+	}
+	// 사용자 요청: 롤백, 재개, 다시 배포.
+	run(func(r *rand.Rand) {
+		time.Sleep(time.Duration(5+r.IntN(20)) * time.Millisecond)
+		switch r.IntN(3) {
+		case 0:
+			target := []int64{a.ID, b.ID}[r.IntN(2)]
+			_, err := f.q.RequestRollback(ctx, blog.ID, target)
+			if !allowed(err, queue.ErrAlreadyServing, queue.ErrRollbackUnfinished, queue.ErrSwitchSent, queue.ErrVerifying) {
+				t.Errorf("rollback: %v", err)
+			}
+		case 1:
+			if _, err := f.q.ResumeAutoDeploy(ctx, blog.ID, r.IntN(2) == 0); !allowed(err, queue.ErrRollbackUnfinished) {
+				t.Errorf("resume: %v", err)
+			}
+		case 2:
+			var source int64
+			err := pool.QueryRow(ctx, `
+				SELECT id FROM deployments WHERE app_id = $1 AND status = 'failed' AND kind <> 'rollback'
+				ORDER BY id DESC LIMIT 1`, blog.ID).Scan(&source)
+			if err != nil {
+				return
+			}
+			if _, err := f.q.RequestRedeploy(ctx, blog.ID, source); !allowed(err, queue.ErrUnfinishedWork) {
+				t.Errorf("redeploy: %v", err)
+			}
+		}
+	})
+	// 서버가 죽은 것처럼 임대를 만료시키고 넘겨받는다. 확인 중이 된 기록은 5단계의 확정 대신 시험이 실패로 정한다.
+	run(func(r *rand.Rand) {
+		time.Sleep(time.Duration(20+r.IntN(40)) * time.Millisecond)
+		if _, err := pool.Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE turn_holder IS NOT NULL`); err != nil {
+			t.Errorf("expire: %v", err)
+		}
+		if _, err := f.q.TakeOverExpired(ctx); err != nil {
+			t.Errorf("takeover: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `
+			UPDATE deployments SET status = 'failed', finished_at = now() WHERE app_id = $1 AND status = 'verifying'`, blog.ID); err != nil {
+			t.Errorf("settle: %v", err)
+		}
+	})
+	// 불변 조건을 도는 내내 본다.
+	run(func(r *rand.Rand) {
+		var active, queuedAuto, rollbacks int
+		var servingOK bool
+		err := pool.QueryRow(ctx, `
+			SELECT count(*) FILTER (WHERE status IN ('running', 'verifying')),
+			       count(*) FILTER (WHERE status = 'queued' AND kind = 'auto'),
+			       count(*) FILTER (WHERE kind = 'rollback' AND status IN ('queued', 'running', 'verifying')),
+			       (SELECT status = 'succeeded' FROM deployments WHERE id = (SELECT serving_deployment_id FROM apps WHERE id = $1))
+			FROM deployments WHERE app_id = $1`, blog.ID).Scan(&active, &queuedAuto, &rollbacks, &servingOK)
+		if err != nil {
+			t.Errorf("invariants: %v", err)
+			return
+		}
+		if active > 1 || queuedAuto > 1 || rollbacks > 1 || !servingOK {
+			t.Errorf("invariant broken: %d active, %d queued auto, %d unfinished rollbacks, serving record succeeded = %t",
+				active, queuedAuto, rollbacks, servingOK)
+		}
+		time.Sleep(3 * time.Millisecond)
+	})
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(finished) < 20 {
+		t.Fatalf("only %d deployments finished; the test did not exercise the queue", len(finished))
+	}
+	var byStatus string
+	if err := pool.QueryRow(ctx, `
+		SELECT string_agg(status || '=' || n, ' ' ORDER BY status)
+		FROM (SELECT status, count(*) AS n FROM deployments WHERE app_id = $1 GROUP BY status) s`, blog.ID).Scan(&byStatus); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d deployments finished by workers; records: %s", len(finished), byStatus)
+}

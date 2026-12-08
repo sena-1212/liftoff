@@ -1,0 +1,78 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// HTTPServer는 서버 API를 HTTP로 부른다. 에이전트가 먼저 연결하므로 에이전트는 수신 포트를 열지 않는다.
+type HTTPServer struct {
+	BaseURL string
+	Token   string
+	Client  *http.Client
+}
+
+// NewHTTPServer는 baseURL의 서버를 부르는 클라이언트를 만든다.
+func NewHTTPServer(baseURL, token string) *HTTPServer {
+	return &HTTPServer{
+		BaseURL: strings.TrimRight(baseURL, "/"),
+		Token:   token,
+		Client:  &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+var _ Server = (*HTTPServer)(nil)
+
+func (s *HTTPServer) Poll(ctx context.Context, req PollRequest) (PollResponse, error) {
+	var resp PollResponse
+	err := s.post(ctx, "/agent/v1/poll", req, &resp)
+	return resp, err
+}
+
+func (s *HTTPServer) Grant(ctx context.Context, commandID string, req GrantRequest) (GrantResponse, error) {
+	var resp GrantResponse
+	err := s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/grant", req, &resp)
+	return resp, err
+}
+
+func (s *HTTPServer) Result(ctx context.Context, commandID string, req ResultRequest) error {
+	return s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/result", req, nil)
+}
+
+func (s *HTTPServer) post(ctx context.Context, path string, in, out any) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if s.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+s.Token)
+	}
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("server answered %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}

@@ -1,0 +1,170 @@
+package deploy
+
+import (
+	"context"
+	"fmt"
+	"sync"
+)
+
+// 아래는 시험용 구현이다. 실제 Docker나 프록시 없이 흐름을 돌려 볼 때 쓴다.
+
+// FakeBuilder는 빌드하지 않고 커밋으로 이미지 이름을 지어 돌려준다.
+type FakeBuilder struct {
+	// Err가 있으면 Build가 그 오류를 돌려준다.
+	Err error
+
+	mu     sync.Mutex
+	builds []BuildRequest
+}
+
+func (b *FakeBuilder) Build(ctx context.Context, req BuildRequest) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.builds = append(b.builds, req)
+	if b.Err != nil {
+		return "", b.Err
+	}
+	return fmt.Sprintf("fake-image:%s-%d", req.CommitSHA, req.DeploymentID), nil
+}
+
+// Builds는 지금까지 받은 빌드 요청이다.
+func (b *FakeBuilder) Builds() []BuildRequest {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]BuildRequest(nil), b.builds...)
+}
+
+// FakeRuntime은 띄운 컨테이너를 메모리에만 적는다.
+type FakeRuntime struct {
+	// StartErr가 있으면 Start가 컨테이너를 만든 뒤 그 오류를 돌려준다.
+	StartErr error
+
+	mu         sync.Mutex
+	containers map[string]ContainerSpec
+}
+
+func (r *FakeRuntime) Start(ctx context.Context, spec ContainerSpec) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.containers == nil {
+		r.containers = map[string]ContainerSpec{}
+	}
+	r.containers[spec.Name] = spec
+	return r.StartErr
+}
+
+func (r *FakeRuntime) Remove(ctx context.Context, name string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.containers, name)
+	return nil
+}
+
+// List는 그 앱의 컨테이너 이름을 돌려준다.
+func (r *FakeRuntime) List(ctx context.Context, appID int64, appName string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var names []string
+	for name, spec := range r.containers {
+		if spec.AppID == appID && spec.AppName == appName {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// Containers는 지금 남아 있는 컨테이너다.
+func (r *FakeRuntime) Containers() map[string]ContainerSpec {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]ContainerSpec, len(r.containers))
+	for name, spec := range r.containers {
+		out[name] = spec
+	}
+	return out
+}
+
+// FakeProxy는 앱마다 현재 대상을 메모리에만 적는다.
+type FakeProxy struct {
+	// Err가 있으면 Switch가 대상을 바꾸지 않고 그 오류를 돌려준다.
+	Err error
+
+	mu      sync.Mutex
+	targets map[string]string
+}
+
+func (p *FakeProxy) Switch(ctx context.Context, req SwitchRequest) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.Err != nil {
+		return p.Err
+	}
+	if p.targets == nil {
+		p.targets = map[string]string{}
+	}
+	p.targets[req.AppName] = req.Container
+	return nil
+}
+
+// Target은 앱의 현재 대상 컨테이너다. 없으면 빈 값이다.
+func (p *FakeProxy) Target(appName string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.targets[appName]
+}
+
+// MemoryRecorder는 진행과 결과를 메모리에 적는다.
+type MemoryRecorder struct {
+	// CancelAfter가 있으면 그 단계가 끝났을 때 취소를 돌려준다.
+	CancelAfter Stage
+	// FinishErr가 있으면 Finished가 그 오류를 돌려준다.
+	FinishErr error
+
+	mu       sync.Mutex
+	stages   []Stage
+	finished []Result
+}
+
+func (m *MemoryRecorder) StageCompleted(ctx context.Context, stage Stage, result Result) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stages = append(m.stages, stage)
+	if m.CancelAfter == stage {
+		return ErrCanceled
+	}
+	return nil
+}
+
+func (m *MemoryRecorder) Finished(ctx context.Context, result Result) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.FinishErr != nil {
+		return m.FinishErr
+	}
+	m.finished = append(m.finished, result)
+	return nil
+}
+
+// Stages는 끝났다고 기록된 단계다.
+func (m *MemoryRecorder) Stages() []Stage {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]Stage(nil), m.stages...)
+}
+
+// Finished 결과 가운데 마지막 것을 돌려준다. 없으면 ok가 false다.
+func (m *MemoryRecorder) Last() (Result, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.finished) == 0 {
+		return Result{}, false
+	}
+	return m.finished[len(m.finished)-1], true
+}
+
+// FinishedCount는 결과가 기록된 횟수다.
+func (m *MemoryRecorder) FinishedCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.finished)
+}

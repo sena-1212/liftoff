@@ -1,0 +1,16 @@
+{
+  "auto_merge": "medium",
+  "provider": "auto",
+  "model": "",
+  "openai_model": "",
+  "anthropic_model": "",
+  "language": "Korean",
+  "sensitive_paths": [],
+  "max_rounds": 3,
+  "incident_days": 90,
+  "split_lines": 500,
+  "split_files": 10,
+  "max_model_kb": 350,
+  "max_output_tokens": 12000,
+  "model_timeout_sec": 240
+}

@@ -1,0 +1,211 @@
+// Package remote는 배포 흐름의 Builder·Runtime·Proxy를 에이전트 명령으로 실행한다.
+// 서버는 명령을 DB에 쌓고 결과를 기다리며, 에이전트가 그 머신에서 실제 일을 한다.
+package remote
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/agent"
+	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/queue"
+)
+
+// Executor는 가져간 배포 기록 한 건의 일을 에이전트에게 시킨다.
+// deploy.Builder, deploy.Runtime, deploy.Proxy, deploy.Recorder를 구현한다.
+type Executor struct {
+	q   *queue.Queue
+	job queue.Job
+}
+
+// For는 job을 위한 Executor를 만든다.
+func For(q *queue.Queue, job queue.Job) *Executor { return &Executor{q: q, job: job} }
+
+var (
+	_ deploy.Builder  = (*Executor)(nil)
+	_ deploy.Runtime  = (*Executor)(nil)
+	_ deploy.Proxy    = (*Executor)(nil)
+	_ deploy.Recorder = (*Executor)(nil)
+)
+
+// run은 명령을 만들고 끝날 때까지 기다린다. 에이전트가 확실한 실패를 알리면 deploy.Failure를,
+// 실행됐는지 알 수 없으면 일반 오류를 돌려준다.
+func (e *Executor) run(ctx context.Context, kind queue.CommandKind, payload any) (queue.Command, error) {
+	id, err := e.q.CreateCommand(ctx, e.job, kind, payload)
+	if err != nil {
+		return queue.Command{}, fmt.Errorf("create %s command: %w", kind, err)
+	}
+	cmd, err := e.q.WaitCommand(ctx, id)
+	if err != nil {
+		return queue.Command{}, fmt.Errorf("wait for %s command %s: %w", kind, id, err)
+	}
+	switch {
+	case cmd.Status == queue.CommandVoid:
+		return cmd, fmt.Errorf("%s command %s was voided", kind, id)
+	case cmd.Outcome == queue.OutcomeFailed:
+		return cmd, deploy.Failf("%s", cmd.Reason)
+	case cmd.Outcome != queue.OutcomeOK:
+		return cmd, fmt.Errorf("%s command %s: outcome unknown: %s", kind, id, cmd.Reason)
+	}
+	return cmd, nil
+}
+
+// Build는 에이전트에게 이미지를 만들게 한다.
+func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (string, error) {
+	cmd, err := e.run(ctx, queue.CommandBuild, req)
+	if err != nil {
+		return "", err
+	}
+	var result agent.BuildResult
+	if err := json.Unmarshal(cmd.Result, &result); err != nil || result.Image == "" {
+		return "", fmt.Errorf("build command %s returned no image", cmd.ID)
+	}
+	return result.Image, nil
+}
+
+// Start는 에이전트에게 컨테이너를 띄우게 한다.
+func (e *Executor) Start(ctx context.Context, spec deploy.ContainerSpec) error {
+	_, err := e.run(ctx, queue.CommandStart, spec)
+	return err
+}
+
+// Remove는 에이전트에게 컨테이너를 지우게 한다.
+func (e *Executor) Remove(ctx context.Context, name string) error {
+	_, err := e.run(ctx, queue.CommandRemove, agent.RemovePayload{Container: name, AppName: e.job.AppName})
+	return err
+}
+
+// Switch는 에이전트에게 전환을 시키고, 에이전트가 조회한 결과로 전환이 실제로 일어났는지 판정한다.
+func (e *Executor) Switch(ctx context.Context, req deploy.SwitchRequest) error {
+	cmd, err := e.run(ctx, queue.CommandSwitch, req)
+	if err != nil {
+		var failure *deploy.Failure
+		if errors.As(err, &failure) && cmd.GrantedAt != nil {
+			// 허락한 뒤의 실패 보고는 그대로 믿지 않는다. 전환이 시작됐을 수 있다.
+			return fmt.Errorf("switch command %s failed after it was granted: %s", cmd.ID, failure.Reason)
+		}
+		return err
+	}
+	judgement, err := Judge(cmd)
+	if err != nil {
+		return err
+	}
+	switch {
+	case judgement.Verdict == deploy.SwitchSucceeded && judgement.Drained:
+		return nil
+	case judgement.Verdict == deploy.SwitchSucceeded:
+		// 전환은 됐지만 이전 대상이 드레인 중일 수 있다. 성공으로 돌아가면 흐름이 이전 컨테이너를 바로 지우므로 확인에 맡긴다.
+		return fmt.Errorf("switch command %s: traffic is switched but the previous target may still be draining", cmd.ID)
+	case judgement.Verdict == deploy.SwitchFailed:
+		return &deploy.Failure{Reason: judgement.Reason, KeepContainer: judgement.KeepContainer}
+	default:
+		return fmt.Errorf("switch command %s: %s", cmd.ID, judgement.Reason)
+	}
+}
+
+// Judge는 끝난 프록시 호출 명령(전환, 재등록)의 허락 정보와 그 명령이 보낸 조회 결과로 호출의 결과를 판정한다.
+// 조회는 명령을 만든 뒤에 한 것이므로 그때를 판정 시각으로 쓴다. 그래서 이 명령이 보낸 조회만으로는
+// 기한이 지났다는 결론(시간 경과로 정한 실패, 드레인 완료)을 내리지 않는다.
+func Judge(cmd queue.Command) (deploy.Judgement, error) {
+	var obs deploy.SwitchObservation
+	if err := json.Unmarshal(cmd.Result, &obs); err != nil {
+		return deploy.Judgement{}, fmt.Errorf("%s command %s has no observation: %w", cmd.Kind, cmd.ID, err)
+	}
+	return JudgeObserved(cmd, obs, cmd.CreatedAt)
+}
+
+// JudgeObserved는 허락받은 프록시 호출(전환, 재등록)이 실제로 일어났는지를 조회 결과 obs로 판정한다.
+// 정상 경로와 중단 뒤의 확정이 같은 판정을 쓴다. now는 obs를 조회시킨 명령을 만든 때의 DB 시각이다.
+func JudgeObserved(cmd queue.Command, obs deploy.SwitchObservation, now time.Time) (deploy.Judgement, error) {
+	grant, _, err := grantOf(cmd)
+	if err != nil {
+		return deploy.Judgement{}, err
+	}
+	return deploy.JudgeSwitch(grant, obs, now), nil
+}
+
+// grantOf는 허락받은 프록시 호출의 판정 기준과 허락 때 에이전트가 알려 준 값을 읽는다.
+func grantOf(cmd queue.Command) (deploy.SwitchGrant, agent.SwitchGrantInfo, error) {
+	var info agent.SwitchGrantInfo
+	if cmd.GrantedAt == nil {
+		return deploy.SwitchGrant{}, info, fmt.Errorf("%s command %s was never granted", cmd.Kind, cmd.ID)
+	}
+	if err := json.Unmarshal(cmd.GrantInfo, &info); err != nil {
+		return deploy.SwitchGrant{}, info, fmt.Errorf("%s command %s has no grant info: %w", cmd.Kind, cmd.ID, err)
+	}
+	var payload deploy.SwitchRequest
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+		return deploy.SwitchGrant{}, info, fmt.Errorf("%s command %s has no payload: %w", cmd.Kind, cmd.ID, err)
+	}
+	return deploy.SwitchGrant{
+		Container:     payload.Container,
+		ProxyInstance: info.ProxyInstance,
+		StartBy:       cmd.GrantedAt.Add(queue.GrantTimeout),
+		Deadline:      deploy.SwitchDeadline(*cmd.GrantedAt, info.DeployTimeout, info.DrainTimeout),
+	}, info, nil
+}
+
+// Observe는 에이전트에게 프록시 호출(callID, handle)의 상태와 앱의 현재 대상을 조회하게 한다.
+// callID가 비어 있으면 현재 대상만 조회한다. 돌려준 명령의 CreatedAt은 조회를 시킨 때의 DB 시각이다.
+func (e *Executor) Observe(ctx context.Context, callID, handle string) (deploy.SwitchObservation, queue.Command, error) {
+	var obs deploy.SwitchObservation
+	cmd, err := e.run(ctx, queue.CommandObserve, agent.ObservePayload{AppName: e.job.AppName, CallID: callID, Handle: handle})
+	if err != nil {
+		return obs, cmd, err
+	}
+	if err := json.Unmarshal(cmd.Result, &obs); err != nil {
+		return obs, cmd, fmt.Errorf("observe command %s returned no observation: %w", cmd.ID, err)
+	}
+	return obs, cmd, nil
+}
+
+// Register는 에이전트에게 프록시가 잃은 앱의 대상을 다시 등록하게 하고, 그 등록이 일어났는지를 전환과 같은 방법으로 판정한다.
+func (e *Executor) Register(ctx context.Context, req deploy.SwitchRequest) (deploy.Judgement, error) {
+	cmd, err := e.run(ctx, queue.CommandRegister, req)
+	if err != nil {
+		return deploy.Judgement{}, err
+	}
+	return Judge(cmd)
+}
+
+// Sweep은 에이전트에게 그 앱의 남은 컨테이너 가운데 plan의 후보를 지우게 한다.
+func (e *Executor) Sweep(ctx context.Context, plan queue.Sweep) (agent.SweepResult, error) {
+	var res agent.SweepResult
+	cmd, err := e.run(ctx, queue.CommandSweep, agent.SweepPayload{
+		AppID: e.job.AppID, AppName: e.job.AppName, Remove: plan.Remove, RemoveUnlessProxy: plan.RemoveUnlessProxy,
+	})
+	if err != nil {
+		return res, err
+	}
+	if err := json.Unmarshal(cmd.Result, &res); err != nil {
+		return res, fmt.Errorf("sweep command %s returned no result: %w", cmd.ID, err)
+	}
+	return res, nil
+}
+
+// Abort는 에이전트에게 끝났는지 모르는 전환의 새 컨테이너를 일시 정지해 결과를 확정하게 한다.
+// 그 컨테이너가 프록시의 대상이면 true를(그대로 둠), 아니면 false를(정지한 채로 둠) 돌려준다.
+func (e *Executor) Abort(ctx context.Context, container string) (switched bool, err error) {
+	var res agent.AbortResult
+	cmd, err := e.run(ctx, queue.CommandAbort, agent.AbortPayload{Container: container, AppName: e.job.AppName})
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(cmd.Result, &res); err != nil {
+		return false, fmt.Errorf("abort command %s returned no result: %w", cmd.ID, err)
+	}
+	return res.Switched, nil
+}
+
+// StageCompleted는 끝낸 단계를 기록한다.
+func (e *Executor) StageCompleted(ctx context.Context, stage deploy.Stage, res deploy.Result) error {
+	return e.q.StageCompleted(ctx, e.job, stage, res.Image, res.Container)
+}
+
+// Finished는 결과를 기록한다.
+func (e *Executor) Finished(ctx context.Context, res deploy.Result) error {
+	return e.q.Finish(ctx, e.job, res)
+}

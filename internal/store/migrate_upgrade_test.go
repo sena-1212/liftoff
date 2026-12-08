@@ -1,0 +1,156 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sena-1212/liftoff/internal/store"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
+)
+
+// 2단계까지의 서버가 남길 수 있는 데이터(같은 앱의 대기 중 자동 배포 여러 건, machine_id가 빈 앱,
+// 임대 없이 잡힌 작업 차례, 인증 없이 적힌 에이전트 연결 기록)가 있어도 그 뒤의 마이그레이션이 적용된다.
+// 자동 배포는 마지막 것만 대기로 남고, 빈 machine_id는 기본 머신으로 채워지고, 잡혀 있던 차례는 만료된 것으로 보고, 에이전트는 연결되지 않은 것으로 본다.
+func TestMigrateOverStepTwoData(t *testing.T) {
+	_, dsn := storetest.NewEmpty(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.MigrateTo(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	var appID int64
+	if err := st.Pool().QueryRow(ctx, `
+		INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id, turn_holder)
+		VALUES ('blog', '/repos/blog', '/repos/blog', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default'), 'old-server')
+		RETURNING id`).Scan(&appID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE machines SET agent_instance_id = 'old-agent', agent_seen_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `
+		INSERT INTO deployments (app_id, commit_sha, kind, status) VALUES
+		($1, 'a', 'auto', 'queued'), ($1, 'b', 'auto', 'queued'), ($1, 'c', 'redeploy', 'queued'), ($1, 'd', 'auto', 'queued')`,
+		appID); err != nil {
+		t.Fatal(err)
+	}
+	var revertedID int64
+	if err := st.Pool().QueryRow(ctx, `
+		INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port)
+		VALUES ('reverted', '/repos/reverted', '/repos/reverted', 'main', '/up', 80)
+		RETURNING id`).Scan(&revertedID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate over step-two data: %v", err)
+	}
+	rows, err := st.Pool().Query(ctx, `SELECT commit_sha, status, finished_at IS NOT NULL FROM deployments WHERE app_id = $1 ORDER BY id`, appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := map[string]string{"a": "skipped", "b": "skipped", "c": "queued", "d": "queued"}
+	for rows.Next() {
+		var sha, status string
+		var finished bool
+		if err := rows.Scan(&sha, &status, &finished); err != nil {
+			t.Fatal(err)
+		}
+		if status != want[sha] || finished != (status == "skipped") {
+			t.Fatalf("deployment %s: status %s, finished %v; want %s", sha, status, finished, want[sha])
+		}
+		delete(want, sha)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != 0 {
+		t.Fatalf("deployments missing after the migration: %v", want)
+	}
+	var filled bool
+	if err := st.Pool().QueryRow(ctx, `
+		SELECT machine_id = (SELECT id FROM machines WHERE name = 'default') FROM apps WHERE id = $1`, revertedID).Scan(&filled); err != nil || !filled {
+		t.Fatalf("the app registered without machine_id is not on the default machine after the migration: %v, %v", filled, err)
+	}
+	var expired bool
+	if err := st.Pool().QueryRow(ctx, `SELECT turn_expires_at <= now() FROM apps WHERE id = $1`, appID).Scan(&expired); err != nil || !expired {
+		t.Fatalf("the turn held without a lease is not expired after the migration: %v, %v", expired, err)
+	}
+	var connected int
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM machines WHERE agent_instance_id IS NOT NULL OR agent_seen_at IS NOT NULL`).Scan(&connected); err != nil || connected != 0 {
+		t.Fatalf("%d machines still look connected by an agent that never authenticated (%v)", connected, err)
+	}
+}
+
+// 3단계 마이그레이션 뒤 앞 단계의 코드로 되돌린 동안 같은 앱의 대기 중 자동 배포가 다시 여러 건 쌓였어도
+// 4단계 마이그레이션이 적용된다. 자동 배포는 마지막 것만 대기로 남고, 그 뒤로는 대기 중 자동 배포를 둘 둘 수 없다.
+func TestMigrateOverQueuedAutosAfterStepThree(t *testing.T) {
+	_, dsn := storetest.NewEmpty(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.MigrateTo(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	var appID int64
+	if err := st.Pool().QueryRow(ctx, `
+		INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id)
+		VALUES ('blog', '/repos/blog', '/repos/blog', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default'))
+		RETURNING id`).Scan(&appID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `
+		INSERT INTO deployments (app_id, commit_sha, kind, status, waiting_reason) VALUES
+		($1, 'a', 'auto', 'queued', 'agent offline'), ($1, 'b', 'auto', 'queued', 'agent offline'),
+		($1, 'c', 'redeploy', 'queued', 'agent offline'), ($1, 'd', 'auto', 'queued', 'agent offline')`,
+		appID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate over queued auto deployments: %v", err)
+	}
+	rows, err := st.Pool().Query(ctx, `SELECT commit_sha, status, finished_at IS NOT NULL, waiting_reason IS NOT NULL FROM deployments WHERE app_id = $1 ORDER BY id`, appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := map[string]string{"a": "skipped", "b": "skipped", "c": "queued", "d": "queued"}
+	for rows.Next() {
+		var sha, status string
+		var finished, waiting bool
+		if err := rows.Scan(&sha, &status, &finished, &waiting); err != nil {
+			t.Fatal(err)
+		}
+		// 건너뜀으로 바뀐 기록에는 종료 시각이 생기고 대기 사유가 지워진다. 대기로 남은 기록은 그대로다.
+		if status != want[sha] || finished != (status == "skipped") || waiting != (status == "queued") {
+			t.Fatalf("deployment %s: status %s, finished %v, waiting reason kept %v; want %s", sha, status, finished, waiting, want[sha])
+		}
+		delete(want, sha)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != 0 {
+		t.Fatalf("deployments missing after the migration: %v", want)
+	}
+	_, err = st.Pool().Exec(ctx, `INSERT INTO deployments (app_id, commit_sha, kind, status) VALUES ($1, 'e', 'auto', 'queued')`, appID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		t.Fatalf("a second queued auto deployment of the same app: err %v, want a unique violation (23505)", err)
+	}
+}

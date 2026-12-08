@@ -1,0 +1,168 @@
+// liftoff-server는 Liftoff의 API 서버다.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/api"
+	"github.com/sena-1212/liftoff/internal/logging"
+	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/remote"
+	"github.com/sena-1212/liftoff/internal/store"
+)
+
+func main() {
+	if len(os.Args) > 1 {
+		if err := runCommand(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "liftoff-server:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	logger, err := logging.New(os.Stderr, os.Getenv("LIFTOFF_LOG_LEVEL"), os.Getenv("LIFTOFF_LOG_FORMAT"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liftoff-server:", err)
+		os.Exit(1)
+	}
+	// 표준 log 패키지로 남기는 줄(라이브러리 등)도 같은 형식으로 나간다.
+	slog.SetDefault(logger)
+	if err := run(logger); err != nil {
+		logger.Error("liftoff-server stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+// runCommand는 관리용 하위 명령을 실행한다.
+//
+//	liftoff-server machine add <이름>   머신을 만들고(이미 있으면 토큰만 바꾸고) 에이전트 토큰을 출력한다
+func runCommand(args []string) error {
+	if len(args) != 3 || args[0] != "machine" || args[1] != "add" || args[2] == "" {
+		return errors.New("usage: liftoff-server machine add <name>")
+	}
+	databaseURL := os.Getenv("LIFTOFF_DATABASE_URL")
+	if databaseURL == "" {
+		return errors.New("LIFTOFF_DATABASE_URL is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	token, err := st.IssueMachineToken(ctx, args[2])
+	if err != nil {
+		return err
+	}
+	// 토큰은 해시만 저장되므로 지금만 볼 수 있다. 에이전트의 LIFTOFF_AGENT_TOKEN으로 준다.
+	fmt.Println(token)
+	return nil
+}
+
+func run(logger *slog.Logger) error {
+	databaseURL := os.Getenv("LIFTOFF_DATABASE_URL")
+	if databaseURL == "" {
+		return errors.New("LIFTOFF_DATABASE_URL is required")
+	}
+	webhookSecret := os.Getenv("LIFTOFF_WEBHOOK_SECRET")
+	if webhookSecret == "" {
+		return errors.New("LIFTOFF_WEBHOOK_SECRET is required")
+	}
+	listenAddr := os.Getenv("LIFTOFF_LISTEN_ADDR")
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:8080"
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+
+	apiLog := logger.With("component", "api")
+	srv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           api.New(st, []byte(webhookSecret), apiLog).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		// net/http가 스스로 남기는 오류(핸들러의 panic, 잘못된 연결)다.
+		ErrorLog: slog.NewLogLogger(apiLog.Handler(), slog.LevelError),
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	logger.Info("liftoff-server listening", "addr", listenAddr)
+
+	// 앱마다 작업 차례를 잡아 배포 기록을 실행하고, 중단된 작업을 확정하고, 프록시를 점검한다.
+	// 서버 프로세스마다 다른 ID를 쓴다. 앱의 작업 차례를 누가 잡았는지 구별한다.
+	serverID := os.Getenv("LIFTOFF_SERVER_ID")
+	if serverID == "" {
+		random := make([]byte, 8)
+		if _, err := rand.Read(random); err != nil {
+			return err
+		}
+		serverID = hex.EncodeToString(random)
+	}
+	q := queue.New(st.Pool(), serverID)
+	if q.Lease, err = envDuration("LIFTOFF_LEASE", q.Lease, time.Second); err != nil {
+		return err
+	}
+	if q.CommandSilence, err = envDuration("LIFTOFF_COMMAND_SILENCE", q.CommandSilence, time.Second); err != nil {
+		return err
+	}
+	runner := &remote.Runner{Queue: q, Log: logger.With("component", "runner")}
+	if runner.CheckInterval, err = envDuration("LIFTOFF_PROXY_CHECK_INTERVAL", remote.DefaultCheckInterval, time.Second); err != nil {
+		return err
+	}
+	if runner.Grace, err = envDuration("LIFTOFF_SHUTDOWN_GRACE", remote.DefaultGrace, time.Second); err != nil {
+		return err
+	}
+	logger.Info("liftoff-server runner started", "server", serverID, "lease", q.Lease, "check_interval", runner.CheckInterval)
+	runnerDone := make(chan struct{})
+	go func() {
+		defer close(runnerDone)
+		runner.Run(ctx)
+	}()
+
+	select {
+	case err := <-errc:
+		return fmt.Errorf("listen: %w", err)
+	case <-ctx.Done():
+	}
+	// 새 작업은 가져가지 않는다. 진행 중인 작업이 결과를 기록할 수 있게, 에이전트가 쓰는 API는 그동안 열어 둔다.
+	logger.Info("shutting down; waiting for the work in progress", "limit", runner.Grace)
+	<-runnerDone
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
+}
+
+// envDuration은 환경 변수의 시간을 읽는다. 없으면 def를 돌려주고, min보다 작으면 오류다.
+func envDuration(key string, def, min time.Duration) (time.Duration, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < min {
+		return 0, fmt.Errorf("%s must be a duration of at least %s", key, min)
+	}
+	return d, nil
+}

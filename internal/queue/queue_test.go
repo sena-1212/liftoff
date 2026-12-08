@@ -1,0 +1,519 @@
+package queue_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
+)
+
+type fixture struct {
+	t  *testing.T
+	st *store.Store
+	q  *queue.Queue
+	n  atomic.Int64
+}
+
+func newFixture(t *testing.T) *fixture {
+	st, _ := storetest.New(t)
+	f := &fixture{t: t, st: st, q: queue.New(st.Pool(), "server-1")}
+	f.connectAgent()
+	return f
+}
+
+func (f *fixture) app(name string) store.App {
+	f.t.Helper()
+	app, err := f.st.CreateApp(context.Background(), store.NewApp{
+		Name: name, RepoURL: "/repos/" + name, RepoKey: "/repos/" + name,
+		Branch: "main", HealthPath: "/up", Port: 80,
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return app
+}
+
+// push는 자동 배포 한 건을 대기 상태로 만든다.
+func (f *fixture) push(app store.App) store.Deployment {
+	f.t.Helper()
+	n := f.n.Add(1)
+	created, err := f.st.CreateAutoDeployments(context.Background(), store.Push{
+		DeliveryID: fmt.Sprintf("d-%d", n), RepoKey: app.RepoKey, Branch: "main", CommitSHA: fmt.Sprintf("sha-%d", n),
+	})
+	if err != nil || len(created) != 1 {
+		f.t.Fatalf("push: %v, %v", created, err)
+	}
+	return created[0]
+}
+
+// connectAgent는 기본 머신의 에이전트가 방금 명령을 가져간 것으로 만든다.
+func (f *fixture) connectAgent() {
+	f.t.Helper()
+	if _, err := f.q.Poll(context.Background(), f.machine(), "agent-1", nil, 0); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) machine() int64 {
+	f.t.Helper()
+	var id int64
+	if err := f.st.Pool().QueryRow(context.Background(), `SELECT id FROM machines WHERE name = 'default'`).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+// enqueue는 자동 배포가 아닌 기록을 대기 상태로 만든다. 자동 배포와 달리 여러 건이 함께 대기할 수 있다.
+func (f *fixture) enqueue(app store.App) int64 {
+	f.t.Helper()
+	var id int64
+	if err := f.st.Pool().QueryRow(context.Background(), `
+		INSERT INTO deployments (app_id, commit_sha, kind, status) VALUES ($1, 'sha', 'redeploy', 'queued')
+		RETURNING id`, app.ID).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *fixture) claim() *queue.Job {
+	f.t.Helper()
+	job, err := f.q.ClaimNext(context.Background())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return job
+}
+
+func (f *fixture) status(id int64) store.Status {
+	f.t.Helper()
+	var status store.Status
+	if err := f.st.Pool().QueryRow(context.Background(), `SELECT status FROM deployments WHERE id = $1`, id).Scan(&status); err != nil {
+		f.t.Fatal(err)
+	}
+	return status
+}
+
+func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog, shop := f.app("blog"), f.app("shop")
+	first := f.push(blog)
+	other := f.push(shop)
+
+	job1 := f.claim()
+	if job1 == nil || job1.DeploymentID != first.ID || job1.AppName != "blog" || job1.PreviousContainer != "" {
+		t.Fatalf("first claim = %+v, want deployment %d", job1, first.ID)
+	}
+	second := f.push(blog)
+	// 같은 앱의 다음 기록은 앞의 것이 끝나야 가져갈 수 있다. 다른 앱은 가져갈 수 있다.
+	job2 := f.claim()
+	if job2 == nil || job2.DeploymentID != other.ID {
+		t.Fatalf("second claim = %+v, want deployment %d of the other app", job2, other.ID)
+	}
+	if job := f.claim(); job != nil {
+		t.Fatalf("claimed %+v while both apps have a running deployment", job)
+	}
+
+	if err := f.q.StageCompleted(ctx, *job1, deploy.StageStart, "sha256:img1", "liftoff-blog-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.Finish(ctx, *job1, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:img1", Container: "liftoff-blog-1"}); err != nil {
+		t.Fatal(err)
+	}
+	app, _ := f.st.AppByName(ctx, "blog")
+	if app.ServingDeploymentID == nil || *app.ServingDeploymentID != first.ID {
+		t.Fatalf("serving deployment = %v, want %d", app.ServingDeploymentID, first.ID)
+	}
+	// 결과를 기록했어도 작업 차례를 놓기 전에는 다음 기록을 가져갈 수 없고, 정리용 삭제 명령은 만들 수 있다.
+	if job := f.claim(); job != nil {
+		t.Fatalf("claimed %+v before the turn was released", job)
+	}
+	if _, err := f.q.CreateCommand(ctx, *job1, queue.CommandRemove, map[string]string{"container": "old"}); err != nil {
+		t.Fatalf("remove command after finish: %v", err)
+	}
+	if _, err := f.q.CreateCommand(ctx, *job1, queue.CommandSwitch, map[string]string{}); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("switch command after finish: %v, want ErrLost", err)
+	}
+	if err := f.q.Release(ctx, *job1); err != nil {
+		t.Fatal(err)
+	}
+
+	job3 := f.claim()
+	if job3 == nil || job3.DeploymentID != second.ID || job3.PreviousContainer != "liftoff-blog-1" {
+		t.Fatalf("third claim = %+v, want deployment %d with the serving container", job3, second.ID)
+	}
+	if job3.Generation <= job1.Generation {
+		t.Fatalf("generation did not grow: %d then %d", job1.Generation, job3.Generation)
+	}
+	// 실패한 배포는 서비스 중 표시를 바꾸지 않는다.
+	if err := f.q.Finish(ctx, *job3, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Reason: "Dockerfile not found"}); err != nil {
+		t.Fatal(err)
+	}
+	app, _ = f.st.AppByName(ctx, "blog")
+	if *app.ServingDeploymentID != first.ID {
+		t.Fatalf("serving deployment changed to %d after a failure", *app.ServingDeploymentID)
+	}
+	list, _ := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	if list[0].Status != store.StatusFailed || list[0].FailureStage == nil || *list[0].FailureStage != "build" ||
+		list[0].FailureReason == nil || *list[0].FailureReason != "Dockerfile not found" {
+		t.Fatalf("failed record = %+v", list[0])
+	}
+}
+
+// 여러 서버가 동시에 가져가도 한 기록은 한 번만, 한 앱에서는 한 번에 하나만 실행된다.
+func TestClaimConcurrently(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	const apps, perApp, workers = 4, 5, 8
+	for i := 0; i < apps; i++ {
+		app := f.app(fmt.Sprintf("app-%d", i))
+		for j := 0; j < perApp; j++ {
+			f.enqueue(app)
+		}
+	}
+
+	var (
+		mu       sync.Mutex
+		running  = map[int64]int64{} // 앱 ID → 실행 중인 기록
+		executed = map[int64]int{}
+		overlap  atomic.Int32
+		wg       sync.WaitGroup
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			idle := 0
+			for idle < 20 {
+				job, err := f.q.ClaimNext(ctx)
+				if err != nil {
+					t.Errorf("ClaimNext: %v", err)
+					return
+				}
+				if job == nil {
+					idle++
+					continue
+				}
+				idle = 0
+				mu.Lock()
+				if _, busy := running[job.AppID]; busy {
+					overlap.Add(1)
+				}
+				running[job.AppID] = job.DeploymentID
+				executed[job.DeploymentID]++
+				mu.Unlock()
+
+				if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); err != nil {
+					t.Errorf("Finish: %v", err)
+					return
+				}
+				mu.Lock()
+				delete(running, job.AppID)
+				mu.Unlock()
+				if err := f.q.Release(ctx, *job); err != nil {
+					t.Errorf("Release: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if overlap.Load() != 0 {
+		t.Fatalf("%d claims overlapped within one app", overlap.Load())
+	}
+	if len(executed) != apps*perApp {
+		t.Fatalf("%d deployments executed, want %d", len(executed), apps*perApp)
+	}
+	for id, n := range executed {
+		if n != 1 {
+			t.Fatalf("deployment %d executed %d times", id, n)
+		}
+	}
+}
+
+func TestStaleRunCannotRecord(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	dep := f.push(blog)
+	job := f.claim()
+
+	if err := f.q.MarkVerifying(ctx, *job, "agent connection lost"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.status(dep.ID); got != store.StatusVerifying {
+		t.Fatalf("status = %s, want verifying", got)
+	}
+	// 확인 중으로 넘어간 뒤에는 예전 실행이 아무것도 기록하지 못한다.
+	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("Finish after verifying: %v, want ErrLost", err)
+	}
+	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, "img", ""); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("StageCompleted after verifying: %v, want ErrLost", err)
+	}
+	if _, err := f.q.CreateCommand(ctx, *job, queue.CommandSwitch, map[string]string{}); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("CreateCommand after verifying: %v, want ErrLost", err)
+	}
+	if got := f.status(dep.ID); got != store.StatusVerifying {
+		t.Fatalf("status = %s, want verifying", got)
+	}
+	// 확인 중인 동안 그 앱의 다음 작업은 시작되지 않는다.
+	f.push(blog)
+	if next := f.claim(); next != nil {
+		t.Fatalf("claimed %+v while the app has a verifying deployment", next)
+	}
+}
+
+func TestCommandLifecycle(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.push(f.app("blog"))
+	job := f.claim()
+	machine := job.MachineID
+
+	id, err := f.q.CreateCommand(ctx, *job, queue.CommandStart, map[string]string{"name": "c1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 다른 머신의 에이전트는 이 명령을 받지 못한다.
+	if got, err := f.q.Poll(ctx, machine+1, "other-machine", nil, 10); err != nil || len(got) != 0 {
+		t.Fatalf("poll from another machine = %v, %v", got, err)
+	}
+	// 가져가기 전에는 허락받을 수 없다.
+	delivered, err := f.q.Poll(ctx, machine, "agent-1", nil, 10)
+	if err != nil || len(delivered) != 1 || delivered[0].ID != id || delivered[0].Kind != queue.CommandStart {
+		t.Fatalf("poll = %+v, %v", delivered, err)
+	}
+	if again, _ := f.q.Poll(ctx, machine, "agent-1", []string{id}, 10); len(again) != 0 {
+		t.Fatalf("command delivered twice: %+v", again)
+	}
+
+	granted, err := f.q.Grant(ctx, machine, id, "agent-1", "", nil)
+	if err != nil || !granted {
+		t.Fatalf("grant = %v, %v", granted, err)
+	}
+	// 허락 응답이 유실돼 다시 물으면 같은 답을 받는다.
+	if granted, _ := f.q.Grant(ctx, machine, id, "agent-1", "", nil); !granted {
+		t.Fatal("repeated grant request was refused")
+	}
+	// 재시작한(다른 인스턴스의) 에이전트는 허락받지 못한다.
+	if granted, _ := f.q.Grant(ctx, machine, id, "agent-2", "", nil); granted {
+		t.Fatal("another agent instance was granted")
+	}
+
+	result := json.RawMessage(`{"ok":true}`)
+	if ok, err := f.q.FinishCommand(ctx, machine, id, "agent-2", queue.OutcomeOK, "", result); err != nil || ok {
+		t.Fatalf("result from another instance accepted: %v, %v", ok, err)
+	}
+	for i := 0; i < 2; i++ { // 같은 결과를 두 번 보내도 된다
+		if ok, err := f.q.FinishCommand(ctx, machine, id, "agent-1", queue.OutcomeOK, "", result); err != nil || !ok {
+			t.Fatalf("FinishCommand #%d = %v, %v", i, ok, err)
+		}
+	}
+	cmd, err := f.q.WaitCommand(ctx, id)
+	if err != nil || cmd.Status != queue.CommandFinished || cmd.Outcome != queue.OutcomeOK || string(cmd.Result) != `{"ok": true}` {
+		t.Fatalf("command = %+v, %v", cmd, err)
+	}
+	// 끝난 명령의 결과는 바뀌지 않는다.
+	f.q.FinishCommand(ctx, machine, id, "agent-1", queue.OutcomeFailed, "late", nil)
+	if cmd, _ := f.q.WaitCommand(ctx, id); cmd.Outcome != queue.OutcomeOK {
+		t.Fatalf("finished command changed to %s", cmd.Outcome)
+	}
+}
+
+// 요구 16: 세대가 바뀐 뒤에는 이미 전달된 명령도 실행 시작을 허락받지 못한다.
+func TestGrantRefusesOldGeneration(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.push(f.app("blog"))
+	job := f.claim()
+	machine := job.MachineID
+
+	pendingID, _ := f.q.CreateCommand(ctx, *job, queue.CommandRemove, map[string]string{"name": "old"})
+	deliveredID, _ := f.q.CreateCommand(ctx, *job, queue.CommandSwitch, map[string]string{})
+	startedID, _ := f.q.CreateCommand(ctx, *job, queue.CommandStart, map[string]string{})
+	// 뒤의 둘만 전달하려고 먼저 만든 명령을 건너뛸 수 없으므로 셋 다 가져가고, 하나만 허락받는다.
+	if got, _ := f.q.Poll(ctx, machine, "agent-1", nil, 10); len(got) != 3 {
+		t.Fatalf("poll delivered %d commands, want 3", len(got))
+	}
+	if granted, _ := f.q.Grant(ctx, machine, startedID, "agent-1", "", nil); !granted {
+		t.Fatal("grant before the generation change was refused")
+	}
+
+	if err := f.q.MarkVerifying(ctx, *job, "taken over"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{pendingID, deliveredID} {
+		if granted, err := f.q.Grant(ctx, machine, id, "agent-1", "", nil); err != nil || granted {
+			t.Fatalf("command %s of the old generation was granted (%v)", id, err)
+		}
+		cmd, err := f.q.WaitCommand(ctx, id)
+		if err != nil || cmd.Status != queue.CommandVoid {
+			t.Fatalf("command %s = %+v, %v, want void", id, cmd, err)
+		}
+		// 무효가 된 명령의 결과는 받지 않는다.
+		if ok, _ := f.q.FinishCommand(ctx, machine, id, "agent-1", queue.OutcomeOK, "", nil); ok {
+			t.Fatalf("result of void command %s was accepted", id)
+		}
+	}
+	// 이미 허락받은 명령은 그대로 실행 중이고 결과를 받을 수 있다.
+	if ok, err := f.q.FinishCommand(ctx, machine, startedID, "agent-1", queue.OutcomeOK, "", nil); err != nil || !ok {
+		t.Fatalf("result of the granted command refused: %v, %v", ok, err)
+	}
+}
+
+// 요구 4: 아직 시작하지 않은 자동 배포는 마지막 하나만 대기하고, 앞선 대기는 건너뜀으로 기록한다.
+func TestOnlyLastQueuedAutoDeploymentWaits(t *testing.T) {
+	f := newFixture(t)
+	blog := f.app("blog")
+	running := f.push(blog)
+	job := f.claim()
+	if job == nil || job.DeploymentID != running.ID {
+		t.Fatalf("claim = %+v", job)
+	}
+	second, third, fourth := f.push(blog), f.push(blog), f.push(blog)
+
+	// 이미 진행 중인 기록은 건너뛰지 않는다.
+	if got := f.status(running.ID); got != store.StatusRunning {
+		t.Fatalf("running deployment became %s", got)
+	}
+	for _, d := range []store.Deployment{second, third} {
+		if got := f.status(d.ID); got != store.StatusSkipped {
+			t.Fatalf("deployment %d is %s, want skipped", d.ID, got)
+		}
+	}
+	if got := f.status(fourth.ID); got != store.StatusQueued {
+		t.Fatalf("last deployment is %s, want queued", got)
+	}
+	// 다시 배포 같은 다른 종류의 대기 기록은 건너뛰지 않는다.
+	redeploy := f.enqueue(blog)
+	f.push(blog)
+	if got := f.status(redeploy); got != store.StatusQueued {
+		t.Fatalf("queued redeploy became %s", got)
+	}
+}
+
+// 여러 서버가 같은 앱에 push를 동시에 접수해도 대기 중인 자동 배포는 하나만 남는다.
+func TestConcurrentPushesLeaveOneQueued(t *testing.T) {
+	f := newFixture(t)
+	blog := f.app("blog")
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n := f.n.Add(1)
+			_, err := f.st.CreateAutoDeployments(context.Background(), store.Push{
+				DeliveryID: fmt.Sprintf("c-%d", n), RepoKey: blog.RepoKey, Branch: "main", CommitSHA: fmt.Sprintf("sha-%d", n),
+			})
+			if err != nil {
+				t.Errorf("push: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	var queued, skipped int
+	if err := f.st.Pool().QueryRow(context.Background(), `
+		SELECT count(*) FILTER (WHERE status = 'queued'), count(*) FILTER (WHERE status = 'skipped')
+		FROM deployments WHERE app_id = $1`, blog.ID).Scan(&queued, &skipped); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 1 || skipped != 11 {
+		t.Fatalf("%d queued and %d skipped, want 1 and 11", queued, skipped)
+	}
+}
+
+// 요구 14: 앱이 배치된 머신의 에이전트가 연결되어 있지 않으면 작업을 대기로 두고 사유를 보여 준다.
+func TestAgentOfflineKeepsDeploymentQueued(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	dep := f.push(blog)
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now() - interval '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+
+	if job := f.claim(); job != nil {
+		t.Fatalf("claimed %+v although the agent is not connected", job)
+	}
+	if err := f.q.UpdateWaitingReasons(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	if list[0].Status != store.StatusQueued || list[0].WaitingReason == nil || *list[0].WaitingReason == "" {
+		t.Fatalf("record = %+v, want queued with a waiting reason", list[0])
+	}
+
+	f.connectAgent()
+	if err := f.q.UpdateWaitingReasons(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	if list[0].WaitingReason != nil {
+		t.Fatalf("waiting reason %q remains after the agent connected", *list[0].WaitingReason)
+	}
+	if job := f.claim(); job == nil || job.DeploymentID != dep.ID {
+		t.Fatalf("claim after the agent connected = %+v", job)
+	}
+}
+
+// 요구 14·15: 임대가 만료된 작업 차례는 다른 서버가 넘겨받고, 진행 중이던 기록은 확인 중이 된다.
+func TestLeaseExpiryAndTakeover(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	dep := f.push(blog)
+	job := f.claim()
+	other := queue.New(f.st.Pool(), "server-2")
+
+	// 임대가 살아 있으면 넘겨받지 못하고, 차례를 잡은 서버만 갱신할 수 있다.
+	if took, err := other.TakeOverExpired(ctx); err != nil || took {
+		t.Fatalf("took over a live lease: %v, %v", took, err)
+	}
+	if err := f.q.Renew(ctx, *job); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	if err := other.Renew(ctx, *job); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("another server renewed the lease: %v", err)
+	}
+	startCmd, _ := f.q.CreateCommand(ctx, *job, queue.CommandStart, map[string]string{})
+
+	// 만료된 임대는 아직 아무도 넘겨받지 않았어도 갱신할 수 없다.
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, blog.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.Renew(ctx, *job); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("renewed an expired lease: %v", err)
+	}
+	if took, err := other.TakeOverExpired(ctx); err != nil || !took {
+		t.Fatalf("takeover = %v, %v", took, err)
+	}
+	if took, _ := other.TakeOverExpired(ctx); took {
+		t.Fatal("the same turn was taken over twice")
+	}
+	if got := f.status(dep.ID); got != store.StatusVerifying {
+		t.Fatalf("deployment is %s after takeover, want verifying", got)
+	}
+	// 넘겨준 서버는 더는 기록하지 못하고, 그 서버가 만든 명령은 실행 시작을 허락받지 못한다.
+	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("Finish after takeover: %v, want ErrLost", err)
+	}
+	if cmd, _ := f.q.WaitCommand(ctx, startCmd); cmd.Status != queue.CommandVoid {
+		t.Fatalf("command of the old generation is %s, want void", cmd.Status)
+	}
+	// 확인 중인 동안 다음 작업은 시작되지 않는다.
+	f.push(blog)
+	if next, _ := other.ClaimNext(ctx); next != nil {
+		t.Fatalf("claimed %+v while the app has a verifying deployment", next)
+	}
+}

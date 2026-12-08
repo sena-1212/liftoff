@@ -1,0 +1,40 @@
+# 로컬 개발·시험용. PostgreSQL과 kamal-proxy를 띄운다.
+# 앱 컨테이너는 liftoff-dev 네트워크에 붙어 프록시가 컨테이너 이름으로 찾는다.
+name: liftoff-dev
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: liftoff-dev-postgres
+    environment:
+      POSTGRES_USER: liftoff
+      POSTGRES_PASSWORD: liftoff
+      POSTGRES_DB: liftoff
+    ports:
+      - "127.0.0.1:15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U liftoff -d liftoff"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  proxy:
+    image: basecamp/kamal-proxy:v0.10.4@sha256:8548fb21b6bd7297f64f8d4d618e0c138f00f61cd705acb2a59e2df74519889f
+    container_name: liftoff-dev-proxy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18080:80"
+    volumes:
+      - proxy-state:/home/kamal-proxy/.config/kamal-proxy
+    networks:
+      - liftoff
+
+networks:
+  liftoff:
+    name: liftoff-dev
+
+volumes:
+  postgres-data:
+  proxy-state:

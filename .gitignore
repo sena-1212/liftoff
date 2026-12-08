@@ -1,0 +1,6 @@
+.claude/worktrees/
+CLAUDE.local.md
+.claude/settings.local.json
+
+# 외부에서 가져온 조사 자료(클론·복사본). 커밋하지 않는다.
+.research/

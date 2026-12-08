@@ -1,0 +1,114 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// 기준 20: 작업을 넘겨주기 전의 서버가 보낸 컨테이너 실행·전환·삭제 명령이 뒤늦게 도착하면, 그 사이 에이전트가
+// 재시작됐더라도, 그 명령으로 인한 실행·전환·삭제가 일어나지 않는다.
+//
+// 명령의 전달 응답을 중계기가 붙잡고 → 그 작업의 서버를 멈춰 다른 서버가 넘겨받게 하고 → 에이전트를 재시작해
+// → 새 에이전트의 첫 요청에 붙잡은 응답을 돌려준다.
+func TestLateCommandsAreRefused(t *testing.T) {
+	for _, kind := range []string{"start", "switch", "remove"} {
+		t.Run(kind, func(t *testing.T) {
+			s := newSystem(t, systemOptions{servers: 2, relay: true, lease: "3s", checkInterval: "60s"})
+			repo := newRepo(t)
+			v1 := repo.commitApp(sampleConfig{})
+			app := s.registerApp(repo, appPort, appHealthPath)
+			a := s.deployed(app, repo, v1)
+			wantContainers(t, app, a)
+
+			s.relay.captureNext(kind)
+			v2 := repo.commit("second")
+			id := s.push(repo, v2)
+			eventually(t, deployWait, "the relay to capture the "+kind+" command", s.relay.hasCaptured)
+			if got := s.commandStatuses(id, kind); !slices.Equal(got, []string{"delivered"}) {
+				t.Fatalf("captured %s command is %v, want delivered", kind, got)
+			}
+			// 삭제 명령은 전환에 성공해 결과를 기록한 뒤에 나온다. 그때 프록시의 대상은 새 버전이다.
+			wantNow := func() {
+				t.Helper()
+				if kind == "remove" {
+					wantAnswer(t, app, v2, id)
+				} else {
+					wantAnswer(t, app, v1, a)
+				}
+			}
+			wantNow()
+			containersBefore := containers(t, app)
+
+			// 확정의 조회를 붙잡아, 넘겨받은 뒤에도 컨테이너가 그대로인 동안을 본다.
+			s.hold("observe")
+			s.killHolder(app)
+			eventually(t, 30*time.Second, "the late command to be voided by the takeover", func() bool {
+				return slices.Equal(s.commandStatuses(id, kind), []string{"void"})
+			})
+
+			// 에이전트를 재시작하고, 새 에이전트의 첫 요청에 붙잡은 응답을 돌려준다.
+			s.agent.kill()
+			s.relay.replayNext()
+			s.agent = s.startAgent("agent-after-takeover", s.agentURL, s.token)
+			eventually(t, 30*time.Second, "the restarted agent to receive the late command", func() bool {
+				log, _ := os.ReadFile(s.agent.log)
+				return s.relay.replayed() && strings.Contains(string(log), "command not granted")
+			})
+			time.Sleep(2 * time.Second)
+
+			// 실행 시작이 거절됐고 그 명령은 무효로 남는다. 프록시의 대상과 컨테이너는 그대로다.
+			if got := s.commandStatuses(id, kind); !slices.Equal(got, []string{"void"}) {
+				t.Fatalf("late %s command is %v after it reached the agent, want void", kind, got)
+			}
+			if got := containers(t, app); !sameSet(got, containersBefore) {
+				t.Fatalf("containers changed after the late %s command: %v, were %v", kind, got, containersBefore)
+			}
+			wantNow()
+
+			// 확정이 끝나면 전환되지 않은 작업은 실패로 기록된다.
+			s.releaseAll()
+			if kind != "remove" {
+				s.waitStatus(app, id, "failed", deployWait)
+				wantAnswer(t, app, v1, a)
+				wantContainers(t, app, a)
+			}
+		})
+	}
+}
+
+// 기준 20: 실행 시작을 허락받은 직후 에이전트가 멈췄다가 허락 제한 시간 뒤에 다시 돌면 그 명령을 실행하지 않는다.
+func TestGrantExpiresWhileAgentIsStopped(t *testing.T) {
+	s := newSystem(t, systemOptions{checkInterval: "60s"})
+	repo := newRepo(t)
+	v1 := repo.commitApp(sampleConfig{})
+	app := s.registerApp(repo, appPort, appHealthPath)
+	a := s.deployed(app, repo, v1)
+
+	// 허락을 받은 직후에 붙잡는다. 빌드는 허락이 필요 없으므로 처음 허락받는 것은 컨테이너 실행이다.
+	s.hold("granted")
+	v2 := repo.commit("second")
+	id := s.push(repo, v2)
+	eventually(t, deployWait, "the start command to be granted", func() bool {
+		return slices.Equal(s.commandStatuses(id, "start"), []string{"started"})
+	})
+	s.agent.signal(syscall.SIGSTOP)
+	s.release("granted")
+	time.Sleep(6 * time.Second) // 에이전트의 허락 제한 시간(5초)보다 길다
+	s.agent.signal(syscall.SIGCONT)
+
+	rec := s.waitStatus(app, id, "failed", deployWait)
+	if rec.Failure == nil || rec.Failure.Stage != "start" || !strings.Contains(rec.Failure.Reason, "not started") {
+		t.Fatalf("failure = %+v, want stage start saying the command was not started", rec.Failure)
+	}
+	wantContainers(t, app, a)
+	wantAnswer(t, app, v1, a)
+	if n := s.commandCount(id, "switch"); n != 0 {
+		t.Fatalf("%d switch commands were created", n)
+	}
+}

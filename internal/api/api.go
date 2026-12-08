@@ -1,0 +1,68 @@
+// Package api는 Liftoff 서버의 HTTP API다.
+package api
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+
+	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
+)
+
+// Server는 HTTP 요청을 처리한다. 상태는 모두 DB에 있어 여러 인스턴스를 함께 띄울 수 있다.
+type Server struct {
+	store         *store.Store
+	queue         *queue.Queue
+	webhookSecret []byte
+	log           *slog.Logger
+}
+
+// New는 Server를 만든다. webhookSecret은 비어 있으면 안 된다.
+func New(st *store.Store, webhookSecret []byte, logger *slog.Logger) *Server {
+	return &Server{store: st, queue: queue.New(st.Pool(), "api"), webhookSecret: webhookSecret, log: logger}
+}
+
+// Handler는 API의 경로를 묶은 핸들러를 돌려준다. 요청마다 로그 한 줄을 남긴다(logRequests).
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("POST /apps", s.handleCreateApp)
+	mux.HandleFunc("GET /apps/{name}", s.handleGetApp)
+	mux.HandleFunc("GET /apps/{name}/deployments", s.handleListDeployments)
+	mux.HandleFunc("POST /apps/{name}/rollbacks", s.handleRollback)
+	mux.HandleFunc("POST /apps/{name}/auto-deploy/resume", s.handleResumeAutoDeploy)
+	mux.HandleFunc("POST /apps/{name}/deployments/{id}/redeploy", s.handleRedeploy)
+	mux.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
+	mux.HandleFunc("POST /agent/v1/poll", s.handleAgentPoll)
+	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", s.handleAgentGrant)
+	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)
+	return s.logRequests(mux)
+}
+
+type errorBody struct {
+	Error errorDetail `json:"error"`
+}
+
+type errorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: message}})
+}
+
+// internalError는 원인을 로그에만 남기고 요청한 쪽에는 일반 문구를 준다.
+func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error) {
+	s.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error")
+}

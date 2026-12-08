@@ -1,0 +1,138 @@
+// Package agent는 머신에서 도는 Liftoff 에이전트다. 서버로 나가는 연결만 써서 명령을 가져가고,
+// Docker와 프록시로 실행한 뒤 결과를 보낸다.
+package agent
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+)
+
+// 아래는 서버와 에이전트가 주고받는 메시지다. 서버의 API 핸들러도 이 타입을 쓴다.
+
+// PollRequest는 명령을 가져가는 요청이다.
+type PollRequest struct {
+	InstanceID string   `json:"instance_id"` // 에이전트 프로세스마다 새로 만드는 값
+	Running    []string `json:"running"`     // 지금 실행 중인 명령 ID
+}
+
+// PollResponse는 새로 전달하는 명령이다.
+type PollResponse struct {
+	Commands []CommandMessage `json:"commands"`
+}
+
+// CommandMessage는 명령 한 건이다.
+type CommandMessage struct {
+	ID      string          `json:"id"`
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+// GrantRequest는 컨테이너 실행·전환·삭제를 시작해도 되는지 묻는 요청이다.
+type GrantRequest struct {
+	InstanceID string          `json:"instance_id"`
+	Handle     string          `json:"handle,omitempty"`
+	Info       json.RawMessage `json:"info,omitempty"`
+}
+
+// GrantResponse는 실행 시작을 허락했는지다.
+type GrantResponse struct {
+	Granted bool `json:"granted"`
+}
+
+// ResultRequest는 명령의 결과다.
+type ResultRequest struct {
+	InstanceID string          `json:"instance_id"`
+	Outcome    string          `json:"outcome"` // ok, failed, unknown
+	Reason     string          `json:"reason,omitempty"`
+	Result     json.RawMessage `json:"result,omitempty"`
+}
+
+// 명령 종류. queue 패키지의 값과 같다.
+const (
+	KindBuild  = "build"
+	KindStart  = "start"
+	KindSwitch = "switch"
+	KindRemove = "remove"
+	// KindObserve는 전환 호출과 프록시의 현재 대상을 조회한다. 아무것도 바꾸지 않는다.
+	KindObserve = "observe"
+	// KindRegister는 프록시가 잃은 앱의 대상을 다시 등록한다. 전환과 같은 순서(준비, 허락, 시작, 조회)를 밟는다.
+	KindRegister = "register"
+	// KindSweep은 서버가 정해 보낸 앱의 남은 컨테이너를 지운다.
+	KindSweep = "sweep"
+	// KindAbort는 끝났는지 모르는 전환의 새 컨테이너를 일시 정지하고 프록시의 대상을 다시 읽어 결과를 확정한다.
+	KindAbort = "abort"
+)
+
+// 결과 종류. queue 패키지의 값과 같다.
+const (
+	OutcomeOK      = "ok"
+	OutcomeFailed  = "failed"
+	OutcomeUnknown = "unknown"
+)
+
+// RemovePayload는 remove 명령의 내용이다.
+type RemovePayload struct {
+	Container string `json:"container"`
+	AppName   string `json:"app_name"`
+}
+
+// ObservePayload는 observe 명령의 내용이다. CallID가 비어 있으면 프록시의 현재 대상만 조회한다.
+type ObservePayload struct {
+	AppName string `json:"app_name"`
+	CallID  string `json:"call_id,omitempty"`
+	Handle  string `json:"handle,omitempty"`
+}
+
+// SweepPayload는 sweep 명령의 내용이다. 서버가 끝난 것을 기록으로 확인한 컨테이너만 적어 보내고,
+// 에이전트는 여기 없는 컨테이너를 지우지 않는다. 프록시의 현재 대상은 여기 있어도 지우지 않는다.
+type SweepPayload struct {
+	AppID   int64  `json:"app_id"`
+	AppName string `json:"app_name"`
+	// Remove는 지울 컨테이너다.
+	Remove []string `json:"remove"`
+	// RemoveUnlessProxy는 프록시 프로세스가 그 값이 아닐 때만 지울 컨테이너다(컨테이너 → 프록시 인스턴스).
+	// 끝났는지 확인하지 못한 전환이 그 프록시가 살아 있는 동안 그 컨테이너로 늦게 넘어갈 수 있어서다.
+	RemoveUnlessProxy map[string]string `json:"remove_unless_proxy,omitempty"`
+}
+
+// SweepResult는 sweep 명령의 결과다. 처리하지 못한 후보(대상이었거나, 지우지 못했거나, 중간에 멈춰 보지 못한 것)는
+// 어느 쪽에도 없다.
+type SweepResult struct {
+	// Removed는 지운 컨테이너다.
+	Removed []string `json:"removed"`
+	// Absent는 후보였지만 이미 없던 컨테이너다.
+	Absent []string `json:"absent"`
+}
+
+// AbortPayload는 abort 명령의 내용이다. Container는 전환하려던 새 컨테이너다.
+type AbortPayload struct {
+	Container string `json:"container"`
+	AppName   string `json:"app_name"`
+}
+
+// AbortResult는 abort 명령의 결과다. Switched가 true면 그 컨테이너가 프록시의 대상이라 그대로 두었고,
+// false면 대상이 아니며 일시 정지해 두었다(더는 대상이 될 수 없다).
+type AbortResult struct {
+	Switched bool `json:"switched"`
+}
+
+// BuildResult는 build 명령의 결과다.
+type BuildResult struct {
+	Image string `json:"image"`
+}
+
+// SwitchGrantInfo는 전환을 허락받을 때 에이전트가 알려 주는 값이다. 서버가 전환 결과를 판정할 때 쓴다.
+type SwitchGrantInfo struct {
+	ProxyInstance string        `json:"proxy_instance"`
+	DeployTimeout time.Duration `json:"deploy_timeout"`
+	DrainTimeout  time.Duration `json:"drain_timeout"`
+}
+
+// build, start, switch, register 명령의 내용은 각각 deploy.BuildRequest, deploy.ContainerSpec,
+// deploy.SwitchRequest, deploy.SwitchRequest다. switch, register, observe 명령의 결과는 deploy.SwitchObservation이다.
+var (
+	_ = deploy.BuildRequest{}
+	_ = deploy.SwitchObservation{}
+)

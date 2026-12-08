@@ -1,0 +1,850 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/kamalproxy"
+	"github.com/sena-1212/liftoff/internal/store"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
+	"github.com/sena-1212/liftoff/internal/webhook"
+)
+
+const webhookSecret = "e2e-secret"
+
+var (
+	binOnce sync.Once
+	binDir  string
+	binErr  error
+)
+
+// binaries는 서버와 에이전트를 한 번만 빌드하고 그 폴더를 돌려준다.
+func binaries(t *testing.T) string {
+	t.Helper()
+	binOnce.Do(func() {
+		binDir, binErr = os.MkdirTemp("", "liftoff-e2e-bin-")
+		if binErr != nil {
+			return
+		}
+		cmd := exec.Command("go", "build", "-o", binDir+string(filepath.Separator), "./cmd/...")
+		cmd.Dir = repoRoot(t)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			binErr = fmt.Errorf("build binaries: %v\n%s", err, out)
+		}
+	})
+	if binErr != nil {
+		t.Fatal(binErr)
+	}
+	return binDir
+}
+
+// process는 시험이 띄운 서버나 에이전트다.
+type process struct {
+	name string
+	cmd  *exec.Cmd
+	log  string
+}
+
+func startProcess(t *testing.T, name, bin string, env ...string) *process {
+	t.Helper()
+	logPath := filepath.Join(t.TempDir(), name+".log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(filepath.Join(binaries(t), bin))
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
+	p := &process{name: name, cmd: cmd, log: logPath}
+	t.Cleanup(func() {
+		p.kill()
+		logFile.Close()
+		if t.Failed() {
+			t.Logf("---- %s log (tail) ----\n%s", name, tailFile(logPath, 60))
+		}
+	})
+	return p
+}
+
+// kill은 프로세스를 강제로 끝낸다.
+func (p *process) kill() {
+	if p.cmd.Process != nil {
+		p.cmd.Process.Kill()
+		p.cmd.Wait()
+	}
+}
+
+// signal은 프로세스에 신호를 보낸다.
+func (p *process) signal(sig syscall.Signal) {
+	p.cmd.Process.Signal(sig)
+}
+
+// terminate는 종료 신호를 보내고 끝나기를 기다린다.
+func (p *process) terminate(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	p.cmd.Process.Signal(syscall.SIGTERM)
+	p.waitExit(t, timeout)
+}
+
+// waitExit는 프로세스가 스스로 끝나기를 기다리고 걸린 시간을 돌려준다.
+func (p *process) waitExit(t *testing.T, timeout time.Duration) time.Duration {
+	t.Helper()
+	started := time.Now()
+	done := make(chan struct{})
+	go func() { p.cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		t.Fatalf("%s did not exit within %s", p.name, timeout)
+	}
+	return time.Since(started)
+}
+
+func tailFile(path string, lines int) string {
+	data, _ := os.ReadFile(path)
+	all := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	return strings.Join(all, "\n")
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+// system은 시험 한 건이 쓰는 Liftoff다: 전용 DB 스키마, 서버 한 대 이상, 기본 머신의 에이전트 하나.
+type system struct {
+	t         *testing.T
+	st        *store.Store
+	dsn       string
+	opts      systemOptions
+	serverURL string // 시험이 요청을 보내는 서버. 처음에는 첫 서버다
+	servers   []*server
+	agent     *process // 기본 머신의 에이전트. noAgent면 nil
+	agentURL  string   // 에이전트가 연결하는 주소. 중계기가 있으면 중계기다
+	relay     *relay   // 서버와 에이전트 사이의 중계기. opts.relay일 때만 있다
+	agents    int      // 에이전트를 띄운 횟수. 로그 이름에 쓴다
+	token     string   // 기본 머신의 에이전트 토큰
+	holdDir   string
+	starts    int // 서버를 띄운 횟수. 로그 이름에 쓴다
+	apps      []string
+	deliverN  int
+}
+
+type server struct {
+	proc *process
+	id   string // 작업 차례를 잡을 때 쓰는 서버 ID
+	addr string
+	url  string
+}
+
+type systemOptions struct {
+	deployTimeout string
+	drainTimeout  string
+	servers       int    // 서버 수. 기본 1
+	noAgent       bool   // 에이전트를 띄우지 않는다
+	lease         string // 작업 차례의 임대 시간. 비우면 서버 기본값
+	relay         bool   // 에이전트가 중계기를 거쳐 서버에 연결한다
+	checkInterval string // 프록시 점검 주기. 비우면 서버 기본값
+	silence       string // 에이전트가 명령을 실행 중이라고 알리지 않아도 기다리는 시간. 비우면 서버 기본값
+	grace         string // 종료 신호 뒤 진행 중인 작업을 기다리는 한도. 비우면 서버 기본값
+}
+
+func newSystem(t *testing.T, opts systemOptions) *system {
+	t.Helper()
+	if opts.deployTimeout == "" {
+		opts.deployTimeout = "15s"
+	}
+	if opts.drainTimeout == "" {
+		opts.drainTimeout = "5s"
+	}
+	if opts.servers == 0 {
+		opts.servers = 1
+	}
+	st, dsn := storetest.New(t)
+	s := &system{t: t, st: st, dsn: dsn, opts: opts, holdDir: t.TempDir()}
+	s.startServers()
+	s.token = s.machineToken("default")
+	s.agentURL = s.serverURL
+	if opts.relay {
+		s.relay = newRelay(t, s.serverURL)
+		s.agentURL = s.relay.url
+	}
+	if !opts.noAgent {
+		s.agent = s.startAgent("agent", s.agentURL, s.token)
+	}
+	t.Cleanup(s.cleanupApps)
+	return s
+}
+
+// startServers는 서버를 opts.servers대 띄운다. 이미 띄운 서버가 있었으면 그 목록을 바꾼다.
+func (s *system) startServers() {
+	s.t.Helper()
+	s.starts++
+	s.servers = nil
+	for i := 0; i < s.opts.servers; i++ {
+		s.servers = append(s.servers, s.startServer(i))
+	}
+	s.serverURL = s.servers[0].url
+}
+
+// startServer는 새 주소에 서버 한 대를 띄운다.
+func (s *system) startServer(i int) *server {
+	s.t.Helper()
+	addr := freeAddr(s.t)
+	id := fmt.Sprintf("server-%d-%d", s.starts, i+1)
+	return &server{proc: s.startServerAt(id, addr), id: id, addr: addr, url: "http://" + addr}
+}
+
+// addServer는 서버 한 대를 더 띄운다.
+func (s *system) addServer() *server {
+	s.t.Helper()
+	s.starts++
+	srv := s.startServer(len(s.servers))
+	s.servers = append(s.servers, srv)
+	return srv
+}
+
+// holder는 앱의 작업 차례를 잡고 있는 서버다. 아무도 잡고 있지 않으면 nil이다.
+func (s *system) holder(app string) *server {
+	s.t.Helper()
+	var id *string
+	if err := s.st.Pool().QueryRow(context.Background(), `SELECT turn_holder FROM apps WHERE name = $1`, app).Scan(&id); err != nil {
+		s.t.Fatal(err)
+	}
+	if id == nil {
+		return nil
+	}
+	for _, srv := range s.servers {
+		if srv.id == *id {
+			return srv
+		}
+	}
+	s.t.Fatalf("turn of %s is held by unknown server %q", app, *id)
+	return nil
+}
+
+// killHolder는 앱의 작업 차례를 잡은 서버를 강제로 멈추고, 요청과 에이전트 연결을 남은 서버로 돌린다.
+func (s *system) killHolder(app string) {
+	s.t.Helper()
+	held := s.holder(app)
+	if held == nil {
+		s.t.Fatalf("no server holds the turn of %s", app)
+	}
+	held.proc.kill()
+	for _, srv := range s.servers {
+		if srv != held {
+			s.serverURL = srv.url
+			if s.relay != nil {
+				s.relay.setUpstream(srv.url)
+			}
+			return
+		}
+	}
+	s.t.Fatal("no other server is left")
+}
+
+// restartAgent는 에이전트를 강제로 멈추고 새로 띄운다(인스턴스 ID가 바뀐다).
+func (s *system) restartAgent() {
+	s.t.Helper()
+	s.agent.kill()
+	s.agents++
+	s.agent = s.startAgent(fmt.Sprintf("agent-restarted-%d", s.agents), s.agentURL, s.token)
+}
+
+// dbStatus는 서버를 거치지 않고 DB에서 읽은 배포 기록의 상태다. 서버가 모두 멈춘 동안에 쓴다.
+func (s *system) dbStatus(deploymentID int64) string {
+	s.t.Helper()
+	var status string
+	if err := s.st.Pool().QueryRow(context.Background(), `SELECT status FROM deployments WHERE id = $1`, deploymentID).Scan(&status); err != nil {
+		s.t.Fatal(err)
+	}
+	return status
+}
+
+// appCommandStatuses는 앱에 만들어진 kind 명령들의 상태다(배포 기록에 속하지 않는 것 포함).
+func (s *system) appCommandStatuses(app, kind string) []string {
+	s.t.Helper()
+	rows, err := s.st.Pool().Query(context.Background(), `
+		SELECT c.status FROM commands c JOIN apps a ON a.id = c.app_id
+		WHERE a.name = $1 AND c.kind = $2 ORDER BY c.created_at`, app, kind)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			s.t.Fatal(err)
+		}
+		out = append(out, status)
+	}
+	return out
+}
+
+// commandStatuses는 배포 기록에 만들어진 kind 명령들의 상태다.
+func (s *system) commandStatuses(deploymentID int64, kind string) []string {
+	s.t.Helper()
+	rows, err := s.st.Pool().Query(context.Background(),
+		`SELECT status FROM commands WHERE deployment_id = $1 AND kind = $2 ORDER BY created_at`, deploymentID, kind)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			s.t.Fatal(err)
+		}
+		out = append(out, status)
+	}
+	return out
+}
+
+// commandTotal은 배포 기록에 만들어진 모든 명령의 수다.
+func (s *system) commandTotal(deploymentID int64) int {
+	s.t.Helper()
+	var n int
+	if err := s.st.Pool().QueryRow(context.Background(),
+		`SELECT count(*) FROM commands WHERE deployment_id = $1`, deploymentID).Scan(&n); err != nil {
+		s.t.Fatal(err)
+	}
+	return n
+}
+
+// appCommands는 앱에 만들어진 kind 명령의 수다(배포 기록에 속하지 않는 것 포함).
+func (s *system) appCommands(app, kind string) int {
+	s.t.Helper()
+	var n int
+	if err := s.st.Pool().QueryRow(context.Background(), `
+		SELECT count(*) FROM commands c JOIN apps a ON a.id = c.app_id WHERE a.name = $1 AND c.kind = $2`, app, kind).Scan(&n); err != nil {
+		s.t.Fatal(err)
+	}
+	return n
+}
+
+// proxyMismatch는 이력 API가 그 앱의 프록시 불일치를 표시하는지다.
+func (s *system) proxyMismatch(app string) bool {
+	s.t.Helper()
+	status, body := s.api(http.MethodGet, "/apps/"+app+"/deployments", nil)
+	mismatch, ok := body["proxy_mismatch"].(bool)
+	if status != http.StatusOK || !ok {
+		s.t.Fatalf("history: %d %v", status, body)
+	}
+	return mismatch
+}
+
+// restartServers는 서버를 모두 강제로 멈춘 뒤 같은 주소로 다시 띄운다. 에이전트는 그대로 다시 연결한다.
+func (s *system) restartServers() {
+	s.t.Helper()
+	s.starts++
+	for _, srv := range s.servers {
+		srv.proc.kill()
+	}
+	for i, srv := range s.servers {
+		srv.id = fmt.Sprintf("server-%d-%d", s.starts, i+1)
+		srv.proc = s.startServerAt(srv.id, srv.addr)
+	}
+}
+
+// machineToken은 서버의 하위 명령으로 머신을 만들고(있으면 토큰만 바꾸고) 에이전트 토큰을 돌려준다.
+func (s *system) machineToken(name string) string {
+	s.t.Helper()
+	cmd := exec.Command(filepath.Join(binaries(s.t), "liftoff-server"), "machine", "add", name)
+	cmd.Env = append(os.Environ(), "LIFTOFF_DATABASE_URL="+s.dsn)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		s.t.Fatalf("machine add %s: %v\n%s", name, err, stderr.String())
+	}
+	token := strings.TrimSpace(string(out))
+	if token == "" {
+		s.t.Fatalf("machine add %s printed no token", name)
+	}
+	return token
+}
+
+// startAgent는 serverURL의 서버에 연결하는 에이전트를 띄운다.
+func (s *system) startAgent(name, serverURL, token string) *process {
+	s.t.Helper()
+	return startProcess(s.t, name, "liftoff-agent",
+		"LIFTOFF_SERVER_URL="+serverURL,
+		"LIFTOFF_AGENT_TOKEN="+token,
+		"LIFTOFF_DOCKER_NETWORK="+proxyNetwork,
+		"LIFTOFF_PROXY_CONTAINER="+proxyContainer,
+		"LIFTOFF_DEPLOY_TIMEOUT="+s.opts.deployTimeout,
+		"LIFTOFF_DRAIN_TIMEOUT="+s.opts.drainTimeout,
+		"LIFTOFF_TEST_HOLD_DIR="+s.holdDir,
+		"DOCKER_HOST="+dockerHost(s.t),
+	)
+}
+
+// hold는 에이전트를 중단 지점에서 붙잡는다. release를 부를 때까지 그 지점에 온 명령이 멈춘다.
+func (s *system) hold(point string) {
+	s.t.Helper()
+	if err := os.WriteFile(filepath.Join(s.holdDir, point), nil, 0o644); err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { os.Remove(filepath.Join(s.holdDir, point)) })
+}
+
+func (s *system) release(point string) {
+	s.t.Helper()
+	if err := os.Remove(filepath.Join(s.holdDir, point)); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// releaseAll은 걸어 둔 중단 지점을 모두 푼다.
+func (s *system) releaseAll() {
+	s.t.Helper()
+	entries, err := os.ReadDir(s.holdDir)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	for _, e := range entries {
+		os.Remove(filepath.Join(s.holdDir, e.Name()))
+	}
+}
+
+func dockerHost(t *testing.T) string {
+	t.Helper()
+	if host := os.Getenv("DOCKER_HOST"); host != "" {
+		return host
+	}
+	return docker(t, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+}
+
+func (s *system) startServerAt(name, addr string) *process {
+	s.t.Helper()
+	env := []string{
+		"LIFTOFF_DATABASE_URL=" + s.dsn,
+		"LIFTOFF_WEBHOOK_SECRET=" + webhookSecret,
+		"LIFTOFF_LISTEN_ADDR=" + addr,
+		"LIFTOFF_SERVER_ID=" + name,
+	}
+	for key, value := range map[string]string{
+		"LIFTOFF_LEASE":                s.opts.lease,
+		"LIFTOFF_PROXY_CHECK_INTERVAL": s.opts.checkInterval,
+		"LIFTOFF_COMMAND_SILENCE":      s.opts.silence,
+		"LIFTOFF_SHUTDOWN_GRACE":       s.opts.grace,
+	} {
+		if value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	p := startProcess(s.t, name, "liftoff-server", env...)
+	url := "http://" + addr
+	eventually(s.t, 20*time.Second, name+" to answer /healthz", func() bool {
+		resp, err := http.Get(url + "/healthz")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	})
+	return p
+}
+
+// rollback은 target 기록으로 롤백을 요청한다.
+func (s *system) rollback(app string, target int64) (int, map[string]any) {
+	s.t.Helper()
+	return s.api(http.MethodPost, "/apps/"+app+"/rollbacks", map[string]any{"deployment_id": target})
+}
+
+// mustRollback은 롤백이 접수되는지 보고 롤백 기록의 ID를 돌려준다.
+func (s *system) mustRollback(app string, target int64) int64 {
+	s.t.Helper()
+	status, body := s.rollback(app, target)
+	if status != http.StatusAccepted {
+		s.t.Fatalf("rollback to %d: %d %v", target, status, body)
+	}
+	return actionID(s.t, body)
+}
+
+// resume은 자동 배포를 재개한다.
+func (s *system) resume(app string, deployLatest bool) (int, map[string]any) {
+	s.t.Helper()
+	return s.api(http.MethodPost, "/apps/"+app+"/auto-deploy/resume", map[string]any{"deploy_latest": deployLatest})
+}
+
+// redeploy는 source 기록의 커밋을 다시 배포하라고 요청한다.
+func (s *system) redeploy(app string, source int64) (int, map[string]any) {
+	s.t.Helper()
+	return s.api(http.MethodPost, fmt.Sprintf("/apps/%s/deployments/%d/redeploy", app, source), nil)
+}
+
+// actionID는 요청으로 만들어진 기록의 ID를 읽는다.
+func actionID(t *testing.T, body map[string]any) int64 {
+	t.Helper()
+	id, ok := body["deployment_id"].(float64)
+	if !ok {
+		t.Fatalf("response has no deployment_id: %v", body)
+	}
+	return int64(id)
+}
+
+// errorCode는 오류 응답의 code다.
+func errorCode(body map[string]any) string {
+	detail, _ := body["error"].(map[string]any)
+	code, _ := detail["code"].(string)
+	return code
+}
+
+// paused는 앱의 자동 배포가 멈춰 있는지다.
+func (s *system) paused(app string) bool {
+	s.t.Helper()
+	status, body := s.api(http.MethodGet, "/apps/"+app, nil)
+	paused, ok := body["auto_deploy_paused"].(bool)
+	if status != http.StatusOK || !ok {
+		s.t.Fatalf("get app: %d %v", status, body)
+	}
+	return paused
+}
+
+// state는 앱의 응답 버전, 자동 배포 설정, 이력(대기 중인 작업 포함)을 한 줄로 만든다.
+// 거절한 요청이 아무것도 바꾸지 않았는지 볼 때 쓴다.
+func (s *system) state(app string) string {
+	s.t.Helper()
+	got := requestApp(s.t, app+".localhost", "/")
+	out := fmt.Sprintf("answer=%d/%s/%s paused=%t", got.Status, got.SHA, got.Deployment, s.paused(app))
+	for _, r := range s.history(app) {
+		out += fmt.Sprintf(" %d:%s:%s:%t", r.ID, r.Kind, r.Status, r.Serving)
+	}
+	return out
+}
+
+// image는 배포 기록이 쓴 이미지 ID다.
+func (s *system) image(deploymentID int64) string {
+	s.t.Helper()
+	var image *string
+	if err := s.st.Pool().QueryRow(context.Background(), `SELECT image FROM deployments WHERE id = $1`, deploymentID).Scan(&image); err != nil {
+		s.t.Fatal(err)
+	}
+	if image == nil {
+		return ""
+	}
+	return *image
+}
+
+// buildCommands는 앱의 모든 기록에 만들어진 빌드 명령의 수다.
+func (s *system) buildCommands(app string) int {
+	s.t.Helper()
+	var n int
+	if err := s.st.Pool().QueryRow(context.Background(), `
+		SELECT count(*) FROM commands c JOIN apps a ON a.id = c.app_id WHERE a.name = $1 AND c.kind = 'build'`, app).Scan(&n); err != nil {
+		s.t.Fatal(err)
+	}
+	return n
+}
+
+// buildHeld는 그 기록의 빌드 명령을 에이전트가 가져가 붙잡고 있는지다(hold("build")를 건 뒤에 쓴다).
+func (s *system) buildHeld(deploymentID int64) bool {
+	s.t.Helper()
+	var n int
+	if err := s.st.Pool().QueryRow(context.Background(), `
+		SELECT count(*) FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'delivered'`,
+		deploymentID).Scan(&n); err != nil {
+		s.t.Fatal(err)
+	}
+	return n == 1
+}
+
+// commandCount는 배포 기록에 만들어진 kind 명령의 수다.
+func (s *system) commandCount(deploymentID int64, kind string) int {
+	s.t.Helper()
+	var n int
+	if err := s.st.Pool().QueryRow(context.Background(),
+		`SELECT count(*) FROM commands WHERE deployment_id = $1 AND kind = $2`, deploymentID, kind).Scan(&n); err != nil {
+		s.t.Fatal(err)
+	}
+	return n
+}
+
+// agentConnected는 기본 머신의 에이전트를 서버가 연결된 것으로 보는지다.
+func (s *system) agentConnected() bool {
+	s.t.Helper()
+	var connected bool
+	if err := s.st.Pool().QueryRow(context.Background(), `
+		SELECT COALESCE(agent_seen_at > now() - interval '5 seconds', false) FROM machines WHERE name = 'default'`).Scan(&connected); err != nil {
+		s.t.Fatal(err)
+	}
+	return connected
+}
+
+// cleanupApps는 시험이 만든 앱의 컨테이너, 프록시 서비스, 이미지와 전환 호출의 결과 파일을 지운다.
+func (s *system) cleanupApps() {
+	for _, app := range s.apps {
+		if ids, _ := tryDocker("ps", "-aq", "--filter", "label=dev.liftoff.app="+app); ids != "" {
+			tryDocker(append([]string{"rm", "-f"}, strings.Fields(ids)...)...)
+		}
+		tryDocker("exec", proxyContainer, "kamal-proxy", "remove", app)
+		// 이름으로 지운다. 같은 내용으로 빌드한 다른 앱의 이미지와 ID가 같을 수 있어, ID로 지우면
+		// 그 앱의 컨테이너가 쓰는 동안에는 지워지지 않고 이름이 남는다.
+		if tags, _ := tryDocker("images", "--format", "{{.Repository}}:{{.Tag}}", "liftoff-"+app); tags != "" {
+			tryDocker(append([]string{"rmi", "-f"}, strings.Fields(tags)...)...)
+		}
+	}
+	// 결과 파일은 이 시험의 전환·재등록 호출 것만 지운다. 같은 프록시를 쓰는 다른 실행이 아직 읽지 않은 결과를 지우지 않는다.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	rows, err := s.st.Pool().Query(ctx, `SELECT id::text FROM commands WHERE kind IN ('switch', 'register')`)
+	if err != nil {
+		s.t.Logf("list switch calls to forget: %v", err)
+		return
+	}
+	defer rows.Close()
+	driver := kamalproxy.New(dockerClient(s.t), proxyContainer)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			s.t.Logf("list switch calls to forget: %v", err)
+			return
+		}
+		if err := driver.Forget(ctx, id); err != nil {
+			s.t.Logf("forget switch call %s: %v", id, err)
+		}
+	}
+}
+
+func (s *system) api(method, path string, body any) (int, map[string]any) {
+	s.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		data, _ := json.Marshal(body)
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, s.serverURL+path, reader)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		s.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var parsed map[string]any
+	json.Unmarshal(raw, &parsed)
+	return resp.StatusCode, parsed
+}
+
+// registerApp은 저장소를 앱으로 등록하고 앱 이름을 돌려준다.
+func (s *system) registerApp(repo *gitRepo, port int, healthPath string) string {
+	s.t.Helper()
+	name := uniqueName("e2e")
+	status, body := s.api(http.MethodPost, "/apps", map[string]any{
+		"name": name, "repo_url": repo.dir, "branch": "main", "port": port, "health_path": healthPath,
+	})
+	if status != http.StatusCreated {
+		s.t.Fatalf("register app: %d %v", status, body)
+	}
+	s.apps = append(s.apps, name)
+	return name
+}
+
+// hookResult는 웹훅 요청의 응답이다.
+type hookResult struct {
+	Status        int
+	Result        string  `json:"result"`
+	DeploymentIDs []int64 `json:"deployment_ids"`
+	Raw           string
+}
+
+// pushTo는 저장소의 main이 sha를 가리키게 됐다는 서명된 웹훅을 serverURL의 서버에 보낸다.
+func (s *system) pushTo(serverURL string, repo *gitRepo, sha, deliveryID string) (hookResult, error) {
+	body := fmt.Sprintf(`{"ref":"refs/heads/main","after":%q,"deleted":false,"repository":{"clone_url":%q}}`, sha, repo.dir)
+	req, _ := http.NewRequest(http.MethodPost, serverURL+"/webhooks/github", strings.NewReader(body))
+	req.Header.Set(webhook.HeaderEvent, "push")
+	req.Header.Set(webhook.HeaderDelivery, deliveryID)
+	req.Header.Set(webhook.HeaderSignature, webhook.Sign([]byte(webhookSecret), []byte(body)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return hookResult{}, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	res := hookResult{Status: resp.StatusCode, Raw: string(raw)}
+	json.Unmarshal(raw, &res)
+	return res, nil
+}
+
+// push는 새 전달 ID의 웹훅을 첫 서버에 보내고, 만들어진 배포 기록의 ID를 돌려준다.
+func (s *system) push(repo *gitRepo, sha string) int64 {
+	s.t.Helper()
+	return s.pushVia(s.serverURL, repo, sha)
+}
+
+// pushVia는 push와 같되 받을 서버를 고른다.
+func (s *system) pushVia(serverURL string, repo *gitRepo, sha string) int64 {
+	s.t.Helper()
+	s.deliverN++
+	res, err := s.pushTo(serverURL, repo, sha, fmt.Sprintf("%s-%d", uniqueName("delivery"), s.deliverN))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if res.Status != http.StatusAccepted || len(res.DeploymentIDs) != 1 {
+		s.t.Fatalf("webhook: %d %s", res.Status, res.Raw)
+	}
+	return res.DeploymentIDs[0]
+}
+
+// record는 이력의 한 줄이다.
+type record struct {
+	ID        int64  `json:"id"`
+	CommitSHA string `json:"commit_sha"`
+	Kind      string `json:"kind"`
+	Status    string `json:"status"`
+	Serving   bool   `json:"serving"`
+	// WaitingReason은 대기 중이거나 확인 중인 까닭이다.
+	WaitingReason *string    `json:"waiting_reason"`
+	StartedAt     *time.Time `json:"started_at"`
+	FinishedAt    *time.Time `json:"finished_at"`
+	Failure       *struct {
+		Stage  string `json:"stage"`
+		Reason string `json:"reason"`
+	} `json:"failure"`
+}
+
+func (s *system) history(app string) []record {
+	s.t.Helper()
+	resp, err := http.Get(s.serverURL + "/apps/" + app + "/deployments")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		Deployments []record `json:"deployments"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || resp.StatusCode != http.StatusOK {
+		s.t.Fatalf("history: %d %v", resp.StatusCode, err)
+	}
+	return parsed.Deployments
+}
+
+func (s *system) record(app string, id int64) record {
+	s.t.Helper()
+	for _, r := range s.history(app) {
+		if r.ID == id {
+			return r
+		}
+	}
+	s.t.Fatalf("deployment %d is not in the history of %s", id, app)
+	return record{}
+}
+
+// waitStatus는 기록이 want 상태가 될 때까지 기다린다. 다른 끝난 상태가 되면 바로 실패한다.
+func (s *system) waitStatus(app string, id int64, want string, timeout time.Duration) record {
+	s.t.Helper()
+	var rec record
+	eventually(s.t, timeout, fmt.Sprintf("deployment %d to become %s", id, want), func() bool {
+		rec = s.record(app, id)
+		if rec.Status == want {
+			return true
+		}
+		switch rec.Status {
+		case "succeeded", "failed", "skipped", "canceled":
+			s.t.Fatalf("deployment %d became %s (failure %+v), want %s", id, rec.Status, rec.Failure, want)
+		}
+		return false
+	})
+	return rec
+}
+
+// containers는 앱의 컨테이너 이름을 돌려준다(멈춘 것 포함).
+func containers(t *testing.T, app string) []string {
+	t.Helper()
+	out := docker(t, "ps", "-a", "--filter", "label=dev.liftoff.app="+app, "--format", "{{.Names}}")
+	return strings.Fields(out)
+}
+
+// gitRepo는 시험이 임시 폴더에 만든 저장소다.
+type gitRepo struct {
+	t   *testing.T
+	dir string
+	n   int
+}
+
+func newRepo(t *testing.T) *gitRepo {
+	t.Helper()
+	r := &gitRepo{t: t, dir: t.TempDir()}
+	r.git("init", "--quiet", "--initial-branch", "main")
+	return r
+}
+
+func (r *gitRepo) git(args ...string) string {
+	r.t.Helper()
+	full := append([]string{"-C", r.dir, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false"}, args...)
+	out, err := exec.Command("git", full...).CombinedOutput()
+	if err != nil {
+		r.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// commit은 지금의 작업 폴더를 커밋하고 SHA를 돌려준다. 내용이 같아도 새 커밋이 되도록 표식 파일을 바꾼다.
+func (r *gitRepo) commit(message string) string {
+	r.t.Helper()
+	r.n++
+	if err := os.WriteFile(filepath.Join(r.dir, "revision.txt"), []byte(fmt.Sprintf("%d\n", r.n)), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+	r.git("add", "-A")
+	r.git("commit", "--quiet", "-m", message)
+	return r.git("rev-parse", "HEAD")
+}
+
+// commitApp은 sampleapp을 cfg로 넣어 커밋한다.
+func (r *gitRepo) commitApp(cfg sampleConfig) string {
+	r.t.Helper()
+	if cfg.Port == 0 {
+		cfg.Port = appPort
+	}
+	if cfg.HealthPath == "" {
+		cfg.HealthPath = appHealthPath
+	}
+	writeSampleApp(r.t, r.dir, cfg)
+	return r.commit("app")
+}
+
+func (r *gitRepo) write(name, content string) {
+	r.t.Helper()
+	if err := os.WriteFile(filepath.Join(r.dir, name), []byte(content), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *gitRepo) remove(name string) {
+	r.t.Helper()
+	if err := os.Remove(filepath.Join(r.dir, name)); err != nil {
+		r.t.Fatal(err)
+	}
+}

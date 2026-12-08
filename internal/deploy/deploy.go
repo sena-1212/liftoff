@@ -1,0 +1,239 @@
+// Package deploy는 배포 흐름이다: 빌드, 새 컨테이너 실행, 헬스체크 뒤 트래픽 전환, 정리.
+//
+// 흐름은 Builder, Runtime, Proxy 인터페이스에만 기대므로, 빌드 방식·컨테이너 실행 환경·프록시는
+// 이 패키지를 고치지 않고 구현을 추가해 바꿀 수 있다.
+package deploy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+// Stage는 배포의 단계다. 실패 기록과 끝낸 단계 기록에 쓴다.
+type Stage string
+
+const (
+	StageBuild  Stage = "build"  // 저장소를 받아 이미지를 만든다
+	StageStart  Stage = "start"  // 새 컨테이너를 띄운다
+	StageSwitch Stage = "switch" // 헬스체크를 통과하면 트래픽을 넘긴다
+)
+
+// Failure는 그 단계가 확실히 실패했고 서비스에 영향을 남기지 않았다는 오류다.
+// 구현이 Failure가 아닌 오류를 돌려주면 흐름은 결과를 알 수 없다고 보고 멈춘다.
+type Failure struct {
+	Reason string
+	// KeepContainer가 true면 실패했더라도 새 컨테이너를 지우면 안 된다(JudgeSwitch 참고).
+	KeepContainer bool
+}
+
+func (f *Failure) Error() string { return f.Reason }
+
+// Failf는 Failure를 만든다.
+func Failf(format string, args ...any) *Failure {
+	return &Failure{Reason: fmt.Sprintf(format, args...)}
+}
+
+// ErrCanceled는 작업이 취소되어 더 진행하면 안 될 때 Recorder나 구현이 돌려준다.
+var ErrCanceled = errors.New("deploy: canceled")
+
+// BuildRequest는 한 커밋의 이미지를 만드는 데 필요한 값이다.
+type BuildRequest struct {
+	DeploymentID int64
+	AppName      string
+	RepoURL      string
+	Branch       string
+	CommitSHA    string
+}
+
+// Builder는 저장소의 한 커밋으로 이미지를 만든다.
+type Builder interface {
+	// Build는 만든 이미지를 가리키는 값(이미지 ID)을 돌려준다.
+	Build(ctx context.Context, req BuildRequest) (image string, err error)
+}
+
+// ContainerSpec은 띄울 컨테이너다.
+type ContainerSpec struct {
+	Name         string
+	Image        string
+	AppID        int64
+	AppName      string
+	DeploymentID int64
+}
+
+// Runtime은 컨테이너를 띄우고 지운다.
+type Runtime interface {
+	// Start는 컨테이너를 띄운다. 프로세스가 비정상 종료되면 같은 이미지로 다시 시작되어야 한다.
+	Start(ctx context.Context, spec ContainerSpec) error
+	// Remove는 컨테이너를 멈추고 지운다. 이미 없으면 성공이다.
+	Remove(ctx context.Context, name string) error
+}
+
+// SwitchRequest는 한 앱의 트래픽을 새 대상으로 넘기는 요청이다.
+type SwitchRequest struct {
+	DeploymentID int64
+	AppName      string
+	Host         string // 앱 주소의 호스트 이름
+	Container    string // 새 대상 컨테이너
+	Port         int
+	HealthPath   string
+}
+
+// Proxy는 새 대상이 헬스체크를 통과하면 그 앱의 트래픽만 새 대상으로 넘긴다.
+type Proxy interface {
+	// Switch는 전환과 이전 대상의 드레인이 끝난 뒤 돌아온다.
+	// 헬스체크에 실패해 전환하지 않았으면 Failure를 돌려준다.
+	Switch(ctx context.Context, req SwitchRequest) error
+}
+
+// Job은 배포 기록 한 건을 실행하는 데 필요한 값이다.
+type Job struct {
+	DeploymentID int64
+	AppID        int64
+	AppName      string
+	Host         string
+	RepoURL      string
+	Branch       string
+	CommitSHA    string
+	Port         int
+	HealthPath   string
+	// Image가 있으면 빌드하지 않고 그 이미지를 쓴다(롤백).
+	Image string
+	// PreviousContainer는 지금 서비스 중인 컨테이너다. 첫 배포면 비어 있다.
+	PreviousContainer string
+}
+
+// Outcome은 흐름이 어떻게 끝났는지다.
+type Outcome string
+
+const (
+	Succeeded Outcome = "succeeded"
+	Failed    Outcome = "failed"
+	Canceled  Outcome = "canceled"
+	// Unknown은 어떤 단계의 결과를 알 수 없어 흐름을 멈췄다는 뜻이다.
+	// 이때 흐름은 아무것도 정리하지 않으며, 실제 상태를 확인해 확정하는 일은 호출한 쪽이 맡는다.
+	Unknown Outcome = "unknown"
+)
+
+// Result는 흐름의 결과다.
+type Result struct {
+	Outcome   Outcome
+	Stage     Stage  // 실패했거나 결과를 알 수 없는 단계
+	Reason    string // 실패 이유
+	Image     string // 쓴 이미지
+	Container string // 새 컨테이너 이름(띄우기 전이면 빈 값)
+	// KeepContainer가 true면 실패했지만 새 컨테이너를 남겨 두었다.
+	KeepContainer bool
+	Err           error // Unknown일 때의 원인
+}
+
+// Recorder는 흐름의 진행과 결과를 남긴다.
+type Recorder interface {
+	// StageCompleted는 단계가 끝날 때마다 불린다. ErrCanceled를 돌려주면 흐름은 취소로 끝난다.
+	StageCompleted(ctx context.Context, stage Stage, result Result) error
+	// Finished는 결과가 정해졌을 때, 컨테이너를 정리하기 전에 불린다.
+	// 오류를 돌려주면 흐름은 정리하지 않고 끝난다(기록되지 않은 결과로 컨테이너를 지우지 않는다).
+	Finished(ctx context.Context, result Result) error
+}
+
+// ContainerName은 배포 기록의 컨테이너 이름이다. 프록시가 이 이름으로 대상을 찾는다.
+func ContainerName(appName string, deploymentID int64) string {
+	return fmt.Sprintf("liftoff-%s-%d", appName, deploymentID)
+}
+
+// Flow는 배포 흐름이다.
+type Flow struct {
+	Builder Builder
+	Runtime Runtime
+	Proxy   Proxy
+}
+
+// Run은 job을 실행하고 결과를 돌려준다. 결과는 돌려주기 전에 rec에도 남긴다.
+func (f Flow) Run(ctx context.Context, job Job, rec Recorder) Result {
+	res := Result{Image: job.Image}
+
+	if res.Image == "" {
+		image, err := f.Builder.Build(ctx, BuildRequest{
+			DeploymentID: job.DeploymentID,
+			AppName:      job.AppName,
+			RepoURL:      job.RepoURL,
+			Branch:       job.Branch,
+			CommitSHA:    job.CommitSHA,
+		})
+		if err != nil {
+			return f.stop(ctx, rec, res, StageBuild, err)
+		}
+		res.Image = image
+	}
+	if err := rec.StageCompleted(ctx, StageBuild, res); err != nil {
+		return f.stop(ctx, rec, res, StageBuild, err)
+	}
+
+	container := ContainerName(job.AppName, job.DeploymentID)
+	err := f.Runtime.Start(ctx, ContainerSpec{
+		Name:         container,
+		Image:        res.Image,
+		AppID:        job.AppID,
+		AppName:      job.AppName,
+		DeploymentID: job.DeploymentID,
+	})
+	// 실행이 실패했어도 컨테이너가 만들어졌을 수 있으므로 이름을 남겨 정리 대상에 넣는다.
+	res.Container = container
+	if err != nil {
+		return f.stop(ctx, rec, res, StageStart, err)
+	}
+	if err := rec.StageCompleted(ctx, StageStart, res); err != nil {
+		return f.stop(ctx, rec, res, StageStart, err)
+	}
+
+	err = f.Proxy.Switch(ctx, SwitchRequest{
+		DeploymentID: job.DeploymentID,
+		AppName:      job.AppName,
+		Host:         job.Host,
+		Container:    container,
+		Port:         job.Port,
+		HealthPath:   job.HealthPath,
+	})
+	if err != nil {
+		return f.stop(ctx, rec, res, StageSwitch, err)
+	}
+
+	res.Outcome = Succeeded
+	if err := rec.Finished(ctx, res); err != nil {
+		// 전환은 됐지만 기록하지 못했다. 이전 컨테이너를 지우지 않고 확인을 맡긴다.
+		return Result{Outcome: Unknown, Stage: StageSwitch, Image: res.Image, Container: container, Err: err}
+	}
+	// 전환과 드레인이 끝났고 결과도 기록했으므로 이전 컨테이너를 지운다.
+	// 지우지 못해도 배포는 성공이다. 남은 컨테이너는 점검에서 정리한다.
+	if job.PreviousContainer != "" && job.PreviousContainer != container {
+		_ = f.Runtime.Remove(ctx, job.PreviousContainer)
+	}
+	return res
+}
+
+// stop은 단계가 오류로 끝났을 때 결과를 정하고, 기록한 뒤 새 컨테이너를 정리한다.
+func (f Flow) stop(ctx context.Context, rec Recorder, res Result, stage Stage, err error) Result {
+	res.Stage = stage
+	var failure *Failure
+	switch {
+	case errors.Is(err, ErrCanceled):
+		res.Outcome = Canceled
+	case errors.As(err, &failure):
+		res.Outcome = Failed
+		res.Reason = failure.Reason
+		res.KeepContainer = failure.KeepContainer
+	default:
+		// 결과를 알 수 없다. 전환이 진행 중일 수 있으므로 아무것도 지우지 않는다.
+		res.Outcome = Unknown
+		res.Err = err
+		return res
+	}
+	if recErr := rec.Finished(ctx, res); recErr != nil {
+		return Result{Outcome: Unknown, Stage: stage, Image: res.Image, Container: res.Container, Err: recErr}
+	}
+	// 실패하거나 취소된 배포의 새 컨테이너는 남기지 않는다.
+	if res.Container != "" && !res.KeepContainer {
+		_ = f.Runtime.Remove(ctx, res.Container)
+	}
+	return res
+}

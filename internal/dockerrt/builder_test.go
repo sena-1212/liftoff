@@ -1,0 +1,124 @@
+package dockerrt
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+)
+
+// 웹훅을 받은 뒤 배포 브랜치가 강제 푸시되어, 배포할 커밋이 다른 브랜치에만 남은 경우.
+func TestFetchSourceGetsCommitNoLongerOnBranch(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	work := filepath.Join(dir, "work")
+	git(t, "", "init", "--quiet", "--initial-branch=main", work)
+	commit(t, work, "base")
+	wanted := commit(t, work, "pushed first")
+	git(t, work, "branch", "keep")
+	git(t, work, "reset", "--quiet", "--hard", "HEAD~1")
+	commit(t, work, "force-pushed")
+	origin := filepath.Join(dir, "origin.git")
+	git(t, "", "clone", "--quiet", "--bare", work, origin)
+
+	// 로컬 경로는 clone이 객체를 통째로 복사해 커밋이 이미 있고, file://은 전송을 거쳐 브랜치의 커밋만 받는다.
+	for name, repoURL := range map[string]string{"local path": origin, "file URL": "file://" + origin} {
+		t.Run(name, func(t *testing.T) {
+			src := filepath.Join(t.TempDir(), "src")
+			req := deploy.BuildRequest{RepoURL: repoURL, Branch: "main", CommitSHA: wanted}
+			if err := (&Builder{}).fetchSource(context.Background(), req, src); err != nil {
+				t.Fatalf("fetchSource: %v", err)
+			}
+			if head := git(t, src, "rev-parse", "HEAD"); head != wanted {
+				t.Fatalf("HEAD = %s, want %s", head, wanted)
+			}
+
+			missing := strings.Repeat("0", 39) + "1"
+			req.CommitSHA = missing
+			err := (&Builder{}).fetchSource(context.Background(), req, filepath.Join(t.TempDir(), "src"))
+			var failure *deploy.Failure
+			if !errors.As(err, &failure) || !strings.Contains(failure.Reason, "fetch commit "+missing) {
+				t.Fatalf("commit the remote does not have: err = %v, want a build failure from fetching the commit", err)
+			}
+		})
+	}
+}
+
+// 빌드 안의 조회(커밋 확인, 이미지 확인)가 돌아오지 않아도 제한 시간에서 멈추고, 빌드 단계 실패가 아닌 오류로 알린다.
+// 커밋 확인이 넘긴 것을 커밋이 없는 것으로 읽어 더 받지 않는다. Docker 대신 PATH 앞에 둔 시험용 명령을 쓴다.
+func TestBuildQueriesStopAtTimeout(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	old := queryTimeout
+	queryTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { queryTimeout = old })
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	work := filepath.Join(dir, "work")
+	git(t, "", "init", "--quiet", "--initial-branch=main", work)
+	if err := os.WriteFile(filepath.Join(work, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", "Dockerfile")
+	sha := commit(t, work, "app")
+
+	for _, tc := range []struct {
+		name, hang, want string
+	}{
+		{"commit check", "cat-file", "check commit " + sha},
+		{"image inspect", "inspect", "inspect built image"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 시험용 git과 docker: 인자에 tc.hang이 있으면 응답하지 않고, 나머지는 진짜 git으로 넘기거나(docker는) 성공한다.
+			bin := t.TempDir()
+			hang := `for a in "$@"; do [ "$a" = ` + tc.hang + ` ] && exec sleep 30; done` + "\n"
+			stubs := map[string]string{"git": hang + `exec "` + realGit + `" "$@"`, "docker": hang + "exit 0"}
+			for name, body := range stubs {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			started := time.Now()
+			_, err := (&Builder{WorkDir: t.TempDir()}).Build(context.Background(), deploy.BuildRequest{
+				RepoURL: work, Branch: "main", CommitSHA: sha, AppName: "blog", DeploymentID: 1,
+			})
+			var failure *deploy.Failure
+			if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &failure) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Build = %v; want a timeout from %q that is not a build failure", err, tc.want)
+			}
+			if waited := time.Since(started); waited > 10*time.Second {
+				t.Fatalf("Build returned after %s; the query must stop at its timeout", waited)
+			}
+		})
+	}
+}
+
+func commit(t *testing.T, dir, message string) string {
+	t.Helper()
+	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", message)
+	return git(t, dir, "rev-parse", "HEAD")
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}

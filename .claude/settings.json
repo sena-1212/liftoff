@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": []
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"${CLAUDE_PROJECT_DIR}\"/.github/pr-review/hook_pre_pr.py ] || exit 0; python3 -I \"${CLAUDE_PROJECT_DIR}\"/.github/pr-review/hook_pre_pr.py"
+          }
+        ]
+      }
+    ]
+  }
+}

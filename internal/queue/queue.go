@@ -1,0 +1,671 @@
+// Package queue는 배포 기록을 작업 큐로 쓴다: 앱마다 한 번에 하나씩 가져가 실행하고,
+// 에이전트에게 시킬 명령을 쌓고, 세대 번호로 늦은 명령과 늦은 결과를 막는다.
+//
+// 규칙을 지키는 방법은 셋이다.
+//   - 한 앱의 상태를 바꾸는 트랜잭션은 먼저 그 앱 행을 잠근다(FOR NO KEY UPDATE).
+//   - 상태 변경은 현재 상태와 세대를 조건으로 한 UPDATE로 하고 바뀐 행 수를 확인한다.
+//   - 시각은 DB의 now()만 쓴다.
+package queue
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/store"
+)
+
+// GrantTimeout은 실행 시작을 허락한 뒤 에이전트가 실행을 시작할 수 있는 시간이다.
+// 에이전트는 이보다 짧은 시간 안에 시작하지 못하면 실행하지 않는다.
+const GrantTimeout = deploy.GrantTimeout
+
+const (
+	// DefaultLease는 작업 차례의 임대 시간이다. 차례를 잡은 서버가 이 시간 안에 갱신하지 않으면 다른 서버가 넘겨받는다.
+	DefaultLease = 15 * time.Second
+	// AgentTimeout 동안 에이전트가 명령을 가져가지 않으면 연결되지 않은 것으로 본다.
+	AgentTimeout = 5 * time.Second
+	// DefaultCommandSilence 동안 에이전트가 가져간 명령을 실행 중이라고 알리지 않으면 그 명령의 결과를 알 수 없다고 본다.
+	DefaultCommandSilence = 20 * time.Second
+)
+
+// ErrLost는 이 실행이 더는 그 기록을 맡고 있지 않을 때 돌려준다(세대가 바뀌었거나 상태가 달라졌다).
+var ErrLost = errors.New("queue: deployment is no longer owned by this run")
+
+// ErrAgentLost는 명령을 가져간 에이전트가 재시작했거나 그 명령을 실행 중이라고 알리지 않을 때 돌려준다.
+// 명령이 실행됐는지는 알 수 없다.
+var ErrAgentLost = errors.New("queue: the agent that took the command restarted or stopped reporting it")
+
+// Queue는 배포 기록과 명령을 다룬다. 여러 서버가 같은 DB로 함께 써도 된다.
+type Queue struct {
+	pool  *pgxpool.Pool
+	owner string
+	// Lease는 작업 차례의 임대 시간이다.
+	Lease time.Duration
+	// CommandSilence는 에이전트가 가져간 명령을 실행 중이라고 알리지 않아도 기다리는 시간이다.
+	CommandSilence time.Duration
+}
+
+// New는 Queue를 만든다. owner는 이 서버 프로세스를 구별하는 값이며, 앱의 작업 차례를 잡을 때 적는다.
+func New(pool *pgxpool.Pool, owner string) *Queue {
+	return &Queue{pool: pool, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence}
+}
+
+// Job은 가져간 배포 기록 한 건이다.
+type Job struct {
+	DeploymentID      int64
+	AppID             int64
+	MachineID         int64
+	Generation        int64
+	Kind              store.Kind
+	AppName           string
+	RepoURL           string
+	Branch            string
+	CommitSHA         string
+	HealthPath        string
+	Port              int
+	Image             string // 롤백이 쓸 이미지. 빌드하는 작업이면 빈 값
+	PreviousContainer string // 지금 서비스 중인 컨테이너. 첫 배포면 빈 값
+}
+
+// DeployJob은 배포 흐름에 넘길 값으로 바꾼다.
+func (j Job) DeployJob() deploy.Job {
+	return deploy.Job{
+		DeploymentID:      j.DeploymentID,
+		AppID:             j.AppID,
+		AppName:           j.AppName,
+		Host:              j.AppName + ".localhost",
+		RepoURL:           j.RepoURL,
+		Branch:            j.Branch,
+		CommitSHA:         j.CommitSHA,
+		Port:              j.Port,
+		HealthPath:        j.HealthPath,
+		Image:             j.Image,
+		PreviousContainer: j.PreviousContainer,
+	}
+}
+
+// ClaimNext는 작업 차례가 비어 있고 확인 중인 작업이 없는 앱에서 가장 오래 기다린 기록을 가져가 진행 중으로 바꾸고,
+// 그 앱의 작업 차례를 잡는다. 차례는 Release를 부를 때까지 잡고 있으며, 그동안 Renew로 임대를 갱신해야 한다.
+// 앱이 배치된 머신의 에이전트가 연결되어 있지 않으면 그 앱의 기록은 가져가지 않는다.
+// 가져갈 것이 없으면 nil을 돌려준다. 다른 서버가 잠근 앱은 기다리지 않고 건너뛴다.
+//
+// ClaimTurn과 StartNext를 한 트랜잭션으로 묶은 것이다. 실행 전에 프록시를 점검하는 서버는 그 둘을 따로 쓴다.
+func (q *Queue) ClaimNext(ctx context.Context) (*Job, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	var appID int64
+	err = tx.QueryRow(ctx, `
+		SELECT a.id
+		FROM apps a
+		JOIN machines m ON m.id = a.machine_id
+		WHERE a.turn_holder IS NULL
+		  AND m.agent_seen_at > now() - make_interval(secs => $1)
+		  AND `+sqlHasQueued+`
+		  AND NOT `+sqlHasActive+`
+		  AND NOT `+sqlHasOpenCall+`
+		ORDER BY (SELECT min(d.id) FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued')
+		LIMIT 1
+		FOR NO KEY UPDATE OF a SKIP LOCKED`, AgentTimeout.Seconds()).Scan(&appID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// 앱 행을 잠근 뒤 새 문장으로 다시 확인한다. 위의 조건은 잠금을 얻기 전의 모습일 수 있다.
+	var busy bool
+	if err := tx.QueryRow(ctx, `
+		SELECT a.turn_holder IS NOT NULL OR `+sqlHasActive+` OR `+sqlHasOpenCall+` FROM apps a WHERE a.id = $1`,
+		appID).Scan(&busy); err != nil {
+		return nil, err
+	}
+	if busy {
+		return nil, nil
+	}
+	turn, err := q.takeTurn(ctx, tx, appID)
+	if err != nil {
+		return nil, err
+	}
+	job, err := startNext(ctx, tx, turn)
+	if err != nil || job == nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// Release는 job이 잡은 작업 차례를 놓는다. 결과를 기록하고 컨테이너 정리까지 끝난 뒤에 부른다.
+// 세대가 바뀌었으면(다른 쪽이 넘겨받았으면) 아무것도 하지 않는다.
+func (q *Queue) Release(ctx context.Context, job Job) error {
+	_, err := q.pool.Exec(ctx, `
+		UPDATE apps SET turn_holder = NULL, turn_expires_at = NULL, retry_after = NULL
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
+		job.AppID, job.Generation, q.owner)
+	return err
+}
+
+// Renew는 job이 잡은 작업 차례의 임대를 늘린다. 이미 만료됐거나 다른 쪽이 넘겨받았으면 ErrLost를 돌려준다.
+// 만료된 임대는 아직 아무도 넘겨받지 않았더라도 갱신하지 않는다.
+func (q *Queue) Renew(ctx context.Context, job Job) error {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// 앱 행을 잠근 뒤의 시각으로 만료를 본다. now()는 트랜잭션을 시작한 때라, 잠금을 기다리는 동안 만료된 임대를 갱신할 수 있다.
+	if _, err := lockApp(ctx, tx, job.AppID); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE apps SET turn_expires_at = clock_timestamp() + make_interval(secs => $4)
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3 AND turn_expires_at >= clock_timestamp()`,
+		job.AppID, job.Generation, q.owner, q.Lease.Seconds())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLost
+	}
+	return tx.Commit(ctx)
+}
+
+// TakeOverExpired는 임대가 만료된 작업 차례 하나를 넘겨받는다. 세대를 올려 이전 서버의 명령과 기록을 막고,
+// 진행 중이던 기록은 다시 실행하지 않고 확인 중으로 바꾼다. 넘겨받은 것이 있으면 true를 돌려준다.
+func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var appID int64
+	err = tx.QueryRow(ctx, `
+		SELECT id FROM apps
+		WHERE turn_holder IS NOT NULL AND turn_expires_at < now()
+		ORDER BY turn_expires_at
+		LIMIT 1
+		FOR NO KEY UPDATE SKIP LOCKED`).Scan(&appID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// 잠금을 얻은 뒤 만료를 다시 확인한다. 그 사이에 갱신됐거나 놓였을 수 있다.
+	var expired bool
+	if err := tx.QueryRow(ctx, `
+		SELECT turn_holder IS NOT NULL AND turn_expires_at < now() FROM apps WHERE id = $1`,
+		appID).Scan(&expired); err != nil {
+		return false, err
+	}
+	if !expired {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE deployments
+		SET status = 'verifying', waiting_reason = 'the server that ran this deployment stopped responding'
+		WHERE app_id = $1 AND status = 'running'`, appID); err != nil {
+		return false, err
+	}
+	if err := bumpGeneration(ctx, tx, appID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+// UpdateWaitingReasons는 대기 중인 기록에 에이전트가 연결되지 않아 기다린다는 사유를 적거나 지운다.
+func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
+	_, err := q.pool.Exec(ctx, `
+		UPDATE deployments d
+		SET waiting_reason = COALESCE(w.agent_reason, w.wait_reason)
+		FROM (
+			SELECT d2.id,
+			       CASE WHEN m.agent_seen_at > now() - make_interval(secs => $1) THEN NULL
+			            ELSE 'the agent of machine ' || m.name || ' is not connected' END AS agent_reason,
+			       a.wait_reason
+			FROM deployments d2
+			JOIN apps a ON a.id = d2.app_id
+			JOIN machines m ON m.id = a.machine_id
+			WHERE d2.status = 'queued'
+		) w
+		WHERE d.id = w.id AND d.status = 'queued'
+		  AND d.waiting_reason IS DISTINCT FROM COALESCE(w.agent_reason, w.wait_reason)`,
+		AgentTimeout.Seconds())
+	return err
+}
+
+// lockApp은 앱 행을 잠그고 현재 세대를 돌려준다.
+func lockApp(ctx context.Context, tx pgx.Tx, appID int64) (generation int64, err error) {
+	err = tx.QueryRow(ctx, `SELECT generation FROM apps WHERE id = $1 FOR NO KEY UPDATE`, appID).Scan(&generation)
+	return generation, err
+}
+
+// StageCompleted는 끝낸 단계와 그때까지 정해진 이미지·컨테이너를 기록한다.
+func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage, image, container string) error {
+	tag, err := q.pool.Exec(ctx, `
+		UPDATE deployments
+		SET completed_stage = $3,
+		    image = COALESCE(NULLIF($4, ''), image),
+		    container = COALESCE(NULLIF($5, ''), container)
+		WHERE id = $1 AND status = 'running' AND generation = $2`,
+		job.DeploymentID, job.Generation, string(stage), image, container)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLost
+	}
+	return nil
+}
+
+// Finish는 흐름의 결과(성공, 실패, 취소)를 기록한다. 성공이면 같은 트랜잭션에서 그 기록을 서비스 중으로 표시한다.
+func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
+	var status store.Status
+	switch res.Outcome {
+	case deploy.Succeeded:
+		status = store.StatusSucceeded
+	case deploy.Failed:
+		status = store.StatusFailed
+	case deploy.Canceled:
+		status = store.StatusCanceled
+	default:
+		return fmt.Errorf("queue: cannot record outcome %q", res.Outcome)
+	}
+
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	generation, err := lockApp(ctx, tx, job.AppID)
+	if err != nil {
+		return err
+	}
+	if generation != job.Generation {
+		return ErrLost
+	}
+	var stage, reason *string
+	if res.Outcome == deploy.Failed {
+		s, r := string(res.Stage), res.Reason
+		stage, reason = &s, &r
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE deployments
+		SET status = $3, finished_at = now(), failure_stage = $4, failure_reason = $5,
+		    image = COALESCE(NULLIF($6, ''), image),
+		    container = COALESCE(NULLIF($7, ''), container),
+		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
+		    keep_container = $8
+		WHERE id = $1 AND status = 'running' AND generation = $2`,
+		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, res.Container, res.KeepContainer)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLost
+	}
+	if res.Outcome == deploy.Succeeded {
+		// 방금 전환했으므로 프록시의 대상은 이 기록의 컨테이너다.
+		if _, err := tx.Exec(ctx, `UPDATE apps SET serving_deployment_id = $2, proxy_mismatch = false WHERE id = $1`,
+			job.AppID, job.DeploymentID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// MarkVerifying은 결과를 알 수 없게 된 기록을 확인 중으로 바꾼다. 세대를 올려, 그때까지 만든 명령 가운데
+// 아직 실행 시작을 허락받지 않은 것을 무효로 한다. 확인 중인 동안 그 앱의 다음 작업은 시작되지 않는다.
+func (q *Queue) MarkVerifying(ctx context.Context, job Job, reason string) error {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	generation, err := lockApp(ctx, tx, job.AppID)
+	if err != nil {
+		return err
+	}
+	if generation != job.Generation {
+		return ErrLost
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE deployments SET status = 'verifying', waiting_reason = $3
+		WHERE id = $1 AND status = 'running' AND generation = $2`,
+		job.DeploymentID, job.Generation, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLost
+	}
+	if err := bumpGeneration(ctx, tx, job.AppID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// bumpGeneration은 앱의 세대를 올리고 작업 차례를 비우며, 이전 세대의 실행 시작 전 명령을 무효로 한다.
+// 앱 행을 잠근 뒤에 부른다.
+func bumpGeneration(ctx context.Context, tx pgx.Tx, appID int64) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE apps SET generation = generation + 1, turn_holder = NULL, turn_expires_at = NULL WHERE id = $1`, appID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE commands SET status = 'void', finished_at = now()
+		WHERE app_id = $1 AND status IN ('pending', 'delivered')
+		  AND generation < (SELECT generation FROM apps WHERE id = $1)`, appID)
+	return err
+}
+
+// CommandKind는 에이전트에게 시키는 일의 종류다.
+type CommandKind string
+
+const (
+	CommandBuild    CommandKind = "build"
+	CommandStart    CommandKind = "start"
+	CommandSwitch   CommandKind = "switch"
+	CommandRemove   CommandKind = "remove"
+	CommandObserve  CommandKind = "observe"  // 전환 호출과 프록시 대상의 조회
+	CommandRegister CommandKind = "register" // 프록시가 잃은 대상의 재등록
+	CommandSweep    CommandKind = "sweep"    // 남은 컨테이너 정리
+	CommandAbort    CommandKind = "abort"    // 끝났는지 모르는 전환의 새 컨테이너를 멈춰 결과를 확정
+)
+
+// NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령이 그렇다.
+func (k CommandKind) NeedsGrant() bool {
+	switch k {
+	case CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort:
+		return true
+	}
+	return false
+}
+
+// needsRunningDeployment는 진행 중인 배포 기록이 있어야 만들 수 있는 명령인지다.
+func (k CommandKind) needsRunningDeployment() bool {
+	return k == CommandBuild || k == CommandStart || k == CommandSwitch
+}
+
+// 명령의 상태.
+const (
+	CommandPending   = "pending"   // 에이전트가 가져가기를 기다린다
+	CommandDelivered = "delivered" // 에이전트가 가져갔다
+	CommandStarted   = "started"   // 실행 시작을 허락했다
+	CommandFinished  = "finished"  // 결과를 받았다
+	CommandVoid      = "void"      // 무효. 실행되지 않는다
+)
+
+// 명령의 결과.
+const (
+	OutcomeOK      = "ok"
+	OutcomeFailed  = "failed"  // 확실히 실패했고 효력이 남지 않았다
+	OutcomeUnknown = "unknown" // 실행됐는지 알 수 없다
+)
+
+// Command는 명령 한 건이다.
+type Command struct {
+	ID         string
+	Kind       CommandKind
+	Payload    json.RawMessage
+	Status     string
+	Handle     string
+	GrantInfo  json.RawMessage
+	GrantedAt  *time.Time
+	Outcome    string
+	Reason     string
+	Result     json.RawMessage
+	FinishedAt *time.Time
+	CreatedAt  time.Time // 명령을 만든 때의 DB 시각. 에이전트는 이보다 뒤에 실행한다
+}
+
+const commandColumns = `id::text, kind, payload, status, COALESCE(handle, ''), grant_info, granted_at,
+	COALESCE(outcome, ''), COALESCE(reason, ''), result, finished_at, created_at`
+
+// scanCommand는 commandColumns를 읽는다. extra는 그 뒤에 더 고른 열이다.
+func scanCommand(row pgx.Row, extra ...any) (Command, error) {
+	var c Command
+	dest := append([]any{&c.ID, &c.Kind, &c.Payload, &c.Status, &c.Handle, &c.GrantInfo, &c.GrantedAt,
+		&c.Outcome, &c.Reason, &c.Result, &c.FinishedAt, &c.CreatedAt}, extra...)
+	err := row.Scan(dest...)
+	return c, err
+}
+
+// CreateCommand는 job의 머신에 보낼 명령을 만든다. 세대가 바뀌었으면 명령을 만들지 않고 ErrLost를 돌려준다.
+// 빌드·컨테이너 실행·전환 명령은 기록이 진행 중일 때만 만든다. 그 밖의 명령(삭제, 조회, 재등록, 정리)은
+// 결과를 기록한 뒤의 정리나 기록 없는 점검에도 쓰므로 세대만 확인한다(세대가 같으면 이 실행이 아직 작업 차례를 잡고 있다).
+func (q *Queue) CreateCommand(ctx context.Context, job Job, kind CommandKind, payload any) (string, error) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	generation, err := lockApp(ctx, tx, job.AppID)
+	if err != nil {
+		return "", err
+	}
+	if generation != job.Generation {
+		return "", ErrLost
+	}
+	if kind.needsRunningDeployment() {
+		var status store.Status
+		err := tx.QueryRow(ctx, `SELECT status FROM deployments WHERE id = $1`, job.DeploymentID).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != store.StatusRunning) {
+			return "", ErrLost
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	var deploymentID *int64
+	if job.DeploymentID != 0 {
+		deploymentID = &job.DeploymentID
+	}
+	var id string
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO commands (machine_id, app_id, deployment_id, generation, kind, payload)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id::text`,
+		job.MachineID, job.AppID, deploymentID, job.Generation, string(kind), data).Scan(&id); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// WaitCommand는 명령이 끝나거나(finished) 무효가 될 때까지 기다렸다가 그 명령을 돌려준다.
+// 명령을 가져간 에이전트가 재시작했거나(그 머신에서 다른 인스턴스가 명령을 가져감) CommandSilence 동안
+// 그 명령을 실행 중이라고 알리지 않으면 그때까지의 명령과 함께 ErrAgentLost를 돌려준다.
+// 아직 가져가지 않은 명령도 그 머신의 에이전트가 CommandSilence 동안 명령을 가져가지 않았으면 같다(연결이 끊긴 것이다).
+func (q *Queue) WaitCommand(ctx context.Context, id string) (Command, error) {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var agentLost bool
+		cmd, err := scanCommand(q.pool.QueryRow(ctx, `
+			SELECT `+commandColumns+`,
+			       status IN ('delivered', 'started') AND (
+			           agent_instance_id IS DISTINCT FROM
+			               (SELECT m.agent_instance_id FROM machines m WHERE m.id = commands.machine_id)
+			           OR reported_at < now() - make_interval(secs => $2)
+			           OR outcome IS NOT NULL)
+			       OR status = 'pending' AND COALESCE(
+			           (SELECT m.agent_seen_at FROM machines m WHERE m.id = commands.machine_id)
+			               < now() - make_interval(secs => $2), true)
+			FROM commands WHERE id = $1`, id, q.CommandSilence.Seconds()), &agentLost)
+		if err != nil {
+			return Command{}, err
+		}
+		if cmd.Status == CommandFinished || cmd.Status == CommandVoid {
+			return cmd, nil
+		}
+		if agentLost {
+			return cmd, ErrAgentLost
+		}
+		select {
+		case <-ctx.Done():
+			return Command{}, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// Poll은 에이전트가 부른다. 그 머신의 대기 중인 명령을 가져가 전달됨으로 바꾸고,
+// 에이전트의 인스턴스 ID와 실행 중이라고 알린 명령을 기록한다.
+func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, limit int) ([]Command, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		UPDATE machines SET agent_instance_id = $2, agent_seen_at = now() WHERE id = $1`,
+		machineID, instanceID); err != nil {
+		return nil, err
+	}
+	if len(running) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE commands SET reported_at = now()
+			WHERE id = ANY($1::uuid[]) AND machine_id = $2 AND agent_instance_id = $3
+			  AND status IN ('delivered', 'started')`,
+			running, machineID, instanceID); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := tx.Query(ctx, `
+		UPDATE commands SET status = 'delivered', agent_instance_id = $2, delivered_at = now(), reported_at = now()
+		WHERE id IN (
+			SELECT id FROM commands
+			WHERE machine_id = $1 AND status = 'pending'
+			ORDER BY created_at
+			LIMIT $3
+			FOR UPDATE SKIP LOCKED)
+		RETURNING `+commandColumns, machineID, instanceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	commands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Command, error) { return scanCommand(row) })
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return commands, nil
+}
+
+// Grant는 에이전트가 컨테이너 실행·전환·삭제를 시작해도 되는지 정한다.
+// 명령을 가져간 그 에이전트 인스턴스이고 명령의 세대가 앱의 현재 세대와 같을 때만 허락한다.
+// 허락하지 않는 명령은 무효로 바꾼다. 허락 응답이 유실됐을 때를 위해, 같은 인스턴스가 GrantTimeout 안에
+// 다시 물으면 같은 답을 준다.
+func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceID, handle string, info json.RawMessage) (bool, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+
+	var appID int64
+	err = tx.QueryRow(ctx, `SELECT app_id FROM commands WHERE id = $1 AND machine_id = $2`, commandID, machineID).Scan(&appID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	appGeneration, err := lockApp(ctx, tx, appID)
+	if err != nil {
+		return false, err
+	}
+	var (
+		status      string
+		generation  int64
+		agent       *string
+		grantRecent bool
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT status, generation, agent_instance_id,
+		       COALESCE(granted_at > now() - make_interval(secs => $2), false)
+		FROM commands WHERE id = $1 FOR UPDATE`,
+		commandID, GrantTimeout.Seconds()).Scan(&status, &generation, &agent, &grantRecent); err != nil {
+		return false, err
+	}
+	sameAgent := agent != nil && *agent == instanceID
+	current := generation == appGeneration
+
+	switch {
+	case status == CommandDelivered && sameAgent && current:
+		if _, err := tx.Exec(ctx, `
+			UPDATE commands SET status = 'started', granted_at = now(), handle = NULLIF($2, ''), grant_info = $3
+			WHERE id = $1`, commandID, handle, info); err != nil {
+			return false, err
+		}
+		return true, tx.Commit(ctx)
+	case status == CommandStarted && sameAgent && current && grantRecent:
+		return true, nil
+	case status == CommandPending || status == CommandDelivered:
+		if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void', finished_at = now() WHERE id = $1`, commandID); err != nil {
+			return false, err
+		}
+		return false, tx.Commit(ctx)
+	default:
+		return false, nil
+	}
+}
+
+// FinishCommand는 에이전트가 보낸 결과를 기록한다. 같은 결과를 다시 보내도 한 번만 반영된다.
+// 무효가 된 명령이거나 다른 에이전트 인스턴스가 가져간 명령이면 false를 돌려준다.
+func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error) {
+	if outcome == OutcomeUnknown {
+		// 실행 시작을 허락받은 프록시 호출(전환, 재등록)을 에이전트가 끝까지 지켜보지 못했다. 호출은 프록시 안에서
+		// 계속될 수 있으므로 끝난 것으로 적지 않는다. 기다리던 서버는 결과를 알 수 없다고 보고, 확정 절차가 조회로 정한다.
+		tag, err := q.pool.Exec(ctx, `
+			UPDATE commands SET outcome = 'unknown', reason = NULLIF($4, '')
+			WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3
+			  AND status = 'started' AND kind IN ('switch', 'register')`,
+			commandID, machineID, instanceID, reason)
+		if err != nil {
+			return false, err
+		}
+		if tag.RowsAffected() == 1 {
+			return true, nil
+		}
+	}
+	tag, err := q.pool.Exec(ctx, `
+		UPDATE commands
+		SET status = 'finished', outcome = $4, reason = NULLIF($5, ''), result = $6, finished_at = now()
+		WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3 AND status IN ('delivered', 'started')`,
+		commandID, machineID, instanceID, outcome, reason, result)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 1 {
+		return true, nil
+	}
+	var already bool
+	err = q.pool.QueryRow(ctx, `
+		SELECT status = 'finished' AND agent_instance_id = $3
+		FROM commands WHERE id = $1 AND machine_id = $2`, commandID, machineID, instanceID).Scan(&already)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return already, err
+}
