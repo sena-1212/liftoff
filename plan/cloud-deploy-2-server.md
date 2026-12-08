@@ -26,9 +26,9 @@
   - `cmd/liftoff-server`: `LIFTOFF_CLIENT_IP_HEADER`가 비어 있으면 끔. 값이 HTTP 헤더 이름으로 쓸 수 없는 문자(공백·제어 문자·구분자)를 담으면 그 이름을 담은 오류로 시작하지 않는다. DB 연결 전에 검사한다.
   - 파일: `internal/api/api.go`, `internal/api/requestlog.go`, `internal/api/requestlog_test.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`
   - 테스트: `make test PKG='./internal/api/ ./cmd/liftoff-server/'`, `make lint`
-- [ ] 1-2. **요청 읽기 시간 상한** (요구 11)
-  - `http.Server`에 `ReadTimeout` 20초를 두고 `ReadHeaderTimeout` 10초는 그대로 둔다. 20초는 헤더와 본문을 합친 상한으로, GitHub가 웹훅 응답을 기다리는 10초보다 여유가 있다. `IdleTimeout`을 따로 두지 않으면 keep-alive 대기도 20초가 되므로 운영 검증에서 Tunnel 연결 재사용과 웹훅 202를 확인한다.
-  - 상한 값과 `http.Server` 구성을 시험할 수 있게 `run()` 밖의 함수로 뺀다. 시험은 같은 구성에 짧은 상한을 주고 서명된 웹훅 본문을 상한보다 느리게 보내 연결이 끊기고 배포 기록이 없는지, 실제 구성의 `ReadTimeout`이 20초인지 본다.
+- [x] 1-2. **요청 읽기 시간 상한** (요구 11)
+  - `http.Server`에 `ReadTimeout` 20초를 두고 `ReadHeaderTimeout` 10초는 그대로 둔다. 20초는 헤더와 본문을 합친 상한으로, GitHub가 웹훅 응답을 기다리는 10초보다 여유가 있다. `IdleTimeout`을 따로 두지 않으면 keep-alive 대기도 20초가 되므로, 운영 검증에서 20초 넘게 쉰 뒤의 앱 조회 200과 웹훅 202로 `cloudflared`가 끊긴 연결을 다시 잡는지 확인한다.
+  - 상한 값과 `http.Server` 구성을 시험할 수 있게 `run()` 밖의 함수로 뺀다. 시험은 같은 구성에 짧은 상한을 주고 서명된 웹훅 본문을 상한보다 느리게 보내 상한의 두 배 안에 연결이 끊기고 배포 기록이 없는지, 같은 구성에서 정상 속도의 웹훅이 202인지, 실제 구성의 `ReadTimeout`이 20초인지 본다.
   - 파일: `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`
   - 테스트: `make test PKG=./cmd/liftoff-server/`, `make lint`
 - [ ] 2. **기반 자원과 Cloudflare** (요구 2, 3, 5, 7, 8, 10과 4의 SSH)
@@ -49,13 +49,13 @@
   - 파일: `liftoff-infra/server.tf`, `liftoff-infra/cloud-init.yaml`, `liftoff-infra/variables.tf`, `liftoff-infra/README.md`
   - 테스트: `terraform plan` 검토 후 사용자 확인을 받아 각 `terraform apply`, 첫 VM 부팅 뒤 IAP 접속·Tunnel 연결·서버 유닛 미기동, DB 역할 설정 뒤 마이그레이션 기록 테이블 없음, `db_ready = true` 적용·재부팅 직후 IAP로 DB 접속 값만 넘긴 `psql` 컨테이너에서 마이그레이션 기록 테이블 생성과 서버 역할(`cloudsqlsuperuser` 아님, DB 소유자), `curl https://api.mainship.cloud/healthz` 200과 `curl -I http://api.mainship.cloud/healthz`의 HTTPS 넘김, 두 컨테이너가 같은 네트워크에 붙어 있는지, 유닛 상태와 실행 중인 이미지 ID 대조, 다시 `terraform plan`이 "No changes"
 - [ ] 4. **운영 검증과 마무리** (완료 기준 전부)
-  - spec의 검증 방법을 차례로 실행한다: `gcloud compute instances list`로 VM 수·종류·리전, 실행 중인 서버 컨테이너의 환경에서 DB 연결 주소의 호스트·포트만 뽑아(전체 출력 금지) Cloud SQL 사설 주소와 대조, Cloudflare API로 Tunnel 연결 상태·ingress·영역 설정 두 값, 원본 직접 연결 불가(외부 IP 없음, 인바운드 규칙), 운영자 토큰으로 `POST /apps`로 검증용 저장소를 등록한 뒤 토큰 유무 401·200, 그 저장소의 JSON push 웹훅 202와 배포 이력 SHA, 그 전달의 웹훅 요청 로그가 Cloud Logging에 있는지, VM 재부팅과 서버 프로세스 SIGKILL을 각각 시험해 두 경우 모두 사람 손 없이 5분 안에 공개 `/healthz` 200(재부팅은 유닛 성공과 두 컨테이너의 같은 네트워크 연결도 확인), 출구 IPv4를 아는 단말에서 `curl -4`로 다른 IP를 `CF-Connecting-IP`에 넣어 토큰을 붙인 앱을 조회하고 응답 `X-Request-Id`의 로그 `client_ip`가 출구 IPv4와 같은지와 같은 기간 로그에 비밀값 세 개가 없는지, 요청 수 제한(같은 출구 IP에서 빈 집계 창마다 `/apps`에 100회와 300회를 각각 10초 안에 보내고 경과 시간·429 개수를 기록: 첫째 0개, 둘째 1개 이상, 마지막 요청 10초 뒤 토큰을 붙인 앱 조회 200), 이미지 갱신·롤백 절차 한 번, `gitleaks`(두 저장소 이력), state 버킷과 상위 IAM을 합산해 객체를 읽을 수 있는 주체가 운영자뿐인지(Google 관리 서비스 에이전트 제외), 공개 접근 방지, 예산 수신자. 검증 출력에 컨테이너 환경 전체를 찍지 않는다.
+  - spec의 검증 방법을 차례로 실행한다: `gcloud compute instances list`로 VM 수·종류·리전, 실행 중인 서버 컨테이너의 환경에서 DB 연결 주소의 호스트·포트만 뽑아(전체 출력 금지) Cloud SQL 사설 주소와 대조, Cloudflare API로 Tunnel 연결 상태·ingress·영역 설정 두 값, 원본 직접 연결 불가(외부 IP 없음, 인바운드 규칙), 운영자 토큰으로 `POST /apps`로 검증용 저장소를 등록한 뒤 토큰 유무 401·200, 그 저장소의 JSON push 웹훅 202와 배포 이력 SHA, 그 전달의 웹훅 요청 로그가 Cloud Logging에 있는지, 30초 넘게 요청 없이 둔 뒤 토큰을 붙인 앱 조회 200과 새 push의 웹훅 202(읽기 상한과 keep-alive), VM 재부팅과 서버 프로세스 SIGKILL을 각각 시험해 두 경우 모두 사람 손 없이 5분 안에 공개 `/healthz` 200(재부팅은 유닛 성공과 두 컨테이너의 같은 네트워크 연결도 확인), 출구 IPv4를 아는 단말에서 `curl -4`로 다른 IP를 `CF-Connecting-IP`에 넣어 토큰을 붙인 앱을 조회하고 응답 `X-Request-Id`의 로그 `client_ip`가 출구 IPv4와 같은지와 같은 기간 로그에 비밀값 세 개가 없는지, 요청 수 제한(같은 출구 IP에서 빈 집계 창마다 `/apps`에 100회와 300회를 각각 10초 안에 보내고 경과 시간·429 개수를 기록: 첫째 0개, 둘째 1개 이상, 마지막 요청 10초 뒤 토큰을 붙인 앱 조회 200), 이미지 갱신·롤백 절차 한 번, `gitleaks`(두 저장소 이력), state 버킷과 상위 IAM을 합산해 객체를 읽을 수 있는 주체가 운영자뿐인지(Google 관리 서비스 에이전트 제외), 공개 접근 방지, 예산 수신자. 검증 출력에 컨테이너 환경 전체를 찍지 않는다.
   - 전체 `make test`, `make lint`, check-spec 뒤 `units/cloud-deploy.md`의 2단위를 `완료`로 바꾼다.
   - 파일: `units/cloud-deploy.md`, `liftoff-infra/README.md`
   - 테스트: 위 검증 명령 전부, 마지막 `terraform plan` "No changes", 아래 `## 테스트`의 전체 검증, check-spec
 
 ## 테스트
-- `liftoff`: `make dev-up` 뒤 `make test`, `make lint`. e2e는 돌리지 않는다(바뀐 코드는 요청 로그의 `client_ip`뿐이고 e2e는 이 헤더를 설정하지 않으므로 지금 동작과 같다).
+- `liftoff`: `make dev-up` 뒤 `make test`, `make lint`. e2e는 돌리지 않는다(바뀐 코드는 요청 로그의 `client_ip`와 `http.Server` 읽기 상한이다. e2e는 이 헤더를 설정하지 않고 요청이 20초 안에 끝나므로 지금 동작과 같고, 읽기 상한은 `make test PKG=./cmd/liftoff-server/`의 시험이 본다).
 - `liftoff-infra`: `terraform fmt -check`, `terraform validate`, `terraform plan`, apply 뒤 "No changes".
 - 운영: spec의 검증 방법을 실제 GCP·Cloudflare에서 실행한다.
 
@@ -72,5 +72,5 @@
 - Cloud SQL은 Enterprise edition을 명시한다(PostgreSQL 16 이상의 기본은 Enterprise Plus라 공유 코어 머신이 없다). 예상 비용(서울, 월): e2-small 약 $16, `db-f1-micro`와 저장소 약 $12, Cloud NAT(게이트웨이와 공인 IPv4) 약 $4.7과 처리량, 나머지 무료 사용량 안. 합계 약 $33. 사용자 규모가 커지면 인스턴스 등급만 올린다.
 - 후속(증설 단위): 서버 수 × 서버별 `pool_max_conns`에 마이그레이션·운영 연결 여유를 더해 DB 연결 한도와 대조하고(`internal/store/store.go:60`), Tunnel 커넥터 복제와 서버 장애 시 트래픽 전환을 검증한다. 이중화·LB·업타임 알림은 그때 한다.
 - `terraform apply`는 실제 비용이 드는 외부 작업이라 plan 결과를 보여 주고 사용자 확인을 받은 뒤 실행한다. GCP 가입은 2번 단계 시작 직전에 사용자가 한다.
-- 요청 읽기 상한은 서버 전체에 둔다. 웹훅은 서명 검사 전에 본문을 최대 25 MiB까지 읽고(`internal/api/webhook.go:28`), Cloudflare와 `cloudflared`는 업로드 본문을 다 받은 뒤가 아니라 흘려 넘기므로 느린 본문이 원본까지 온다. 다른 경로는 본문이 1 MiB 이하이고 에이전트 poll은 바로 답하는 짧은 요청이라 서버 전체 상한에 걸리지 않는다.
+- 요청 읽기 상한은 서버 전체에 둔다. 웹훅은 서명 검사 전에 본문을 최대 25 MiB까지 읽고(`internal/api/webhook.go:28`), Cloudflare는 업로드 본문을 다 받은 뒤가 아니라 흘려 넘기고(https://github.com/cloudflare/cloudflared/issues/1485#issuecomment-3448774715) `cloudflared`도 QUIC 스트림을 그대로 요청 본문으로 넘기므로(`connection/quic_connection.go`) 느린 본문이 원본까지 올 수 있다. 원본까지의 지연은 실측하지 않았고, 상한은 그와 무관하게 인증 전 읽기를 유한하게 하려고 둔다. 다른 경로는 본문이 1 MiB 이하이고 에이전트 poll은 바로 답하는 짧은 요청이라 서버 전체 상한에 걸리지 않는다.
 - `liftoff-infra`는 다른 저장소라 이 저장소의 check-spec 파일 대조에서는 빠진다. 그 저장소의 PR에서 따로 본다.

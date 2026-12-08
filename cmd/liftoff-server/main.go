@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -111,13 +112,7 @@ func run(logger *slog.Logger) error {
 	apiLog := logger.With("component", "api")
 	apiServer := api.New(st, []byte(webhookSecret), opToken, apiLog)
 	apiServer.ClientIPHeader = ipHeader
-	srv := &http.Server{
-		Addr:              listenAddr,
-		Handler:           apiServer.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		// net/http가 스스로 남기는 오류(핸들러의 panic, 잘못된 연결)다.
-		ErrorLog: slog.NewLogLogger(apiLog.Handler(), slog.LevelError),
-	}
+	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	logger.Info("liftoff-server listening", "addr", listenAddr)
@@ -164,6 +159,25 @@ func run(logger *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// 요청을 읽는 시간 상한이다. readTimeout은 헤더와 본문을 합친 값이며, 웹훅이 서명 검사 전에 본문을 최대 25 MiB까지
+// 읽으므로 느리게 보내는 연결을 끊는다. 쓰기에는 상한을 두지 않고, keep-alive 대기는 IdleTimeout이 없어 readTimeout을 따른다.
+const (
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 20 * time.Second
+)
+
+// newHTTPServer는 handler를 listenAddr에서 받는 서버를 만든다. errorLog는 net/http가 스스로 남기는
+// 오류(핸들러의 panic, 잘못된 연결)를 받는다.
+func newHTTPServer(listenAddr string, handler http.Handler, errorLog *log.Logger) *http.Server {
+	return &http.Server{
+		Addr:              listenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		ErrorLog:          errorLog,
+	}
 }
 
 // operatorToken은 관리 API가 받는 운영자 토큰(LIFTOFF_OPERATOR_TOKEN)을 읽는다. 없거나 비었거나 앞뒤에
