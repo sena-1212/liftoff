@@ -15,26 +15,36 @@ type Server struct {
 	store         *store.Store
 	queue         *queue.Queue
 	webhookSecret []byte
-	log           *slog.Logger
+	// operatorTokenHash는 관리 경로가 받는 운영자 토큰의 SHA-256 값이다. 토큰 값 자체는 두지 않는다.
+	operatorTokenHash []byte
+	log               *slog.Logger
 }
 
-// New는 Server를 만든다. webhookSecret은 비어 있으면 안 된다.
-func New(st *store.Store, webhookSecret []byte, logger *slog.Logger) *Server {
-	return &Server{store: st, queue: queue.New(st.Pool(), "api"), webhookSecret: webhookSecret, log: logger}
+// New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
+// operatorToken이 비어 있으면 관리 경로는 모든 요청을 거부한다.
+func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *slog.Logger) *Server {
+	return &Server{
+		store:             st,
+		queue:             queue.New(st.Pool(), "api"),
+		webhookSecret:     webhookSecret,
+		operatorTokenHash: hashOperatorToken(operatorToken),
+		log:               logger,
+	}
 }
 
 // Handler는 API의 경로를 묶은 핸들러를 돌려준다. 요청마다 로그 한 줄을 남긴다(logRequests).
+// 관리 경로는 운영자 토큰(requireOperator)으로, 웹훅은 서명으로, 에이전트 API는 에이전트 토큰으로 검사한다.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("POST /apps", s.handleCreateApp)
-	mux.HandleFunc("GET /apps/{name}", s.handleGetApp)
-	mux.HandleFunc("GET /apps/{name}/deployments", s.handleListDeployments)
-	mux.HandleFunc("POST /apps/{name}/rollbacks", s.handleRollback)
-	mux.HandleFunc("POST /apps/{name}/auto-deploy/resume", s.handleResumeAutoDeploy)
-	mux.HandleFunc("POST /apps/{name}/deployments/{id}/redeploy", s.handleRedeploy)
+	mux.HandleFunc("POST /apps", s.requireOperator(s.handleCreateApp))
+	mux.HandleFunc("GET /apps/{name}", s.requireOperator(s.handleGetApp))
+	mux.HandleFunc("GET /apps/{name}/deployments", s.requireOperator(s.handleListDeployments))
+	mux.HandleFunc("POST /apps/{name}/rollbacks", s.requireOperator(s.handleRollback))
+	mux.HandleFunc("POST /apps/{name}/auto-deploy/resume", s.requireOperator(s.handleResumeAutoDeploy))
+	mux.HandleFunc("POST /apps/{name}/deployments/{id}/redeploy", s.requireOperator(s.handleRedeploy))
 	mux.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /agent/v1/poll", s.handleAgentPoll)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", s.handleAgentGrant)
