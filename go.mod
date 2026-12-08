@@ -2,6 +2,8 @@ module github.com/sena-1212/liftoff
 
 go 1.27
 
+toolchain go1.27.4
+
 require (
 	github.com/containerd/errdefs v1.0.0
 	github.com/jackc/pgx/v5 v5.13.0

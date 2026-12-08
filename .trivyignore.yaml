@@ -1,0 +1,10 @@
+# Trivy 이미지 검사(image composite action)에서 제외하는 취약점. 받아들인 이유와 만료일을 함께 적는다.
+# 만료일이 지나면 다시 검사에 걸리므로 그때 베이스 이미지(docker:cli)가 고쳐졌는지 확인한다.
+vulnerabilities:
+  - id: CVE-2026-17106
+    paths:
+      - usr/local/libexec/docker/cli-plugins/docker-buildx
+    statement: >-
+      docker:29.10.1-cli(최신)에 든 buildx v0.39.1(최신)이 moby/go-archive v0.2.0을 쓴다. 고친 buildx가 아직 나오지 않았다.
+      에이전트의 docker build에 buildx가 필요해 지울 수 없다. 새 buildx가 나오면 Dependabot이 베이스 이미지를 올린다.
+    expired_at: 2027-01-31

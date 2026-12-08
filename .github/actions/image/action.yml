@@ -1,0 +1,76 @@
+name: image
+description: >-
+  Dockerfile의 타깃 하나를 linux/amd64 이미지로 빌드해 러너의 Docker에 넣고(레지스트리 push 없음),
+  Trivy로 CRITICAL·HIGH 취약점을 검사한다. SARIF(trivy-<target>.sarif)는 호출한 job이 올린다.
+inputs:
+  target:
+    description: Dockerfile의 최종 타깃(server 또는 agent). 이미지 이름은 liftoff-<target>이다.
+    required: true
+outputs:
+  image:
+    description: 빌드한 이미지 참조(첫 번째 태그)
+    value: ${{ steps.ref.outputs.image }}
+  sarif-file:
+    description: Trivy SARIF 파일 경로
+    value: trivy-${{ inputs.target }}.sarif
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    - id: meta
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+      with:
+        # 레지스트리에 올릴 때는 images에 레지스트리 주소를 붙이고 push job을 더한다.
+        images: liftoff-${{ inputs.target }}
+        tags: |
+          type=sha,format=long
+          type=ref,event=branch
+
+    - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        target: ${{ inputs.target }}
+        platforms: linux/amd64
+        push: false
+        load: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        # 이미지마다 캐시 범위를 나눠 두 matrix job이 서로의 캐시를 덮어쓰지 않게 한다.
+        cache-from: type=gha,scope=${{ inputs.target }}
+        cache-to: type=gha,mode=max,scope=${{ inputs.target }}
+
+    - id: ref
+      shell: bash
+      env:
+        IMAGE: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+      run: echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+    # Trivy 액션은 2026-03 태그 덮어쓰기 사고가 있었으므로 커밋 SHA로만 고정한다.
+    # SARIF 형식에서는 limit-severities-for-sarif가 없으면 severity가 무시된다.
+    - name: Trivy (SARIF)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        version: v0.77.0
+        image-ref: ${{ steps.ref.outputs.image }}
+        scanners: vuln
+        severity: CRITICAL,HIGH
+        limit-severities-for-sarif: true
+        ignore-unfixed: true
+        trivyignores: .trivyignore.yaml
+        format: sarif
+        output: trivy-${{ inputs.target }}.sarif
+        exit-code: "0"
+
+    - name: Trivy (gate)
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        # 바로 앞 단계가 설치한 Trivy와 받아 둔 DB를 그대로 쓴다.
+        skip-setup-trivy: true
+        image-ref: ${{ steps.ref.outputs.image }}
+        scanners: vuln
+        severity: CRITICAL,HIGH
+        ignore-unfixed: true
+        trivyignores: .trivyignore.yaml
+        format: table
+        exit-code: "1"

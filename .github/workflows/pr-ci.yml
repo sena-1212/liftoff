@@ -1,0 +1,44 @@
+# PR 검사. 검사 job은 checks.yml에 있고, 브랜치 보호의 필수 검사는 pr-ci-ok 하나만 지정한다.
+name: pr-ci
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # 같은 PR에 새 커밋이 오면 이전 실행을 취소한다. 머지 큐 실행은 취소하지 않는다.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: checks
+    uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+
+  pr-ci-ok:
+    name: pr-ci-ok
+    needs: [checks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    # 저장소를 checkout하지 않으려고(권한 없음) composite action 대신 step을 직접 둔다. main-ci-ok와 같은 내용이다.
+    steps:
+      - name: Fail if any needed job failed or was cancelled
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          # skipped는 통과로 본다(예: main에서는 dependency-review가 건너뛰어진다).
+          if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
+            echo "::error::실패하거나 취소된 job이 있다."
+            exit 1
+          fi

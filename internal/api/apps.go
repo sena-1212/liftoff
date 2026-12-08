@@ -123,10 +123,10 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 	// 객체 하나만 받는다. 뒤에 다른 값이 이어지면 앞의 객체도 저장하지 않는다.
 	err := dec.Decode(&req)
 	if err == nil {
-		err = dec.Decode(&struct{}{})
-		if err == io.EOF {
+		switch err = dec.Decode(&struct{}{}); err {
+		case io.EOF:
 			err = nil
-		} else if err == nil {
+		case nil:
 			err = errors.New("trailing value")
 		}
 	}

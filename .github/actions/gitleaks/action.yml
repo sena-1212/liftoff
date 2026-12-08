@@ -1,0 +1,43 @@
+name: gitleaks
+description: >-
+  gitleaks 공식 바이너리를 버전 고정·sha256 확인 후 설치하고 git 기록에서 비밀 정보를 찾는다.
+  gitleaks-action은 조직 저장소에서 라이선스 키가 필요해 쓰지 않는다. 호출 전에 fetch-depth: 0으로 checkout한다.
+inputs:
+  log-opts:
+    description: git log 범위(예 base..head). 비우면 전체 기록을 검사한다.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install gitleaks
+      shell: bash
+      env:
+        # 버전을 올릴 때는 릴리스의 gitleaks_<버전>_checksums.txt에서 linux_x64 값을 함께 바꾼다.
+        GITLEAKS_VERSION: 8.30.1
+        GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/gitleaks"
+        mkdir -p "$dir"
+        archive="$dir/gitleaks.tar.gz"
+        curl -fsSL --retry 3 -o "$archive" \
+          "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+        echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum --check --strict -
+        tar -xzf "$archive" -C "$dir" gitleaks
+        echo "$dir" >> "$GITHUB_PATH"
+    - name: Scan git history
+      shell: bash
+      env:
+        LOG_OPTS: ${{ inputs.log-opts }}
+      run: |
+        set -euo pipefail
+        gitleaks version
+        args=(git --redact --verbose --no-banner)
+        if [[ -n "$LOG_OPTS" ]]; then
+          echo "검사 범위: $LOG_OPTS"
+          args+=(--log-opts="$LOG_OPTS")
+        else
+          echo "검사 범위: 전체 기록"
+        fi
+        gitleaks "${args[@]}" .

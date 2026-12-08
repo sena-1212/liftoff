@@ -398,13 +398,12 @@ func TestResumeAutoDeploy(t *testing.T) {
 
 	// 다음 멈춤에서 push가 없으면 예전 멈춤의 기록을 고르지 않는다. 지정하지 않으면 새 기록이 없다.
 	rollback(b)
-	n := count()
 	if created, err := f.q.ResumeAutoDeploy(ctx, blog.ID, true); err != nil || created != nil {
 		t.Fatalf("resume with nothing held = %v, %v; want no deployment", created, err)
 	}
 	rollback(a)
 	f.push(blog)
-	n = count()
+	n := count()
 	if created, err := f.q.ResumeAutoDeploy(ctx, blog.ID, false); err != nil || created != nil || count() != n || f.paused(blog) {
 		t.Fatalf("plain resume = %v, %v; records %d → %d; paused %t", created, err, n, count(), f.paused(blog))
 	}

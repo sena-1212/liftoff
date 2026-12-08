@@ -1,0 +1,9 @@
+name: setup-go
+description: go.mod에 적힌 Go 버전을 설치하고, go.sum 기준으로 모듈·빌드 캐시를 복원한다.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache-dependency-path: go.sum

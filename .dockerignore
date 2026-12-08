@@ -1,0 +1,44 @@
+# 이미지 빌드에는 go.mod, go.sum, cmd/, internal/만 필요하다(Dockerfile 참고).
+# 빌드 컨텍스트를 줄이고, 시험·문서만 바뀌었을 때 빌드 캐시가 깨지지 않게 나머지는 보내지 않는다.
+
+# 저장소·도구 메타데이터
+.git
+.github
+.githooks
+.claude
+.research
+.sstack
+.worktreeinclude
+.golangci.yml
+.hadolint.yaml
+.gitleaks.toml
+.gitleaksignore
+.trivyignore.yaml
+
+# 문서와 작업 문서
+*.md
+docs
+intent
+spec
+plan
+units
+
+# 개발 환경과 시험
+dev
+test
+**/*_test.go
+**/testdata
+internal/store/storetest
+
+# 비밀 정보가 섞이기 쉬운 파일
+.env
+.env.*
+*.pem
+*.key
+
+# 빌드 산출물
+bin
+dist
+coverage.out
+*.test
+*.out

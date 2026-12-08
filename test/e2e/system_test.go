@@ -97,13 +97,6 @@ func (p *process) signal(sig syscall.Signal) {
 	p.cmd.Process.Signal(sig)
 }
 
-// terminate는 종료 신호를 보내고 끝나기를 기다린다.
-func (p *process) terminate(t *testing.T, timeout time.Duration) {
-	t.Helper()
-	p.cmd.Process.Signal(syscall.SIGTERM)
-	p.waitExit(t, timeout)
-}
-
 // waitExit는 프로세스가 스스로 끝나기를 기다리고 걸린 시간을 돌려준다.
 func (p *process) waitExit(t *testing.T, timeout time.Duration) time.Duration {
 	t.Helper()
@@ -219,15 +212,6 @@ func (s *system) startServer(i int) *server {
 	addr := freeAddr(s.t)
 	id := fmt.Sprintf("server-%d-%d", s.starts, i+1)
 	return &server{proc: s.startServerAt(id, addr), id: id, addr: addr, url: "http://" + addr}
-}
-
-// addServer는 서버 한 대를 더 띄운다.
-func (s *system) addServer() *server {
-	s.t.Helper()
-	s.starts++
-	srv := s.startServer(len(s.servers))
-	s.servers = append(s.servers, srv)
-	return srv
 }
 
 // holder는 앱의 작업 차례를 잡고 있는 서버다. 아무도 잡고 있지 않으면 nil이다.

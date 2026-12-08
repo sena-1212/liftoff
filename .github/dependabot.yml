@@ -1,0 +1,24 @@
+# 고정한 버전·SHA·다이제스트를 주 1회 갱신한다.
+# 액션 안에 적은 도구 버전(golangci-lint, govulncheck, gitleaks와 체크섬, Trivy)은 Dependabot이 모르므로 직접 올린다.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Dockerfile의 베이스 이미지 태그와 다이제스트.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
