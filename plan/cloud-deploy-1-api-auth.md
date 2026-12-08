@@ -32,7 +32,7 @@
   - `TestOperatorTokenRotation`: 토큰 A로 앱을 등록·조회하고, 토큰을 B로 바꿔 `restartServers()`로 같은 DB·주소에 다시 띄운 뒤, 같은 조회가 A로는 401, B로는 200인지 본다.
   - 파일: `test/e2e/system_test.go`, `test/e2e/auth_test.go`
   - 테스트: `make e2e RUN='^(TestDeployDirectPushAndMerge|TestResumeDeploysLastHeldCommit|TestHistoryShowsEveryState|TestTwoServersSameDelivery|TestOperatorTokenRotation)'`
-- [ ] 3. **마무리**
+- [x] 3. **마무리**
   - 전체 `make test`, `make lint`, check-spec 뒤 `units/cloud-deploy.md`의 1단위를 `완료`로 바꾼다.
   - 파일: `units/cloud-deploy.md`
   - 테스트: `make test`, `make lint`
