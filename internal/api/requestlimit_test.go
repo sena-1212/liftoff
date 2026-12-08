@@ -21,7 +21,7 @@ func TestOversizedBodyIs413ForAgentAndActionRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(api.New(st, []byte(testSecret), logger).Handler())
+	srv := httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, logger).Handler())
 	t.Cleanup(srv.Close)
 	registerBlog(t, srv)
 
@@ -29,12 +29,15 @@ func TestOversizedBodyIs413ForAgentAndActionRequests(t *testing.T) {
 	big := `{"instance_id":"` + strings.Repeat("a", 1<<20) + `"}`
 	afterFirst := "{}" + strings.Repeat(" ", 1<<20) + "{}"
 
-	post := func(url, body string, auth bool) int {
+	// agent면 에이전트 토큰을, 아니면 운영자 토큰을 보낸다.
+	post := func(url, body string, agent bool) int {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		if auth {
+		if agent {
 			req.Header.Set("Authorization", "Bearer "+token)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+testOperatorToken)
 		}
 		status, _ := do(t, req)
 		return status
@@ -43,7 +46,7 @@ func TestOversizedBodyIs413ForAgentAndActionRequests(t *testing.T) {
 	resume := srv.URL + "/apps/blog/auto-deploy/resume"
 	cases := []struct {
 		name, url, body string
-		auth            bool
+		agent           bool
 		want            int
 	}{
 		{"poll too large", poll, big, true, http.StatusRequestEntityTooLarge},
@@ -53,7 +56,7 @@ func TestOversizedBodyIs413ForAgentAndActionRequests(t *testing.T) {
 		{"resume invalid JSON", resume, `{"deploy_latest":`, false, http.StatusBadRequest},
 	}
 	for _, c := range cases {
-		if got := post(c.url, c.body, c.auth); got != c.want {
+		if got := post(c.url, c.body, c.agent); got != c.want {
 			t.Errorf("%s: status = %d, want %d", c.name, got, c.want)
 		}
 	}

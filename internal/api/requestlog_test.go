@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sena-1212/liftoff/internal/logging"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
 // logged는 요청 하나를 logRequests로 감싼 handler에 보내고, 남은 로그 줄들과 응답을 돌려준다.
@@ -275,5 +276,62 @@ func TestRequestIDFromHeader(t *testing.T) {
 		if kept := got == c.header; kept != c.kept {
 			t.Errorf("header %q: request_id %q, kept = %t, want %t", c.header, got, kept, c.kept)
 		}
+	}
+}
+
+// 요구 6: 운영자 토큰은 성공한 요청과 인증에 실패한 요청의 로그 어디에도 남지 않는다. 인증에 실패한 요청은
+// 응답의 X-Request-Id로 상태 401의 요청 로그를 찾을 수 있다.
+func TestRequestLogOmitsOperatorToken(t *testing.T) {
+	const token = "operator-token-in-log-test"
+	st, _ := storetest.New(t)
+	var buf lockedBuffer
+	logger, err := logging.New(&buf, "debug", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(New(st, []byte("webhook-secret"), token, logger).Handler())
+	defer srv.Close()
+
+	send := func(method, path, body, auth string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", auth)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	if resp := send("POST", "/apps", `{"name":"blog","repo_url":"https://example.com/r","branch":"main"}`, "Bearer "+token); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create app: status %d", resp.StatusCode)
+	}
+	if resp := send("GET", "/apps/blog", "", "Bearer "+token); resp.StatusCode != http.StatusOK {
+		t.Fatalf("get app: status %d", resp.StatusCode)
+	}
+	// 틀린 토큰에 맞는 토큰을 이어 붙인 값도 남지 않아야 한다.
+	failed := send("GET", "/apps/blog", "", "Bearer wrong-"+token)
+	if failed.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong token: status %d", failed.StatusCode)
+	}
+	srv.Close() // 핸들러가 끝나 로그를 남길 때까지 기다린다
+
+	id := failed.Header.Get(requestIDHeader)
+	var found bool
+	for _, raw := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("log line is not JSON: %v\n%s", err, raw)
+		}
+		request, _ := line["request"].(map[string]any)
+		if line["request_id"] == id && line["msg"] == "request handled" && request["status"] == float64(http.StatusUnauthorized) {
+			found = true
+		}
+	}
+	if id == "" || !found {
+		t.Errorf("no request log with status 401 for request ID %q:\n%s", id, buf.String())
+	}
+	if strings.Contains(buf.String(), token) {
+		t.Errorf("the log contains the operator token:\n%s", buf.String())
 	}
 }

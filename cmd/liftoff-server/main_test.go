@@ -1,0 +1,89 @@
+package main
+
+import (
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+)
+
+// 시험에서 쓰는 식별 가능한 토큰 값. 오류에 이 값이 들어 있으면 안 된다.
+const secretToken = "operator-token-7f3a9c"
+
+// unreachableDB는 연결하면 실패하는 주소다. 설정 검사가 DB 연결 전에 끝나면 이 주소의 오류가 나오지 않는다.
+const unreachableDB = "postgres://liftoff:liftoff@127.0.0.1:1/liftoff?sslmode=disable&connect_timeout=1"
+
+func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// 요구 1·6: 운영자 토큰이 없거나, 비었거나, 앞뒤에 공백·개행이 있으면 DB에 연결하기 전에 그 이름의 오류로
+// 시작하지 않고, 오류에 토큰 값이 없다.
+func TestRunRejectsBadOperatorToken(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		value *string
+		want  string
+	}{
+		{"missing", nil, "LIFTOFF_OPERATOR_TOKEN is required"},
+		{"empty", ptr(""), "LIFTOFF_OPERATOR_TOKEN is required"},
+		{"trailing newline", ptr(secretToken + "\n"), "LIFTOFF_OPERATOR_TOKEN must not have leading or trailing whitespace"},
+		{"leading space", ptr(" " + secretToken), "LIFTOFF_OPERATOR_TOKEN must not have leading or trailing whitespace"},
+		{"middle CR", ptr("abc\rdef"), "LIFTOFF_OPERATOR_TOKEN must not contain control characters"},
+		{"middle LF", ptr("abc\ndef"), "LIFTOFF_OPERATOR_TOKEN must not contain control characters"},
+		{"middle tab", ptr("abc\tdef"), "LIFTOFF_OPERATOR_TOKEN must not contain control characters"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
+			t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
+			// 127.0.0.1:0이면 설정 검사를 지나쳐 서버가 떠도 포트가 겹치지 않는다(그 전에 DB 연결에서 실패한다).
+			t.Setenv("LIFTOFF_LISTEN_ADDR", "127.0.0.1:0")
+			// t.Setenv가 시험 뒤에 원래 값을 되돌린다. 값이 없는 경우는 그 뒤에 변수를 지운다.
+			t.Setenv("LIFTOFF_OPERATOR_TOKEN", "")
+			if c.value == nil {
+				os.Unsetenv("LIFTOFF_OPERATOR_TOKEN")
+			} else {
+				t.Setenv("LIFTOFF_OPERATOR_TOKEN", *c.value)
+			}
+			err := run(discardLogger())
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("run() = %v, want %q", err, c.want)
+			}
+			if strings.Contains(err.Error(), secretToken) {
+				t.Fatalf("the error contains the token: %v", err)
+			}
+		})
+	}
+}
+
+// 요구 6: 운영자 토큰을 설정한 채 다른 필수 설정이 없어 시작에 실패해도, 오류에 토큰 값이 없다.
+func TestRunFailureDoesNotShowOperatorToken(t *testing.T) {
+	t.Setenv("LIFTOFF_DATABASE_URL", "")
+	t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
+	t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
+	err := run(discardLogger())
+	if err == nil || !strings.Contains(err.Error(), "LIFTOFF_DATABASE_URL") {
+		t.Fatalf("run() = %v, want the missing database URL error", err)
+	}
+	if strings.Contains(err.Error(), secretToken) {
+		t.Fatalf("the error contains the token: %v", err)
+	}
+}
+
+func TestOperatorToken(t *testing.T) {
+	env := map[string]string{"LIFTOFF_OPERATOR_TOKEN": secretToken}
+	got, err := operatorToken(func(key string) string { return env[key] })
+	if err != nil || got != secretToken {
+		t.Fatalf("operatorToken() = %q, %v, want the token as given", got, err)
+	}
+	for _, bad := range []string{"\t" + secretToken, secretToken + " ", secretToken + "\r\n", " ", secretToken[:4] + "\r" + secretToken[4:], secretToken[:4] + "\n" + secretToken[4:],
+		secretToken[:4] + "\t" + secretToken[4:], secretToken[:4] + "\x00" + secretToken[4:], secretToken[:4] + "\x7f" + secretToken[4:]} {
+		env["LIFTOFF_OPERATOR_TOKEN"] = bad
+		if got, err := operatorToken(func(key string) string { return env[key] }); err == nil || got != "" {
+			t.Errorf("operatorToken(%q) = %q, %v, want an error and no value", bad, got, err)
+		} else if strings.Contains(err.Error(), secretToken) {
+			t.Errorf("operatorToken(%q) error contains the token: %v", bad, err)
+		}
+	}
+}
+
+func ptr(s string) *string { return &s }

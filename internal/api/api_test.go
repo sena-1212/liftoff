@@ -25,6 +25,9 @@ const (
 	sha1       = "1111111111111111111111111111111111111111"
 	sha2       = "2222222222222222222222222222222222222222"
 	zeroSHA    = "0000000000000000000000000000000000000000"
+
+	// testOperatorToken은 시험 서버의 운영자 토큰이다. postJSON과 get이 관리 경로에 보낸다.
+	testOperatorToken = "test-operator-token"
 )
 
 func newServer(t *testing.T) *httptest.Server {
@@ -38,7 +41,7 @@ func newServerWithDSN(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
 	st, dsn := storetest.New(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(api.New(st, []byte(testSecret), logger).Handler())
+	srv := httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, logger).Handler())
 	t.Cleanup(srv.Close)
 	return srv, dsn
 }
@@ -66,16 +69,20 @@ func errorCode(body map[string]any) string {
 	return code
 }
 
+// postJSON은 관리 경로에 운영자 토큰과 함께 JSON 본문을 보낸다.
 func postJSON(t *testing.T, url, body string) (int, map[string]any) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	return do(t, req)
 }
 
+// get은 관리 경로를 운영자 토큰과 함께 조회한다.
 func get(t *testing.T, url string) (int, map[string]any) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	return do(t, req)
 }
 
@@ -400,5 +407,230 @@ func TestWebhookRequiresDeliveryID(t *testing.T) {
 	}
 	if n := len(history(t, srv, "blog")); n != 0 {
 		t.Fatalf("history has %d records, want 0", n)
+	}
+}
+
+// managementRoutes는 운영자 토큰을 요구하는 관리 경로 6개다. 본문은 토큰이 맞으면 처리될 만한 값이다.
+var managementRoutes = []struct {
+	name, method, path, body string
+}{
+	{"create app", http.MethodPost, "/apps", fmt.Sprintf(`{"name":"other","repo_url":%q,"branch":"main"}`, repoURL)},
+	{"get app", http.MethodGet, "/apps/blog", ""},
+	{"history", http.MethodGet, "/apps/blog/deployments", ""},
+	{"redeploy", http.MethodPost, "/apps/blog/deployments/1/redeploy", ""},
+	{"rollback", http.MethodPost, "/apps/blog/rollbacks", `{"deployment_id":1}`},
+	{"resume", http.MethodPost, "/apps/blog/auto-deploy/resume", `{"deploy_latest":true}`},
+}
+
+// sendManagement는 관리 경로에 auth를 Authorization 헤더로 보낸다(빈 값이면 헤더 없음). 응답 헤더도 돌려준다.
+func sendManagement(t *testing.T, srv *httptest.Server, method, path, body, auth string) (int, http.Header, []byte) {
+	t.Helper()
+	req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, raw
+}
+
+// newAuthServer는 blog 앱과 대기 중인 배포 하나, 에이전트 토큰을 가진 서버를 만든다.
+func newAuthServer(t *testing.T) (srv *httptest.Server, dsn, agentToken string) {
+	t.Helper()
+	st, dsn := storetest.New(t)
+	agentToken, err := st.IssueMachineToken(context.Background(), "edge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv = httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, logger).Handler())
+	t.Cleanup(srv.Close)
+	registerBlog(t, srv)
+	if status, body := sendHook(t, srv, hook{delivery: "d-auth", body: pushBody("refs/heads/main", sha1, repoURL, false)}); status != http.StatusAccepted {
+		t.Fatalf("webhook: %d %v", status, body)
+	}
+	return srv, dsn, agentToken
+}
+
+// 요구 2·3·4: 관리 경로 6개는 토큰이 없거나, Bearer 형식이 아니거나, 틀리거나, 에이전트 토큰이면 401과
+// WWW-Authenticate: Bearer, error.code=invalid_operator_token으로 답하고 앱 정보를 담지 않는다.
+func TestManagementRoutesRequireOperatorToken(t *testing.T) {
+	srv, _, agentToken := newAuthServer(t)
+	for _, route := range managementRoutes {
+		for authName, auth := range map[string]string{
+			"no token":    "",
+			"not bearer":  "Token " + testOperatorToken,
+			"wrong token": "Bearer wrong-" + testOperatorToken,
+			"agent token": "Bearer " + agentToken,
+		} {
+			t.Run(route.name+"/"+authName, func(t *testing.T) {
+				status, header, raw := sendManagement(t, srv, route.method, route.path, route.body, auth)
+				if status != http.StatusUnauthorized || header.Get("WWW-Authenticate") != "Bearer" {
+					t.Fatalf("status = %d, WWW-Authenticate = %q, body = %s; want 401 with Bearer", status, header.Get("WWW-Authenticate"), raw)
+				}
+				var body map[string]any
+				if err := json.Unmarshal(raw, &body); err != nil || errorCode(body) != "invalid_operator_token" || len(body) != 1 {
+					t.Fatalf("body = %s, want only an error with code invalid_operator_token", raw)
+				}
+				for _, appInfo := range []string{"blog", repoURL, sha1} {
+					if bytes.Contains(raw, []byte(appInfo)) {
+						t.Errorf("the response contains app information %q: %s", appInfo, raw)
+					}
+				}
+			})
+		}
+	}
+}
+
+// dbSnapshot은 앱·배포·작업 대기열·웹훅 전달 기록을 글자열 하나로 읽는다.
+func dbSnapshot(t *testing.T, dsn string) string {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var out strings.Builder
+	for _, table := range []string{"apps", "deployments", "commands", "webhook_deliveries"} {
+		var rows *string
+		if err := conn.QueryRow(ctx, `SELECT json_agg(t ORDER BY t::text)::text FROM `+table+` t`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		out.WriteString(table + ": ")
+		if rows != nil {
+			out.WriteString(*rows)
+		}
+		out.WriteString("\n")
+	}
+	return out.String()
+}
+
+// actionSetup은 쓰기 경로마다, 올바른 운영자 토큰이면 실제로 성공하고 DB를 바꾸도록 newAuthServer의 데이터(대기 중인
+// 자동 배포 1)를 고치는 SQL이다. 동작끼리 전제를 깨뜨릴 수 있어(롤백은 자동 배포를 멈춘다) 동작마다 서버를 따로 만든다.
+var actionSetup = map[string]string{
+	"create app": "",
+	// 실패한 자동 배포 1은 다시 배포할 수 있다.
+	"redeploy": `UPDATE deployments SET status = 'failed', failure_stage = 'build', failure_reason = 'it failed', finished_at = now() WHERE id = 1`,
+	// 배포 1은 서비스된 적이 있고(성공, 이미지 있음), 지금은 다른 이미지의 배포 2가 서비스 중이다.
+	"rollback": `UPDATE deployments SET status = 'succeeded', image = 'sha256:image-1', finished_at = now() WHERE id = 1;
+		INSERT INTO deployments (app_id, commit_sha, kind, status, image, finished_at)
+			SELECT app_id, '` + sha2 + `', 'auto', 'succeeded', 'sha256:image-2', now() FROM deployments WHERE id = 1;
+		UPDATE apps SET serving_deployment_id = (SELECT max(id) FROM deployments)`,
+	// 자동 배포가 멈춰 있고, 멈춰서 건너뛴 자동 배포 1이 재개 때 고를 후보다.
+	"resume": `UPDATE deployments SET status = 'skipped', held_by_pause = true, finished_at = now() WHERE id = 1;
+		UPDATE apps SET auto_deploy_paused = true`,
+}
+
+func execSQL(t *testing.T, dsn, stmt string) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, stmt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 요구 3: 인증에 실패한 쓰기 요청은 아무것도 바꾸지 않는다. 쓰기 경로마다 올바른 토큰이면 성공하고 DB를 바꾸는
+// 상태를 만들어, 같은 요청이 토큰 없음·Basic·틀린 토큰·에이전트 토큰이면 401이고 DB가 그대로인 것(a)과 운영자
+// 토큰이면 2xx이고 DB가 바뀌는 것(b)을 함께 확인한다.
+func TestFailedOperatorAuthChangesNothing(t *testing.T) {
+	for _, route := range managementRoutes {
+		if route.method != http.MethodPost {
+			continue
+		}
+		t.Run(route.name, func(t *testing.T) {
+			srv, dsn, agentToken := newAuthServer(t)
+			if stmt, ok := actionSetup[route.name]; !ok {
+				t.Fatalf("no setup for %q", route.name)
+			} else if stmt != "" {
+				execSQL(t, dsn, stmt)
+			}
+			before := dbSnapshot(t, dsn)
+			for _, auth := range []string{"", "Basic " + testOperatorToken, "Bearer wrong", "Bearer " + agentToken} {
+				if status, _, raw := sendManagement(t, srv, route.method, route.path, route.body, auth); status != http.StatusUnauthorized {
+					t.Fatalf("with %q: status = %d, body = %s, want 401", auth, status, raw)
+				}
+			}
+			if after := dbSnapshot(t, dsn); after != before {
+				t.Fatalf("rejected requests changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+			status, _, raw := sendManagement(t, srv, route.method, route.path, route.body, "Bearer "+testOperatorToken)
+			if status < 200 || status > 299 {
+				t.Fatalf("with the operator token: status = %d, body = %s, want 2xx", status, raw)
+			}
+			if after := dbSnapshot(t, dsn); after == before {
+				t.Fatalf("the accepted request did not change the database: %s", raw)
+			}
+		})
+	}
+}
+
+// 요구 4: 에이전트 API는 에이전트 토큰으로만 검사한다. 운영자 토큰만 담으면 401이고, 에이전트 토큰이면
+// 운영자 토큰 없이 poll·grant·result를 한다.
+func TestAgentAPIIgnoresOperatorToken(t *testing.T) {
+	srv, _, agentToken := newAuthServer(t)
+	const commandID = "00000000-0000-4000-8000-000000000000"
+	paths := map[string]string{
+		"poll":   "/agent/v1/poll",
+		"grant":  "/agent/v1/commands/" + commandID + "/grant",
+		"result": "/agent/v1/commands/" + commandID + "/result",
+	}
+	bodies := map[string]string{
+		"poll":   `{"instance_id":"i-1"}`,
+		"grant":  `{"instance_id":"i-1"}`,
+		"result": `{"instance_id":"i-1","outcome":"ok"}`,
+	}
+	for name, path := range paths {
+		status, _, raw := sendManagement(t, srv, http.MethodPost, path, bodies[name], "Bearer "+testOperatorToken)
+		var body map[string]any
+		json.Unmarshal(raw, &body)
+		if status != http.StatusUnauthorized || errorCode(body) != "invalid_agent_token" {
+			t.Errorf("%s with the operator token: %d %s, want 401 invalid_agent_token", name, status, raw)
+		}
+		if status, _, raw := sendManagement(t, srv, http.MethodPost, path, bodies[name], "Bearer "+agentToken); status != http.StatusOK {
+			t.Errorf("%s with the agent token: %d %s, want 200", name, status, raw)
+		}
+	}
+}
+
+// 요구 4: 웹훅은 서명으로만 검사한다. 운영자 토큰 없이도 서명이 맞으면 접수하고, 서명을 빼고 운영자 토큰만
+// 보내면 401 invalid_signature다. /healthz는 토큰 없이 200이다.
+func TestWebhookAndHealthIgnoreOperatorToken(t *testing.T) {
+	srv := newServer(t)
+	registerBlog(t, srv)
+	body := pushBody("refs/heads/main", sha1, repoURL, false)
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/webhooks/github", strings.NewReader(body))
+	req.Header.Set(webhook.HeaderEvent, "push")
+	req.Header.Set(webhook.HeaderDelivery, "d-operator-only")
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	if status, resp := do(t, req); status != http.StatusUnauthorized || errorCode(resp) != "invalid_signature" {
+		t.Fatalf("webhook with only the operator token: %d %v, want 401 invalid_signature", status, resp)
+	}
+	if n := len(history(t, srv, "blog")); n != 0 {
+		t.Fatalf("history has %d records after a rejected webhook, want 0", n)
+	}
+
+	status, resp := sendHook(t, srv, hook{delivery: "d-signed", body: body})
+	if status != http.StatusAccepted || resp["result"] != "accepted" {
+		t.Fatalf("signed webhook without the operator token: %d %v, want 202", status, resp)
+	}
+	if items := history(t, srv, "blog"); len(items) != 1 || items[0]["commit_sha"] != sha1 {
+		t.Fatalf("history = %v, want one deployment of %s", items, sha1)
+	}
+
+	health, _ := http.NewRequest(http.MethodGet, srv.URL+"/healthz", nil)
+	if status, resp := do(t, health); status != http.StatusOK || resp["status"] != "ok" {
+		t.Fatalf("healthz without a token: %d %v", status, resp)
 	}
 }

@@ -25,7 +25,11 @@ import (
 	"github.com/sena-1212/liftoff/internal/webhook"
 )
 
-const webhookSecret = "e2e-secret"
+const (
+	webhookSecret = "e2e-secret"
+	// defaultOperatorToken은 시험 서버의 운영자 토큰이다. 토큰 교체 시험은 system.operatorToken을 바꾼다.
+	defaultOperatorToken = "e2e-operator-token"
+)
 
 var (
 	binOnce sync.Once
@@ -147,6 +151,9 @@ type system struct {
 	starts    int // 서버를 띄운 횟수. 로그 이름에 쓴다
 	apps      []string
 	deliverN  int
+
+	// operatorToken은 서버를 띄울 때 LIFTOFF_OPERATOR_TOKEN으로 주고, api()·history()가 보내는 운영자 토큰이다.
+	operatorToken string
 }
 
 type server struct {
@@ -180,7 +187,7 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 		opts.servers = 1
 	}
 	st, dsn := storetest.New(t)
-	s := &system{t: t, st: st, dsn: dsn, opts: opts, holdDir: t.TempDir()}
+	s := &system{t: t, st: st, dsn: dsn, opts: opts, holdDir: t.TempDir(), operatorToken: defaultOperatorToken}
 	s.startServers()
 	s.token = s.machineToken("default")
 	s.agentURL = s.serverURL
@@ -359,10 +366,17 @@ func (s *system) restartServers() {
 }
 
 // machineToken은 서버의 하위 명령으로 머신을 만들고(있으면 토큰만 바꾸고) 에이전트 토큰을 돌려준다.
+// 하위 명령은 운영자 토큰 없이 동작해야 하므로 LIFTOFF_OPERATOR_TOKEN을 뺀 환경으로 실행한다.
 func (s *system) machineToken(name string) string {
 	s.t.Helper()
 	cmd := exec.Command(filepath.Join(binaries(s.t), "liftoff-server"), "machine", "add", name)
-	cmd.Env = append(os.Environ(), "LIFTOFF_DATABASE_URL="+s.dsn)
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "LIFTOFF_OPERATOR_TOKEN=") {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = append(env, "LIFTOFF_DATABASE_URL="+s.dsn)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -432,6 +446,7 @@ func (s *system) startServerAt(name, addr string) *process {
 	env := []string{
 		"LIFTOFF_DATABASE_URL=" + s.dsn,
 		"LIFTOFF_WEBHOOK_SECRET=" + webhookSecret,
+		"LIFTOFF_OPERATOR_TOKEN=" + s.operatorToken,
 		"LIFTOFF_LISTEN_ADDR=" + addr,
 		"LIFTOFF_SERVER_ID=" + name,
 	}
@@ -619,7 +634,14 @@ func (s *system) cleanupApps() {
 	}
 }
 
+// api는 관리 API를 지금의 운영자 토큰으로 부른다.
 func (s *system) api(method, path string, body any) (int, map[string]any) {
+	s.t.Helper()
+	return s.apiAs(s.operatorToken, method, path, body)
+}
+
+// apiAs는 api와 같되 보낼 운영자 토큰을 고른다.
+func (s *system) apiAs(operatorToken, method, path string, body any) (int, map[string]any) {
 	s.t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -630,6 +652,7 @@ func (s *system) api(method, path string, body any) (int, map[string]any) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	req.Header.Set("Authorization", "Bearer "+operatorToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		s.t.Fatalf("%s %s: %v", method, path, err)
@@ -720,7 +743,12 @@ type record struct {
 
 func (s *system) history(app string) []record {
 	s.t.Helper()
-	resp, err := http.Get(s.serverURL + "/apps/" + app + "/deployments")
+	req, err := http.NewRequest(http.MethodGet, s.serverURL+"/apps/"+app+"/deployments", nil)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.operatorToken)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		s.t.Fatal(err)
 	}

@@ -22,7 +22,7 @@ import (
 // 경로를 글자 그대로 두고(".git"도 남는다), github.com에서는 경로의 대소문자와 끝의 "/", ".git"을 맞춘다.
 func TestCreateAppStoresRepoKey(t *testing.T) {
 	st, _ := storetest.New(t)
-	srv := httptest.NewServer(api.New(st, []byte(testSecret), slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	srv := httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
 	t.Cleanup(srv.Close)
 
 	otherURL := "https://Example.com/acme/blog.git"
