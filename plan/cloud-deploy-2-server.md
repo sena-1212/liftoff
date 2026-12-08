@@ -1,13 +1,13 @@
 # cloud-deploy-2-server
 
-`spec/cloud-deploy-2-server.md`를 구현한다. Liftoff 서버를 GCP VM 한 대와 Cloud SQL로 상시 운영하고, Cloudflare를 거쳐 `https://api.mainship.cloud`로 연다. `liftoff`에는 실제 클라이언트 IP 헤더 설정만 더하고(PR 하나), 인프라는 비공개 저장소 `sena-1212/liftoff-infra`의 Terraform으로 만든다(그 저장소의 PR 하나). 지금 서버 한 대·작은 DB는 비용 때문이고, 고른 방식은 사용자 규모가 커져 서버를 여러 대로 늘릴 때 다시 만들지 않고 이어 갈 수 있어야 한다.
+`spec/cloud-deploy-2-server.md`를 구현한다. Liftoff 서버를 GCP VM 한 대와 Cloud SQL로 상시 운영하고, Cloudflare를 거쳐 `https://api.mainship.cloud`로 연다. `liftoff`에는 실제 클라이언트 IP 헤더 설정과 요청 읽기 시간 상한만 더하고(PR 하나), 인프라는 비공개 저장소 `sena-1212/liftoff-infra`의 Terraform으로 만든다(그 저장소의 PR 하나). 지금 서버 한 대·작은 DB는 비용 때문이고, 고른 방식은 사용자 규모가 커져 서버를 여러 대로 늘릴 때 다시 만들지 않고 이어 갈 수 있어야 한다.
 
 ## 바뀌는 파일
 - `internal/api/api.go` — `Server`에 실제 클라이언트 IP를 읽을 헤더 이름 필드를 둔다
 - `internal/api/requestlog.go` — `client_ip`를 설정한 헤더에서 읽고, 쓸 수 없으면 연결한 쪽 IP로 떨어진다
 - `internal/api/requestlog_test.go` — 헤더 미설정·없음·빈 값·IP 아님·zone 포함·반복 헤더·쉼표 목록·정상 값 시험
-- `cmd/liftoff-server/main.go` — `LIFTOFF_CLIENT_IP_HEADER` 읽기·검사, `Server`에 전달
-- `cmd/liftoff-server/main_test.go` — 잘못된 헤더 이름 설정 시험
+- `cmd/liftoff-server/main.go` — `LIFTOFF_CLIENT_IP_HEADER` 읽기·검사, `Server`에 전달, `http.Server`의 `ReadTimeout`
+- `cmd/liftoff-server/main_test.go` — 잘못된 헤더 이름 설정 시험, 느린 웹훅 본문이 끊기고 배포 기록이 없는 시험
 - `units/cloud-deploy.md` — 끝나면 2단위 상태를 `완료`로
 - 다른 저장소 `sena-1212/liftoff-infra`(경로는 그 저장소 루트 기준, Terraform 루트 하나):
   - `liftoff-infra/versions.tf`, `liftoff-infra/providers.tf`, `liftoff-infra/variables.tf`, `liftoff-infra/outputs.tf` — 버전 고정, provider, 입력(`enable_server`·`db_ready` 기본 끔, 이미지 다이제스트, 예산 금액, Cloudflare 계정·영역 ID 등)
@@ -26,6 +26,11 @@
   - `cmd/liftoff-server`: `LIFTOFF_CLIENT_IP_HEADER`가 비어 있으면 끔. 값이 HTTP 헤더 이름으로 쓸 수 없는 문자(공백·제어 문자·구분자)를 담으면 그 이름을 담은 오류로 시작하지 않는다. DB 연결 전에 검사한다.
   - 파일: `internal/api/api.go`, `internal/api/requestlog.go`, `internal/api/requestlog_test.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`
   - 테스트: `make test PKG='./internal/api/ ./cmd/liftoff-server/'`, `make lint`
+- [ ] 1-2. **요청 읽기 시간 상한** (요구 11)
+  - `http.Server`에 `ReadTimeout` 20초를 두고 `ReadHeaderTimeout` 10초는 그대로 둔다. 20초는 헤더와 본문을 합친 상한으로, GitHub가 웹훅 응답을 기다리는 10초보다 여유가 있다. `IdleTimeout`을 따로 두지 않으면 keep-alive 대기도 20초가 되므로 운영 검증에서 Tunnel 연결 재사용과 웹훅 202를 확인한다.
+  - 상한 값과 `http.Server` 구성을 시험할 수 있게 `run()` 밖의 함수로 뺀다. 시험은 같은 구성에 짧은 상한을 주고 서명된 웹훅 본문을 상한보다 느리게 보내 연결이 끊기고 배포 기록이 없는지, 실제 구성의 `ReadTimeout`이 20초인지 본다.
+  - 파일: `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`
+  - 테스트: `make test PKG=./cmd/liftoff-server/`, `make lint`
 - [ ] 2. **기반 자원과 Cloudflare** (요구 2, 3, 5, 7, 8, 10과 4의 SSH)
   - 사용자 준비(README 1부): GCP 가입·이 서비스 전용 프로젝트·결제 연결, 예산을 만들 결제 계정 권한(Billing Account Administrator 등), `gcloud`·`terraform`(1.11 이상)·`gitleaks` 설치, `gcloud auth login`과 프로젝트 선택, `gcloud auth application-default login`(Terraform용), 운영자 계정의 IAP 터널·SSH(OS Login)·VM 서비스 계정 사용 권한 확인, state 버킷(서울, 균일 버킷 수준 접근, 공개 접근 방지, 버전 관리) 생성, Cloudflare 계정 ID와 `mainship.cloud` 영역 ID 확인(영역은 이미 Cloudflare 네임서버로 위임됨), Cloudflare API 토큰(영역 권한은 `mainship.cloud`에 한정: DNS·Zone Settings·Zone WAF 편집 / 계정 권한은 그 계정에 한정: Cloudflare Tunnel 편집) 발급.
   - `versions.tf`의 GCS backend를 그 버킷으로 `terraform init`한다. 첫 `apply` 전에 버킷과 상위 IAM을 합산해 state 객체를 읽을 수 있는 주체가 운영자뿐인지 확인한다(Google 관리 서비스 에이전트는 사람·워크로드가 쓰는 주체가 아니라 제외하고 그 목록과 사유를 README에 적는다).
@@ -67,4 +72,5 @@
 - Cloud SQL은 Enterprise edition을 명시한다(PostgreSQL 16 이상의 기본은 Enterprise Plus라 공유 코어 머신이 없다). 예상 비용(서울, 월): e2-small 약 $16, `db-f1-micro`와 저장소 약 $12, Cloud NAT(게이트웨이와 공인 IPv4) 약 $4.7과 처리량, 나머지 무료 사용량 안. 합계 약 $33. 사용자 규모가 커지면 인스턴스 등급만 올린다.
 - 후속(증설 단위): 서버 수 × 서버별 `pool_max_conns`에 마이그레이션·운영 연결 여유를 더해 DB 연결 한도와 대조하고(`internal/store/store.go:60`), Tunnel 커넥터 복제와 서버 장애 시 트래픽 전환을 검증한다. 이중화·LB·업타임 알림은 그때 한다.
 - `terraform apply`는 실제 비용이 드는 외부 작업이라 plan 결과를 보여 주고 사용자 확인을 받은 뒤 실행한다. GCP 가입은 2번 단계 시작 직전에 사용자가 한다.
+- 요청 읽기 상한은 서버 전체에 둔다. 웹훅은 서명 검사 전에 본문을 최대 25 MiB까지 읽고(`internal/api/webhook.go:28`), Cloudflare와 `cloudflared`는 업로드 본문을 다 받은 뒤가 아니라 흘려 넘기므로 느린 본문이 원본까지 온다. 다른 경로는 본문이 1 MiB 이하이고 에이전트 poll은 바로 답하는 짧은 요청이라 서버 전체 상한에 걸리지 않는다.
 - `liftoff-infra`는 다른 저장소라 이 저장소의 check-spec 파일 대조에서는 빠진다. 그 저장소의 PR에서 따로 본다.
