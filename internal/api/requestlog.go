@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"time"
 
@@ -41,7 +42,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 			if failure == nil || rec.written { // panic으로 끝나 아무것도 보내지 못했으면 상태가 없다
 				request = append(request, slog.Int("status", rec.status))
 			}
-			request = append(request, slog.Duration("duration", time.Since(start)), slog.String("client_ip", clientIP(r)))
+			request = append(request, slog.Duration("duration", time.Since(start)), slog.String("client_ip", s.clientIP(r)))
 			if failure == http.ErrAbortHandler {
 				s.log.LogAttrs(ctx, slog.LevelInfo, "request aborted", slog.Group("request", request...))
 				panic(failure)
@@ -130,8 +131,17 @@ func validRequestID(id string) bool {
 	return true
 }
 
-// clientIP는 연결한 쪽의 IP다. 앞에 프록시가 있으면 그 프록시의 IP다(X-Forwarded-For는 믿지 않는다).
-func clientIP(r *http.Request) string {
+// clientIP는 요청 로그에 남길 클라이언트 IP다. ClientIPHeader가 설정됐고 그 헤더가 하나뿐이며 값이 zone 없는
+// IP 하나이면 그 값이다. 아니면 연결한 쪽의 IP이고, 앞에 프록시가 있으면 그 프록시의 IP다(X-Forwarded-For는
+// 믿지 않는다). 헤더 값은 로그에 그대로 남기지 않고 IP로 해석한 값만 남긴다.
+func (s *Server) clientIP(r *http.Request) string {
+	if s.ClientIPHeader != "" {
+		if values := r.Header.Values(s.ClientIPHeader); len(values) == 1 {
+			if addr, err := netip.ParseAddr(values[0]); err == nil && addr.Zone() == "" {
+				return addr.String()
+			}
+		}
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr

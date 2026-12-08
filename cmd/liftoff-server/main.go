@@ -87,6 +87,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	ipHeader, err := clientIPHeader(os.Getenv)
+	if err != nil {
+		return err
+	}
 	listenAddr := os.Getenv("LIFTOFF_LISTEN_ADDR")
 	if listenAddr == "" {
 		listenAddr = "127.0.0.1:8080"
@@ -105,9 +109,11 @@ func run(logger *slog.Logger) error {
 	}
 
 	apiLog := logger.With("component", "api")
+	apiServer := api.New(st, []byte(webhookSecret), opToken, apiLog)
+	apiServer.ClientIPHeader = ipHeader
 	srv := &http.Server{
 		Addr:              listenAddr,
-		Handler:           api.New(st, []byte(webhookSecret), opToken, apiLog).Handler(),
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		// net/http가 스스로 남기는 오류(핸들러의 panic, 잘못된 연결)다.
 		ErrorLog: slog.NewLogLogger(apiLog.Handler(), slog.LevelError),
@@ -174,6 +180,27 @@ func operatorToken(getenv func(string) string) (string, error) {
 		return "", errors.New("LIFTOFF_OPERATOR_TOKEN must not contain control characters")
 	}
 	return v, nil
+}
+
+// clientIPHeader는 요청 로그의 client_ip를 읽을 헤더 이름(LIFTOFF_CLIENT_IP_HEADER)을 읽는다. 비어 있으면
+// 쓰지 않는다는 뜻이다. 값이 HTTP 헤더 이름(RFC 9110 token)으로 쓸 수 없으면 오류다. 오류에는 값을 넣지 않는다.
+func clientIPHeader(getenv func(string) string) (string, error) {
+	v := getenv("LIFTOFF_CLIENT_IP_HEADER")
+	for i := 0; i < len(v); i++ {
+		if !isTokenChar(v[i]) {
+			return "", errors.New("LIFTOFF_CLIENT_IP_HEADER must be an HTTP header name")
+		}
+	}
+	return v, nil
+}
+
+// isTokenChar는 c가 RFC 9110 token에 쓸 수 있는 문자(영문자, 숫자, !#$%&'*+-.^_`|~)인지 본다.
+func isTokenChar(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
 // envDuration은 환경 변수의 시간을 읽는다. 없으면 def를 돌려주고, min보다 작으면 오류다.

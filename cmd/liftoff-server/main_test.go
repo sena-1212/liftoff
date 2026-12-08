@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -66,6 +67,31 @@ func TestRunFailureDoesNotShowOperatorToken(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), secretToken) {
 		t.Fatalf("the error contains the token: %v", err)
+	}
+}
+
+// 요구 6: 실제 클라이언트 IP 헤더 이름으로 쓸 수 없는 값이면 DB에 연결하기 전에 그 변수 이름의 오류로 시작하지 않는다.
+func TestRunRejectsBadClientIPHeader(t *testing.T) {
+	for _, bad := range []string{"CF Connecting IP", " CF-Connecting-IP", "CF-Connecting-IP ", "CF-Connecting-IP\n", "CF\tIP", "CF:IP", "CF,IP", "CF(IP)", "CF/IP", "CF\x7fIP", "\u00c9IP"} {
+		t.Run(strconv.Quote(bad), func(t *testing.T) {
+			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
+			t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
+			t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
+			t.Setenv("LIFTOFF_LISTEN_ADDR", "127.0.0.1:0")
+			t.Setenv("LIFTOFF_CLIENT_IP_HEADER", bad)
+			const want = "LIFTOFF_CLIENT_IP_HEADER must be an HTTP header name"
+			if err := run(discardLogger()); err == nil || err.Error() != want {
+				t.Fatalf("run() = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+func TestClientIPHeader(t *testing.T) {
+	for _, ok := range []string{"", "CF-Connecting-IP", "X-Real-IP", "True-Client-IP", "x_y.z!#$%&'*+^`|~9"} {
+		if got, err := clientIPHeader(func(string) string { return ok }); err != nil || got != ok {
+			t.Errorf("clientIPHeader(%q) = %q, %v, want the value as given", ok, got, err)
+		}
 	}
 }
 

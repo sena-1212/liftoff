@@ -21,7 +21,7 @@
   - `liftoff-infra/README.md`, `liftoff-infra/.gitignore`, `liftoff-infra/.terraform.lock.hcl` — Terraform 밖의 절차, state·로컬 파일 제외, provider 잠금(커밋)
 
 ## 작업 순서
-- [ ] 1. **실제 클라이언트 IP 헤더** (요구 6)
+- [x] 1. **실제 클라이언트 IP 헤더** (요구 6)
   - `Server`에 `ClientIPHeader string`을 두고(빈 값이면 끔) `api.New`의 인자는 바꾸지 않는다. `clientIP`를 `Server` 메서드로 바꿔, 헤더 이름이 설정됐고 `r.Header.Values(name)`가 정확히 하나이며 그 값이 쉼표 없이 `netip.ParseAddr`로 해석되고 `Zone()`이 빈 IP면 `addr.String()`을, 아니면 지금의 `RemoteAddr` 호스트를 쓴다. 쓸 수 없는 헤더 값은 로그에 남기지 않는다.
   - `cmd/liftoff-server`: `LIFTOFF_CLIENT_IP_HEADER`가 비어 있으면 끔. 값이 HTTP 헤더 이름으로 쓸 수 없는 문자(공백·제어 문자·구분자)를 담으면 그 이름을 담은 오류로 시작하지 않는다. DB 연결 전에 검사한다.
   - 파일: `internal/api/api.go`, `internal/api/requestlog.go`, `internal/api/requestlog_test.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`

@@ -253,6 +253,58 @@ func TestRequestLogPanicOnRealServer(t *testing.T) {
 	}
 }
 
+// 요구 6: ClientIPHeader를 설정했고 그 헤더가 zone 없는 IP 하나일 때만 client_ip가 그 값이다. 아니면 연결한 쪽의 IP다.
+func TestRequestLogClientIP(t *testing.T) {
+	const header = "CF-Connecting-IP"
+	const peer = "192.0.2.1" // httptest.NewRequest의 RemoteAddr
+	for _, c := range []struct {
+		name   string
+		config string   // ClientIPHeader
+		values []string // 요청이 보내는 헤더 값. 비어 있으면 헤더를 보내지 않는다.
+		want   string
+	}{
+		{"not configured", "", []string{"203.0.113.7"}, peer},
+		{"no header", header, nil, peer},
+		{"empty", header, []string{""}, peer},
+		{"not an IP", header, []string{"not-an-ip"}, peer},
+		{"zone", header, []string{"fe80::1%eth0"}, peer},
+		{"repeated", header, []string{"203.0.113.7", "203.0.113.8"}, peer},
+		{"list", header, []string{"203.0.113.7, 203.0.113.8"}, peer},
+		{"IPv4", header, []string{"203.0.113.7"}, "203.0.113.7"},
+		{"IPv6", header, []string{"2001:db8::1"}, "2001:db8::1"},
+		{"configured name in another case", "cf-connecting-ip", []string{"203.0.113.7"}, "203.0.113.7"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger, err := logging.New(&buf, "debug", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{log: logger, ClientIPHeader: c.config}
+			req := httptest.NewRequest("GET", "/apps/blog", nil)
+			for _, v := range c.values {
+				req.Header.Add(header, v)
+			}
+			s.logRequests(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), req)
+
+			var line map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &line); err != nil {
+				t.Fatalf("want one JSON log line: %v\n%s", err, buf.String())
+			}
+			request, _ := line["request"].(map[string]any)
+			if request["client_ip"] != c.want {
+				t.Errorf("client_ip = %v, want %s", request["client_ip"], c.want)
+			}
+			// 쓸 수 없는 헤더 값은 로그에 남지 않는다.
+			for _, v := range c.values {
+				if v != "" && v != c.want && strings.Contains(buf.String(), v) {
+					t.Errorf("the log contains the header value %q:\n%s", v, buf.String())
+				}
+			}
+		})
+	}
+}
+
 func TestRequestIDFromHeader(t *testing.T) {
 	for _, c := range []struct {
 		header string
