@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/sena-1212/liftoff/internal/api"
 	"github.com/sena-1212/liftoff/internal/logging"
@@ -160,7 +161,7 @@ func run(logger *slog.Logger) error {
 }
 
 // operatorToken은 관리 API가 받는 운영자 토큰(LIFTOFF_OPERATOR_TOKEN)을 읽는다. 없거나 비었거나 앞뒤에
-// 공백·개행이 있으면 오류다. 오류에는 토큰 값을 넣지 않는다(시작 실패 로그에 남지 않게).
+// 공백·개행이 있거나 제어 문자(CR·LF·탭 등)가 들어 있으면 오류다(HTTP 헤더로 보낼 수 없어 인증이 영원히 실패한다). 오류에는 토큰 값을 넣지 않는다(시작 실패 로그에 남지 않게).
 func operatorToken(getenv func(string) string) (string, error) {
 	v := getenv("LIFTOFF_OPERATOR_TOKEN")
 	if v == "" {
@@ -168,6 +169,9 @@ func operatorToken(getenv func(string) string) (string, error) {
 	}
 	if strings.TrimSpace(v) != v {
 		return "", errors.New("LIFTOFF_OPERATOR_TOKEN must not have leading or trailing whitespace")
+	}
+	if strings.IndexFunc(v, unicode.IsControl) >= 0 {
+		return "", errors.New("LIFTOFF_OPERATOR_TOKEN must not contain control characters")
 	}
 	return v, nil
 }

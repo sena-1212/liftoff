@@ -511,26 +511,67 @@ func dbSnapshot(t *testing.T, dsn string) string {
 	return out.String()
 }
 
-// 인증에 실패한 등록·재배포·롤백·재개 요청은 앱·배포·작업 대기열을 바꾸지 않는다.
+// actionSetup은 쓰기 경로마다, 올바른 운영자 토큰이면 실제로 성공하고 DB를 바꾸도록 newAuthServer의 데이터(대기 중인
+// 자동 배포 1)를 고치는 SQL이다. 동작끼리 전제를 깨뜨릴 수 있어(롤백은 자동 배포를 멈춘다) 동작마다 서버를 따로 만든다.
+var actionSetup = map[string]string{
+	"create app": "",
+	// 실패한 자동 배포 1은 다시 배포할 수 있다.
+	"redeploy": `UPDATE deployments SET status = 'failed', failure_stage = 'build', failure_reason = 'it failed', finished_at = now() WHERE id = 1`,
+	// 배포 1은 서비스된 적이 있고(성공, 이미지 있음), 지금은 다른 이미지의 배포 2가 서비스 중이다.
+	"rollback": `UPDATE deployments SET status = 'succeeded', image = 'sha256:image-1', finished_at = now() WHERE id = 1;
+		INSERT INTO deployments (app_id, commit_sha, kind, status, image, finished_at)
+			SELECT app_id, '` + sha2 + `', 'auto', 'succeeded', 'sha256:image-2', now() FROM deployments WHERE id = 1;
+		UPDATE apps SET serving_deployment_id = (SELECT max(id) FROM deployments)`,
+	// 자동 배포가 멈춰 있고, 멈춰서 건너뛴 자동 배포 1이 재개 때 고를 후보다.
+	"resume": `UPDATE deployments SET status = 'skipped', held_by_pause = true, finished_at = now() WHERE id = 1;
+		UPDATE apps SET auto_deploy_paused = true`,
+}
+
+func execSQL(t *testing.T, dsn, stmt string) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, stmt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 요구 3: 인증에 실패한 쓰기 요청은 아무것도 바꾸지 않는다. 쓰기 경로마다 올바른 토큰이면 성공하고 DB를 바꾸는
+// 상태를 만들어, 같은 요청이 토큰 없음·Basic·틀린 토큰·에이전트 토큰이면 401이고 DB가 그대로인 것(a)과 운영자
+// 토큰이면 2xx이고 DB가 바뀌는 것(b)을 함께 확인한다.
 func TestFailedOperatorAuthChangesNothing(t *testing.T) {
-	srv, dsn, agentToken := newAuthServer(t)
-	before := dbSnapshot(t, dsn)
 	for _, route := range managementRoutes {
 		if route.method != http.MethodPost {
 			continue
 		}
-		for _, auth := range []string{"", "Basic " + testOperatorToken, "Bearer wrong", "Bearer " + agentToken} {
-			if status, _, raw := sendManagement(t, srv, route.method, route.path, route.body, auth); status != http.StatusUnauthorized {
-				t.Fatalf("%s with %q: status = %d, body = %s, want 401", route.name, auth, status, raw)
+		t.Run(route.name, func(t *testing.T) {
+			srv, dsn, agentToken := newAuthServer(t)
+			if stmt, ok := actionSetup[route.name]; !ok {
+				t.Fatalf("no setup for %q", route.name)
+			} else if stmt != "" {
+				execSQL(t, dsn, stmt)
 			}
-		}
-	}
-	if after := dbSnapshot(t, dsn); after != before {
-		t.Fatalf("rejected requests changed the database\nbefore:\n%s\nafter:\n%s", before, after)
-	}
-	// 같은 등록 요청을 운영자 토큰과 함께 보내면 처리된다. 거부된 까닭이 본문이 아니라 토큰이었음을 확인한다.
-	if status, _, raw := sendManagement(t, srv, http.MethodPost, "/apps", managementRoutes[0].body, "Bearer "+testOperatorToken); status != http.StatusCreated {
-		t.Fatalf("create app with the operator token: %d %s", status, raw)
+			before := dbSnapshot(t, dsn)
+			for _, auth := range []string{"", "Basic " + testOperatorToken, "Bearer wrong", "Bearer " + agentToken} {
+				if status, _, raw := sendManagement(t, srv, route.method, route.path, route.body, auth); status != http.StatusUnauthorized {
+					t.Fatalf("with %q: status = %d, body = %s, want 401", auth, status, raw)
+				}
+			}
+			if after := dbSnapshot(t, dsn); after != before {
+				t.Fatalf("rejected requests changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+			status, _, raw := sendManagement(t, srv, route.method, route.path, route.body, "Bearer "+testOperatorToken)
+			if status < 200 || status > 299 {
+				t.Fatalf("with the operator token: status = %d, body = %s, want 2xx", status, raw)
+			}
+			if after := dbSnapshot(t, dsn); after == before {
+				t.Fatalf("the accepted request did not change the database: %s", raw)
+			}
+		})
 	}
 }
 

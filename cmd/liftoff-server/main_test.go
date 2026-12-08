@@ -28,6 +28,9 @@ func TestRunRejectsBadOperatorToken(t *testing.T) {
 		{"empty", ptr(""), "LIFTOFF_OPERATOR_TOKEN is required"},
 		{"trailing newline", ptr(secretToken + "\n"), "LIFTOFF_OPERATOR_TOKEN must not have leading or trailing whitespace"},
 		{"leading space", ptr(" " + secretToken), "LIFTOFF_OPERATOR_TOKEN must not have leading or trailing whitespace"},
+		{"middle CR", ptr("abc\rdef"), "LIFTOFF_OPERATOR_TOKEN must not contain control characters"},
+		{"middle LF", ptr("abc\ndef"), "LIFTOFF_OPERATOR_TOKEN must not contain control characters"},
+		{"middle tab", ptr("abc\tdef"), "LIFTOFF_OPERATOR_TOKEN must not contain control characters"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
@@ -72,10 +75,13 @@ func TestOperatorToken(t *testing.T) {
 	if err != nil || got != secretToken {
 		t.Fatalf("operatorToken() = %q, %v, want the token as given", got, err)
 	}
-	for _, bad := range []string{"\t" + secretToken, secretToken + " ", secretToken + "\r\n", " "} {
+	for _, bad := range []string{"\t" + secretToken, secretToken + " ", secretToken + "\r\n", " ", secretToken[:4] + "\r" + secretToken[4:], secretToken[:4] + "\n" + secretToken[4:],
+		secretToken[:4] + "\t" + secretToken[4:], secretToken[:4] + "\x00" + secretToken[4:], secretToken[:4] + "\x7f" + secretToken[4:]} {
 		env["LIFTOFF_OPERATOR_TOKEN"] = bad
 		if got, err := operatorToken(func(key string) string { return env[key] }); err == nil || got != "" {
 			t.Errorf("operatorToken(%q) = %q, %v, want an error and no value", bad, got, err)
+		} else if strings.Contains(err.Error(), secretToken) {
+			t.Errorf("operatorToken(%q) error contains the token: %v", bad, err)
 		}
 	}
 }
