@@ -16,6 +16,7 @@
   - `liftoff-infra/database.tf` — Cloud SQL 인스턴스와 DB
   - `liftoff-infra/secrets.tf`, `liftoff-infra/registry.tf`, `liftoff-infra/iam.tf` — 비밀 4개와 Tunnel 토큰 버전, Artifact Registry, VM 서비스 계정
   - `liftoff-infra/budget.tf` — 예산과 수신자
+  - `liftoff-infra/billing_export.tf` — 결제 상세 내보내기를 받을 BigQuery 데이터세트
   - `liftoff-infra/server.tf`, `liftoff-infra/cloud-init.yaml` — VM과 부팅 구성
   - `liftoff-infra/cloudflare.tf` — Tunnel과 ingress, DNS, 영역 설정, 요청 수 제한 규칙
   - `liftoff-infra/README.md`, `liftoff-infra/.gitignore`, `liftoff-infra/.terraform.lock.hcl`, `liftoff-infra/terraform.tfvars.example` — Terraform 밖의 절차, state·로컬 파일 제외, provider 잠금(커밋), 입력 값 예시(자리표시만)
@@ -48,7 +49,7 @@
   - 이미지 갱신·롤백(README): 다이제스트 변수를 바꿔 apply한 뒤 VM을 재부팅하고, 실행 중인 컨테이너의 이미지 ID를 지정 다이제스트의 이미지 ID와 대조한다. 실패하면 이전 다이제스트로 같은 절차를 밟는다. 자동 갱신은 6단위에서 한다.
   - 파일: `liftoff-infra/server.tf`, `liftoff-infra/cloud-init.yaml`, `liftoff-infra/variables.tf`, `liftoff-infra/outputs.tf`, `liftoff-infra/README.md`
   - 테스트: `terraform plan` 검토 후 사용자 확인을 받아 각 `terraform apply`, 첫 VM 부팅 뒤 IAP 접속·Tunnel 연결·서버 유닛 미기동, DB 역할 설정 뒤 마이그레이션 기록 테이블 없음, `db_ready = true` 적용·재부팅 직후 IAP로 DB 접속 값만 넘긴 `psql` 컨테이너에서 마이그레이션 기록 테이블 생성과 서버 역할(`cloudsqlsuperuser` 아님, DB 소유자), `curl https://api.mainship.cloud/healthz` 200과 `curl -I http://api.mainship.cloud/healthz`의 HTTPS 넘김, 두 컨테이너가 같은 네트워크에 붙어 있는지, 유닛 상태와 실행 중인 이미지 ID 대조, 다시 `terraform plan`이 "No changes"
-- [ ] 4. **운영 검증과 마무리** (완료 기준 전부)
+- [x] 4. **운영 검증과 마무리** (완료 기준 전부)
   - spec의 검증 방법을 차례로 실행한다: `gcloud compute instances list`로 VM 수·종류·리전, 실행 중인 서버 컨테이너의 환경에서 DB 연결 주소의 호스트·포트만 뽑아(전체 출력 금지) Cloud SQL 사설 주소와 대조, Cloudflare API로 Tunnel 연결 상태·ingress·영역 설정 두 값, 원본 직접 연결 불가(외부 IP 없음, 인바운드 규칙), 운영자 토큰으로 `POST /apps`로 검증용 저장소를 등록한 뒤 토큰 유무 401·200, 그 저장소의 JSON push 웹훅 202와 배포 이력 SHA, 그 전달의 웹훅 요청 로그가 Cloud Logging에 있는지, 30초 넘게 요청 없이 둔 뒤 토큰을 붙인 앱 조회 200과 새 push의 웹훅 202(읽기 상한과 keep-alive), VM 재부팅과 서버 프로세스 SIGKILL을 각각 시험해 두 경우 모두 사람 손 없이 5분 안에 공개 `/healthz` 200(재부팅은 유닛 성공과 두 컨테이너의 같은 네트워크 연결도 확인), 출구 IPv4를 아는 단말에서 `curl -4`로 다른 IP를 `CF-Connecting-IP`에 넣어 토큰을 붙인 앱을 조회하고 응답 `X-Request-Id`의 로그 `client_ip`가 출구 IPv4와 같은지와 같은 기간 로그에 비밀값 세 개가 없는지, 요청 수 제한(같은 출구 IP에서 빈 집계 창마다 `/apps`에 100회와 300회를 각각 10초 안에 보내고 경과 시간·429 개수를 기록: 첫째 0개, 둘째 1개 이상, 마지막 요청 10초 뒤 토큰을 붙인 앱 조회 200), 이미지 갱신·롤백 절차 한 번, `gitleaks`(두 저장소 이력), state 버킷과 상위 IAM을 합산해 객체를 읽을 수 있는 주체가 운영자뿐인지(Google 관리 서비스 에이전트 제외), 공개 접근 방지, 예산 수신자. 검증 출력에 컨테이너 환경 전체를 찍지 않는다.
   - 전체 `make test`, `make lint`, check-spec 뒤 `units/cloud-deploy.md`의 2단위를 `완료`로 바꾼다.
   - 파일: `units/cloud-deploy.md`, `liftoff-infra/README.md`
@@ -76,4 +77,6 @@
 - 구현에서 더한 것(2단계): Cloud SQL은 VPC 안에서도 TLS 연결만 받고(`ssl_mode = "ENCRYPTED_ONLY"`, 서버 DB URL에 `sslmode=require`), 시점 복구(PITR)를 켠다. 프로젝트 메타데이터로 OS Login을 켠다. Tunnel 토큰 버전은 Tunnel ID와 회전 번호(`tunnel_token_rotation`)가 바뀔 때 새로 만든다. 예산에는 실제 사용액 50·90·100% 알림에 더해 월말 예상 금액 100% 알림(`FORECASTED_SPEND`)을 둔다. state 버킷은 만든 뒤 프로젝트 Editor·Viewer 편의 바인딩을 빼 프로젝트 Owner만 읽게 한다(Compute API를 켜면 기본 서비스 계정 등이 Editor를 받기 때문).
 - `db-f1-micro`는 Google이 개발·테스트용으로 안내하고 Cloud SQL SLA에서 빠지는 공유 코어 등급이다. 비용 때문에 지금 쓰고, 사용자가 늘면 전용 코어 등급으로 `db_tier` 변수만 바꾼다.
 - 구현에서 더한 것(3단계): `cloudflared` 태그를 변수(`cloudflared_image_tag`)로 두고, VM 이름·존·IAP SSH 명령을 출력으로 둔다. DB 역할 생성 스크립트는 관리자 비밀번호를 `sudo docker run` 전에 읽는다(COS의 sudo가 `use_pty`로 실행 중 터미널 입력을 가져가 비밀번호가 잘렸다). 역할을 DB 소유자로 바꾸려면 PostgreSQL 17에서 `GRANT liftoff_server TO postgres WITH SET TRUE`가 필요하다.
+- 운영 검증(4단계)에서 확인한 것: 클라이언트가 `CF-Connecting-IP`를 직접 넣은 요청은 Cloudflare가 원본에 넘기기 전에 403으로 막는다. 그래서 위조 값 무시는 운영에서 원본까지 오지 않는 것으로 확인했고, 헤더 처리 자체는 단위 시험으로 본다. 토큰 유무는 `GET /apps`가 없어(405) 등록한 검증 앱의 `GET /apps/{name}`으로 401·200을 봤다. 검증용 저장소는 비공개 `sena-1212/liftoff-webhook-check`다.
+- 운영 대시보드(별도 저장소)가 실제 결제 금액을 읽도록 결제 상세 내보내기용 BigQuery 데이터세트를 만든다(내보내기 켜기는 콘솔 절차로 README에 적음). 예산 금액은 그 대시보드에서 바꾸므로 Terraform은 `amount` 변경을 무시한다(처음 만들 때만 변수 값을 쓴다).
 - `liftoff-infra`는 다른 저장소라 이 저장소의 check-spec 파일 대조에서는 빠진다. 그 저장소의 PR에서 따로 본다.
