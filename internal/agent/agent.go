@@ -440,7 +440,9 @@ func (a *Agent) prune(ctx context.Context, cmd CommandMessage) (result any, skip
 		return nil, false, deploy.Failf("nothing removed: this agent cannot prune images")
 	}
 	// 허락 뒤 차례가 넘어가도 새 배포가 만든 이미지는 이 명령의 후보에 들어가지 않는다.
-	remove, err := a.ImagePruner.PlanImagePrune(ctx, payload.AppID, payload.AppName, payload.Keep)
+	planCtx, cancelPlan := context.WithTimeout(ctx, callTimeout)
+	remove, err := a.ImagePruner.PlanImagePrune(planCtx, payload.AppID, payload.AppName, payload.Keep)
+	cancelPlan()
 	if err != nil {
 		return nil, false, err
 	}

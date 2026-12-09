@@ -35,6 +35,9 @@ type fakeAgent struct {
 	// staleFree가 참이면 폴링 뒤 서버에 적힌 남은 자리를 모름(NULL)으로 되돌린다. 자리가 없다고 알린 직후에 서버가
 	// 차례를 잡는 틈을 흉내 낸다(그때는 전달 기한이 막는다).
 	staleFree bool
+	// starveAfterSuccess가 참이면 성공한 배포가 생긴 뒤 정리 명령이 무효가 될 때까지 에이전트는 자리가 없다고 알리고
+	// 아무것도 가져가지 않는다. 배포 뒤 정리 명령이 전달되지 않는 상황을 만든다.
+	starveAfterSuccess bool
 }
 
 const fakeProxy = "proxy-1"
@@ -53,8 +56,16 @@ func (a *fakeAgent) loop(ctx context.Context, t *testing.T) {
 		for id := range a.running {
 			ids = append(ids, id)
 		}
-		capacity, staleFree := a.capacity, a.staleFree
+		capacity, staleFree, starve := a.capacity, a.staleFree, a.starveAfterSuccess
 		a.mu.Unlock()
+		if starve {
+			var succeeded bool
+			if err := a.st.Pool().QueryRow(ctx, `
+				SELECT EXISTS (SELECT 1 FROM deployments WHERE status = 'succeeded')
+				   AND NOT EXISTS (SELECT 1 FROM commands WHERE kind = 'prune' AND status = 'void')`).Scan(&succeeded); err == nil && succeeded {
+				capacity, staleFree = &queue.Capacity{}, true
+			}
+		}
 		cmds, err := a.q.Poll(ctx, a.machine, "fake-agent", ids, capacity)
 		if err == nil && staleFree {
 			_, err = a.st.Pool().Exec(ctx, `UPDATE machines SET free_commands = NULL, free_builds = NULL WHERE id = $1`, a.machine)
@@ -388,5 +399,28 @@ func TestRunnerReleasesTurnWhenMaintenanceCommandIsNotTaken(t *testing.T) {
 			SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'observe' AND status = 'void' AND delivered_at IS NULL)
 			   AND (SELECT turn_holder IS NULL AND retry_after > now() AND wait_reason = $2 FROM apps WHERE id = $1)`,
 			c.ID, undeliveredReason)
+	})
+}
+
+// 배포 뒤 정리 명령이 전달되지 않아도 그 앱의 다음 대기 배포는 재시도 간격 없이 곧바로 시작한다.
+func TestRunnerStartsNextDeploymentWhenPostDeploymentPruneIsNotTaken(t *testing.T) {
+	f := startRunner(t, func(r *Runner) { r.deliverWithin = 300 * time.Millisecond; r.CheckInterval = time.Hour })
+	app := f.app("blog")
+	gate := make(chan struct{}, 1)
+	f.agent.mu.Lock()
+	f.agent.hold[app.Name] = gate
+	f.agent.mu.Unlock()
+	first := f.push(app)
+	f.eventually("the first build is waiting at the gate", func() bool {
+		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started')`, first)
+	})
+	next := f.push(app)
+	f.agent.mu.Lock()
+	f.agent.starveAfterSuccess = true
+	f.agent.mu.Unlock()
+	gate <- struct{}{}
+	// 재시도 간격(30초)이 걸렸다면 시험 제한 시간(15초) 안에 시작하지 못한다.
+	f.eventually("the next deployment starts without a retry delay", func() bool {
+		return f.status(first) == "succeeded" && f.status(next) == "running"
 	})
 }

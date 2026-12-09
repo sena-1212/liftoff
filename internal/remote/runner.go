@@ -317,15 +317,18 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 			// 방금 끝난 기록은 마지막 정리보다 새롭다. 대기가 이어져도 정리할 수 있게 차례를 놓기 전에 한다.
 			if quick.Err() == nil && r.tryMaintenance() {
 				holdsMaintenance = true
-				pruner := For(r.Queue, turn.Job())
-				pruner.deliverWithin = r.deliverWithin
-				r.prune(quick, log, turn, pruner)
-				if pruner.Undelivered() {
-					r.releaseUndelivered(quick, log, turn)
-					return
+				available, err := r.Queue.HasFreeCommands(quick, turn.MachineID)
+				if err != nil && quick.Err() == nil {
+					log.Warn("could not check agent command slots for post-deployment prune", "error", err)
 				}
-				r.pruneCheckCommands(quick, log, turn)
+				if available && err == nil {
+					pruner := For(r.Queue, turn.Job())
+					pruner.deliverWithin = r.deliverWithin
+					r.prune(quick, log, turn, pruner)
+					r.pruneCheckCommands(quick, log, turn)
+				}
 			}
+			// 배포 뒤 정리를 못 했어도 다음 대기 배포에 재시도 간격을 걸지 않는다.
 			r.release(log, turn, r.CheckInterval, 0, "")
 			return
 		}

@@ -577,6 +577,13 @@ type Capacity struct {
 	Builds   int
 }
 
+// HasFreeCommands는 마지막 폴링에서 전체 자리가 0이라고 알렸는지 본다. 모르는 경우에는 명령을 보낼 수 있다.
+func (q *Queue) HasFreeCommands(ctx context.Context, machineID int64) (bool, error) {
+	var available bool
+	err := q.pool.QueryRow(ctx, `SELECT free_commands IS DISTINCT FROM 0 FROM machines WHERE id = $1`, machineID).Scan(&available)
+	return available, err
+}
+
 // Poll은 에이전트가 부른다. 에이전트의 인스턴스 ID와 실행 중이라고 알린 명령을 먼저 기록하고,
 // 그 머신의 대기 중인 명령을 오래된 순으로 가져가 전달됨으로 바꾼다. capacity가 nil이면(남은 자리를 알리지 않는
 // 옛 에이전트) MaxPollCommands개까지 넘긴다. 있으면 전체는 Commands까지, 빌드는 Builds까지만 넘기며,

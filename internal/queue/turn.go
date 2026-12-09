@@ -196,6 +196,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	}
 
 	// 앱 행을 잠근 뒤 새 문장으로 다시 본다. 위의 조건은 잠금을 얻기 전의 모습일 수 있다.
+	// free_commands와 agent_seen_at은 후보를 좁히는 참고값이다. 사이에 전체 자리가 차면 유지보수 명령의 전달 기한으로 차례를 놓는다.
 	var free, unsettled, readyWork, checkDue, pruneDue bool
 	if err := tx.QueryRow(ctx, `
 		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+` AND (a.retry_after IS NULL OR a.retry_after <= now()),
@@ -255,6 +256,15 @@ func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
 	job, err := startNext(ctx, tx, turn)
 	if err != nil || job == nil {
 		return nil, err
+	}
+	if job.Image == "" {
+		// 다른 앱도 같은 머신에서 시작할 수 있으므로, 다음 폴링까지 빌드 자리 하나를 원자적으로 예약한다.
+		tag, err := tx.Exec(ctx, `
+			UPDATE machines SET free_builds = free_builds - 1
+			WHERE id = $1 AND (free_builds > 0 OR free_builds IS NULL)`, job.MachineID)
+		if err != nil || tag.RowsAffected() == 0 {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

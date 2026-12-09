@@ -891,3 +891,49 @@ func TestClaimTurnSkipsBuildWorkOnBusyMachine(t *testing.T) {
 		t.Fatalf("turn = %+v, want work for blog once a build slot opens", turn)
 	}
 }
+
+// 몰린 배포가 같은 폴링의 free_builds를 그대로 통과하지 못한다. 시작할 때마다 빌드 자리 하나를 예약하고, 다음 폴링이 실제 값으로 덮어쓴다.
+func TestStartNextReservesBuildSlots(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 8, Builds: 2}); err != nil {
+		t.Fatal(err)
+	}
+	var turns []queue.Turn
+	for _, name := range []string{"blog", "shop", "wiki"} {
+		f.push(f.app(name))
+		turn := f.claimWith(workOnly)
+		if turn == nil {
+			t.Fatalf("no work turn for %s", name)
+		}
+		turns = append(turns, *turn)
+	}
+	started := 0
+	for _, turn := range turns {
+		job, err := f.q.StartNext(ctx, turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job != nil {
+			started++
+		}
+	}
+	if started != 2 {
+		t.Fatalf("started %d builds with two free build slots, want 2", started)
+	}
+	if !f.query(`SELECT free_builds = 0 FROM machines WHERE id = $1`, f.machine()) {
+		t.Fatal("free_builds was not reserved down to 0")
+	}
+	if n := f.query(`SELECT count(*) = 1 FROM deployments WHERE status = 'queued'`); !n {
+		t.Fatal("the deployment without a slot must stay queued")
+	}
+
+	// 빌드 자리를 알리지 않는 옛 에이전트의 머신은 막지 않는다.
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	job, err := f.q.StartNext(ctx, turns[2])
+	if err != nil || job == nil {
+		t.Fatalf("StartNext on a machine with unknown build slots = %+v, %v; want a job", job, err)
+	}
+}
