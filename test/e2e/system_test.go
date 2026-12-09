@@ -252,6 +252,9 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	}
 	st, dsn := storetest.New(t)
 	s := &system{t: t, st: st, dsn: dsn, opts: opts, holdDir: t.TempDir(), operatorToken: defaultOperatorToken}
+	// 정리는 거꾸로 실행되므로 서버와 에이전트를 띄우기 전에 등록해야 그것들이 멈춘 뒤에 앱 자원을 지운다.
+	// DB(위의 storetest.New)와 시험 전용 프록시(newSystem을 부르기 전에 만든다)는 이 정리가 끝난 뒤에 닫힌다.
+	t.Cleanup(s.cleanupApps)
 	s.startServers()
 	s.token = s.machineToken("default")
 	s.agentURL = s.serverURL
@@ -262,7 +265,6 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	if !opts.noAgent {
 		s.agent = s.startAgent("agent", s.agentURL, s.token)
 	}
-	t.Cleanup(s.cleanupApps)
 	return s
 }
 

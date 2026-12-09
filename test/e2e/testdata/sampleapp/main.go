@@ -76,9 +76,12 @@ func probe(args []string) int {
 	return 0
 }
 
+const leakLimit = 1 << 30 // 메모리 한도가 빠진 회귀가 생겨도 호스트 메모리를 다 쓰지 않게 하는 전체 할당 상한
+
 var (
-	leakMu sync.Mutex
-	leaked [][]byte
+	leakMu    sync.Mutex // 동시에 한 요청만 할당한다
+	leaked    [][]byte
+	leakTotal int
 )
 
 func main() {
@@ -125,17 +128,27 @@ func main() {
 	})
 	// /leak 은 요청이 끝나지 않은 채 메모리를 계속 할당한다. 컨테이너의 메모리 한도에 닿으면 커널이 프로세스를 죽인다.
 	// 페이지를 실제로 쓰지 않으면 한도에 잡히지 않으므로 할당한 덩어리를 채운다.
+	// 한도가 없어도 leakLimit까지만 할당하고, 요청이 끊기면 멈춘다.
 	mux.HandleFunc("/leak", func(w http.ResponseWriter, r *http.Request) {
-		for {
+		if !leakMu.TryLock() {
+			http.Error(w, "already leaking", http.StatusServiceUnavailable)
+			return
+		}
+		defer leakMu.Unlock()
+		for leakTotal < leakLimit {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
 			chunk := make([]byte, 4<<20)
 			for i := range chunk {
 				chunk[i] = 1
 			}
-			leakMu.Lock()
 			leaked = append(leaked, chunk)
-			leakMu.Unlock()
-			time.Sleep(10 * time.Millisecond)
+			leakTotal += len(chunk)
 		}
+		http.Error(w, "leak limit reached", http.StatusInsufficientStorage)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

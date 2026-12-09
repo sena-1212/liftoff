@@ -51,47 +51,11 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	// 앞선 실행이 비정상으로 끝나 남긴 시험 앱의 컨테이너·앱 네트워크·이미지를 치운다.
-	sweepLeakedApps()
 	code := m.Run()
 	for tag := range builtImages {
 		exec.Command("docker", "rmi", "-f", tag).Run()
 	}
 	os.Exit(code)
-}
-
-// sweepLeakedApps는 liftoff 라벨이 붙은 시험 앱(이름이 e2e-로 시작)의 컨테이너, 앱 네트워크, 이미지를 지운다.
-// 앱 ID는 시험마다 DB가 새로 만들어져 1부터 다시 시작하므로, 라벨이 남은 네트워크와 이미지가 다른 시험의 것으로 오해되지는
-// 않지만 Docker의 주소 대역과 디스크를 계속 쓴다. 컨테이너를 먼저 지워야 네트워크가 지워진다.
-func sweepLeakedApps() {
-	const prefix = "e2e-"
-	leaked := func(out string) []string {
-		var ids []string
-		for _, line := range strings.Split(out, "\n") {
-			if id, app, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.HasPrefix(app, prefix) {
-				ids = append(ids, id)
-			}
-		}
-		return ids
-	}
-	byLabel := `{{.ID}} {{.Label "dev.liftoff.app"}}`
-	out, _ := tryDocker("ps", "-a", "--filter", "label=dev.liftoff.app-id", "--format", byLabel)
-	if ids := leaked(out); len(ids) > 0 {
-		tryDocker(append([]string{"rm", "-f"}, ids...)...)
-	}
-	out, _ = tryDocker("network", "ls", "--filter", "label=dev.liftoff.app-id", "--format", byLabel)
-	for _, id := range leaked(out) {
-		tryDocker("network", "disconnect", "-f", id, proxyContainer)
-		tryDocker("network", "rm", id)
-	}
-	// 이미지는 ls 형식으로 라벨을 읽을 수 없어 하나씩 확인한다.
-	out, _ = tryDocker("images", "-aq", "--no-trunc", "--filter", "label=dev.liftoff.app-id")
-	for _, id := range strings.Fields(out) {
-		app, _ := tryDocker("image", "inspect", "--format", `{{index .Config.Labels "dev.liftoff.app"}}`, id)
-		if strings.HasPrefix(app, prefix) {
-			tryDocker("rmi", "-f", id)
-		}
-	}
 }
 
 // docker는 docker CLI를 실행하고 출력을 돌려준다. 실패하면 시험을 멈춘다.
@@ -228,7 +192,11 @@ func fetchApp(base, host, path string) (appResponse, error) {
 		return appResponse{}, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return appResponse{}, fmt.Errorf("read body (status %d): %w", resp.StatusCode, err)
+	}
+	// 200이 아닌 응답의 본문은 JSON이 아닐 수 있다.
 	var parsed struct {
 		SHA        string `json:"sha"`
 		Deployment string `json:"deployment"`

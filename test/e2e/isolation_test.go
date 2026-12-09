@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 
 // inspected는 docker inspect 결과에서 시험이 보는 값이다.
 type inspected struct {
+	ID         string
 	HostConfig struct {
 		Memory     int64
 		MemorySwap int64
@@ -196,10 +198,8 @@ func TestIsolationProxyReattach(t *testing.T) {
 	records := len(s.history(app))
 
 	// 프록시만 떼어 낸다. 대상 등록은 그대로이므로 다시 등록하지 않고 연결만 되살린다.
+	// 점검(2초)이 단정보다 먼저 고칠 수 있으므로 고장 난 상태는 단정하지 않고, docker 명령의 성공으로 장애를 만들었음을 본다.
 	docker(t, "network", "disconnect", network, p.name)
-	if attached() {
-		t.Fatal("proxy is still attached right after it was disconnected")
-	}
 	eventually(t, 40*time.Second, "the proxy to be attached to the app network again", attached)
 	eventually(t, 40*time.Second, "the app to answer after the proxy was reattached", answers)
 	if n := s.appCommands(app, "register"); n != 0 {
@@ -208,12 +208,6 @@ func TestIsolationProxyReattach(t *testing.T) {
 
 	// 프록시를 새로 만든다. 새 프록시는 앱 네트워크에 붙어 있지도 않고 대상도 모른다.
 	p.recreate()
-	if attached() {
-		t.Fatal("the recreated proxy is attached to the app network")
-	}
-	if got, err := fetchApp(p.url, host, "/"); err == nil && got.Status == http.StatusOK {
-		t.Fatalf("the recreated proxy still answers for the app: %+v", got)
-	}
 	eventually(t, 60*time.Second, "the app to answer after the proxy was recreated", answers)
 	if !attached() {
 		t.Fatal("the app answers but the proxy is not attached to its network")
@@ -278,10 +272,11 @@ type requestStats struct {
 	first         atomic.Value // 처음 실패한 요청의 모습
 }
 
-func (r *requestStats) request(base, host string) {
+// request는 요청 하나를 보내 200이고 allow가 허용하는 응답(앱과 배포가 맞음)인지 센다.
+func (r *requestStats) request(base, host string, allow func(appResponse) bool) {
 	got, err := fetchApp(base, host, "/")
 	r.total.Add(1)
-	if err != nil || got.Status != http.StatusOK {
+	if err != nil || got.Status != http.StatusOK || !allow(got) {
 		if r.failed.Add(1) == 1 {
 			r.first.Store(fmt.Sprintf("%+v, error %v", got, err))
 		}
@@ -302,34 +297,50 @@ func TestIsolationMemoryExhaustion(t *testing.T) {
 	appA := s.registerApp(repoA, appPort, appHealthPath)
 	appB := s.registerApp(repoB, appPort, appHealthPath)
 	a := s.deployed(appA, repoA, vA)
-	s.deployed(appB, repoB, vB)
+	b := s.deployed(appB, repoB, vB)
 	ctrA := deploy.ContainerName(appA, a)
+	idA := inspectContainer(t, ctrA).ID
+	vB2 := repoB.commit("second")
 
 	var stop atomic.Bool
 	var wg sync.WaitGroup
 	t.Cleanup(func() { stop.Store(true); wg.Wait() })
 	var bStats requestStats
+	var b2 atomic.Int64 // B의 새 배포 ID. 알려지기 전에는 이전 응답만 허용한다.
+	allowB := func(got appResponse) bool {
+		return got.SHA == vB && got.Deployment == strconv.FormatInt(b, 10) ||
+			got.SHA == vB2 && got.Deployment == strconv.FormatInt(b2.Load(), 10)
+	}
 	// A는 요청마다 메모리를 계속 할당해 한도에서 죽는다. Docker가 다시 띄우면 다음 요청이 또 죽인다.
+	loadStart := time.Now()
 	loop(&wg, &stop, 300*time.Millisecond, func() { fetchApp(proxyURL, appA+".localhost", "/leak") })
-	loop(&wg, &stop, 50*time.Millisecond, func() { bStats.request(proxyURL, appB+".localhost") })
+	loop(&wg, &stop, 50*time.Millisecond, func() { bStats.request(proxyURL, appB+".localhost", allowB) })
 
-	var sawOOM bool
-	eventually(t, 60*time.Second, "the app's container to be killed for memory and restarted", func() bool {
-		info := inspectContainer(t, ctrA)
-		sawOOM = sawOOM || info.State.OOMKilled
-		return sawOOM && info.RestartCount >= 1
+	eventually(t, 60*time.Second, "the app's container to be restarted after being killed", func() bool {
+		return inspectContainer(t, ctrA).RestartCount >= 1
 	})
 
-	// A가 죽고 살아나는 동안 B의 배포가 끝나고 새 버전이 응답한다.
-	vB2 := repoB.commit("second")
-	b2 := s.deployed(appB, repoB, vB2)
-	wantAnswer(t, appB, vB2, b2)
+	// A에 부하가 계속되는 동안 B의 배포가 끝나고 새 버전이 응답한다.
+	id := s.push(repoB, vB2)
+	b2.Store(id)
+	s.waitStatus(appB, id, "succeeded", deployWait)
+	wantAnswer(t, appB, vB2, id)
+
+	// 부하는 아직 계속되고 있다. OOM은 지난 이벤트를 조회해 확인하므로 폴링처럼 놓치지 않는다.
+	if stop.Load() {
+		t.Fatal("the load stopped before app B's deployment finished")
+	}
+	events := docker(t, "events", "--since", strconv.FormatInt(loadStart.Unix(), 10), "--until", strconv.FormatInt(time.Now().Unix()+1, 10),
+		"--filter", "container="+idA, "--filter", "event=oom")
 	restarts := inspectContainer(t, ctrA).RestartCount
+	if !strings.Contains(events, "oom") || restarts < 1 {
+		t.Fatalf("app A had OOM events %q and %d restarts since the load began, want both", events, restarts)
+	}
 
 	stop.Store(true)
 	wg.Wait()
 	if bStats.total.Load() == 0 || bStats.failed.Load() != 0 {
-		t.Fatalf("app B answered %d of %d requests while app A ran out of memory (first failure %s)",
+		t.Fatalf("app B answered %d of %d requests correctly while app A ran out of memory (first failure %s)",
 			bStats.total.Load()-bStats.failed.Load(), bStats.total.Load(), bStats.firstFailure())
 	}
 	t.Logf("app A restarted %d times; app B answered %d requests", restarts, bStats.total.Load())
@@ -337,7 +348,7 @@ func TestIsolationMemoryExhaustion(t *testing.T) {
 	// 요청을 멈추면 같은 컨테이너가 같은 버전으로 돌아온다(Docker의 재시작 간격이 길어질 수 있어 넉넉히 기다린다).
 	eventuallyAnswers(t, appA, vA, a)
 	wantContainers(t, appA, a)
-	wantAnswer(t, appB, vB2, b2)
+	wantAnswer(t, appB, vB2, id)
 }
 
 // 완료 기준 10: 서버의 배포 자리가 하나이고 다른 앱의 배포가 그 자리를 쓰는 동안 또 다른 앱의 배포는 시작하지 않고 대기로
@@ -360,19 +371,31 @@ func TestIsolationDeploymentCap(t *testing.T) {
 	holding := s.push(repos[holder], repos[holder].commit("second"))
 	eventually(t, deployWait, "the first app's build to be held", func() bool { return s.buildHeld(holding) })
 	waiting := s.push(repos[waiter], repos[waiter].commit("second"))
+	waitingApp := s.appID(apps[waiter])
 
-	// 세 번째 앱은 프록시가 등록을 잃게 한다. 점검이 사람 손 없이 되살린다.
+	// 대기 배포를 접수한 뒤에 시작한 그 앱의 점검 차례가 끝까지 갔다: 그 차례의 조회가 끝났고, 점검 기한이 그 조회보다 뒤로
+	// 미뤄졌다. 점검 차례는 기한이 지난 뒤에만 잡히므로 이 조건은 그 차례의 해제다. 그 차례가 배포를 시작하지 않았다.
+	eventually(t, deployWait, "a check turn of the second app that began after its deployment was accepted to finish", func() bool {
+		var done bool
+		if err := s.st.Pool().QueryRow(context.Background(), `
+			SELECT EXISTS (
+				SELECT 1 FROM commands c JOIN apps a ON a.id = c.app_id
+				WHERE c.app_id = $1 AND c.kind = 'observe' AND c.deployment_id IS NULL AND c.status = 'finished'
+				  AND c.created_at > (SELECT created_at FROM deployments WHERE id = $2)
+				  AND a.next_check_at > c.created_at)`, waitingApp, waiting).Scan(&done); err != nil {
+			t.Fatal(err)
+		}
+		return done
+	})
+
+	// 세 번째 앱은 프록시가 등록을 잃게 한다. 점검이 사람 손 없이 되살린다(고장 난 순간은 점검이 먼저 고칠 수 있어 단정하지 않는다).
 	docker(t, "exec", proxyContainer, "kamal-proxy", "remove", apps[checked])
-	if got := requestApp(t, apps[checked]+".localhost", "/"); got.Status != http.StatusNotFound {
-		t.Fatalf("app answered %+v after the proxy lost it, want 404", got)
-	}
 	eventuallyAnswers(t, apps[checked], shas[checked], ids[checked])
 	if n := s.appCommands(apps[checked], "register"); n != 1 {
 		t.Fatalf("%d register commands for the checked app, want 1", n)
 	}
 
-	// 그 사이 대기 배포는 시작하지 않았다. 점검이 몇 번 돌 시간을 더 준다.
-	time.Sleep(5 * time.Second)
+	// 그 점검 차례들이 지난 뒤에도 대기 배포는 시작하지 않았다.
 	if got := s.record(apps[waiter], waiting).Status; got != "queued" {
 		t.Fatalf("the second app's deployment is %s while the only deployment slot is in use, want queued", got)
 	}
@@ -401,17 +424,31 @@ func labeledImages(t *testing.T, app string) []string {
 	return slices.Compact(ids)
 }
 
-// wantImages는 앱의 라벨이 붙은 이미지가 그 기록들의 이미지만 남을 때까지 기다린다. 정리는 주기를 짧게 해도 한참 뒤에 일어난다.
+// appID는 앱의 DB ID다.
+func (s *system) appID(app string) int64 {
+	s.t.Helper()
+	var id int64
+	if err := s.st.Pool().QueryRow(context.Background(), `SELECT id FROM apps WHERE name = $1`, app).Scan(&id); err != nil {
+		s.t.Fatal(err)
+	}
+	return id
+}
+
+// wantImages는 앱의 라벨이 붙은 이미지가 그 기록들의 서로 다른 이미지만 남을 때까지 기다린다. 정리는 주기를 짧게 해도 한참 뒤에 일어난다.
 func (s *system) wantImages(app string, deploymentIDs ...int64) {
 	s.t.Helper()
 	var want []string
 	for _, id := range deploymentIDs {
-		if image := s.image(id); image != "" {
-			want = append(want, image)
+		image := s.image(id)
+		if image == "" {
+			s.t.Fatalf("deployment %d has no image recorded", id)
 		}
+		want = append(want, image)
 	}
 	slices.Sort(want)
-	want = slices.Compact(want)
+	if len(slices.Compact(slices.Clone(want))) != len(want) {
+		s.t.Fatalf("images of deployments %v are not all different: %v", deploymentIDs, want)
+	}
 	var got []string
 	deadline := time.Now().Add(90 * time.Second)
 	for {
@@ -424,6 +461,23 @@ func (s *system) wantImages(app string, deploymentIDs ...int64) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// imageID는 이름(태그)이 가리키는 이미지의 ID다. 없으면 빈 문자열이다.
+func imageID(tag string) string {
+	out, err := tryDocker("image", "inspect", "--format", "{{.Id}}", tag)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// wantImageGone은 라벨과 상관없이 그 이름(태그)과 이미지 자체가 모두 없어질 때까지 기다린다.
+func wantImageGone(t *testing.T, tag, id string) {
+	t.Helper()
+	eventually(t, 90*time.Second, fmt.Sprintf("image %s (%s) to be removed", tag, id), func() bool {
+		return imageID(tag) == "" && imageID(id) == ""
+	})
 }
 
 // 완료 기준 13: 7번 배포한 뒤 정리가 끝나면 서비스 중인 이미지와 그 전 5개만 남는다. 빌드 뒤 실패한 배포의 이미지와 취소된 뒤
@@ -445,53 +499,82 @@ func TestIsolationImageRetention(t *testing.T) {
 		shas = append(shas, sha)
 		ids = append(ids, s.deployed(app, repo, sha))
 	}
-	if first, last := s.image(ids[0]), s.image(ids[6]); first == "" || first == last {
-		t.Fatalf("images of the first and last deployments are %q and %q, want two different images", first, last)
+	seen := map[string]int64{}
+	for _, id := range ids {
+		image := s.image(id)
+		if other, dup := seen[image]; image == "" || dup {
+			t.Fatalf("image of deployment %d is %q (deployment %d has the same), want 7 different images", id, image, other)
+		}
+		seen[image] = id
 	}
-	// 서비스 중인 7번째와 그 전 5개(6~2번째)만 남고 첫 이미지는 지워진다.
+	// 서비스 중인 7번째와 그 전 5개(6~2번째), 정확히 6개만 남고 첫 이미지는 지워진다.
 	s.wantImages(app, ids[1:]...)
+	if got := labeledImages(t, app); len(got) != 6 {
+		t.Fatalf("%d images are kept, want 6", len(got))
+	}
 
 	// 빌드는 됐지만 헬스체크에 실패해 전환하지 못한 배포의 이미지는 서비스한 적이 없어 남지 않는다.
 	failing := s.push(repo, repo.commitApp(sampleConfig{HealthFail: true}))
 	if rec := s.waitStatus(app, failing, "failed", deployWait); rec.Failure == nil || rec.Failure.Stage == "build" {
 		t.Fatalf("failure of the unhealthy deployment = %+v, want a failure after the build", rec.Failure)
 	}
-	if s.image(failing) == "" {
+	failingTag, failingImage := fmt.Sprintf("liftoff-%s:%d", app, failing), s.image(failing)
+	if failingImage == "" {
 		t.Fatal("the unhealthy deployment has no image recorded")
 	}
-	s.wantImages(app, ids[1:]...)
-
-	// 빌드를 붙잡은 배포를 롤백으로 취소하고 빌드를 풀면, 취소된 배포의 이미지가 늦게 만들어진다. 롤백으로 6번째 이미지가
-	// 다시 서비스되므로 이력은 7, 6, 5, 4, 3, 2번째 이미지 순이 되어, 같은 이미지를 한 번만 세면 2번째 이미지도 남는다.
-	healthy := repo.commitApp(sampleConfig{})
-	s.hold("build")
-	canceled := s.push(repo, healthy)
-	eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(canceled) })
-	rb := s.mustRollback(app, ids[5])
-	if got := s.record(app, canceled).Status; got != "canceled" {
-		t.Fatalf("running deployment is %s after the rollback was accepted, want canceled", got)
+	if _, kept := seen[failingImage]; kept {
+		t.Fatalf("the unhealthy deployment's image %s is the same as a served one", failingImage)
 	}
-	s.waitStatus(app, rb, "succeeded", deployWait)
-	wantAnswer(t, app, shas[5], ids[5])
-	s.release("build")
-	tag := fmt.Sprintf("liftoff-%s:%d", app, canceled)
-	eventually(t, deployWait, "the canceled build to finish", func() bool {
-		out, _ := tryDocker("images", "-q", tag)
-		return out != ""
-	})
+	wantImageGone(t, failingTag, failingImage)
 	s.wantImages(app, ids[1:]...)
-	wantAnswer(t, app, shas[5], ids[5])
-	wantContainers(t, app, rb)
 
-	// 정리된 첫 이미지의 기록으로는 롤백할 수 없고, 거절은 아무것도 바꾸지 않는다.
+	// 정리된 첫 이미지의 기록으로는 롤백할 수 없고, 거절은 자동 배포 상태와 다른 기록의 상태를 바꾸지 않는다.
+	// 자동 배포가 켜져 있는 지금 확인한다(성공한 롤백은 자동 배포를 멈춘다).
+	if s.paused(app) {
+		t.Fatal("auto deploy is paused before any rollback")
+	}
 	before := s.state(app)
 	status, body := s.rollback(app, ids[0])
 	if status != http.StatusConflict || errorCode(body) != "image_not_retained" {
 		t.Fatalf("rollback to a pruned image: %d %v, want 409 image_not_retained", status, body)
 	}
-	if after := s.state(app); after != before {
+	if after := s.state(app); after != before || s.paused(app) {
 		t.Fatalf("the rejected rollback changed the app:\n before %s\n after  %s", before, after)
 	}
+
+	// 빌드를 붙잡은 배포를 롤백으로 취소하고 빌드를 풀면, 취소된 배포의 이미지가 늦게 만들어진다.
+	// 6번째로 롤백한 뒤 7번째로 다시 롤백하면 이력에 같은 이미지가 둘씩 생긴다(6번째 이미지 둘, 7번째 이미지 둘). 같은 이미지를
+	// 한 번만 세면 현재(7번째)를 뺀 6, 5, 4, 3, 2번째가 5개이므로 2번째 이미지가 남고, 기록 수로 세면 2번째는 정리된다.
+	healthy := repo.commitApp(sampleConfig{})
+	s.hold("build")
+	canceled := s.push(repo, healthy)
+	eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(canceled) })
+	s.waitStatus(app, s.mustRollback(app, ids[5]), "succeeded", deployWait)
+	if got := s.record(app, canceled).Status; got != "canceled" {
+		t.Fatalf("running deployment is %s after the rollback was accepted, want canceled", got)
+	}
+	wantAnswer(t, app, shas[5], ids[5])
+	rb := s.mustRollback(app, ids[6])
+	s.waitStatus(app, rb, "succeeded", deployWait)
+	wantAnswer(t, app, shas[6], ids[6])
+	s.release("build")
+	// 늦게 끝난 빌드의 이미지 ID는 정리되기 전에 붙잡는다.
+	canceledTag := fmt.Sprintf("liftoff-%s:%d", app, canceled)
+	var canceledImage string
+	eventually(t, deployWait, "the canceled build to finish", func() bool {
+		canceledImage = imageID(canceledTag)
+		return canceledImage != ""
+	})
+	if _, kept := seen[canceledImage]; kept {
+		t.Fatalf("the canceled build's image %s is the same as a served one", canceledImage)
+	}
+	wantImageGone(t, canceledTag, canceledImage)
+	s.wantImages(app, ids[1:]...)
+	if got := labeledImages(t, app); len(got) != 6 {
+		t.Fatalf("%d images are kept after the rollbacks, want 6 including the oldest", len(got))
+	}
+	wantAnswer(t, app, shas[6], ids[6])
+	wantContainers(t, app, rb)
 }
 
 // 완료 기준 17: 이 변경 전처럼 공용 네트워크에서 서비스 중인 컨테이너를 새 코드로 다시 배포하면, 전환 동안 반복 요청이
@@ -506,6 +589,7 @@ func TestIsolationLegacyContainerRedeploy(t *testing.T) {
 	a := s.deployed(app, repo, v1)
 	host := app + ".localhost"
 	legacy := deploy.ContainerName(app, a)
+	v2 := repo.commit("second") // 지금 커밋해 두고 푸시는 반복 요청을 켠 뒤에 한다
 
 	// 이름은 그대로 두고 공용 네트워크에 붙인 뒤 앱 네트워크에서 뗀다. 프록시도 앱 네트워크에서 떼고 그 네트워크를 지운다.
 	appNet := onlyNetwork(t, legacy)
@@ -533,10 +617,16 @@ func TestIsolationLegacyContainerRedeploy(t *testing.T) {
 	var wg sync.WaitGroup
 	t.Cleanup(func() { stop.Store(true); wg.Wait() })
 	var stats requestStats
-	loop(&wg, &stop, 25*time.Millisecond, func() { stats.request(proxyURL, host) })
+	var next atomic.Int64 // 새 배포의 ID. 알려지기 전에는 이전 응답만 허용한다.
+	allow := func(got appResponse) bool {
+		return got.SHA == v1 && got.Deployment == strconv.FormatInt(a, 10) ||
+			got.SHA == v2 && got.Deployment == strconv.FormatInt(next.Load(), 10)
+	}
+	loop(&wg, &stop, 25*time.Millisecond, func() { stats.request(proxyURL, host, allow) })
 
-	v2 := repo.commit("second")
-	b := s.deployed(app, repo, v2)
+	b := s.push(repo, v2)
+	next.Store(b)
+	s.waitStatus(app, b, "succeeded", deployWait)
 	// 이전 컨테이너가 드레인 뒤 지워질 때까지 요청을 이어 간다.
 	wantContainers(t, app, b)
 	wantAnswer(t, app, v2, b)
