@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -87,6 +88,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	ipHeader, err := clientIPHeader(os.Getenv)
+	if err != nil {
+		return err
+	}
 	listenAddr := os.Getenv("LIFTOFF_LISTEN_ADDR")
 	if listenAddr == "" {
 		listenAddr = "127.0.0.1:8080"
@@ -105,13 +110,9 @@ func run(logger *slog.Logger) error {
 	}
 
 	apiLog := logger.With("component", "api")
-	srv := &http.Server{
-		Addr:              listenAddr,
-		Handler:           api.New(st, []byte(webhookSecret), opToken, apiLog).Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		// net/http가 스스로 남기는 오류(핸들러의 panic, 잘못된 연결)다.
-		ErrorLog: slog.NewLogLogger(apiLog.Handler(), slog.LevelError),
-	}
+	apiServer := api.New(st, []byte(webhookSecret), opToken, apiLog)
+	apiServer.ClientIPHeader = ipHeader
+	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	logger.Info("liftoff-server listening", "addr", listenAddr)
@@ -160,6 +161,25 @@ func run(logger *slog.Logger) error {
 	return srv.Shutdown(shutdownCtx)
 }
 
+// 요청을 읽는 시간 상한이다. readTimeout은 헤더와 본문을 합친 값이며, 웹훅이 서명 검사 전에 본문을 최대 25 MiB까지
+// 읽으므로 느리게 보내는 연결을 끊는다. 쓰기에는 상한을 두지 않고, keep-alive 대기는 IdleTimeout이 없어 readTimeout을 따른다.
+const (
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 20 * time.Second
+)
+
+// newHTTPServer는 handler를 listenAddr에서 받는 서버를 만든다. errorLog는 net/http가 스스로 남기는
+// 오류(핸들러의 panic, 잘못된 연결)를 받는다.
+func newHTTPServer(listenAddr string, handler http.Handler, errorLog *log.Logger) *http.Server {
+	return &http.Server{
+		Addr:              listenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		ErrorLog:          errorLog,
+	}
+}
+
 // operatorToken은 관리 API가 받는 운영자 토큰(LIFTOFF_OPERATOR_TOKEN)을 읽는다. 없거나 비었거나 앞뒤에
 // 공백·개행이 있거나 제어 문자(CR·LF·탭 등)가 들어 있으면 오류다(HTTP 헤더로 보낼 수 없어 인증이 영원히 실패한다). 오류에는 토큰 값을 넣지 않는다(시작 실패 로그에 남지 않게).
 func operatorToken(getenv func(string) string) (string, error) {
@@ -174,6 +194,27 @@ func operatorToken(getenv func(string) string) (string, error) {
 		return "", errors.New("LIFTOFF_OPERATOR_TOKEN must not contain control characters")
 	}
 	return v, nil
+}
+
+// clientIPHeader는 요청 로그의 client_ip를 읽을 헤더 이름(LIFTOFF_CLIENT_IP_HEADER)을 읽는다. 비어 있으면
+// 쓰지 않는다는 뜻이다. 값이 HTTP 헤더 이름(RFC 9110 token)으로 쓸 수 없으면 오류다. 오류에는 값을 넣지 않는다.
+func clientIPHeader(getenv func(string) string) (string, error) {
+	v := getenv("LIFTOFF_CLIENT_IP_HEADER")
+	for i := 0; i < len(v); i++ {
+		if !isTokenChar(v[i]) {
+			return "", errors.New("LIFTOFF_CLIENT_IP_HEADER must be an HTTP header name")
+		}
+	}
+	return v, nil
+}
+
+// isTokenChar는 c가 RFC 9110 token에 쓸 수 있는 문자(영문자, 숫자, !#$%&'*+-.^_`|~)인지 본다.
+func isTokenChar(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
 // envDuration은 환경 변수의 시간을 읽는다. 없으면 def를 돌려주고, min보다 작으면 오류다.

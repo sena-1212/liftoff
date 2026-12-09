@@ -1,11 +1,23 @@
 package main
 
 import (
+	"bufio"
+	"context"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/api"
+	"github.com/sena-1212/liftoff/internal/store"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
+	"github.com/sena-1212/liftoff/internal/webhook"
 )
 
 // 시험에서 쓰는 식별 가능한 토큰 값. 오류에 이 값이 들어 있으면 안 된다.
@@ -69,6 +81,31 @@ func TestRunFailureDoesNotShowOperatorToken(t *testing.T) {
 	}
 }
 
+// 요구 6: 실제 클라이언트 IP 헤더 이름으로 쓸 수 없는 값이면 DB에 연결하기 전에 그 변수 이름의 오류로 시작하지 않는다.
+func TestRunRejectsBadClientIPHeader(t *testing.T) {
+	for _, bad := range []string{"CF Connecting IP", " CF-Connecting-IP", "CF-Connecting-IP ", "CF-Connecting-IP\n", "CF\tIP", "CF:IP", "CF,IP", "CF(IP)", "CF/IP", "CF\x7fIP", "\u00c9IP"} {
+		t.Run(strconv.Quote(bad), func(t *testing.T) {
+			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
+			t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
+			t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
+			t.Setenv("LIFTOFF_LISTEN_ADDR", "127.0.0.1:0")
+			t.Setenv("LIFTOFF_CLIENT_IP_HEADER", bad)
+			const want = "LIFTOFF_CLIENT_IP_HEADER must be an HTTP header name"
+			if err := run(discardLogger()); err == nil || err.Error() != want {
+				t.Fatalf("run() = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+func TestClientIPHeader(t *testing.T) {
+	for _, ok := range []string{"", "CF-Connecting-IP", "X-Real-IP", "True-Client-IP", "x_y.z!#$%&'*+^`|~9"} {
+		if got, err := clientIPHeader(func(string) string { return ok }); err != nil || got != ok {
+			t.Errorf("clientIPHeader(%q) = %q, %v, want the value as given", ok, got, err)
+		}
+	}
+}
+
 func TestOperatorToken(t *testing.T) {
 	env := map[string]string{"LIFTOFF_OPERATOR_TOKEN": secretToken}
 	got, err := operatorToken(func(key string) string { return env[key] })
@@ -83,6 +120,91 @@ func TestOperatorToken(t *testing.T) {
 		} else if strings.Contains(err.Error(), secretToken) {
 			t.Errorf("operatorToken(%q) error contains the token: %v", bad, err)
 		}
+	}
+}
+
+// 요구 11: 서버 구성의 읽기 상한은 헤더 10초, 헤더와 본문을 합쳐 20초다.
+func TestHTTPServerReadTimeouts(t *testing.T) {
+	srv := newHTTPServer("127.0.0.1:0", http.NotFoundHandler(), nil)
+	if srv.ReadHeaderTimeout != 10*time.Second || srv.ReadTimeout != 20*time.Second {
+		t.Fatalf("ReadHeaderTimeout = %v, ReadTimeout = %v, want 10s and 20s", srv.ReadHeaderTimeout, srv.ReadTimeout)
+	}
+}
+
+// 요구 11: 상한보다 느리게 보낸 웹훅 본문은 상한 근처에서 끊기고 배포 기록이 남지 않는다. 같은 서버가 정상 속도의
+// 웹훅은 받아 202로 답하므로, 앞의 결과가 서버가 웹훅을 못 받는 탓이 아님을 보인다.
+func TestSlowWebhookBodyIsCutOff(t *testing.T) {
+	const (
+		secret   = "webhook-secret"
+		cloneURL = "https://github.com/acme/blog.git"
+		slowSHA  = "1111111111111111111111111111111111111111"
+		fastSHA  = "2222222222222222222222222222222222222222"
+		limit    = 500 * time.Millisecond
+	)
+	st, _ := storetest.New(t)
+	app, err := st.CreateApp(context.Background(), store.NewApp{
+		Name: "blog", RepoURL: cloneURL, RepoKey: webhook.RepoKey(cloneURL), Branch: "main", HealthPath: "/", Port: 3000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newHTTPServer("", api.New(st, []byte(secret), "operator-token", discardLogger()).Handler(), nil)
+	srv.ReadTimeout = limit
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	// 헤더와 본문 앞부분을 바로 보낸 뒤 pause까지 서버의 응답을 기다린다. 서버가 그 안에 연결을 끊거나 답하면 거기서
+	// 끝나고, 아니면 나머지 본문을 보내 응답을 받는다. 보낸 때부터 응답이나 끊김까지의 시간도 돌려준다.
+	send := func(sha string, pause time.Duration) (status int, elapsed time.Duration, err error) {
+		body := fmt.Sprintf(`{"ref":"refs/heads/main","after":%q,"deleted":false,"repository":{"clone_url":%q}}`, sha, cloneURL)
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		start := time.Now()
+		fmt.Fprintf(conn, "POST /webhooks/github HTTP/1.1\r\nHost: liftoff\r\nContent-Length: %d\r\n%s: push\r\n%s: delivery-%s\r\n%s: %s\r\n\r\n",
+			len(body), webhook.HeaderEvent, webhook.HeaderDelivery, sha, webhook.HeaderSignature, webhook.Sign([]byte(secret), []byte(body)))
+		half := len(body) / 2
+		io.WriteString(conn, body[:half])
+		r := bufio.NewReader(conn)
+		conn.SetReadDeadline(start.Add(pause))
+		resp, err := http.ReadResponse(r, nil)
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			io.WriteString(conn, body[half:])
+			conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			resp, err = http.ReadResponse(r, nil)
+		}
+		elapsed = time.Since(start)
+		if err != nil {
+			return 0, elapsed, err
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode, elapsed, nil
+	}
+
+	// 본문이 절반만 온 채 멈추면 서버는 상한 근처에서 끊는다(상한의 두 배 안).
+	status, elapsed, err := send(slowSHA, 2*limit)
+	if err == nil && status == http.StatusAccepted {
+		t.Fatal("the slow webhook was accepted")
+	}
+	// 상한에 닿기 전에 다른 이유로 끊기거나 답한 것이면 상한을 시험한 것이 아니다.
+	if elapsed < limit*3/4 || elapsed >= 2*limit {
+		t.Fatalf("the connection was cut off after %v (status %d, error %v), want between %v and %v", elapsed, status, err, limit*3/4, 2*limit)
+	}
+	if status, _, err := send(fastSHA, 0); err != nil || status != http.StatusAccepted {
+		t.Fatalf("the webhook sent at a normal speed = %d, %v, want 202", status, err)
+	}
+	deployments, err := st.ListDeployments(context.Background(), app.ID, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deployments) != 1 || deployments[0].CommitSHA != fastSHA {
+		t.Fatalf("deployments = %+v, want only the one for %s", deployments, fastSHA)
 	}
 }
 

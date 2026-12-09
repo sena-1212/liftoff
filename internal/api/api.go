@@ -18,6 +18,9 @@ type Server struct {
 	// operatorTokenHash는 관리 경로가 받는 운영자 토큰의 SHA-256 값이다. 토큰 값 자체는 두지 않는다.
 	operatorTokenHash []byte
 	log               *slog.Logger
+	// ClientIPHeader는 요청 로그의 client_ip를 읽을 헤더 이름이다. 서버 앞의 프록시가 실제 클라이언트 IP를 넣어 주고
+	// 그 프록시를 거치지 않은 요청은 서버에 닿지 않을 때만 설정한다. 비어 있으면 연결한 쪽의 IP를 쓴다.
+	ClientIPHeader string
 }
 
 // New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
