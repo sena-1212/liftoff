@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"runtime"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/moby/moby/client"
 
 	"github.com/sena-1212/liftoff/internal/dockerrt"
 )
@@ -51,37 +54,62 @@ func TestRunRejectsInvalidLimits(t *testing.T) {
 }
 
 func TestAppLimits(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	t.Setenv("LIFTOFF_APP_MEMORY", "")
 	t.Setenv("LIFTOFF_APP_CPUS", "")
 	t.Setenv("LIFTOFF_APP_PIDS", "")
-	if got, err := appLimits(logger); err != nil || got != (dockerrt.Limits{Memory: 512 << 20, NanoCPUs: 1e9, Pids: 512}) {
+	if got, err := appLimits(); err != nil || got != (dockerrt.Limits{Memory: 512 << 20, NanoCPUs: 1e9, Pids: 512}) {
 		t.Fatalf("default appLimits() = %+v, %v", got, err)
 	}
 	t.Setenv("LIFTOFF_APP_MEMORY", "1.5g")
 	t.Setenv("LIFTOFF_APP_CPUS", "0.75")
 	t.Setenv("LIFTOFF_APP_PIDS", "128")
-	if got, err := appLimits(logger); err != nil || got != (dockerrt.Limits{Memory: 1536 << 20, NanoCPUs: 750_000_000, Pids: 128}) {
+	if got, err := appLimits(); err != nil || got != (dockerrt.Limits{Memory: 1536 << 20, NanoCPUs: 750_000_000, Pids: 128}) {
 		t.Fatalf("configured appLimits() = %+v, %v", got, err)
+	}
+	t.Setenv("LIFTOFF_APP_MEMORY", "6m")
+	if got, err := appLimits(); err != nil || got.Memory != 6<<20 {
+		t.Fatalf("appLimits() at minimum memory = %+v, %v", got, err)
 	}
 }
 
-func TestAppLimitsWarnsAboveLocalCPUCount(t *testing.T) {
-	t.Setenv("LIFTOFF_APP_MEMORY", "6m")
-	t.Setenv("LIFTOFF_APP_PIDS", "512")
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	local := runtime.NumCPU()
-	t.Setenv("LIFTOFF_APP_CPUS", fmt.Sprint(local))
-	if _, err := appLimits(logger); err != nil || logs.Len() != 0 {
-		t.Fatalf("CPU count at local limit: error = %v, logs = %q", err, &logs)
-	}
-	t.Setenv("LIFTOFF_APP_CPUS", fmt.Sprint(local+1))
-	got, err := appLimits(logger)
-	if err != nil || got.Memory != 6<<20 || got.NanoCPUs != int64(local+1)*1e9 {
-		t.Fatalf("appLimits() = %+v, %v", got, err)
-	}
-	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "LIFTOFF_APP_CPUS") {
-		t.Fatalf("logs = %q, want a CPU warning", &logs)
+func TestWarnDockerCPUCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		nanoCPUs int64
+		want     string
+	}{
+		{"at capacity", http.StatusOK, 2e9, ""},
+		{"over capacity", http.StatusOK, 2_500_000_000, "LIFTOFF_APP_CPUS exceeds Docker CPU count"},
+		{"info unavailable", http.StatusServiceUnavailable, 2e9, "could not read Docker CPU count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet || req.URL.Path != "/v1.53/info" {
+					t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					fmt.Fprint(w, `{"NCPU":2}`)
+				} else {
+					fmt.Fprint(w, `{"message":"daemon unavailable"}`)
+				}
+			}))
+			defer server.Close()
+			cli, err := client.New(client.WithHost(server.URL), client.WithAPIVersion("1.53"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cli.Close()
+			var logs bytes.Buffer
+			warnDockerCPUCapacity(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), cli, tc.nanoCPUs)
+			if tc.want == "" {
+				if logs.Len() != 0 {
+					t.Fatalf("unexpected logs: %s", &logs)
+				}
+			} else if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), tc.want) {
+				t.Fatalf("logs = %q, want warning %q", &logs, tc.want)
+			}
+		})
 	}
 }

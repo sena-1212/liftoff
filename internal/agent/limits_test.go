@@ -86,15 +86,15 @@ func TestPollCapacityAndCommandLimits(t *testing.T) {
 					command(t, "start-1", KindStart, deploy.ContainerSpec{}),
 				}}
 				assertPoll(Capacity{}, "build-1", "build-2", "start-1")
-				// 빌드 대기가 전체 자리를 잡았다면 start-1은 여기서 허락을 받지 못한다.
-				if builds != 1 || len(server.grants) != 1 {
-					t.Fatalf("started %d builds and asked for %d grants, want one each", builds, len(server.grants))
+				// build-1과 start-1만 허락을 받는다. 빌드 대기가 전체 자리를 잡았다면 start-1은 허락을 받지 못한다.
+				if builds != 1 || len(server.grants) != 2 {
+					t.Fatalf("started %d builds and asked for %d grants, want 1 and 2", builds, len(server.grants))
 				}
 				server.replies <- PollResponse{Commands: []CommandMessage{
 					command(t, "start-2", KindStart, deploy.ContainerSpec{}),
 				}}
 				assertPoll(Capacity{}, "build-1", "build-2", "start-1", "start-2")
-				if builds != 1 || len(server.grants) != 1 {
+				if builds != 1 || len(server.grants) != 2 {
 					t.Fatalf("queued commands executed: %d builds, %d grants", builds, len(server.grants))
 				}
 
@@ -112,7 +112,7 @@ func TestPollCapacityAndCommandLimits(t *testing.T) {
 				default:
 					t.Fatal("agent did not stop after cancellation")
 				}
-				if mode == "cancel" && (builds != 1 || len(server.grants) != 1) {
+				if mode == "cancel" && (builds != 1 || len(server.grants) != 2) {
 					t.Fatalf("waiting commands ran after cancellation: %d builds, %d grants", builds, len(server.grants))
 				}
 			})
@@ -149,6 +149,31 @@ func TestDeniedBuildReleasesSlotsWithoutBuildingOrReporting(t *testing.T) {
 			t.Fatalf("grants = %d, builds = %v, results = %v", len(server.grants), builder.Builds(), server.results)
 		}
 	})
+}
+
+func TestBuildCanFinishAfterGrantIsHeld(t *testing.T) {
+	server := newFakeServer(true)
+	builder := &deploy.FakeBuilder{}
+	var points []string
+	a := &Agent{Server: server, Builder: builder, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Hold: func(_ context.Context, point string) {
+			points = append(points, point)
+			if point == "build" {
+				if len(server.grants) != 1 || len(builder.Builds()) != 0 {
+					t.Fatal("build hold must run after the grant and before the builder")
+				}
+				// 작업 차례가 넘어가 새 요청을 거절하고 허락 제한 시간이 지나도 허락받은 빌드는 마쳐야 한다.
+				server.granted = false
+			}
+		},
+	}
+	a.execute(t.Context(), command(t, "cmd", KindBuild, deploy.BuildRequest{}))
+	if !slices.Equal(points, []string{"build"}) {
+		t.Errorf("hold points = %v", points)
+	}
+	if len(server.grants) != 1 || len(builder.Builds()) != 1 || server.results["cmd"].Outcome != OutcomeOK {
+		t.Fatalf("grants = %d, builds = %v, results = %v", len(server.grants), builder.Builds(), server.results)
+	}
 }
 
 type imagePrunerFunc func(context.Context, int64, string, []string) (PruneResult, error)
