@@ -3,6 +3,7 @@ package queue_test
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -739,6 +740,20 @@ func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
 	turn = f.claimWith(everything)
 	if turn == nil || turn.AppID != blog.ID || turn.Purpose != queue.PurposeWork {
 		t.Fatalf("turn = %+v, want work for blog once its machine has free slots", turn)
+	}
+	// 한 번에 넘기는 수(MaxPollCommands)보다 많이 알리면 넘긴 뒤 실제 남은 자리를 적는다.
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 2 * queue.MaxPollCommands}); err != nil {
+		t.Fatal(err)
+	}
+	if n := free(); n == nil || *n != 2*queue.MaxPollCommands {
+		t.Fatalf("free_commands = %v, want %d", n, 2*queue.MaxPollCommands)
+	}
+	// integer 열의 범위를 넘는 값을 알려도 Poll은 실패하지 않는다.
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: math.MaxInt32 + 10}); err != nil {
+		t.Fatal(err)
+	}
+	if n := free(); n == nil || *n != math.MaxInt32 {
+		t.Fatalf("free_commands = %v, want %d", n, math.MaxInt32)
 	}
 	// 남은 자리를 알리지 않는 옛 에이전트면 모른다(NULL).
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil {

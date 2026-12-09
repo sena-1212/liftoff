@@ -565,12 +565,12 @@ func (s *system) buildCommands(app string) int {
 	return n
 }
 
-// buildHeld는 그 기록의 빌드 명령을 에이전트가 가져가 붙잡고 있는지다(hold("build")를 건 뒤에 쓴다).
+// buildHeld는 그 기록의 빌드 명령을 에이전트가 허락받은 뒤 붙잡고 있는지다(hold("build")를 건 뒤에 쓴다).
 func (s *system) buildHeld(deploymentID int64) bool {
 	s.t.Helper()
 	var n int
 	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT count(*) FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'delivered'`,
+		SELECT count(*) FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started'`,
 		deploymentID).Scan(&n); err != nil {
 		s.t.Fatal(err)
 	}

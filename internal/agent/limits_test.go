@@ -152,28 +152,31 @@ func TestDeniedBuildReleasesSlotsWithoutBuildingOrReporting(t *testing.T) {
 }
 
 func TestBuildCanFinishAfterGrantIsHeld(t *testing.T) {
-	server := newFakeServer(true)
-	builder := &deploy.FakeBuilder{}
-	var points []string
-	a := &Agent{Server: server, Builder: builder, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Hold: func(_ context.Context, point string) {
-			points = append(points, point)
-			if point == "build" {
-				if len(server.grants) != 1 || len(builder.Builds()) != 0 {
-					t.Fatal("build hold must run after the grant and before the builder")
+	synctest.Test(t, func(t *testing.T) {
+		server := newFakeServer(true)
+		builder := &deploy.FakeBuilder{}
+		var points []string
+		a := &Agent{Server: server, Builder: builder, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Hold: func(_ context.Context, point string) {
+				points = append(points, point)
+				if point == "build" {
+					if len(server.grants) != 1 || len(builder.Builds()) != 0 {
+						t.Fatal("build hold must run after the grant and before the builder")
+					}
+					// 작업 차례가 넘어가 새 요청을 거절하고 허락 제한 시간이 지나도 허락받은 빌드는 마쳐야 한다.
+					server.granted = false
+					time.Sleep(grantWindow + time.Second)
 				}
-				// 작업 차례가 넘어가 새 요청을 거절하고 허락 제한 시간이 지나도 허락받은 빌드는 마쳐야 한다.
-				server.granted = false
-			}
-		},
-	}
-	a.execute(t.Context(), command(t, "cmd", KindBuild, deploy.BuildRequest{}))
-	if !slices.Equal(points, []string{"build"}) {
-		t.Errorf("hold points = %v", points)
-	}
-	if len(server.grants) != 1 || len(builder.Builds()) != 1 || server.results["cmd"].Outcome != OutcomeOK {
-		t.Fatalf("grants = %d, builds = %v, results = %v", len(server.grants), builder.Builds(), server.results)
-	}
+			},
+		}
+		a.execute(t.Context(), command(t, "cmd", KindBuild, deploy.BuildRequest{}))
+		if !slices.Equal(points, []string{"build"}) {
+			t.Errorf("hold points = %v", points)
+		}
+		if len(server.grants) != 1 || len(builder.Builds()) != 1 || server.results["cmd"].Outcome != OutcomeOK {
+			t.Fatalf("grants = %d, builds = %v, results = %v", len(server.grants), builder.Builds(), server.results)
+		}
+	})
 }
 
 type imagePrunerFunc func(context.Context, int64, string, []string) (PruneResult, error)

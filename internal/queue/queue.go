@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -599,7 +600,8 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 	recordFree := func(delivered int) error {
 		var free *int
 		if capacity != nil {
-			n := max(min(capacity.Commands, MaxPollCommands)-delivered, 0)
+			// 알린 값이 커도 실제 남은 자리를 적되, integer 열의 범위는 넘기지 않는다.
+			n := min(max(max(capacity.Commands, 0)-delivered, 0), math.MaxInt32)
 			free = &n
 		}
 		_, err := tx.Exec(ctx, `UPDATE machines SET free_commands = $2 WHERE id = $1`, machineID, free)
