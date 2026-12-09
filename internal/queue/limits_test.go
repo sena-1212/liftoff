@@ -2,6 +2,7 @@ package queue_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -893,7 +894,7 @@ func TestClaimTurnSkipsBuildWorkOnBusyMachine(t *testing.T) {
 	}
 }
 
-// 몰린 배포가 같은 폴링의 free_builds를 그대로 통과하지 못한다. 시작할 때마다 빌드 자리 하나를 예약하고, 다음 폴링이 실제 값으로 덮어쓴다.
+// 몰린 배포가 같은 폴링의 free_builds를 그대로 통과하지 못한다. 시작할 때마다 빌드 자리 하나를 예약한다.
 func TestStartNextReservesBuildSlots(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
@@ -984,4 +985,118 @@ func TestStartNextReservesOneBuildSlotConcurrently(t *testing.T) {
 	if !f.query(`SELECT free_builds = 0 FROM machines WHERE id = $1`, f.machine()) {
 		t.Fatal("free_builds is not 0 after the reservation")
 	}
+}
+
+// 빌드 명령을 넘기기 전의 폴링이 StartNext의 예약을 지우지 않는다. 에이전트가 빌드 자리 하나를 그대로 알려도
+// 시작했지만 빌드 명령을 아직 넘기지 않은 배포를 빼므로, 같은 머신의 다른 앱은 빌드를 시작하지 못한다.
+// 빌드 명령이 넘어가면 그 빌드는 에이전트가 알린 값에 들어가므로 다시 빼지 않는다.
+func TestPollKeepsBuildSlotReservedUntilTheBuildIsDelivered(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	reported := &queue.Capacity{Commands: 4, Builds: 1}
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
+		t.Fatal(err)
+	}
+	var turns []queue.Turn
+	for _, name := range []string{"blog", "shop"} {
+		f.push(f.app(name))
+		turn := f.claimWith(workOnly)
+		if turn == nil {
+			t.Fatalf("no work turn for %s", name)
+		}
+		turns = append(turns, *turn)
+	}
+	job, err := f.q.StartNext(ctx, turns[0])
+	if err != nil || job == nil {
+		t.Fatalf("StartNext = %+v, %v; want a job", job, err)
+	}
+	freeBuilds := func(want int) {
+		t.Helper()
+		if !f.query(`SELECT COALESCE(free_builds = $2, false) FROM machines WHERE id = $1`, f.machine(), want) {
+			t.Fatalf("free_builds is not %d", want)
+		}
+	}
+
+	// 빌드 명령을 만들기 전의 폴링.
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
+		t.Fatal(err)
+	}
+	freeBuilds(0)
+	if other, err := f.q.StartNext(ctx, turns[1]); err != nil || other != nil {
+		t.Fatalf("StartNext after a poll before the build command = %+v, %v; want nil", other, err)
+	}
+
+	// 만들었지만 아직 넘기지 않은 빌드 명령도 같다.
+	id, err := f.q.CreateCommand(ctx, *job, queue.CommandBuild, deploy.BuildRequest{DeploymentID: job.DeploymentID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Builds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	freeBuilds(0)
+
+	// 넘긴 빌드는 넘긴 수로 한 번만 뺀다.
+	got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported)
+	if err != nil || len(got) != 1 || got[0].ID != id {
+		t.Fatalf("poll = %v, %v; want the build", kinds(got), err)
+	}
+	freeBuilds(0)
+	if ok, err := f.q.FinishCommand(ctx, f.machine(), id, "agent-1", queue.OutcomeOK, "", json.RawMessage(`{"image":"img"}`)); err != nil || !ok {
+		t.Fatalf("FinishCommand = %v, %v", ok, err)
+	}
+	// 빌드가 끝나 에이전트가 다시 빌드 자리 하나를 알리면 그대로 적는다.
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
+		t.Fatal(err)
+	}
+	freeBuilds(1)
+	if other, err := f.q.StartNext(ctx, turns[1]); err != nil || other == nil {
+		t.Fatalf("StartNext after the build finished = %+v, %v; want a job", other, err)
+	}
+}
+
+// 시작한 빌드 배포는 한 번만 뺀다. 빌드 명령을 넘기기 전에는 가정으로, 넘긴 폴링에서는 넘긴 수로만 뺀다.
+func TestPollSubtractsEachStartedBuildOnce(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	reported := &queue.Capacity{Commands: 4, Builds: 2}
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
+		t.Fatal(err)
+	}
+	f.push(f.app("blog"))
+	turn := f.claimWith(workOnly)
+	if turn == nil {
+		t.Fatal("no work turn for blog")
+	}
+	job, err := f.q.StartNext(ctx, *turn)
+	if err != nil || job == nil {
+		t.Fatalf("StartNext = %+v, %v; want a job", job, err)
+	}
+	freeBuilds := func(want int) {
+		t.Helper()
+		if !f.query(`SELECT COALESCE(free_builds = $2, false) FROM machines WHERE id = $1`, f.machine(), want) {
+			t.Fatalf("free_builds is not %d", want)
+		}
+	}
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
+		t.Fatal(err)
+	}
+	freeBuilds(1)
+
+	// 만들었지만 넘기지 않은 빌드 명령.
+	id, err := f.q.CreateCommand(ctx, *job, queue.CommandBuild, deploy.BuildRequest{DeploymentID: job.DeploymentID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Builds: 2}); err != nil {
+		t.Fatal(err)
+	}
+	freeBuilds(1)
+
+	// 같은 폴링에서 넘긴 빌드는 넘긴 수로만 뺀다.
+	got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported)
+	if err != nil || len(got) != 1 || got[0].ID != id {
+		t.Fatalf("poll = %v, %v; want the build", kinds(got), err)
+	}
+	freeBuilds(1)
 }

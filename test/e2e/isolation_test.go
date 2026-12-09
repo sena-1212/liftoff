@@ -463,20 +463,32 @@ func (s *system) wantImages(app string, deploymentIDs ...int64) {
 	}
 }
 
-// imageID는 이름(태그)이 가리키는 이미지의 ID다. 없으면 빈 문자열이다.
-func imageID(tag string) string {
-	out, err := tryDocker("image", "inspect", "--format", "{{.Id}}", tag)
+// imageID는 이름이나 ID가 가리키는 이미지의 ID다. 없으면 빈 문자열이다.
+func imageID(ref string) string {
+	out, err := tryDocker("image", "inspect", "--format", "{{.Id}}", ref)
 	if err != nil {
 		return ""
 	}
 	return out
 }
 
-// wantImageGone은 라벨과 상관없이 그 이름(태그)과 이미지 자체가 모두 없어질 때까지 기다린다.
-func wantImageGone(t *testing.T, tag, id string) {
+// deploymentImages는 그 배포가 빌드한 이미지(앱과 배포 ID 라벨이 붙은 것)의 ID다. 태그는 빌드마다 달라 라벨로 찾는다.
+func deploymentImages(app string, deployment int64) []string {
+	out, err := tryDocker("images", "-aq", "--no-trunc",
+		"--filter", "label=dev.liftoff.app="+app, "--filter", fmt.Sprintf("label=dev.liftoff.deployment-id=%d", deployment))
+	if err != nil {
+		return nil
+	}
+	ids := strings.Fields(out)
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// wantImageGone은 그 배포가 빌드한 이미지와 그 ID의 이미지 자체가 모두 없어질 때까지 기다린다.
+func wantImageGone(t *testing.T, app string, deployment int64, id string) {
 	t.Helper()
-	eventually(t, 90*time.Second, fmt.Sprintf("image %s (%s) to be removed", tag, id), func() bool {
-		return imageID(tag) == "" && imageID(id) == ""
+	eventually(t, 90*time.Second, fmt.Sprintf("image of deployment %d (%s) to be removed", deployment, id), func() bool {
+		return len(deploymentImages(app, deployment)) == 0 && imageID(id) == ""
 	})
 }
 
@@ -518,14 +530,14 @@ func TestIsolationImageRetention(t *testing.T) {
 	if rec := s.waitStatus(app, failing, "failed", deployWait); rec.Failure == nil || rec.Failure.Stage == "build" {
 		t.Fatalf("failure of the unhealthy deployment = %+v, want a failure after the build", rec.Failure)
 	}
-	failingTag, failingImage := fmt.Sprintf("liftoff-%s:%d", app, failing), s.image(failing)
+	failingImage := s.image(failing)
 	if failingImage == "" {
 		t.Fatal("the unhealthy deployment has no image recorded")
 	}
 	if _, kept := seen[failingImage]; kept {
 		t.Fatalf("the unhealthy deployment's image %s is the same as a served one", failingImage)
 	}
-	wantImageGone(t, failingTag, failingImage)
+	wantImageGone(t, app, failing, failingImage)
 	s.wantImages(app, ids[1:]...)
 
 	// 정리된 첫 이미지의 기록으로는 롤백할 수 없고, 거절은 자동 배포 상태와 다른 기록의 상태를 바꾸지 않는다.
@@ -559,16 +571,17 @@ func TestIsolationImageRetention(t *testing.T) {
 	wantAnswer(t, app, shas[6], ids[6])
 	s.release("build")
 	// 늦게 끝난 빌드의 이미지 ID는 정리되기 전에 붙잡는다.
-	canceledTag := fmt.Sprintf("liftoff-%s:%d", app, canceled)
 	var canceledImage string
 	eventually(t, deployWait, "the canceled build to finish", func() bool {
-		canceledImage = imageID(canceledTag)
+		if images := deploymentImages(app, canceled); len(images) == 1 {
+			canceledImage = images[0]
+		}
 		return canceledImage != ""
 	})
 	if _, kept := seen[canceledImage]; kept {
 		t.Fatalf("the canceled build's image %s is the same as a served one", canceledImage)
 	}
-	wantImageGone(t, canceledTag, canceledImage)
+	wantImageGone(t, app, canceled, canceledImage)
 	s.wantImages(app, ids[1:]...)
 	if got := labeledImages(t, app); len(got) != 6 {
 		t.Fatalf("%d images are kept after the rollbacks, want 6 including the oldest", len(got))

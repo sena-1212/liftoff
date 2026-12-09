@@ -177,6 +177,9 @@ func TestPruneImages(t *testing.T) {
 				{"Id":"sha256:untagged","RepoTags":["<none>:<none>"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:conflict","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:absent","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
+				{"Id":"sha256:rebuilt","RepoTags":["liftoff-blog:7-aaaa0001","liftoff-blog:7-bbbb0002"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
+				{"Id":"sha256:aliased","RepoTags":["liftoff-blog:8-cccc0003","blog:alias","liftoff-blog2:1"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
+				{"Id":"sha256:old-format","RepoTags":["liftoff-blog:5"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:other","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"other"}},
 				{"Id":"sha256:unlabelled"}
 			]`)
@@ -185,11 +188,9 @@ func TestPruneImages(t *testing.T) {
 				t.Error("container listing must include stopped containers")
 			}
 			fmt.Fprint(w, `[{"Image":"blog:formerly-used","ImageID":"sha256:in-use","State":"exited"}]`)
-		case "GET /images/blog:old/json", "GET /images/blog:alias/json":
-			fmt.Fprint(w, `{"Id":"sha256:multi"}`)
-		case "GET /images/blog:last/json":
-			fmt.Fprint(w, `{"Id":"sha256:last-tag"}`)
 		default:
+			// 이미지를 조회하지 않는다. 운영자 태그가 붙은 이미지(multi, last-tag, aliased)는 건드리지 않고,
+			// 이름으로는 이 앱의 Liftoff 저장소 태그만 떼며, 나머지는 ID로 지운다.
 			ref, ok := strings.CutPrefix(req.URL.Path, "/images/")
 			if req.Method != "DELETE" || !ok {
 				t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
@@ -201,12 +202,15 @@ func TestPruneImages(t *testing.T) {
 			}
 			deletes = append(deletes, ref)
 			switch ref {
-			case "blog:old", "blog:alias":
-				fmt.Fprintf(w, `[{"Untagged":%q}]`, ref)
-			case "blog:last":
-				fmt.Fprint(w, `[{"Untagged":"blog:last"},{"Deleted":"sha256:last-tag"}]`)
-			case "sha256:multi", "sha256:untagged":
+			case "sha256:untagged":
 				fmt.Fprintf(w, `[{"Deleted":%q}]`, ref)
+			case "liftoff-blog:7-aaaa0001":
+				fmt.Fprintf(w, `[{"Untagged":%q}]`, ref)
+			case "liftoff-blog:7-bbbb0002":
+				// 같은 배포를 다시 빌드해 같은 이미지에 붙은 Liftoff 태그 둘을 모두 떼면 이미지가 지워진다.
+				fmt.Fprint(w, `[{"Untagged":"liftoff-blog:7-bbbb0002"},{"Deleted":"sha256:rebuilt"}]`)
+			case "liftoff-blog:5":
+				fmt.Fprint(w, `[{"Untagged":"liftoff-blog:5"},{"Deleted":"sha256:old-format"}]`)
 			case "sha256:conflict":
 				http.Error(w, `{"message":"image has dependent child images"}`, http.StatusConflict)
 			case "sha256:absent":
@@ -223,11 +227,12 @@ func TestPruneImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := remove(t.Context())
-	if err != nil || !slices.Equal(got.Removed, []string{"sha256:multi", "sha256:last-tag", "sha256:untagged"}) ||
-		!slices.Equal(got.InUse, []string{"sha256:in-use", "sha256:conflict"}) {
+	if err != nil || !slices.Equal(got.Removed, []string{"sha256:untagged", "sha256:rebuilt", "sha256:old-format"}) ||
+		!slices.Equal(got.InUse, []string{"sha256:in-use", "sha256:multi", "sha256:last-tag", "sha256:conflict", "sha256:aliased"}) {
 		t.Fatalf("PruneImages() = %+v, %v", got, err)
 	}
-	want := []string{"blog:old", "blog:alias", "sha256:multi", "blog:last", "sha256:untagged", "sha256:conflict", "sha256:absent"}
+	want := []string{"sha256:untagged", "sha256:conflict", "sha256:absent",
+		"liftoff-blog:7-aaaa0001", "liftoff-blog:7-bbbb0002", "liftoff-blog:5"}
 	if !slices.Equal(deletes, want) {
 		t.Errorf("deletions = %v, want %v", deletes, want)
 	}
@@ -236,7 +241,7 @@ func TestPruneImages(t *testing.T) {
 	}
 }
 
-func TestAgentPruneKeepsNewImageAndMovedTag(t *testing.T) {
+func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 	var granted, sent atomic.Bool
 	result := make(chan agent.ResultRequest, 1)
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
@@ -256,21 +261,15 @@ func TestAgentPruneKeepsNewImageAndMovedTag(t *testing.T) {
 			}
 			result <- got
 		case "GET /images/json":
-			fmt.Fprint(w, `[{"Id":"sha256:old","RepoTags":["blog:moved"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}}`)
+			fmt.Fprint(w, `[{"Id":"sha256:old","RepoTags":["liftoff-blog:3-aaaa0000"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}}`)
 			if granted.Load() {
 				fmt.Fprint(w, `,{"Id":"sha256:new","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}}`)
 			}
 			fmt.Fprint(w, `]`)
 		case "GET /containers/json":
 			fmt.Fprint(w, `[]`)
-		case "GET /images/blog:moved/json":
-			if granted.Load() {
-				fmt.Fprint(w, `{"Id":"sha256:keep"}`)
-			} else {
-				fmt.Fprint(w, `{"Id":"sha256:old"}`)
-			}
-		case "DELETE /images/sha256:old":
-			fmt.Fprint(w, `[{"Deleted":"sha256:old"}]`)
+		case "DELETE /images/liftoff-blog:3-aaaa0000":
+			fmt.Fprint(w, `[{"Untagged":"liftoff-blog:3-aaaa0000"},{"Deleted":"sha256:old"}]`)
 		default:
 			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -281,7 +280,7 @@ func TestAgentPruneKeepsNewImageAndMovedTag(t *testing.T) {
 		Server: agent.NewHTTPServer(cli.DaemonHost(), ""), ImagePruner: NewRuntime(cli, "proxy", Limits{}, log), Log: log,
 		Hold: func(_ context.Context, point string) {
 			if point == "granted" {
-				// 허락 응답 뒤 새 라벨 이미지가 생기고 태그가 보관 이미지로 옮겨진다.
+				// 허락 응답 뒤 새 라벨 이미지가 생긴다. 허락 전에 정한 후보가 아니므로 지우지 않는다.
 				granted.Store(true)
 			}
 		},

@@ -189,7 +189,7 @@ func attachedTo(info client.ContainerInspectResult, networkID, networkName strin
 	return false
 }
 
-// PlanImagePrune은 허락을 받기 전에 삭제 후보의 ID와 태그를 정한다.
+// PlanImagePrune은 허락을 받기 전에 삭제 후보의 ID를 정한다.
 func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (agent.PruneResult, error), error) {
 	id := strconv.FormatInt(appID, 10)
 	images, err := r.cli.ImageList(ctx, client.ImageListOptions{All: true, Filters: appLabelFilters(id, appName)})
@@ -203,11 +203,11 @@ func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName strin
 		}
 	}
 	return func(ctx context.Context) (agent.PruneResult, error) {
-		return r.pruneImages(ctx, candidates)
+		return r.pruneImages(ctx, appName, candidates)
 	}, nil
 }
 
-func (r *Runtime) pruneImages(ctx context.Context, candidates []image.Summary) (agent.PruneResult, error) {
+func (r *Runtime) pruneImages(ctx context.Context, appName string, candidates []image.Summary) (agent.PruneResult, error) {
 	res := agent.PruneResult{Removed: []string{}, InUse: []string{}}
 	containers, err := r.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
@@ -218,11 +218,11 @@ func (r *Runtime) pruneImages(ctx context.Context, candidates []image.Summary) (
 		inUse[c.ImageID] = true
 	}
 	for _, img := range candidates {
-		if inUse[img.ID] {
+		if inUse[img.ID] || hasForeignTag(appName, img) {
 			res.InUse = append(res.InUse, img.ID)
 			continue
 		}
-		removed, err := r.removeImage(ctx, img)
+		removed, err := r.removeImage(ctx, appName, img)
 		switch {
 		case removed:
 			res.Removed = append(res.Removed, img.ID)
@@ -239,23 +239,30 @@ func (r *Runtime) pruneImages(ctx context.Context, candidates []image.Summary) (
 	return res, nil
 }
 
-func (r *Runtime) removeImage(ctx context.Context, img image.Summary) (bool, error) {
-	for _, ref := range append(img.RepoTags, img.ID) {
-		if ref == "<none>:<none>" {
-			continue
+// isLiftoffTag는 이 앱의 Liftoff 저장소(liftoff-<앱>) 태그인지다.
+func isLiftoffTag(appName, ref string) bool {
+	i := strings.LastIndex(ref, ":")
+	return i >= 0 && ref[:i] == "liftoff-"+appName
+}
+
+// hasForeignTag는 운영자가 붙인 것처럼 Liftoff가 만들지 않은 태그가 있는지다. 그런 이미지는 지우지 않는다.
+func hasForeignTag(appName string, img image.Summary) bool {
+	for _, ref := range img.RepoTags {
+		if ref != "<none>:<none>" && !isLiftoffTag(appName, ref) {
+			return true
 		}
-		if ref != img.ID {
-			// 목록을 읽은 뒤 다른 이미지로 옮겨 간 태그는 떼지 않는다.
-			info, err := r.cli.ImageInspect(ctx, ref)
-			if errdefs.IsNotFound(err) {
-				continue
-			}
-			if err != nil {
-				return false, err
-			}
-			if info.ID != img.ID {
-				continue
-			}
+	}
+	return false
+}
+
+// removeImage는 Liftoff 태그만 있거나 태그가 없는 이미지를 강제하지 않고 지운다. 먼저 Liftoff 태그를 이름으로 떼고,
+// 남아 있으면 ID로 지운다. Liftoff 태그는 빌드마다 새로 만들어 다른 이미지로 옮겨 가지 않으므로 이름으로 떼도 된다.
+// 같은 배포를 다시 빌드해 캐시로 같은 이미지가 나오면 Liftoff 태그가 둘 붙는데, ID로만 지우면 Docker가 거절해 남는다.
+// 멈춘 컨테이너가 쓰면 ID 삭제가 충돌로 거절돼 남는다.
+func (r *Runtime) removeImage(ctx context.Context, appName string, img image.Summary) (bool, error) {
+	for _, ref := range append(slices.Clone(img.RepoTags), img.ID) {
+		if ref != img.ID && !isLiftoffTag(appName, ref) {
+			continue
 		}
 		if pruneExpired(ctx) {
 			if err := ctx.Err(); err != nil {

@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -258,10 +257,8 @@ func TestRollbackCancelsHeldBuild(t *testing.T) {
 
 	// 빌드를 풀면 이미 허락받은 빌드가 끝까지 돌아 이미지를 만든다. 그 결과는 버려지고 컨테이너는 생기지 않는다.
 	s.release("build")
-	tag := fmt.Sprintf("liftoff-%s:%d", app, running)
 	eventually(t, deployWait, "the canceled build to finish", func() bool {
-		out, _ := tryDocker("images", "-q", tag)
-		return out != ""
+		return len(deploymentImages(app, running)) != 0
 	})
 	time.Sleep(3 * time.Second)
 	wantContainers(t, app, rb)

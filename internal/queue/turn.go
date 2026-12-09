@@ -259,7 +259,8 @@ func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
 		return nil, err
 	}
 	if job.Image == "" {
-		// 다른 앱도 같은 머신에서 시작할 수 있으므로, 다음 폴링까지 빌드 자리 하나를 원자적으로 예약한다.
+		// 다른 앱도 같은 머신에서 시작할 수 있으므로 빌드 자리 하나를 원자적으로 예약한다. 빌드 명령을 넘기기 전의
+		// 폴링도 이 배포를 빼고 자리를 적으므로(Poll), 예약은 빌드 명령이 에이전트에게 넘어갈 때까지 이어진다.
 		tag, err := tx.Exec(ctx, `
 			UPDATE machines SET free_builds = free_builds - 1
 			WHERE id = $1 AND (free_builds > 0 OR free_builds IS NULL)`, job.MachineID)

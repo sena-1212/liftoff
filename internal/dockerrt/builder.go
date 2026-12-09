@@ -2,6 +2,8 @@ package dockerrt
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -32,8 +34,8 @@ const (
 	defaultBuildTimeout = 20 * time.Minute
 )
 
-// queryTimeout은 빌드 안의 짧은 조회(이미지 확인, 커밋 확인) 한 번을 기다리는 시간이다(kubelet runtimeRequestTimeout의
-// 기본값, 에이전트의 호출당 제한 시간과 같다). Docker 데몬이 응답하지 않아도 빌드 명령이 실행 중으로 계속 남지 않게 한다.
+// queryTimeout은 빌드 안의 짧은 조회(커밋 확인) 한 번을 기다리는 시간이다(kubelet runtimeRequestTimeout의
+// 기본값, 에이전트의 호출당 제한 시간과 같다). 조회가 돌아오지 않아도 빌드 명령이 실행 중으로 계속 남지 않게 한다.
 // 시험에서 줄일 수 있게 변수로 둔다.
 var queryTimeout = 2 * time.Minute
 
@@ -55,9 +57,19 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (string, e
 		return "", fmt.Errorf("stat Dockerfile: %w", err)
 	}
 
-	tag := fmt.Sprintf("liftoff-%s:%d", req.AppName, req.DeploymentID)
+	// 같은 배포의 빌드가 둘 돌 수 있다(차례를 잃은 서버의 빌드가 에이전트에서 이어지는 동안 다시 시도한 빌드).
+	// 태그는 빌드마다 새로 만들어 다른 빌드가 같은 태그를 옮기지 못하게 한다. Docker는 ID로 지울 때도 그 ID의 태그를
+	// 이름으로 지우므로, 태그가 겹치면 정리가 다른 빌드의 새 이미지에서 태그를 뗄 수 있다.
+	// 이미지 ID도 태그로 조회하지 않고 이 빌드가 --iidfile로 적은 파일에서 읽는다.
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return "", fmt.Errorf("generate image tag: %w", err)
+	}
+	tag := fmt.Sprintf("liftoff-%s:%d-%s", req.AppName, req.DeploymentID, hex.EncodeToString(suffix))
+	iidFile := filepath.Join(dir, "image-id")
 	args := []string{"build", "--quiet",
 		"--tag", tag,
+		"--iidfile", iidFile,
 		"--build-arg", "LIFTOFF_COMMIT_SHA=" + req.CommitSHA,
 		"--build-arg", "LIFTOFF_DEPLOYMENT_ID=" + strconv.FormatInt(req.DeploymentID, 10),
 		"--label", LabelApp + "=" + req.AppName,
@@ -70,11 +82,15 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (string, e
 	if err := b.run(ctx, b.buildTimeout(), "docker build", "", "docker", append(args, src)...); err != nil {
 		return "", err
 	}
-	out, err := query(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", tag)
+	data, err := os.ReadFile(iidFile) // #nosec G304 -- 이 빌드가 만든 임시 폴더 안의 경로다.
 	if err != nil {
-		return "", fmt.Errorf("inspect built image %s: %w", tag, err)
+		return "", fmt.Errorf("read built image ID: %w", err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	id := strings.TrimSpace(string(data))
+	if id == "" {
+		return "", fmt.Errorf("read built image ID: %s is empty", iidFile)
+	}
+	return id, nil
 }
 
 // gitProtocols는 등록 때 허용한 전송 방식(http, https, file)만 쓰게 하는 git 설정이다.

@@ -615,6 +615,9 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 		}
 	}
 	// recordFree는 넘긴 뒤의 남은 자리를 적는다. 남은 자리를 알리지 않는 옛 에이전트면 모른다(NULL).
+	// 빌드 자리에서는 시작했지만 빌드 명령을 아직 넘기지 않은 배포(StartNext가 예약한 자리)도 뺀다. 에이전트가 알린
+	// 값에는 아직 없으므로, 빼지 않으면 그 예약이 사라져 자리보다 많은 빌드가 시작된다. 배포가 끝나거나 빌드 명령을
+	// 넘기면 빠진다. 이 트랜잭션은 처음에 machines 행을 잠그므로, StartNext의 예약과 이 계산은 한쪽이 끝난 뒤에 돈다.
 	recordFree := func(delivered int, deliveredBuilds int) error {
 		var free, freeBuilds *int
 		if capacity != nil {
@@ -624,7 +627,17 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			free = &n
 			freeBuilds = &b
 		}
-		_, err := tx.Exec(ctx, `UPDATE machines SET free_commands = $2, free_builds = $3 WHERE id = $1`, machineID, free, freeBuilds)
+		// 빌드가 필요한지는 startNext와 같이 본다. 이미지가 있는 롤백만 빌드하지 않는다.
+		_, err := tx.Exec(ctx, `
+			UPDATE machines SET free_commands = $2,
+			    free_builds = CASE WHEN $3::integer IS NULL THEN NULL ELSE GREATEST($3::integer - (
+			        SELECT count(*) FROM deployments d JOIN apps a ON a.id = d.app_id
+			        WHERE a.machine_id = $1 AND d.status = 'running'
+			          AND NOT (d.kind = 'rollback' AND COALESCE(d.image, '') <> '')
+			          AND NOT EXISTS (SELECT 1 FROM commands c
+			                          WHERE c.deployment_id = d.id AND c.kind = 'build' AND c.status <> 'pending')
+			    ), 0) END
+			WHERE id = $1`, machineID, free, freeBuilds)
 		return err
 	}
 	if limit == 0 {
