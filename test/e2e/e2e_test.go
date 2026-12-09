@@ -173,7 +173,13 @@ var appClient = &http.Client{Timeout: 30 * time.Second}
 
 func requestApp(t *testing.T, host, path string) appResponse {
 	t.Helper()
-	got, err := fetchApp(proxyURL, host, path)
+	return requestAppAt(t, proxyURL, host, path)
+}
+
+// requestAppAt은 requestApp과 같되 요청을 보낼 프록시 주소를 고른다.
+func requestAppAt(t *testing.T, base, host, path string) appResponse {
+	t.Helper()
+	got, err := fetchApp(base, host, path)
 	if err != nil {
 		t.Fatalf("request %s%s: %v", host, path, err)
 	}

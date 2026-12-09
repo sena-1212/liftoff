@@ -297,12 +297,6 @@ func (f *proxyFacts) proxyStartedAt() string {
 	return docker(f.t, "inspect", f.proxy, "--format", "{{.State.StartedAt}}")
 }
 
-// restartProxy는 공용 프록시를 재시작한다.
-func restartProxy(t *testing.T) {
-	t.Helper()
-	restartProxyContainer(t, proxyContainer)
-}
-
 func restartProxyContainer(t *testing.T, proxy string) {
 	t.Helper()
 	docker(t, "restart", proxy)

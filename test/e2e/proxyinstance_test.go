@@ -14,9 +14,9 @@ import (
 // 전환 호출은 요청을 보내기 전에 자기가 도는 프록시를 남기고, 그 값은 그때의 프록시와 같다.
 // 프록시가 재시작하면 프록시의 값이 바뀌어, 재시작 전에 돈 호출을 가려낼 수 있다.
 func TestProxyFactsCallRecordsTheProxyItRanIn(t *testing.T) {
-	f := newProxyFacts(t)
+	f := newProxyFactsOwnProxy(t)
 	ctx := testContext(t)
-	driver := kamalproxy.New(f.cli, proxyContainer)
+	driver := kamalproxy.New(f.cli, f.proxy)
 	a := f.container("aaa", sampleConfig{})
 
 	before, err := driver.Instance(ctx)
@@ -54,7 +54,7 @@ func TestProxyFactsCallRecordsTheProxyItRanIn(t *testing.T) {
 		t.Fatalf("observation = %+v, want a succeeded call that ran in proxy %s", obs, before)
 	}
 
-	restartProxy(t)
+	restartProxyContainer(t, f.proxy)
 	after, err := driver.Instance(ctx)
 	if err != nil {
 		t.Fatal(err)
