@@ -331,9 +331,7 @@ func TestSweepPlanMarksAbsentOnlyWhenStartIsKnown(t *testing.T) {
 	failed := f.failedWithStart(blog, queue.OutcomeFailed)
 	f.serve(blog)
 	restarted, _ := f.canceledWithOpenStart(blog, a)
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, &queue.Capacity{}); err != nil { // 명령을 가져간 에이전트가 재시작했다
-		t.Fatal(err)
-	}
+	f.heartbeat("agent-2") // 명령을 가져간 에이전트가 재시작했다
 	turn := f.turn()
 	if turn == nil {
 		t.Fatal("no turn")
@@ -379,16 +377,13 @@ func TestSweepPlanSkipsUnfinishedRecords(t *testing.T) {
 // 컨테이너 실행 명령을 가져간 에이전트가 재시작했으면 그 명령은 더는 실행 중일 수 없으므로 취소된 기록은 후보가 된다.
 func TestSweepPlanCanceledAfterAgentRestart(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
 	blog := f.app("blog")
 	a := f.serve(blog)
 	f.serve(blog)
 	d, _ := f.canceledWithOpenStart(blog, a)
 	turn := queue.Turn{AppID: blog.ID, AppName: "blog"}
 	f.wantRemove(f.sweepPlan(turn), "blog", a.ID)
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, &queue.Capacity{}); err != nil {
-		t.Fatal(err)
-	}
+	f.heartbeat("agent-2")
 	f.wantRemove(f.sweepPlan(turn), "blog", a.ID, d.ID)
 }
 

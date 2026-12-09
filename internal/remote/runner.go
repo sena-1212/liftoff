@@ -246,7 +246,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		settled, checkAfter := r.settle(quick, log, turn, exec)
 		switch {
 		case exec.Undelivered():
-			r.releaseUndelivered(log, turn)
+			r.releaseUndelivered(quick, log, turn)
 		case settled:
 			// 확정했으면 바로 점검해 남은 컨테이너를 정리한다. 이전 대상이 드레인 중일 수 있으면 그 시간만큼 미룬다.
 			r.release(log, turn, checkAfter, 0, "")
@@ -260,7 +260,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	state := r.checkProxy(quick, log, turn, exec)
 	switch {
 	case exec.Undelivered():
-		r.releaseUndelivered(log, turn)
+		r.releaseUndelivered(quick, log, turn)
 		return
 	case state == proxyUnsettled:
 		// 재등록 호출이 끝났는지 모른다. 확정 절차가 확인할 때까지 이 앱의 다음 작업을 시작하지 않는다.
@@ -314,20 +314,27 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	if turn.PruneDue && !exec.Undelivered() {
 		r.prune(quick, log, turn, exec)
 	}
-	if err := r.Queue.PruneCheckCommands(quick, turn, checkCommandsKept); err != nil && quick.Err() == nil {
-		log.Warn("could not prune old check commands", "error", err)
-	}
 	if exec.Undelivered() {
-		r.releaseUndelivered(log, turn)
+		r.releaseUndelivered(quick, log, turn)
 		return
 	}
+	r.pruneCheckCommands(quick, log, turn)
 	r.release(log, turn, r.CheckInterval, 0, "")
+}
+
+// pruneCheckCommands는 점검과 확정이 만든 끝난 명령 가운데 오래된 것을 지운다.
+func (r *Runner) pruneCheckCommands(ctx context.Context, log *slog.Logger, turn queue.Turn) {
+	if err := r.Queue.PruneCheckCommands(ctx, turn, checkCommandsKept); err != nil && ctx.Err() == nil {
+		log.Warn("could not prune old check commands", "error", err)
+	}
 }
 
 // releaseUndelivered는 확정·점검·정리 명령을 에이전트가 한도 안에 가져가지 않아 무효로 한 뒤 차례를 놓는다.
 // 점검 기한은 그대로 두고 undeliveredRetry 뒤에 다시 손본다. 이미 가져간 명령은 보고 침묵 규칙(ErrAgentLost)을 따른다.
-func (r *Runner) releaseUndelivered(log *slog.Logger, turn queue.Turn) {
+// 이 경로가 되풀이돼도 무효로 한 명령이 쌓이지 않게 오래된 것을 지운다.
+func (r *Runner) releaseUndelivered(ctx context.Context, log *slog.Logger, turn queue.Turn) {
 	log.Warn("the agent did not take a maintenance command in time; trying again later", "after", undeliveredRetry)
+	r.pruneCheckCommands(ctx, log, turn)
 	r.release(log, turn, -1, undeliveredRetry, undeliveredReason)
 }
 

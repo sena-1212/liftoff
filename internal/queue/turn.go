@@ -151,7 +151,10 @@ func startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
 // 고른다. 점검과 정리는 둘 다 점검 기한(next_check_at)에 묶여 있으므로 한 종류의 후보로 보고 기한이 오래 지난 앱부터
 // 고른다. 점검을 먼저 고르면 점검할 앱이 늘 있을 때 정리만 필요한 앱이 차례를 얻지 못한다.
 // 확정할 것이 남은 앱에서는 다른 일을 시작하지 않는다.
-// 에이전트가 연결되지 않은 머신의 앱은 고르지 않는다.
+// 에이전트가 연결되지 않은 머신의 앱과, 에이전트가 마지막 폴링에서 남은 자리가 없다고 알린 머신의 앱은 고르지 않는다.
+// 명령을 보내도 가져가지 않으므로 차례가 이 서버의 자리만 쥐게 된다. 자리를 알리지 않는 옛 에이전트의 머신은 지금처럼 고른다.
+// 남은 자리는 차례를 잡을지 정하는 참고값이라 잠근 뒤 다시 보지 않는다. 그 사이 자리가 찼으면 명령의 전달 기한이 막는다.
+// 빌드 자리는 보지 않는다. 배포가 에이전트의 빌드 자리를 기다리는 것은 정상이고, 빌드가 필요 없는 롤백까지 막게 된다.
 // 목적이 work면 배포 자리를, settle·check면 확정·점검·정리 자리를 쓴다.
 func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error) {
 	if !filter.Work && !filter.Maintenance {
@@ -172,6 +175,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		JOIN machines m ON m.id = a.machine_id
 		WHERE a.turn_holder IS NULL
 		  AND m.agent_seen_at > now() - make_interval(secs => $1)
+		  AND (m.free_commands IS NULL OR m.free_commands > 0)
 		  AND NOT `+sqlHasRunning+`
 		  AND (a.retry_after IS NULL OR a.retry_after <= now())
 		  AND ($3 OR NOT `+sqlUnsettled+`)
