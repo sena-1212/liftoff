@@ -305,6 +305,41 @@ func TestRequestLogClientIP(t *testing.T) {
 	}
 }
 
+// 설정한 이름의 헤더만 읽는다. 다른 프록시 헤더에 다른 IP가 있어도 따르지 않는다.
+func TestRequestLogClientIPUsesConfiguredHeader(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		headers map[string]string
+		want    string
+	}{
+		{"configured header", map[string]string{"X-Real-IP": "198.51.100.4", "CF-Connecting-IP": "203.0.113.7"}, "198.51.100.4"},
+		{"only another header", map[string]string{"CF-Connecting-IP": "203.0.113.7"}, "192.0.2.1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger, err := logging.New(&buf, "debug", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{log: logger, ClientIPHeader: "X-Real-IP"}
+			req := httptest.NewRequest("GET", "/apps/blog", nil)
+			for k, v := range c.headers {
+				req.Header.Set(k, v)
+			}
+			s.logRequests(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), req)
+
+			var line map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &line); err != nil {
+				t.Fatalf("want one JSON log line: %v\n%s", err, buf.String())
+			}
+			request, _ := line["request"].(map[string]any)
+			if request["client_ip"] != c.want {
+				t.Errorf("client_ip = %v, want %s", request["client_ip"], c.want)
+			}
+		})
+	}
+}
+
 func TestRequestIDFromHeader(t *testing.T) {
 	for _, c := range []struct {
 		header string
