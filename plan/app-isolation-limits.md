@@ -16,14 +16,16 @@
 - `internal/remote/runner.go`, `internal/remote/remote.go`: 종류별 자리 카운터(claim 직후 goroutine 시작 전 예약), 둘 다 없으면 housekeeping만 하고 쉼, 점검 차례에서 배포 자리를 못 얻으면 시작하지 않고 점검 기한만 미뤄 놓음, checkProxy만 `EnsureNetworkFor=turn.ServingContainer`, 유휴 경로에서 정리 시점이면 `Executor.Prune` → `MarkPruned`(실패해도 갱신해 interval 뒤 재시도)
 - `internal/api/agent.go`, `internal/api/actions.go`: Capacity 전달, `image_not_retained` 409
 - `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`: `LIFTOFF_MAX_DEPLOYMENTS`(16), `LIFTOFF_MAX_MAINTENANCE`(16), `LIFTOFF_IMAGE_RETAIN`(5), `LIFTOFF_IMAGE_PRUNE_INTERVAL`(1h), `envInt`
-- `test/e2e/isolation_test.go`(새), `test/e2e/system_test.go`, `test/e2e/testdata/sampleapp/`: 격리·한도·정리·상한 시험, env 옵션, 메모리 할당 경로
+- `internal/agent/client.go`: Poll 요청에만 `PollTimeout`(기본 10초) 제한
+- `internal/store/migrations/0006_app_isolation_limits.sql`(서버 단계에서 추가): `machines.free_commands`, 대기 명령 부분 인덱스 두 개(빌드·비빌드)
+- `test/e2e/isolation_test.go`(새), `test/e2e/system_test.go`, `test/e2e/rollback_test.go`, `test/e2e/testdata/sampleapp/`: 격리·한도·정리·상한 시험, env 옵션, 메모리 할당 경로, 허락받은 빌드의 시험 지점
 - `docs/operations.md`(새), `README.md`: 서버를 모두 올린 뒤 에이전트를 올림, 새 환경 변수, 머신 설정 전제
-- 시험: `internal/agent/`, `internal/dockerrt/`, `internal/queue/`, `internal/api/`의 `_test.go`
+- 시험: `internal/agent/`, `internal/dockerrt/`, `internal/queue/`, `internal/api/`, `internal/remote/`(`runner_test.go`, `runner_db_test.go`)의 `_test.go`
 
 ## 작업 순서
 1. [x] 공유 계약: Capacity·Observe 필드·prune 타입, BuildRequest.AppID, CommandPrune, 마이그레이션 0006 (`internal/agent/protocol.go`, `internal/deploy/deploy.go`, `internal/queue/queue.go`, `internal/store/migrations/0006_app_isolation_limits.sql`) — `make test PKG=./internal/store/`
-2. [ ] 에이전트·Docker: 보유 수와 세마포어, Capacity, 네트워크·한도·프록시 연결, 링 버퍼·라벨, prune 실행, env (`internal/agent/agent.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`, `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`) — `make test PKG=./internal/agent/` 등 (C4, C7, C9, C12, C16 에이전트)
-3. [ ] 서버: Poll, ClaimTurn 필터·정리 시점, PrunePlan·retired·롤백 거절, runner 자리·prune, API, env (`internal/queue/queue.go`, `internal/queue/turn.go`, `internal/queue/requests.go`, `internal/remote/runner.go`, `internal/remote/remote.go`, `internal/api/agent.go`, `internal/api/actions.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`) — `make test` (C8, C10 대기열, C11, C14, C15, C16 서버)
+2. [x] 에이전트·Docker: 보유 수와 세마포어, Capacity, 네트워크·한도·프록시 연결, 링 버퍼·라벨, prune 실행, env (`internal/agent/agent.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`, `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`) — `make test PKG=./internal/agent/` 등 (C4, C7, C9, C12, C16 에이전트)
+3. [x] 서버: Poll, ClaimTurn 필터·정리 시점, PrunePlan·retired·롤백 거절, runner 자리·prune, API, env (`internal/queue/queue.go`, `internal/queue/turn.go`, `internal/queue/requests.go`, `internal/remote/runner.go`, `internal/remote/remote.go`, `internal/api/agent.go`, `internal/api/actions.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`) — `make test` (C8, C10 대기열, C11, C14, C15, C16 서버)
 4. [ ] e2e와 문서 (`test/e2e/isolation_test.go`, `test/e2e/system_test.go`, `test/e2e/testdata/sampleapp/`, `docs/operations.md`, `README.md`) — `make e2e RUN='<새 시험>'` + `Rollback|ProxyRepair|DeploySwitches|TwoServers` (C1~C3, C5, C6, C10, C13, C17)
 5. [ ] 전체: `make test`, `make lint`, gitleaks, check-spec
 
@@ -40,3 +42,10 @@
 - 업그레이드 순서는 모든 서버 → 에이전트다. 구버전 에이전트는 prune을 모르는 명령으로 실패해 아무것도 지우지 않으므로, 서버가 섞인 동안에는 이미지가 지워지지 않는다(별도 활성화 설정을 두지 않는다).
 - 서버 자리는 인스턴스별이고 전역 상한은 에이전트 상한이 맡는다.
 - 이미지 삭제는 ID로 판단하고 Force를 쓰지 않는다. grantWindow 안에서만 지우고 남은 것은 다음 정리 때 한다.
+- 빌드도 자리를 얻은 뒤 grant를 받는다. 자리를 기다리는 동안 무효가 된 빌드가 빌드 자리를 오래 잡지 않게 하려는 것이다. 시험 지점 build는 허락받은 빌드를 붙잡고, 빌드는 grant 안의 granted 지점을 지나지 않는다(허락받은 빌드는 제한 시간 뒤에도 시작한다). 허락받은 빌드를 시작하기 전에 에이전트가 멈추면 확실한 실패로 보고한다.
+- 서버의 Grant는 앱 행과 명령 행을 먼저 잠근 뒤 세대와 살아 있는 차례(보유자·기한)를 확인한다.
+- 전달되지 않은 유지보수 명령은 30초 뒤 무효로 하고 자리를 푼다.
+- Poll에서 알린 남은 자리를 `machines.free_commands`에 적고(폴링 상한으로 자름), 0을 알린 머신의 앱은 차례 후보에서 뺀다. 바쁜 머신의 앱이 유지보수 자리를 잡고 기다리는 일이 반복돼 근본 원인으로 고쳤다.
+- 대기 명령 인덱스는 빌드·비빌드 부분 인덱스 두 개로 바꿨다(Poll의 두 후보 조회에 맞춤).
+- 에이전트 Poll은 서버의 보고 침묵 판정(20초)보다 짧은 10초 제한을 둔다. Poll 하나가 멈춰 정상 명령이 결과 모름이 되지 않게 한다.
+- 버전이 섞인 서버에서 옛 서버가 정리 대상 이미지로 롤백을 접수하는 경우는 코드로 막지 않는다. 업그레이드 순서(모든 서버 → 에이전트)에서는 옛 에이전트가 아무것도 지우지 않기 때문이다.

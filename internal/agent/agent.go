@@ -251,7 +251,8 @@ func (a *Agent) build(ctx context.Context, cmd CommandMessage) (result any, skip
 	// build 지점은 허락받은 빌드를 붙잡는다. 빌드는 허락 제한 시간 뒤에도 시작해도 되므로 grant 안에서 붙잡지 않는다.
 	a.hold(ctx, "build")
 	if ctx.Err() != nil {
-		return nil, true, nil
+		// 서버는 허락한 명령을 시작한 것으로 보므로, 결과를 보내 유실 판정까지 기다리지 않게 한다.
+		return nil, false, deploy.Failf("not started: agent is stopping")
 	}
 	image, err := a.Builder.Build(ctx, req)
 	if err != nil {

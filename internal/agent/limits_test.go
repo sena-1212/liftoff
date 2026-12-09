@@ -179,6 +179,25 @@ func TestBuildCanFinishAfterGrantIsHeld(t *testing.T) {
 	})
 }
 
+// 허락받은 빌드를 붙잡은 채 에이전트가 멈추면 빌드하지 않고 확실한 실패로 보고한다(서버가 유실 판정까지 기다리지 않게).
+func TestStoppedAfterBuildGrantReportsFailure(t *testing.T) {
+	server := newFakeServer(true)
+	builder := &deploy.FakeBuilder{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a := &Agent{Server: server, Builder: builder, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Hold: func(_ context.Context, point string) {
+			if point == "build" {
+				cancel()
+			}
+		},
+	}
+	a.execute(ctx, command(t, "cmd", KindBuild, deploy.BuildRequest{}))
+	if len(builder.Builds()) != 0 || server.results["cmd"].Outcome != OutcomeFailed {
+		t.Fatalf("builds = %v, results = %v", builder.Builds(), server.results)
+	}
+}
+
 type imagePrunerFunc func(context.Context, int64, string, []string) (PruneResult, error)
 
 func (f imagePrunerFunc) PruneImages(ctx context.Context, appID int64, name string, keep []string) (PruneResult, error) {
