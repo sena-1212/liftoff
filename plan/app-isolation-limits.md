@@ -8,7 +8,7 @@
 - `internal/agent/agent.go`: 받은 명령을 Poll 루프에서 바로 보유 수(전체·빌드)에 넣고 끝나면 뺀다 → Capacity는 상한 − 보유 수. 실행은 세마포어(빌드 자리 먼저, 그다음 전체 자리, ctx와 select)로 막고, 기다리는 명령은 running으로 계속 보고하며 grant는 자리를 얻은 뒤에 받는다. prune 핸들러(sweep처럼 grant·grantWindow). 선택 인터페이스 `ProxyNetworks`(nil이면 건너뜀)를 switchTraffic의 PrepareSwitch 앞(요청의 컨테이너)과 observe의 `EnsureNetworkFor`가 있을 때 호출
 - `internal/dockerrt/runtime.go`: 앱 네트워크 준비(라벨 app-id·app로 찾고 다시 확인, 없으면 `liftoff-app-<id>-<name>`으로 생성, 이름 충돌이면 다시 조회, 실패는 모두 `deploy.Failf`), 새 컨테이너를 앱 네트워크에만 붙임, `Resources{Memory, MemorySwap=Memory, NanoCPUs, PidsLimit}`, Create 경고 로그, `EnsureProxyAttached(ctx, container)`(컨테이너 inspect → liftoff 라벨 네트워크마다 프록시를 inspect해 없을 때만 connect), `PruneImages`(라벨 필터 ImageList → ID가 Keep 밖이고 멈춘 것 포함 어떤 컨테이너도 그 ID를 쓰지 않으면 태그를 모두 떼고 ID로 삭제, Force 없음, 결과의 Deleted로 삭제 판정, 무태그 이미지 포함)
 - `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`(새): 마지막 2000바이트 링 버퍼(stdout·stderr 같은 writer, 앞쪽 UTF-8 이어지는 바이트 버림), `--label dev.liftoff.app-id`
-- `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`(새): `LIFTOFF_MAX_COMMANDS`(8), `LIFTOFF_MAX_BUILDS`(2), `LIFTOFF_APP_MEMORY`(512m, go-units), `LIFTOFF_APP_CPUS`(1), `LIFTOFF_APP_PIDS`(512) 파싱·검증, `LIFTOFF_DOCKER_NETWORK`는 쓰지 않음
+- `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`(새), `go.mod`(go-units를 직접 의존으로): `LIFTOFF_MAX_COMMANDS`(8), `LIFTOFF_MAX_BUILDS`(2), `LIFTOFF_APP_MEMORY`(512m, go-units), `LIFTOFF_APP_CPUS`(1), `LIFTOFF_APP_PIDS`(512) 파싱·검증, `LIFTOFF_DOCKER_NETWORK`는 쓰지 않음
 - `internal/store/migrations/0006_app_isolation_limits.sql`: `retired_images(app_id, image, retired_at, PK)`, `apps.pruned_at`, commands kind CHECK에 `prune`
 - `internal/queue/queue.go`: Poll이 heartbeat·running 보고를 먼저 반영하고, 빌드 후보(빌드 자리까지)와 비빌드 후보(전체 자리까지)를 각각 `FOR UPDATE SKIP LOCKED`로 뽑아 합친 뒤 `(created_at,id)` 순 전체 자리만큼 전달, Capacity 없으면 지금처럼 16. `CommandPrune`
 - `internal/queue/turn.go`: `ClaimTurn(ctx, ClaimFilter{Work, Maintenance})` — 후보 선택과 잠금 뒤 목적 판정에 같은 조건(배포 자리 없으면 queued를 이유로 잡지 않고 잡아도 check, 유지보수 자리 없으면 unsettled 앱 제외). 유지보수 후보에 정리 시점(`sqlPruneDue`: 끝난 기록이 `pruned_at` 뒤에 있거나 interval 지남, 기록 있는 앱만) 추가. `PrunePlan(ctx, turn, retain)`: lockTurn 트랜잭션에서 retired가 아닌 이미지로 보관 대상 계산 → 보관 밖 서비스 이미지를 retired에 추가(되돌리지 않음) → Keep. `MarkPruned`
@@ -18,7 +18,7 @@
 - `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`: `LIFTOFF_MAX_DEPLOYMENTS`(16), `LIFTOFF_MAX_MAINTENANCE`(16), `LIFTOFF_IMAGE_RETAIN`(5), `LIFTOFF_IMAGE_PRUNE_INTERVAL`(1h), `envInt`
 - `internal/agent/client.go`: Poll 요청에만 `PollTimeout`(기본 10초) 제한
 - `internal/store/migrations/0006_app_isolation_limits.sql`(서버 단계에서 추가): `machines.free_commands`, 대기 명령 부분 인덱스 두 개(빌드·비빌드)
-- `test/e2e/isolation_test.go`(새), `test/e2e/system_test.go`, `test/e2e/e2e_test.go`, `test/e2e/proxyfacts_test.go`, `test/e2e/rollback_test.go`, `test/e2e/late_test.go`, `test/e2e/testdata/sampleapp/`: 격리·한도·정리·상한 시험, env 옵션과 시험 전용 프록시, 시험 끝의 앱 네트워크·이미지 정리와 그 순서(서버·에이전트를 멈춘 뒤), 메모리 할당(`/leak`)·연결 확인(`probe`) 경로, 허락받은 빌드의 시험 지점 주석
+- `test/e2e/isolation_test.go`(새), `test/e2e/system_test.go`, `test/e2e/e2e_test.go`, `test/e2e/proxyfacts_test.go`, `test/e2e/rollback_test.go`, `test/e2e/late_test.go`, `test/e2e/proxycheck_test.go`, `test/e2e/proxyinstance_test.go`, `test/e2e/testdata/sampleapp/`: 격리·한도·정리·상한 시험, env 옵션과 시험 전용 프록시(프록시를 재시작하는 시험도 이것을 씀), 시험 끝의 앱 네트워크·이미지 정리와 그 순서(서버·에이전트를 멈춘 뒤), 메모리 할당(`/leak`)·연결 확인(`probe`) 경로, 허락받은 빌드의 시험 지점 주석
 - `docs/operations.md`(새), `README.md`: 서버를 모두 올린 뒤 에이전트를 올림, 새 환경 변수, 머신 설정 전제
 - 시험: `internal/agent/`, `internal/dockerrt/`, `internal/queue/`, `internal/api/`, `internal/remote/`(`runner_test.go`, `runner_db_test.go`)의 `_test.go`
 
@@ -26,8 +26,8 @@
 1. [x] 공유 계약: Capacity·Observe 필드·prune 타입, BuildRequest.AppID, CommandPrune, 마이그레이션 0006 (`internal/agent/protocol.go`, `internal/deploy/deploy.go`, `internal/queue/queue.go`, `internal/store/migrations/0006_app_isolation_limits.sql`) — `make test PKG=./internal/store/`
 2. [x] 에이전트·Docker: 보유 수와 세마포어, Capacity, 네트워크·한도·프록시 연결, 링 버퍼·라벨, prune 실행, env (`internal/agent/agent.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`, `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`) — `make test PKG=./internal/agent/` 등 (C4, C7, C9, C12, C16 에이전트)
 3. [x] 서버: Poll, ClaimTurn 필터·정리 시점, PrunePlan·retired·롤백 거절, runner 자리·prune, API, env (`internal/queue/queue.go`, `internal/queue/turn.go`, `internal/queue/requests.go`, `internal/remote/runner.go`, `internal/remote/remote.go`, `internal/api/agent.go`, `internal/api/actions.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`) — `make test` (C8, C10 대기열, C11, C14, C15, C16 서버)
-4. [ ] e2e와 문서 (`test/e2e/isolation_test.go`, `test/e2e/system_test.go`, `test/e2e/testdata/sampleapp/`, `docs/operations.md`, `README.md`) — `make e2e RUN='<새 시험>'` + `Rollback|ProxyRepair|DeploySwitches|TwoServers` (C1~C3, C5, C6, C10, C13, C17)
-5. [ ] 전체: `make test`, `make lint`, gitleaks, check-spec
+4. [x] e2e와 문서 (`test/e2e/isolation_test.go`, `test/e2e/system_test.go`, `test/e2e/testdata/sampleapp/`, `docs/operations.md`, `README.md`) — `make e2e RUN='<새 시험>'` + `Rollback|ProxyRepair|DeploySwitches|TwoServers` (C1~C3, C5, C6, C10, C13, C17)
+5. [x] 전체: `make test`, `make lint`, gitleaks, check-spec
 
 1을 커밋한 뒤 2와 3을 같은 커밋에서 나눈 worktree로 병렬 진행하고 병합한다. 4는 병합 뒤 진행하고, e2e는 한 번에 하나만 돌린다.
 
@@ -49,3 +49,4 @@
 - 대기 명령 인덱스는 빌드·비빌드 부분 인덱스 두 개로 바꿨다(Poll의 두 후보 조회에 맞춤).
 - 에이전트 Poll은 서버의 보고 침묵 판정(20초)보다 짧은 10초 제한을 둔다. Poll 하나가 멈춰 정상 명령이 결과 모름이 되지 않게 한다.
 - 버전이 섞인 서버에서 옛 서버가 정리 대상 이미지로 롤백을 접수하는 경우는 코드로 막지 않는다. 업그레이드 순서(모든 서버 → 에이전트)에서는 옛 에이전트가 아무것도 지우지 않기 때문이다.
+- Docker Desktop에서는 여러 네트워크에 붙은 채 재시작된 컨테이너가 네트워크 하나를 떼면 호스트 공개 포트가 끊긴다(VM 안 엔진의 포트 매핑은 유지된다). 그래서 프록시를 재시작하는 e2e는 시험 전용 프록시를 쓰고, 공용 프록시는 재시작하지 않는다. Liftoff는 앱 네트워크를 떼거나 지우지 않는다.
