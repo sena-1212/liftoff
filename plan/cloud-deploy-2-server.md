@@ -18,7 +18,7 @@
   - `liftoff-infra/budget.tf` — 예산과 수신자
   - `liftoff-infra/server.tf`, `liftoff-infra/cloud-init.yaml` — VM과 부팅 구성
   - `liftoff-infra/cloudflare.tf` — Tunnel과 ingress, DNS, 영역 설정, 요청 수 제한 규칙
-  - `liftoff-infra/README.md`, `liftoff-infra/.gitignore`, `liftoff-infra/.terraform.lock.hcl` — Terraform 밖의 절차, state·로컬 파일 제외, provider 잠금(커밋)
+  - `liftoff-infra/README.md`, `liftoff-infra/.gitignore`, `liftoff-infra/.terraform.lock.hcl`, `liftoff-infra/terraform.tfvars.example` — Terraform 밖의 절차, state·로컬 파일 제외, provider 잠금(커밋), 입력 값 예시(자리표시만)
 
 ## 작업 순서
 - [x] 1. **실제 클라이언트 IP 헤더** (요구 6)
@@ -73,4 +73,6 @@
 - 후속(증설 단위): 서버 수 × 서버별 `pool_max_conns`에 마이그레이션·운영 연결 여유를 더해 DB 연결 한도와 대조하고(`internal/store/store.go:60`), Tunnel 커넥터 복제와 서버 장애 시 트래픽 전환을 검증한다. 이중화·LB·업타임 알림은 그때 한다.
 - `terraform apply`는 실제 비용이 드는 외부 작업이라 plan 결과를 보여 주고 사용자 확인을 받은 뒤 실행한다. GCP 가입은 2번 단계 시작 직전에 사용자가 한다.
 - 요청 읽기 상한은 서버 전체에 둔다. 웹훅은 서명 검사 전에 본문을 최대 25 MiB까지 읽고(`internal/api/webhook.go:28`), Cloudflare는 업로드 본문을 다 받은 뒤가 아니라 흘려 넘기고(https://github.com/cloudflare/cloudflared/issues/1485#issuecomment-3448774715) `cloudflared`도 QUIC 스트림을 그대로 요청 본문으로 넘기므로(`connection/quic_connection.go`) 느린 본문이 원본까지 올 수 있다. 원본까지의 지연은 실측하지 않았고, 상한은 그와 무관하게 인증 전 읽기를 유한하게 하려고 둔다. 다른 경로는 본문이 1 MiB 이하이고 에이전트 poll은 바로 답하는 짧은 요청이라 서버 전체 상한에 걸리지 않는다.
+- 구현에서 더한 것(2단계): Cloud SQL은 VPC 안에서도 TLS 연결만 받고(`ssl_mode = "ENCRYPTED_ONLY"`, 서버 DB URL에 `sslmode=require`), 시점 복구(PITR)를 켠다. 프로젝트 메타데이터로 OS Login을 켠다. Tunnel 토큰 버전은 Tunnel ID와 회전 번호(`tunnel_token_rotation`)가 바뀔 때 새로 만든다. state 버킷은 만든 뒤 프로젝트 Editor·Viewer 편의 바인딩을 빼 프로젝트 Owner만 읽게 한다(Compute API를 켜면 기본 서비스 계정 등이 Editor를 받기 때문).
+- `db-f1-micro`는 Google이 개발·테스트용으로 안내하고 Cloud SQL SLA에서 빠지는 공유 코어 등급이다. 비용 때문에 지금 쓰고, 사용자가 늘면 전용 코어 등급으로 `db_tier` 변수만 바꾼다.
 - `liftoff-infra`는 다른 저장소라 이 저장소의 check-spec 파일 대조에서는 빠진다. 그 저장소의 PR에서 따로 본다.
