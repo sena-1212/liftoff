@@ -221,6 +221,8 @@ func TestRollbackRejections(t *testing.T) {
 // 기준 11: 전환 명령 전인 배포가 진행 중이고 자동 배포 한 건이 대기 중일 때 롤백을 요청하면 진행 중이던 배포는 취소로,
 // 대기 중이던 배포는 건너뜀으로 기록된다. 취소된 배포의 빌드가 끝나지 않았어도 롤백 대상이 응답하고,
 // 빌드가 끝나도 그 배포의 컨테이너는 생기지 않는다.
+// 빌드는 실행 자리와 서버의 허락을 받은 뒤 build 지점에서 붙잡힌다. 허락받은 빌드는 배포가 취소돼도 시작하므로
+// 풀면 이미지가 만들어지고, 그 결과만 버려진다(이 이미지는 이미지 정리 대상이 된다).
 func TestRollbackCancelsHeldBuild(t *testing.T) {
 	s := newSystem(t, systemOptions{})
 	repo := newRepo(t)
@@ -243,12 +245,12 @@ func TestRollbackCancelsHeldBuild(t *testing.T) {
 	if got := s.record(app, waiting).Status; got != "skipped" {
 		t.Fatalf("queued deployment is %s right after the rollback was accepted, want skipped", got)
 	}
-	// 빌드는 아직 붙잡혀 있다. 그래도 롤백은 끝난다.
+	// 빌드는 허락을 받은 채 아직 붙잡혀 있다. 그래도 롤백은 끝난다.
 	s.waitStatus(app, rb, "succeeded", deployWait)
 	wantAnswer(t, app, v1, a)
 	wantContainers(t, app, rb)
 
-	// 빌드를 풀어 끝나게 한다. 그 결과는 버려지고 컨테이너는 생기지 않는다.
+	// 빌드를 풀면 이미 허락받은 빌드가 끝까지 돌아 이미지를 만든다. 그 결과는 버려지고 컨테이너는 생기지 않는다.
 	s.release("build")
 	tag := fmt.Sprintf("liftoff-%s:%d", app, running)
 	eventually(t, deployWait, "the canceled build to finish", func() bool {

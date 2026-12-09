@@ -90,7 +90,8 @@ func TestGrantExpiresWhileAgentIsStopped(t *testing.T) {
 	app := s.registerApp(repo, appPort, appHealthPath)
 	a := s.deployed(app, repo, v1)
 
-	// 허락을 받은 직후에 붙잡는다. 빌드는 허락이 필요 없으므로 처음 허락받는 것은 컨테이너 실행이다.
+	// 허락을 받은 직후에 붙잡는다. 빌드도 허락을 받지만 빌드의 시험 지점(build)은 허락 안의 granted 지점과 다르고,
+	// 허락받은 빌드는 제한 시간 뒤에도 시작하므로, 이 지점에서 처음 붙잡히는 것은 컨테이너 실행이다.
 	s.hold("granted")
 	v2 := repo.commit("second")
 	id := s.push(repo, v2)

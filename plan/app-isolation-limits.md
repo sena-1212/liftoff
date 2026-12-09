@@ -18,7 +18,7 @@
 - `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`: `LIFTOFF_MAX_DEPLOYMENTS`(16), `LIFTOFF_MAX_MAINTENANCE`(16), `LIFTOFF_IMAGE_RETAIN`(5), `LIFTOFF_IMAGE_PRUNE_INTERVAL`(1h), `envInt`
 - `internal/agent/client.go`: Poll 요청에만 `PollTimeout`(기본 10초) 제한
 - `internal/store/migrations/0006_app_isolation_limits.sql`(서버 단계에서 추가): `machines.free_commands`, 대기 명령 부분 인덱스 두 개(빌드·비빌드)
-- `test/e2e/isolation_test.go`(새), `test/e2e/system_test.go`, `test/e2e/rollback_test.go`, `test/e2e/testdata/sampleapp/`: 격리·한도·정리·상한 시험, env 옵션, 메모리 할당 경로, 허락받은 빌드의 시험 지점
+- `test/e2e/isolation_test.go`(새), `test/e2e/system_test.go`, `test/e2e/e2e_test.go`, `test/e2e/proxyfacts_test.go`, `test/e2e/rollback_test.go`, `test/e2e/late_test.go`, `test/e2e/testdata/sampleapp/`: 격리·한도·정리·상한 시험, env 옵션과 시험 전용 프록시, 시작 때 남은 앱 네트워크·이미지 정리, 메모리 할당(`/leak`)·연결 확인(`probe`) 경로, 허락받은 빌드의 시험 지점 주석
 - `docs/operations.md`(새), `README.md`: 서버를 모두 올린 뒤 에이전트를 올림, 새 환경 변수, 머신 설정 전제
 - 시험: `internal/agent/`, `internal/dockerrt/`, `internal/queue/`, `internal/api/`, `internal/remote/`(`runner_test.go`, `runner_db_test.go`)의 `_test.go`
 
