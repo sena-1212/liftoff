@@ -383,12 +383,13 @@ const (
 	CommandRegister CommandKind = "register" // 프록시가 잃은 대상의 재등록
 	CommandSweep    CommandKind = "sweep"    // 남은 컨테이너 정리
 	CommandAbort    CommandKind = "abort"    // 끝났는지 모르는 전환의 새 컨테이너를 멈춰 결과를 확정
+	CommandPrune    CommandKind = "prune"    // 앱의 쓰지 않는 이미지 정리
 )
 
 // NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령이 그렇다.
 func (k CommandKind) NeedsGrant() bool {
 	switch k {
-	case CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort:
+	case CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort, CommandPrune:
 		return true
 	}
 	return false

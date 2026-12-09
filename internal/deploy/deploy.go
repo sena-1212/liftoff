@@ -40,6 +40,7 @@ var ErrCanceled = errors.New("deploy: canceled")
 // BuildRequest는 한 커밋의 이미지를 만드는 데 필요한 값이다.
 type BuildRequest struct {
 	DeploymentID int64
+	AppID        int64 // 에이전트가 이미지를 앱별로 묶어 정리할 때 쓴다
 	AppName      string
 	RepoURL      string
 	Branch       string
@@ -155,6 +156,7 @@ func (f Flow) Run(ctx context.Context, job Job, rec Recorder) Result {
 	if res.Image == "" {
 		image, err := f.Builder.Build(ctx, BuildRequest{
 			DeploymentID: job.DeploymentID,
+			AppID:        job.AppID,
 			AppName:      job.AppName,
 			RepoURL:      job.RepoURL,
 			Branch:       job.Branch,

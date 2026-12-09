@@ -21,7 +21,7 @@
 - 시험: `internal/agent/`, `internal/dockerrt/`, `internal/queue/`, `internal/api/`의 `_test.go`
 
 ## 작업 순서
-1. [ ] 공유 계약: Capacity·Observe 필드·prune 타입, BuildRequest.AppID, CommandPrune, 마이그레이션 0006 (`internal/agent/protocol.go`, `internal/deploy/deploy.go`, `internal/queue/queue.go`, `internal/store/migrations/0006_app_isolation_limits.sql`) — `make test PKG=./internal/store/`
+1. [x] 공유 계약: Capacity·Observe 필드·prune 타입, BuildRequest.AppID, CommandPrune, 마이그레이션 0006 (`internal/agent/protocol.go`, `internal/deploy/deploy.go`, `internal/queue/queue.go`, `internal/store/migrations/0006_app_isolation_limits.sql`) — `make test PKG=./internal/store/`
 2. [ ] 에이전트·Docker: 보유 수와 세마포어, Capacity, 네트워크·한도·프록시 연결, 링 버퍼·라벨, prune 실행, env (`internal/agent/agent.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`, `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`) — `make test PKG=./internal/agent/` 등 (C4, C7, C9, C12, C16 에이전트)
 3. [ ] 서버: Poll, ClaimTurn 필터·정리 시점, PrunePlan·retired·롤백 거절, runner 자리·prune, API, env (`internal/queue/queue.go`, `internal/queue/turn.go`, `internal/queue/requests.go`, `internal/remote/runner.go`, `internal/remote/remote.go`, `internal/api/agent.go`, `internal/api/actions.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`) — `make test` (C8, C10 대기열, C11, C14, C15, C16 서버)
 4. [ ] e2e와 문서 (`test/e2e/isolation_test.go`, `test/e2e/system_test.go`, `test/e2e/testdata/sampleapp/`, `docs/operations.md`, `README.md`) — `make e2e RUN='<새 시험>'` + `Rollback|ProxyRepair|DeploySwitches|TwoServers` (C1~C3, C5, C6, C10, C13, C17)
