@@ -240,7 +240,7 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 	f.agent.mu.Unlock()
 	aID := f.push(a)
 	f.eventually("the build of a is running", func() bool {
-		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'delivered')`, aID)
+		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status IN ('delivered', 'started'))`, aID)
 	})
 
 	var since time.Time
