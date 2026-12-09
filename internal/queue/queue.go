@@ -599,7 +599,7 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 	recordFree := func(delivered int) error {
 		var free *int
 		if capacity != nil {
-			n := max(capacity.Commands-delivered, 0)
+			n := max(min(capacity.Commands, MaxPollCommands)-delivered, 0)
 			free = &n
 		}
 		_, err := tx.Exec(ctx, `UPDATE machines SET free_commands = $2 WHERE id = $1`, machineID, free)
