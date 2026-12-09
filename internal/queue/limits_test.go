@@ -3,6 +3,7 @@ package queue_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -935,5 +936,52 @@ func TestStartNextReservesBuildSlots(t *testing.T) {
 	job, err := f.q.StartNext(ctx, turns[2])
 	if err != nil || job == nil {
 		t.Fatalf("StartNext on a machine with unknown build slots = %+v, %v; want a job", job, err)
+	}
+}
+
+// 빌드 자리가 하나인 머신에서 여러 앱의 배포가 동시에 시작돼도 하나만 시작한다. 모두 준비 검사를 통과한 뒤에는
+// 예약 UPDATE의 `free_builds > 0` 조건이 막는다.
+func TestStartNextReservesOneBuildSlotConcurrently(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 16, Builds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	const apps = 8
+	var turns []queue.Turn
+	for i := range apps {
+		f.push(f.app(fmt.Sprintf("app%d", i)))
+		turn := f.claimWith(workOnly)
+		if turn == nil {
+			t.Fatalf("no work turn for app%d", i)
+		}
+		turns = append(turns, *turn)
+	}
+	start := make(chan struct{})
+	results := make(chan *queue.Job, apps)
+	errs := make(chan error, apps)
+	for _, turn := range turns {
+		go func() {
+			<-start
+			job, err := f.q.StartNext(ctx, turn)
+			results <- job
+			errs <- err
+		}()
+	}
+	close(start)
+	started := 0
+	for range apps {
+		if job := <-results; job != nil {
+			started++
+		}
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if started != 1 {
+		t.Fatalf("started %d builds with one free build slot, want 1", started)
+	}
+	if !f.query(`SELECT free_builds = 0 FROM machines WHERE id = $1`, f.machine()) {
+		t.Fatal("free_builds is not 0 after the reservation")
 	}
 }

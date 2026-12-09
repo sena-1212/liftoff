@@ -21,6 +21,9 @@ const (
 	// maintenanceDeliverWithin은 확정·점검·정리가 보낸 명령을 에이전트가 가져가기를 기다리는 한도다. 에이전트가 자리가 없어
 	// 가져가지 않는 동안 그 차례들이 이 서버의 유지보수 자리를 모두 쥐어 다른 머신의 점검·복구까지 막지 않게 한다.
 	maintenanceDeliverWithin = 30 * time.Second
+	// postDeployPruneDeliverWithin은 배포 뒤 정리 명령의 전달 한도다. 방금 자리를 확인했으므로 그 안에 안 가져가면 포기한다.
+	// 덤인 정리 때문에 같은 앱의 다음 대기 배포가 maintenanceDeliverWithin만큼 밀리지 않게 한다.
+	postDeployPruneDeliverWithin = 3 * time.Second
 	// undeliveredRetry는 명령이 전달되지 않아 놓은 앱을 다시 손보기까지 쉬는 시간이다.
 	undeliveredRetry = 30 * time.Second
 	// undeliveredReason은 그때 대기 중인 기록에 보이는 대기 사유다.
@@ -323,7 +326,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 				}
 				if available && err == nil {
 					pruner := For(r.Queue, turn.Job())
-					pruner.deliverWithin = r.deliverWithin
+					pruner.deliverWithin = min(r.deliverWithin, postDeployPruneDeliverWithin)
 					r.prune(quick, log, turn, pruner)
 					r.pruneCheckCommands(quick, log, turn)
 				}
