@@ -23,11 +23,23 @@ const (
 	sqlHasOpenCall = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind IN ('switch', 'register') AND c.status = 'started')`
 	// 확정할 것이 있다: 확인 중인 기록이나 끝났는지 모르는 프록시 호출.
 	sqlUnsettled = `(` + sqlHasVerifying + ` OR ` + sqlHasOpenCall + `)`
+	// 점검 기한이 됐다.
+	sqlNextCheckDue = `(a.next_check_at IS NULL OR a.next_check_at <= now())`
 	// 점검할 것이 있는 앱: 서비스 중인 버전이 있거나, 서비스한 적이 없어도 컨테이너를 만든 기록이 있다(남은 컨테이너 정리).
 	sqlCheckDue = `((a.serving_deployment_id IS NOT NULL
 	                  OR EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.container IS NOT NULL))
-	                 AND (a.next_check_at IS NULL OR a.next_check_at <= now()))`
+	                 AND ` + sqlNextCheckDue + `)`
+	// 이미지를 정리할 때가 된 앱: 끝난 기록이 있고, 마지막 정리 뒤에 끝난 기록이 있거나 정리한 지 정리 주기($2초)가 지났다.
+	// 컨테이너를 만들기 전에 실패한 첫 배포처럼 점검할 것이 없는 앱도 빌드한 이미지는 남으므로 고른다.
+	// 점검 기한도 함께 보므로, 정리를 끝내지 못하고 차례를 놓은 앱은 다음 점검 때까지 다시 고르지 않는다.
+	sqlPruneDue = `(EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.finished_at IS NOT NULL
+	                         AND (a.pruned_at IS NULL OR d.finished_at > a.pruned_at
+	                              OR a.pruned_at < now() - make_interval(secs => $2)))
+	                AND ` + sqlNextCheckDue + `)`
 )
+
+// DefaultPruneInterval은 새로 끝난 기록이 없어도 앱의 이미지를 다시 정리하는 주기다.
+const DefaultPruneInterval = time.Hour
 
 // Purpose는 작업 차례를 잡은 까닭이다.
 type Purpose string
@@ -53,6 +65,16 @@ type Turn struct {
 	ServingID        int64
 	ServingContainer string
 	Purpose          Purpose
+	// PruneDue는 차례를 잡을 때 이 앱의 이미지를 정리할 때였는지다(sqlPruneDue). 할 일이 없으면 정리한다.
+	PruneDue bool
+}
+
+// ClaimFilter는 이 서버에 남은 자리로 잡을 수 있는 차례다.
+type ClaimFilter struct {
+	// Work는 배포 자리가 있는지다. 없으면 대기 중인 기록을 까닭으로 차례를 잡지 않고, 잡더라도 목적은 work가 아니다.
+	Work bool
+	// Maintenance는 확정·점검·정리 자리가 있는지다. 없으면 확정할 것이 남은 앱은 고르지 않는다(확정 전에는 배포를 시작하지 않는다).
+	Maintenance bool
 }
 
 // Job은 이 차례로 명령을 만들고 임대를 갱신할 때 쓰는 값이다. 배포 기록은 없다.
@@ -124,16 +146,25 @@ func startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
 	return &job, nil
 }
 
-// ClaimTurn은 손볼 것이 있는 앱 하나의 작업 차례를 잡는다. 없으면 nil을 돌려준다.
-// 확정할 것이 있는 앱을 가장 먼저, 다음으로 대기 중인 기록이 있는 앱, 마지막으로 프록시 점검 때가 된 앱을 고른다.
-// 확정할 것이 남은 앱에서는 다른 일을 시작하지 않는다. 에이전트가 연결되지 않은 머신의 앱은 고르지 않는다.
-func (q *Queue) ClaimTurn(ctx context.Context) (*Turn, error) {
+// ClaimTurn은 손볼 것이 있는 앱 하나의 작업 차례를 filter의 자리 안에서 잡는다. 없으면 nil을 돌려준다.
+// 확정할 것이 있는 앱을 가장 먼저, 다음으로 대기 중인 기록이 있는 앱, 마지막으로 점검이나 이미지 정리 때가 된 앱을
+// 고른다. 점검과 정리는 둘 다 점검 기한(next_check_at)에 묶여 있으므로 한 종류의 후보로 보고 기한이 오래 지난 앱부터
+// 고른다. 점검을 먼저 고르면 점검할 앱이 늘 있을 때 정리만 필요한 앱이 차례를 얻지 못한다.
+// 확정할 것이 남은 앱에서는 다른 일을 시작하지 않는다.
+// 에이전트가 연결되지 않은 머신의 앱은 고르지 않는다.
+// 목적이 work면 배포 자리를, settle·check면 확정·점검·정리 자리를 쓴다.
+func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error) {
+	if !filter.Work && !filter.Maintenance {
+		return nil, nil
+	}
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
 
+	// 후보 조건은 잠근 뒤 목적을 정하는 아래 switch와 같아야 한다. 다르면 고른 앱을 그냥 놓거나 자리 밖의 일을 잡는다.
+	// $3은 확정·점검·정리 자리, $4는 배포 자리가 있는지다.
 	var appID int64
 	err = tx.QueryRow(ctx, `
 		SELECT a.id
@@ -143,10 +174,12 @@ func (q *Queue) ClaimTurn(ctx context.Context) (*Turn, error) {
 		  AND m.agent_seen_at > now() - make_interval(secs => $1)
 		  AND NOT `+sqlHasRunning+`
 		  AND (a.retry_after IS NULL OR a.retry_after <= now())
-		  AND (`+sqlUnsettled+` OR `+sqlHasQueued+` OR `+sqlCheckDue+`)
-		ORDER BY `+sqlUnsettled+` DESC, `+sqlHasQueued+` DESC, a.next_check_at NULLS FIRST, a.id
+		  AND ($3 OR NOT `+sqlUnsettled+`)
+		  AND (($3 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($4 AND `+sqlHasQueued+`))
+		ORDER BY `+sqlUnsettled+` DESC, ($4 AND `+sqlHasQueued+`) DESC, a.next_check_at NULLS FIRST, a.id
 		LIMIT 1
-		FOR NO KEY UPDATE OF a SKIP LOCKED`, AgentTimeout.Seconds()).Scan(&appID)
+		FOR NO KEY UPDATE OF a SKIP LOCKED`,
+		AgentTimeout.Seconds(), q.PruneInterval.Seconds(), filter.Maintenance, filter.Work).Scan(&appID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -155,22 +188,24 @@ func (q *Queue) ClaimTurn(ctx context.Context) (*Turn, error) {
 	}
 
 	// 앱 행을 잠근 뒤 새 문장으로 다시 본다. 위의 조건은 잠금을 얻기 전의 모습일 수 있다.
-	var free, unsettled, queued, checkDue bool
+	var free, unsettled, queued, checkDue, pruneDue bool
 	if err := tx.QueryRow(ctx, `
 		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+` AND (a.retry_after IS NULL OR a.retry_after <= now()),
-		       `+sqlUnsettled+`, `+sqlHasQueued+`, `+sqlCheckDue+`
-		FROM apps a WHERE a.id = $1`, appID).Scan(&free, &unsettled, &queued, &checkDue); err != nil {
+		       `+sqlUnsettled+`, `+sqlHasQueued+`, `+sqlCheckDue+`, `+sqlPruneDue+`
+		FROM apps a WHERE a.id = $1`, appID, q.PruneInterval.Seconds()).Scan(&free, &unsettled, &queued, &checkDue, &pruneDue); err != nil {
 		return nil, err
 	}
 	var purpose Purpose
 	switch {
 	case !free:
 		return nil, nil
-	case unsettled:
+	case unsettled && filter.Maintenance:
 		purpose = PurposeSettle
-	case queued:
+	case unsettled:
+		return nil, nil
+	case queued && filter.Work:
 		purpose = PurposeWork
-	case checkDue:
+	case (checkDue || pruneDue) && filter.Maintenance:
 		purpose = PurposeCheck
 	default:
 		return nil, nil
@@ -180,6 +215,7 @@ func (q *Queue) ClaimTurn(ctx context.Context) (*Turn, error) {
 		return nil, err
 	}
 	turn.Purpose = purpose
+	turn.PruneDue = pruneDue
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -519,4 +555,77 @@ func (q *Queue) MarkContainersRemoved(ctx context.Context, turn Turn, plan Sweep
 		  AND d.app_id = a.id AND d.id = ANY($4::bigint[])`,
 		turn.AppID, turn.Generation, q.owner, ids)
 	return err
+}
+
+// PrunePlan은 차례를 잡은 앱의 이미지 가운데 남길 것(keep)을 정해 돌려준다: 지금 서비스 중인 이미지, 그 전에 서비스한
+// 서로 다른 이미지 가운데 최근 것 retain개(그 이미지를 쓴 기록이 마지막으로 끝난 때 기준), 대기·진행·확인 중인 기록이 쓰는 이미지.
+// 서비스한 적이 있는데 남기지 않는 이미지는 같은 트랜잭션에서 롤백할 수 없는 이미지(retired_images)로 적는다.
+// 롤백 접수(RequestRollback)와 같은 앱 행 잠금을 쓰므로, 먼저 접수된 롤백의 이미지는 대기 중인 기록의 이미지로 남고,
+// 여기서 적은 이미지로의 롤백은 그 뒤에 거절된다. 한 번 적은 이미지는 되돌리지 않으므로 이전 이미지 후보에서 빠진다
+// (retain을 늘려도 다시 롤백할 수 있게 되지 않는다). 서비스 중이거나 대기 중인 기록의 이미지는 적혀 있어도 남긴다.
+// 차례를 잃었으면 ErrLost다.
+func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) ([]string, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if err := q.lockTurn(ctx, tx, turn); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `
+		WITH serving AS (
+			SELECT d.image FROM apps a JOIN deployments d ON d.id = a.serving_deployment_id
+			WHERE a.id = $1 AND d.image IS NOT NULL
+		), previous AS (
+			SELECT d.image FROM deployments d
+			WHERE d.app_id = $1 AND d.status = 'succeeded' AND d.image IS NOT NULL
+			  AND d.image NOT IN (SELECT image FROM serving)
+			  AND d.image NOT IN (SELECT image FROM retired_images WHERE app_id = $1)
+			GROUP BY d.image
+			ORDER BY max(d.finished_at) DESC, d.image
+			LIMIT $2
+		), pending AS (
+			SELECT d.image FROM deployments d
+			WHERE d.app_id = $1 AND d.status IN ('queued', 'running', 'verifying') AND d.image IS NOT NULL
+		)
+		SELECT image FROM serving UNION SELECT image FROM previous UNION SELECT image FROM pending
+		ORDER BY image`, turn.AppID, max(retain, 0))
+	if err != nil {
+		return nil, err
+	}
+	keep, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	if keep == nil {
+		keep = []string{}
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO retired_images (app_id, image)
+		SELECT DISTINCT $1::bigint, d.image FROM deployments d
+		WHERE d.app_id = $1 AND d.status = 'succeeded' AND d.image IS NOT NULL AND d.image <> ALL($2::text[])
+		ON CONFLICT DO NOTHING`, turn.AppID, keep); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return keep, nil
+}
+
+// MarkPruned는 이미지를 정리했다고 적는다. 정리 명령이 실패했거나 에이전트가 모르는 명령이었어도 부른다.
+// 그러면 새로 끝난 기록이 없는 한 정리 주기가 지난 뒤에 다시 한다(옛 에이전트에 점검마다 보내지 않는다).
+// 차례를 잃었으면 ErrLost다.
+func (q *Queue) MarkPruned(ctx context.Context, turn Turn) error {
+	tag, err := q.pool.Exec(ctx, `
+		UPDATE apps SET pruned_at = now()
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3`, turn.AppID, turn.Generation, q.owner)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLost
+	}
+	return nil
 }

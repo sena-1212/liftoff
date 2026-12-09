@@ -16,7 +16,19 @@ CREATE TABLE retired_images (
 -- 이미지를 마지막으로 정리한 시각. 비어 있으면 아직 정리한 적이 없다.
 ALTER TABLE apps ADD COLUMN pruned_at timestamptz;
 
+-- 폴링은 대기 중인 빌드와 빌드가 아닌 명령을 남은 자리만큼 따로 오래된 순으로 뽑는다. 빌드 자리가 없는데 빌드만
+-- 많이 쌓인 머신에서도 빌드가 아닌 명령을 앞에서부터 바로 읽도록 종류별 부분 인덱스를 둔다. 둘이 대기 중인 명령을
+-- 모두 덮으므로 예전 인덱스는 지운다.
+CREATE INDEX commands_pending_build_idx ON commands (machine_id, created_at, id)
+    WHERE status = 'pending' AND kind = 'build';
+CREATE INDEX commands_pending_other_idx ON commands (machine_id, created_at, id)
+    WHERE status = 'pending' AND kind <> 'build';
+DROP INDEX commands_pending_idx;
+
 -- +goose Down
+CREATE INDEX commands_pending_idx ON commands (machine_id, created_at) WHERE status = 'pending';
+DROP INDEX commands_pending_other_idx;
+DROP INDEX commands_pending_build_idx;
 ALTER TABLE apps DROP COLUMN pruned_at;
 DROP TABLE retired_images;
 DELETE FROM commands WHERE kind = 'prune';

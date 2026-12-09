@@ -63,6 +63,8 @@ func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, err er
 		writeError(w, http.StatusConflict, "never_served", "the deployment has never served traffic, so there is nothing to roll back to")
 	case errors.Is(err, queue.ErrAlreadyServing):
 		writeError(w, http.StatusConflict, "already_serving", "the image of this deployment is serving now")
+	case errors.Is(err, queue.ErrImageNotRetained):
+		writeError(w, http.StatusConflict, "image_not_retained", "the image of this deployment is no longer kept for rollbacks")
 	case errors.Is(err, queue.ErrRollbackUnfinished):
 		writeError(w, http.StatusConflict, "rollback_unfinished", "the app has a rollback that has not finished")
 	case errors.Is(err, queue.ErrSwitchSent):
