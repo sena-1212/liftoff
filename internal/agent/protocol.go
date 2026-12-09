@@ -129,7 +129,7 @@ type PrunePayload struct {
 type PruneResult struct {
 	// Removed는 지운 이미지다.
 	Removed []string `json:"removed"`
-	// InUse는 컨테이너가 쓰고 있어 지우지 못한 이미지다.
+	// InUse는 컨테이너가 쓰는 이미지와 Docker가 충돌로 거절해 지우지 못한 이미지다.
 	InUse []string `json:"in_use"`
 }
 

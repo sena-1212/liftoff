@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	pollInterval = 500 * time.Millisecond
-	pollBatch    = 16
+	pollInterval       = 500 * time.Millisecond
+	DefaultMaxCommands = 8
+	DefaultMaxBuilds   = 2
 	// grantWindow는 허락을 요청한 때부터 실행을 시작할 수 있는 시간이다. 서버의 허락 제한 시간보다 짧다.
 	grantWindow     = 5 * time.Second
 	observeInterval = 300 * time.Millisecond
@@ -73,6 +74,14 @@ type ContainerFreezer interface {
 	Unpause(ctx context.Context, name string) error
 }
 
+type ProxyNetworks interface {
+	EnsureProxyAttached(ctx context.Context, container string) error
+}
+
+type ImagePruner interface {
+	PruneImages(ctx context.Context, appID int64, appName string, keep []string) (PruneResult, error)
+}
+
 // Agent는 명령을 가져와 실행한다.
 type Agent struct {
 	Server  Server
@@ -81,23 +90,35 @@ type Agent struct {
 	// Containers가 없으면 sweep 명령은 실패로 답한다.
 	Containers ContainerLister
 	// Freezer가 없으면 abort 명령은 실패로 답한다.
-	Freezer    ContainerFreezer
-	Proxy      ProxyDriver
-	InstanceID string
-	Log        *slog.Logger
+	Freezer       ContainerFreezer
+	Proxy         ProxyDriver
+	ProxyNetworks ProxyNetworks
+	ImagePruner   ImagePruner
+	MaxCommands   int
+	MaxBuilds     int
+	InstanceID    string
+	Log           *slog.Logger
 	// Hold는 시험 전용 중단 지점이다. 정해진 지점에서 불리고, 돌아올 때까지 그 명령의 실행이 멈춘다.
 	Hold func(ctx context.Context, point string)
 
 	mu      sync.Mutex
-	running map[string]struct{}
+	running map[string]bool // 명령 ID → 빌드 여부
 	wg      sync.WaitGroup
 }
 
 // Run은 ctx가 끝날 때까지 명령을 가져와 실행한다. 명령은 동시에 실행하므로 오래 걸리는 빌드가 다른 명령을 막지 않는다.
 func (a *Agent) Run(ctx context.Context) {
-	a.running = map[string]struct{}{}
+	maxCommands, maxBuilds := a.MaxCommands, a.MaxBuilds
+	if maxCommands == 0 {
+		maxCommands = DefaultMaxCommands
+	}
+	if maxBuilds == 0 {
+		maxBuilds = min(DefaultMaxBuilds, maxCommands)
+	}
+	commands, builds := make(chan struct{}, maxCommands), make(chan struct{}, maxBuilds)
+	a.running = map[string]bool{}
 	for ctx.Err() == nil {
-		resp, err := a.Server.Poll(ctx, PollRequest{InstanceID: a.InstanceID, Running: a.runningIDs()})
+		resp, err := a.Server.Poll(ctx, a.pollRequest(maxCommands, maxBuilds))
 		if err != nil {
 			if ctx.Err() == nil {
 				a.Log.Warn("poll failed", "error", err)
@@ -106,8 +127,13 @@ func (a *Agent) Run(ctx context.Context) {
 			continue
 		}
 		for _, cmd := range resp.Commands {
+			isBuild := cmd.Kind == KindBuild
 			a.mu.Lock()
-			a.running[cmd.ID] = struct{}{}
+			if _, held := a.running[cmd.ID]; held {
+				a.mu.Unlock()
+				continue
+			}
+			a.running[cmd.ID] = isBuild
 			a.mu.Unlock()
 			a.wg.Add(1)
 			go func() {
@@ -117,7 +143,24 @@ func (a *Agent) Run(ctx context.Context) {
 					delete(a.running, cmd.ID)
 					a.mu.Unlock()
 				}()
-				a.execute(ctx, cmd)
+				// 빌드 자리를 기다리는 동안 다른 종류의 명령이 쓸 전체 자리를 잡지 않는다.
+				if isBuild {
+					select {
+					case builds <- struct{}{}:
+						defer func() { <-builds }()
+					case <-ctx.Done():
+						return
+					}
+				}
+				select {
+				case commands <- struct{}{}:
+					defer func() { <-commands }()
+				case <-ctx.Done():
+					return
+				}
+				if ctx.Err() == nil {
+					a.execute(ctx, cmd)
+				}
 			}()
 		}
 		if len(resp.Commands) == 0 {
@@ -133,14 +176,25 @@ func (a *Agent) hold(ctx context.Context, point string) {
 	}
 }
 
-func (a *Agent) runningIDs() []string {
+func (a *Agent) pollRequest(maxCommands, maxBuilds int) PollRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ids := make([]string, 0, len(a.running))
-	for id := range a.running {
+	builds := 0
+	for id, isBuild := range a.running {
 		ids = append(ids, id)
+		if isBuild {
+			builds++
+		}
 	}
-	return ids
+	return PollRequest{
+		InstanceID: a.InstanceID,
+		Running:    ids,
+		Capacity: &Capacity{
+			Commands: max(0, maxCommands-len(ids)),
+			Builds:   max(0, maxBuilds-builds),
+		},
+	}
 }
 
 func sleep(ctx context.Context, d time.Duration) {
@@ -160,7 +214,7 @@ func (a *Agent) execute(ctx context.Context, cmd CommandMessage) {
 	)
 	switch cmd.Kind {
 	case KindBuild:
-		result, err = a.build(ctx, cmd)
+		result, skipped, err = a.build(ctx, cmd)
 	case KindStart:
 		skipped, err = a.start(ctx, cmd)
 	case KindRemove:
@@ -171,6 +225,8 @@ func (a *Agent) execute(ctx context.Context, cmd CommandMessage) {
 		result, err = a.observe(ctx, cmd)
 	case KindSweep:
 		result, skipped, err = a.sweep(ctx, cmd)
+	case KindPrune:
+		result, skipped, err = a.prune(ctx, cmd)
 	case KindAbort:
 		result, skipped, err = a.abort(ctx, cmd)
 	default:
@@ -183,17 +239,23 @@ func (a *Agent) execute(ctx context.Context, cmd CommandMessage) {
 	a.report(ctx, log, cmd.ID, result, err)
 }
 
-func (a *Agent) build(ctx context.Context, cmd CommandMessage) (any, error) {
+func (a *Agent) build(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
 	var req deploy.BuildRequest
 	if err := json.Unmarshal(cmd.Payload, &req); err != nil {
-		return nil, deploy.Failf("invalid build payload: %v", err)
+		return nil, false, deploy.Failf("invalid build payload: %v", err)
 	}
 	a.hold(ctx, "build")
+	if ctx.Err() != nil {
+		return nil, true, nil
+	}
+	if granted, err := a.grant(ctx, cmd, "", nil); err != nil || !granted {
+		return nil, !granted && err == nil, err
+	}
 	image, err := a.Builder.Build(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return BuildResult{Image: image}, nil
+	return BuildResult{Image: image}, false, nil
 }
 
 func (a *Agent) start(ctx context.Context, cmd CommandMessage) (skipped bool, err error) {
@@ -201,7 +263,7 @@ func (a *Agent) start(ctx context.Context, cmd CommandMessage) (skipped bool, er
 	if err := json.Unmarshal(cmd.Payload, &spec); err != nil {
 		return false, deploy.Failf("invalid start payload: %v", err)
 	}
-	if granted, err := a.grant(ctx, cmd.ID, "", nil); err != nil || !granted {
+	if granted, err := a.grant(ctx, cmd, "", nil); err != nil || !granted {
 		return !granted && err == nil, err
 	}
 	// 제한 시간을 넘기면 Docker가 처리했을 수 있으므로 확실한 실패로 바꾸지 않는다(결과 모름).
@@ -220,7 +282,7 @@ func (a *Agent) remove(ctx context.Context, cmd CommandMessage) (skipped bool, e
 		return false, deploy.Failf("invalid remove payload: %v", err)
 	}
 	asked := time.Now()
-	if granted, err := a.grant(ctx, cmd.ID, "", nil); err != nil || !granted {
+	if granted, err := a.grant(ctx, cmd, "", nil); err != nil || !granted {
 		return !granted && err == nil, err
 	}
 	// 지우기 직전에 프록시의 현재 대상인지 확인한다. 대상이면 서비스 중이므로 지우지 않는다.
@@ -249,13 +311,19 @@ func (a *Agent) remove(ctx context.Context, cmd CommandMessage) (skipped bool, e
 	return false, a.Runtime.Remove(removeCtx, payload.Container)
 }
 
-// observe는 전환 호출의 상태와 프록시의 현재 대상을 조회한다. 아무것도 바꾸지 않으므로 허락이 필요 없다.
+// observe는 전환 상태와 대상을 조회한다. 정기 점검 요청에만 프록시 네트워크 연결을 복구한다.
 func (a *Agent) observe(ctx context.Context, cmd CommandMessage) (any, error) {
 	var payload ObservePayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return nil, deploy.Failf("invalid observe payload: %v", err)
 	}
 	a.hold(ctx, "observe")
+	if payload.EnsureNetworkFor != "" && a.ProxyNetworks != nil {
+		if err := a.ensureProxyAttached(ctx, payload.EnsureNetworkFor); err != nil {
+			// 연결에 실패해도 대상이 사라졌는지 알아야 서버가 다시 등록할 수 있다.
+			a.Log.Warn("could not attach proxy to app network", "container", payload.EnsureNetworkFor, "error", err)
+		}
+	}
 	// 조회마다 제한 시간을 건다. 넘기면 조회 실패로 알리고 서버의 확정이 다시 시도한다.
 	if payload.CallID != "" {
 		observeCtx, cancel := context.WithTimeout(ctx, callTimeout)
@@ -292,7 +360,7 @@ func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skip
 		return nil, false, deploy.Failf("nothing removed: this agent cannot list containers")
 	}
 	asked := time.Now()
-	if granted, err := a.grant(ctx, cmd.ID, "", nil); err != nil || !granted {
+	if granted, err := a.grant(ctx, cmd, "", nil); err != nil || !granted {
 		return nil, !granted && err == nil, err
 	}
 	// 조회가 돌아오지 않아도 허락 제한 시간에서 멈춘다. 그 뒤로는 어차피 지우지 않는다.
@@ -359,6 +427,24 @@ func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skip
 	return res, false, nil
 }
 
+func (a *Agent) prune(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
+	var payload PrunePayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+		return nil, false, deploy.Failf("invalid prune payload: %v", err)
+	}
+	if a.ImagePruner == nil {
+		return nil, false, deploy.Failf("nothing removed: this agent cannot prune images")
+	}
+	asked := time.Now()
+	if granted, err := a.grant(ctx, cmd, "", nil); err != nil || !granted {
+		return nil, !granted && err == nil, err
+	}
+	pruneCtx, cancel := context.WithDeadline(ctx, asked.Add(grantWindow))
+	defer cancel()
+	res, err := a.ImagePruner.PruneImages(pruneCtx, payload.AppID, payload.AppName, payload.Keep)
+	return res, false, err
+}
+
 // abort는 끝났는지 모르는 전환의 결과를 확정한다. 프록시는 헬스체크를 통과한 대상만 설치하므로, 새 컨테이너를
 // 일시 정지하면 그 뒤로는 그 컨테이너로 전환될 수 없다. 정지한 뒤에도 프록시의 대상이 아니면 정지한 채로 두고
 // (전환되지 않음. 서버가 결과를 기록한 뒤 지운다), 대상이면 풀어 그대로 둔다(전환됨).
@@ -371,7 +457,7 @@ func (a *Agent) abort(ctx context.Context, cmd CommandMessage) (result any, skip
 	if a.Freezer == nil {
 		return nil, false, deploy.Failf("nothing changed: this agent cannot pause containers")
 	}
-	if granted, err := a.grant(ctx, cmd.ID, "", nil); err != nil || !granted {
+	if granted, err := a.grant(ctx, cmd, "", nil); err != nil || !granted {
 		return nil, !granted && err == nil, err
 	}
 	// 에이전트가 멈추는 중이어도 대상인 컨테이너를 정지한 채로 두지 않도록 끝까지 진행한다.
@@ -434,6 +520,11 @@ func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result a
 		return nil, false, deploy.Failf("invalid switch payload: %v", err)
 	}
 	a.hold(ctx, "switch")
+	if a.ProxyNetworks != nil {
+		if err := a.ensureProxyAttached(ctx, req.Container); err != nil {
+			return nil, false, deploy.Failf("switch could not attach proxy to app network: %v", err)
+		}
+	}
 	// 여기서 실패하면 전환 호출은 시작되지 않았으므로 확실한 실패다. 제한 시간을 넘긴 것도 같다.
 	prepareCtx, cancelPrepare := context.WithTimeout(ctx, callTimeout)
 	defer cancelPrepare()
@@ -451,7 +542,7 @@ func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result a
 	}
 	deployTimeout, drainTimeout := a.Proxy.Timeouts()
 	info, _ := json.Marshal(SwitchGrantInfo{ProxyInstance: instance, DeployTimeout: deployTimeout, DrainTimeout: drainTimeout})
-	if granted, err := a.grant(ctx, cmd.ID, handle, info); err != nil || !granted {
+	if granted, err := a.grant(ctx, cmd, handle, info); err != nil || !granted {
 		return nil, !granted && err == nil, err
 	}
 	// 허락받은 뒤에는 결과를 알 수 없는 오류를 확실한 실패로 보고하지 않는다. 판정은 서버가 조회 결과로 한다.
@@ -504,21 +595,27 @@ func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result a
 	}
 }
 
+func (a *Agent) ensureProxyAttached(ctx context.Context, container string) error {
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return a.ProxyNetworks.EnsureProxyAttached(callCtx, container)
+}
+
 // grant는 실행을 시작해도 되는지 서버에 묻는다. 물은 때부터 grantWindow가 지났으면 허락받았더라도 실행하지 않는다.
 // 허락받지 못했으면 (false, nil), 물어볼 수 없었거나 늦었으면 확실한 실패를 돌려준다(어느 쪽이든 아무것도 실행하지 않은 것이다).
 // 시간은 돌려주기 직전에, 곧 호출한 쪽이 실행을 시작하기 직전에 잰다.
-func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.RawMessage) (bool, error) {
+func (a *Agent) grant(ctx context.Context, cmd CommandMessage, handle string, info json.RawMessage) (bool, error) {
 	asked := time.Now()
 	req := GrantRequest{InstanceID: a.InstanceID, Handle: handle, Info: info}
 	ask := func() (GrantResponse, error) {
 		attempt, cancel := context.WithTimeout(ctx, grantAttemptTimeout)
 		defer cancel()
-		return a.Server.Grant(attempt, commandID, req)
+		return a.Server.Grant(attempt, cmd.ID, req)
 	}
 	resp, err := ask()
 	if err != nil && ctx.Err() == nil {
 		// 응답만 유실됐을 수 있다. 서버는 같은 인스턴스의 같은 명령에 허락 제한 시간 안에서 같은 답을 다시 주므로 한 번 더 묻는다.
-		a.Log.Warn("asking for permission failed; asking once more", "command", commandID, "error", err)
+		a.Log.Warn("asking for permission failed; asking once more", "command", cmd.ID, "error", err)
 		select {
 		case <-ctx.Done():
 		case <-time.After(grantRetryDelay):
@@ -531,7 +628,10 @@ func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.R
 	if !resp.Granted {
 		return false, nil
 	}
-	a.hold(ctx, "granted")
+	// 기존 시험의 granted는 컨테이너 실행과 전환을 붙잡는다. 빌드는 build 지점에서 붙잡는다.
+	if cmd.Kind != KindBuild {
+		a.hold(ctx, "granted")
+	}
 	if elapsedSince(asked) > grantWindow {
 		return false, deploy.Failf("not started: more than %s passed since permission was requested", grantWindow)
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +102,56 @@ func TestBuildQueriesStopAtTimeout(t *testing.T) {
 			}
 			if waited := time.Since(started); waited > 10*time.Second {
 				t.Fatalf("Build returned after %s; the query must stop at its timeout", waited)
+			}
+		})
+	}
+}
+
+func TestBuildAppIDLabel(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	work := t.TempDir()
+	git(t, "", "init", "--quiet", "--initial-branch=main", work)
+	if err := os.WriteFile(filepath.Join(work, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", "Dockerfile")
+	sha := commit(t, work, "app")
+	bin := t.TempDir()
+	stub := `#!/bin/sh
+case "$1" in
+  build) printf '%s\n' "$@" > "$LIFTOFF_TEST_BUILD_ARGS" ;;
+  image) printf '%s\n' 'sha256:test' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, id := range []int64{0, 42} {
+		t.Run(strconv.FormatInt(id, 10), func(t *testing.T) {
+			argsPath := filepath.Join(t.TempDir(), "args")
+			t.Setenv("LIFTOFF_TEST_BUILD_ARGS", argsPath)
+			got, err := (&Builder{}).Build(t.Context(), deploy.BuildRequest{
+				RepoURL: work, Branch: "main", CommitSHA: sha, AppName: "blog", AppID: id, DeploymentID: 1,
+			})
+			if err != nil || got != "sha256:test" {
+				t.Fatalf("Build() = %q, %v", got, err)
+			}
+			data, err := os.ReadFile(argsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var labels []string
+			args := strings.Split(string(data), "\n")
+			for i := 1; i < len(args); i++ {
+				if args[i-1] == "--label" && strings.HasPrefix(args[i], LabelAppID+"=") {
+					labels = append(labels, args[i])
+				}
+			}
+			if id == 0 && len(labels) != 0 || id != 0 && (len(labels) != 1 || labels[0] != LabelAppID+"=42") {
+				t.Fatalf("build app ID labels for ID %d = %v", id, labels)
 			}
 		})
 	}
