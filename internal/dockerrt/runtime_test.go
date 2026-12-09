@@ -2,6 +2,7 @@ package dockerrt
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,12 +12,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
+	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
@@ -181,6 +185,10 @@ func TestPruneImages(t *testing.T) {
 				t.Error("container listing must include stopped containers")
 			}
 			fmt.Fprint(w, `[{"Image":"blog:formerly-used","ImageID":"sha256:in-use","State":"exited"}]`)
+		case "GET /images/blog:old/json", "GET /images/blog:alias/json":
+			fmt.Fprint(w, `{"Id":"sha256:multi"}`)
+		case "GET /images/blog:last/json":
+			fmt.Fprint(w, `{"Id":"sha256:last-tag"}`)
 		default:
 			ref, ok := strings.CutPrefix(req.URL.Path, "/images/")
 			if req.Method != "DELETE" || !ok {
@@ -210,7 +218,11 @@ func TestPruneImages(t *testing.T) {
 		}
 	})
 	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	got, err := r.PruneImages(t.Context(), 42, "blog", []string{"sha256:keep"})
+	remove, err := r.PlanImagePrune(t.Context(), 42, "blog", []string{"sha256:keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := remove(t.Context())
 	if err != nil || !slices.Equal(got.Removed, []string{"sha256:multi", "sha256:last-tag", "sha256:untagged"}) ||
 		!slices.Equal(got.InUse, []string{"sha256:in-use", "sha256:conflict"}) {
 		t.Fatalf("PruneImages() = %+v, %v", got, err)
@@ -221,5 +233,71 @@ func TestPruneImages(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "level=DEBUG msg=\"docker image already absent\" image=sha256:absent") {
 		t.Errorf("missing Debug log for already absent image: %s", &logs)
+	}
+}
+
+func TestAgentPruneKeepsNewImageAndMovedTag(t *testing.T) {
+	var granted, sent atomic.Bool
+	result := make(chan agent.ResultRequest, 1)
+	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method + " " + req.URL.Path {
+		case "POST /agent/v1/poll":
+			if sent.Swap(true) {
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			fmt.Fprint(w, `{"commands":[{"id":"prune","kind":"prune","payload":{"app_id":42,"app_name":"blog","keep":["sha256:keep"]}}]}`)
+		case "POST /agent/v1/commands/prune/grant":
+			fmt.Fprint(w, `{"granted":true}`)
+		case "POST /agent/v1/commands/prune/result":
+			var got agent.ResultRequest
+			if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
+				t.Error(err)
+			}
+			result <- got
+		case "GET /images/json":
+			fmt.Fprint(w, `[{"Id":"sha256:old","RepoTags":["blog:moved"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}}`)
+			if granted.Load() {
+				fmt.Fprint(w, `,{"Id":"sha256:new","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}}`)
+			}
+			fmt.Fprint(w, `]`)
+		case "GET /containers/json":
+			fmt.Fprint(w, `[]`)
+		case "GET /images/blog:moved/json":
+			if granted.Load() {
+				fmt.Fprint(w, `{"Id":"sha256:keep"}`)
+			} else {
+				fmt.Fprint(w, `{"Id":"sha256:old"}`)
+			}
+		case "DELETE /images/sha256:old":
+			fmt.Fprint(w, `[{"Deleted":"sha256:old"}]`)
+		default:
+			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &agent.Agent{
+		Server: agent.NewHTTPServer(cli.DaemonHost(), ""), ImagePruner: NewRuntime(cli, "proxy", Limits{}, log), Log: log,
+		Hold: func(_ context.Context, point string) {
+			if point == "granted" {
+				// 허락 응답 뒤 새 라벨 이미지가 생기고 태그가 보관 이미지로 옮겨진다.
+				granted.Store(true)
+			}
+		},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() { defer close(done); a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case got := <-result:
+		var images agent.PruneResult
+		if err := json.Unmarshal(got.Result, &images); err != nil || got.Outcome != agent.OutcomeOK ||
+			!slices.Equal(images.Removed, []string{"sha256:old"}) || !granted.Load() {
+			t.Fatalf("prune result = %+v, images = %+v, decode error = %v", got, images, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("agent did not report the prune result")
 	}
 }

@@ -68,7 +68,7 @@ func (f *fixture) heartbeat(instance string) {
 	if _, err := f.q.Poll(ctx, f.machine(), instance, nil, &queue.Capacity{}); err != nil {
 		f.t.Fatal(err)
 	}
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET free_commands = NULL WHERE id = $1`, f.machine()); err != nil {
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET free_commands = NULL, free_builds = NULL WHERE id = $1`, f.machine()); err != nil {
 		f.t.Fatal(err)
 	}
 }

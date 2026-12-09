@@ -70,6 +70,9 @@ func TestPollRespectsCapacity(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].ID != builds[0] {
 		t.Fatalf("poll with one build slot = %v (%v), want the oldest build only", kinds(got), err)
 	}
+	if !f.query(`SELECT COALESCE(free_builds = 0 AND free_commands = 3, false) FROM machines WHERE id = $1`, machine) {
+		t.Fatal("the delivered build did not use one build slot and one command slot")
+	}
 
 	// 자리가 없어도 보고는 기록하고 아무것도 넘기지 않는다.
 	if _, err := f.st.Pool().Exec(ctx, `UPDATE commands SET reported_at = now() - interval '1 hour' WHERE id = ANY($1::uuid[])`,
@@ -332,6 +335,60 @@ func TestRollbackToRetiredImageRejected(t *testing.T) {
 	}
 	if _, err := f.q.RequestRollback(ctx, blog.ID, second.ID); err != nil {
 		t.Fatalf("rollback to a kept image: %v", err)
+	}
+}
+
+func TestServingImageAgainAllowsRollback(t *testing.T) {
+	for _, mode := range []string{"finish", "verify"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := t.Context()
+			blog := f.app("blog")
+			first := f.serve(blog)
+			f.serve(blog)
+			turn := f.pruneTurn(blog)
+			if _, err := f.q.PrunePlan(ctx, turn, 0); err != nil {
+				t.Fatal(err)
+			}
+			f.releaseTurn(turn, time.Hour)
+			if _, err := f.q.RequestRollback(ctx, blog.ID, first.ID); !errors.Is(err, queue.ErrImageNotRetained) {
+				t.Fatalf("initial rollback error = %v, want ErrImageNotRetained", err)
+			}
+
+			f.push(blog)
+			job := f.claim()
+			if job == nil {
+				t.Fatal("no redeployment claimed")
+			}
+			res := deploy.Result{Outcome: deploy.Succeeded, Image: image(first.ID), Container: deploy.ContainerName(blog.Name, job.DeploymentID)}
+			if mode == "finish" {
+				if err := f.q.Finish(ctx, *job, res); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.q.Release(ctx, *job); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := f.q.StageCompleted(ctx, *job, deploy.StageStart, res.Image, res.Container); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.q.MarkVerifying(ctx, *job, "switch answer lost"); err != nil {
+					t.Fatal(err)
+				}
+				settle := f.claimWith(maintenanceOnly)
+				if settle == nil || settle.Purpose != queue.PurposeSettle {
+					t.Fatalf("turn = %+v, want settle", settle)
+				}
+				if err := f.q.FinishVerifying(ctx, *settle, job.DeploymentID, res, 0); err != nil {
+					t.Fatal(err)
+				}
+				f.releaseTurn(*settle, time.Hour)
+			}
+			f.serve(blog)
+			if _, err := f.q.RequestRollback(ctx, blog.ID, first.ID); err != nil {
+				t.Fatalf("rollback after serving the image again: %v", err)
+			}
+		})
 	}
 }
 
@@ -749,11 +806,14 @@ func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
 		t.Fatalf("free_commands = %v, want %d", n, 2*queue.MaxPollCommands)
 	}
 	// integer 열의 범위를 넘는 값을 알려도 Poll은 실패하지 않는다.
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: math.MaxInt32 + 10}); err != nil {
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: math.MaxInt32 + 10, Builds: math.MaxInt32 + 10}); err != nil {
 		t.Fatal(err)
 	}
 	if n := free(); n == nil || *n != math.MaxInt32 {
 		t.Fatalf("free_commands = %v, want %d", n, math.MaxInt32)
+	}
+	if !f.query(`SELECT COALESCE(free_builds = $2, false) FROM machines WHERE id = $1`, f.machine(), math.MaxInt32) {
+		t.Fatal("free_builds was not clamped to MaxInt32")
 	}
 	// 남은 자리를 알리지 않는 옛 에이전트면 모른다(NULL).
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil {
@@ -761,5 +821,73 @@ func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
 	}
 	if n := free(); n != nil {
 		t.Fatalf("free_commands = %v after a poll without capacity, want NULL", *n)
+	}
+	if !f.query(`SELECT free_builds IS NULL FROM machines WHERE id = $1`, f.machine()) {
+		t.Fatal("free_builds must be NULL after a poll without capacity")
+	}
+}
+
+func TestClaimTurnSkipsBuildWorkOnBusyMachine(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	if _, err := f.st.IssueMachineToken(ctx, "edge"); err != nil {
+		t.Fatal(err)
+	}
+	var edge int64
+	if err := f.st.Pool().QueryRow(ctx, `SELECT id FROM machines WHERE name = 'edge'`).Scan(&edge); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.Poll(ctx, edge, "edge-agent", nil, &queue.Capacity{Commands: 4, Builds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	blog, shop := f.app("blog"), f.app("shop")
+	first := f.serve(blog)
+	f.serve(blog)
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET machine_id = $2 WHERE id = $1`, shop.ID, edge); err != nil {
+		t.Fatal(err)
+	}
+	f.push(blog)
+	f.push(shop)
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 4}); err != nil {
+		t.Fatal(err)
+	}
+	turn := f.claimWith(everything)
+	if turn == nil || turn.AppID != shop.ID || turn.Purpose != queue.PurposeWork {
+		t.Fatalf("turn = %+v, want work for shop on the machine with a free build slot", turn)
+	}
+	check := f.claimWith(everything)
+	if check == nil || check.AppID != blog.ID || check.Purpose != queue.PurposeCheck {
+		t.Fatalf("turn = %+v, want maintenance for blog", check)
+	}
+	if job, err := f.q.StartNext(ctx, *check); err != nil || job != nil {
+		t.Fatalf("StartNext without a build slot = %+v, %v; want nil", job, err)
+	}
+	f.releaseTurn(*check, time.Hour)
+	if turn := f.claimWith(workOnly); turn != nil {
+		t.Fatalf("claimed %+v without a free build slot", turn)
+	}
+
+	rollbackID, err := f.q.RequestRollback(ctx, blog.ID, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollback := f.claimWith(workOnly)
+	if rollback == nil || rollback.AppID != blog.ID {
+		t.Fatalf("turn = %+v, want rollback on the machine without a build slot", rollback)
+	}
+	job, err := f.q.StartNext(ctx, *rollback)
+	if err != nil || job == nil || job.DeploymentID != rollbackID || job.Image != image(first.ID) {
+		t.Fatalf("StartNext rollback = %+v, %v; want rollback using the old image", job, err)
+	}
+	f.finish(*job, deploy.Succeeded)
+	if _, err := f.q.ResumeAutoDeploy(ctx, blog.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	f.push(blog)
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 4, Builds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if turn := f.claimWith(workOnly); turn == nil || turn.AppID != blog.ID {
+		t.Fatalf("turn = %+v, want work for blog once a build slot opens", turn)
 	}
 }

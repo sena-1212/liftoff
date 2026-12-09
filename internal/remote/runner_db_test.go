@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,6 +30,7 @@ type fakeAgent struct {
 	running  map[string]bool
 	targets  map[string]string        // 앱 이름 → 프록시의 대상 컨테이너
 	hold     map[string]chan struct{} // 앱 이름 → 닫히면 그 앱의 빌드를 끝낸다
+	images   map[int64][]string       // 앱 ID → 빌드했고 아직 정리하지 않은 이미지
 	capacity *queue.Capacity
 	// staleFree가 참이면 폴링 뒤 서버에 적힌 남은 자리를 모름(NULL)으로 되돌린다. 자리가 없다고 알린 직후에 서버가
 	// 차례를 잡는 틈을 흉내 낸다(그때는 전달 기한이 막는다).
@@ -55,7 +57,7 @@ func (a *fakeAgent) loop(ctx context.Context, t *testing.T) {
 		a.mu.Unlock()
 		cmds, err := a.q.Poll(ctx, a.machine, "fake-agent", ids, capacity)
 		if err == nil && staleFree {
-			_, err = a.st.Pool().Exec(ctx,`UPDATE machines SET free_commands = NULL WHERE id = $1`, a.machine)
+			_, err = a.st.Pool().Exec(ctx, `UPDATE machines SET free_commands = NULL, free_builds = NULL WHERE id = $1`, a.machine)
 		}
 		if err != nil {
 			if ctx.Err() == nil {
@@ -104,7 +106,11 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 				return
 			}
 		}
-		result = agent.BuildResult{Image: "sha256:" + cmd.ID}
+		imageID := "sha256:" + cmd.ID
+		a.mu.Lock()
+		a.images[req.AppID] = append(a.images[req.AppID], imageID)
+		a.mu.Unlock()
+		result = agent.BuildResult{Image: imageID}
 	case queue.CommandSwitch, queue.CommandRegister:
 		var req deploy.SwitchRequest
 		json.Unmarshal(cmd.Payload, &req)
@@ -125,7 +131,19 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		json.Unmarshal(cmd.Payload, &req)
 		result = agent.SweepResult{Removed: req.Remove, Absent: []string{}}
 	case queue.CommandPrune:
-		result = agent.PruneResult{Removed: []string{}, InUse: []string{}}
+		var req agent.PrunePayload
+		json.Unmarshal(cmd.Payload, &req)
+		res := agent.PruneResult{Removed: []string{}, InUse: []string{}}
+		a.mu.Lock()
+		a.images[req.AppID] = slices.DeleteFunc(a.images[req.AppID], func(id string) bool {
+			if slices.Contains(req.Keep, id) {
+				return false
+			}
+			res.Removed = append(res.Removed, id)
+			return true
+		})
+		a.mu.Unlock()
+		result = res
 	}
 	raw, _ := json.Marshal(result)
 	if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, "fake-agent", queue.OutcomeOK, "", raw); err != nil && ctx.Err() == nil {
@@ -149,7 +167,8 @@ func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
 	if err := st.Pool().QueryRow(ctx, `SELECT id FROM machines WHERE name = 'default'`).Scan(&machine); err != nil {
 		t.Fatal(err)
 	}
-	fa := &fakeAgent{q: q, st: st, machine: machine, running: map[string]bool{}, targets: map[string]string{}, hold: map[string]chan struct{}{}}
+	fa := &fakeAgent{q: q, st: st, machine: machine, running: map[string]bool{}, targets: map[string]string{},
+		hold: map[string]chan struct{}{}, images: map[int64][]string{}}
 	agentDone := make(chan struct{})
 	go func() { defer close(agentDone); fa.loop(ctx, t) }()
 	r := &Runner{Queue: q, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond,
@@ -222,6 +241,50 @@ func (f *runnerFixture) query(sql string, args ...any) bool {
 		f.t.Fatal(err)
 	}
 	return ok
+}
+
+func TestRunnerPrunesWhileDeploymentsKeepQueuing(t *testing.T) {
+	const retain = 2
+	f := startRunner(t, func(r *Runner) {
+		r.ImageRetain = retain
+		r.CheckInterval = time.Hour
+		r.MaxDeployments = 1
+		r.MaxMaintenance = 1
+	})
+	app := f.app("blog")
+	gate := make(chan struct{}, 1)
+	f.agent.mu.Lock()
+	f.agent.hold[app.Name] = gate
+	f.agent.mu.Unlock()
+
+	waitForBuild := func(id int64) {
+		f.eventually("build is waiting at the gate", func() bool {
+			return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started')`, id)
+		})
+	}
+	current := f.push(app)
+	waitForBuild(current)
+	for i := 0; i < 5; i++ {
+		// 매번 다음 배포가 대기 중인 상태에서 현재 빌드를 끝낸다.
+		next := f.push(app)
+		gate <- struct{}{}
+		waitForBuild(next)
+		if got := f.status(current); got != "succeeded" {
+			t.Fatalf("deployment %d = %s, want succeeded", current, got)
+		}
+		current = next
+	}
+	if !f.query(`
+		SELECT count(*) = 5 FROM commands
+		WHERE app_id = $1 AND kind = 'prune' AND deployment_id IS NULL AND outcome = 'ok' AND delivered_at IS NOT NULL`, app.ID) {
+		t.Fatal("want a delivered and completed prune after each finished deployment")
+	}
+	f.agent.mu.Lock()
+	count := len(f.agent.images[app.ID])
+	f.agent.mu.Unlock()
+	if count != retain+1 {
+		t.Fatalf("agent has %d images, want %d while deployments keep queuing", count, retain+1)
+	}
 }
 
 // 요구 7(완료 기준 10): 배포 상한 1에서 앱 A의 배포가 진행 중인 동안 B의 대기 배포는 B의 점검 차례가 돌아도 시작하지 않고,
@@ -314,7 +377,11 @@ func TestRunnerReleasesTurnWhenMaintenanceCommandIsNotTaken(t *testing.T) {
 	f := startRunner(t, func(r *Runner) { r.deliverWithin = 300 * time.Millisecond; r.CheckInterval = 200 * time.Millisecond })
 	c := f.app("c")
 	id := f.push(c)
-	f.eventually("c serves", func() bool { return f.status(id) == "succeeded" })
+	f.eventually("the deployment and its prune finish", func() bool {
+		return f.query(`
+			SELECT d.status = 'succeeded' AND COALESCE(a.pruned_at >= d.finished_at, false)
+			FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.id = $1`, id)
+	})
 	f.agent.setCapacity(&queue.Capacity{}, true)
 	f.eventually("an undelivered check command is voided and the turn is released", func() bool {
 		return f.query(`

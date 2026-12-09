@@ -198,9 +198,9 @@ func TestStoppedAfterBuildGrantReportsFailure(t *testing.T) {
 	}
 }
 
-type imagePrunerFunc func(context.Context, int64, string, []string) (PruneResult, error)
+type imagePrunerFunc func(context.Context, int64, string, []string) (func(context.Context) (PruneResult, error), error)
 
-func (f imagePrunerFunc) PruneImages(ctx context.Context, appID int64, name string, keep []string) (PruneResult, error) {
+func (f imagePrunerFunc) PlanImagePrune(ctx context.Context, appID int64, name string, keep []string) (func(context.Context) (PruneResult, error), error) {
 	return f(ctx, appID, name, keep)
 }
 
@@ -210,15 +210,20 @@ func TestPruneGrant(t *testing.T) {
 		app := PrunePayload{AppID: 42, AppName: "blog", Keep: []string{"sha256:keep"}}
 		calls := 0
 		a := &Agent{Server: server, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-			ImagePruner: imagePrunerFunc(func(ctx context.Context, id int64, name string, keep []string) (PruneResult, error) {
-				calls++
-				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > grantWindow {
-					t.Error("prune context is missing the grant deadline")
+			ImagePruner: imagePrunerFunc(func(_ context.Context, id int64, name string, keep []string) (func(context.Context) (PruneResult, error), error) {
+				if len(server.grants) != 0 {
+					t.Error("prune candidates were planned after asking for permission")
 				}
 				if id != app.AppID || name != app.AppName || !slices.Equal(keep, app.Keep) {
 					t.Errorf("wrong prune arguments: %d %s %v", id, name, keep)
 				}
-				return PruneResult{Removed: []string{"sha256:old"}}, nil
+				return func(ctx context.Context) (PruneResult, error) {
+					calls++
+					if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > grantWindow {
+						t.Error("prune context is missing the grant deadline")
+					}
+					return PruneResult{Removed: []string{"sha256:old"}}, nil
+				}, nil
 			}),
 		}
 		a.execute(t.Context(), command(t, "prune", KindPrune, app))

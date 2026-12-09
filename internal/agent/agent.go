@@ -79,7 +79,8 @@ type ProxyNetworks interface {
 }
 
 type ImagePruner interface {
-	PruneImages(ctx context.Context, appID int64, appName string, keep []string) (PruneResult, error)
+	// PlanImagePrune은 후보만 읽고, 허락 뒤 그 후보를 지울 함수를 돌려준다.
+	PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (PruneResult, error), error)
 }
 
 // Agent는 명령을 가져와 실행한다.
@@ -438,13 +439,18 @@ func (a *Agent) prune(ctx context.Context, cmd CommandMessage) (result any, skip
 	if a.ImagePruner == nil {
 		return nil, false, deploy.Failf("nothing removed: this agent cannot prune images")
 	}
+	// 허락 뒤 차례가 넘어가도 새 배포가 만든 이미지는 이 명령의 후보에 들어가지 않는다.
+	remove, err := a.ImagePruner.PlanImagePrune(ctx, payload.AppID, payload.AppName, payload.Keep)
+	if err != nil {
+		return nil, false, err
+	}
 	asked := time.Now()
 	if granted, err := a.grant(ctx, cmd.ID, "", nil, "granted"); err != nil || !granted {
 		return nil, !granted && err == nil, err
 	}
 	pruneCtx, cancel := context.WithDeadline(ctx, asked.Add(grantWindow))
 	defer cancel()
-	res, err := a.ImagePruner.PruneImages(pruneCtx, payload.AppID, payload.AppName, payload.Keep)
+	res, err := remove(pruneCtx)
 	return res, false, err
 }
 

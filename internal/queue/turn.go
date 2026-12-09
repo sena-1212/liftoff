@@ -19,6 +19,11 @@ const (
 	sqlHasRunning   = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'running')`
 	sqlHasVerifying = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'verifying')`
 	sqlHasActive    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status IN ('running', 'verifying'))`
+	// startNext와 같은 순서로 첫 기록만 본다. 이미지가 있는 롤백은 빌드 자리가 없어도 시작할 수 있다.
+	sqlReadyWork = `COALESCE((
+		SELECT m.free_builds IS DISTINCT FROM 0 OR (d.kind = 'rollback' AND COALESCE(d.image, '') <> '')
+		FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' ORDER BY d.id LIMIT 1
+	), false)`
 	// 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록). 작업 차례가 비었는데 남아 있으면 그 호출을 시킨 실행이 멈춘 것이다.
 	sqlHasOpenCall = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind IN ('switch', 'register') AND c.status = 'started')`
 	// 확정할 것이 있다: 확인 중인 기록이나 끝났는지 모르는 프록시 호출.
@@ -153,8 +158,7 @@ func startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
 // 확정할 것이 남은 앱에서는 다른 일을 시작하지 않는다.
 // 에이전트가 연결되지 않은 머신의 앱과, 에이전트가 마지막 폴링에서 남은 자리가 없다고 알린 머신의 앱은 고르지 않는다.
 // 명령을 보내도 가져가지 않으므로 차례가 이 서버의 자리만 쥐게 된다. 자리를 알리지 않는 옛 에이전트의 머신은 지금처럼 고른다.
-// 남은 자리는 차례를 잡을지 정하는 참고값이라 잠근 뒤 다시 보지 않는다. 그 사이 자리가 찼으면 명령의 전달 기한이 막는다.
-// 빌드 자리는 보지 않는다. 배포가 에이전트의 빌드 자리를 기다리는 것은 정상이고, 빌드가 필요 없는 롤백까지 막게 된다.
+// 빌드 자리가 없으면 첫 대기 기록이 빌드하는 앱은 work로 잡지 않는다. 점검과 기존 이미지로의 롤백은 할 수 있다.
 // 목적이 work면 배포 자리를, settle·check면 확정·점검·정리 자리를 쓴다.
 func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error) {
 	if !filter.Work && !filter.Maintenance {
@@ -179,8 +183,8 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		  AND NOT `+sqlHasRunning+`
 		  AND (a.retry_after IS NULL OR a.retry_after <= now())
 		  AND ($3 OR NOT `+sqlUnsettled+`)
-		  AND (($3 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($4 AND `+sqlHasQueued+`))
-		ORDER BY `+sqlUnsettled+` DESC, ($4 AND `+sqlHasQueued+`) DESC, a.next_check_at NULLS FIRST, a.id
+		  AND (($3 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($4 AND `+sqlReadyWork+`))
+		ORDER BY `+sqlUnsettled+` DESC, ($4 AND `+sqlReadyWork+`) DESC, a.next_check_at NULLS FIRST, a.id
 		LIMIT 1
 		FOR NO KEY UPDATE OF a SKIP LOCKED`,
 		AgentTimeout.Seconds(), q.PruneInterval.Seconds(), filter.Maintenance, filter.Work).Scan(&appID)
@@ -192,11 +196,12 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	}
 
 	// 앱 행을 잠근 뒤 새 문장으로 다시 본다. 위의 조건은 잠금을 얻기 전의 모습일 수 있다.
-	var free, unsettled, queued, checkDue, pruneDue bool
+	var free, unsettled, readyWork, checkDue, pruneDue bool
 	if err := tx.QueryRow(ctx, `
 		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+` AND (a.retry_after IS NULL OR a.retry_after <= now()),
-		       `+sqlUnsettled+`, `+sqlHasQueued+`, `+sqlCheckDue+`, `+sqlPruneDue+`
-		FROM apps a WHERE a.id = $1`, appID, q.PruneInterval.Seconds()).Scan(&free, &unsettled, &queued, &checkDue, &pruneDue); err != nil {
+		       `+sqlUnsettled+`, `+sqlReadyWork+`, `+sqlCheckDue+`, `+sqlPruneDue+`
+		FROM apps a JOIN machines m ON m.id = a.machine_id
+		WHERE a.id = $1`, appID, q.PruneInterval.Seconds()).Scan(&free, &unsettled, &readyWork, &checkDue, &pruneDue); err != nil {
 		return nil, err
 	}
 	var purpose Purpose
@@ -207,7 +212,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		purpose = PurposeSettle
 	case unsettled:
 		return nil, nil
-	case queued && filter.Work:
+	case readyWork && filter.Work:
 		purpose = PurposeWork
 	case (checkDue || pruneDue) && filter.Maintenance:
 		purpose = PurposeCheck
@@ -227,7 +232,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 }
 
 // StartNext는 잡고 있는 차례로 가장 오래 기다린 기록을 진행 중으로 바꿔 돌려준다. 대기 중인 기록이 없거나
-// 그 앱에 확정할 것이 남아 있으면 nil이다. 차례를 잃었으면 ErrLost를 돌려준다.
+// 그 앱에 확정할 것이 남아 있거나 필요한 빌드 자리가 없으면 nil이다. 차례를 잃었으면 ErrLost를 돌려준다.
 func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
@@ -237,12 +242,14 @@ func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
 	if err := q.lockTurn(ctx, tx, turn); err != nil {
 		return nil, err
 	}
-	// 확정할 것이 남은 앱에서는 다음 작업을 시작하지 않는다.
-	var unsettled bool
-	if err := tx.QueryRow(ctx, `SELECT `+sqlUnsettled+` FROM apps a WHERE a.id = $1`, turn.AppID).Scan(&unsettled); err != nil {
+	// 점검 차례에서도 시작할 수 있으므로 빌드 자리를 다시 본다.
+	var ready bool
+	if err := tx.QueryRow(ctx, `
+		SELECT NOT `+sqlUnsettled+` AND `+sqlReadyWork+`
+		FROM apps a JOIN machines m ON m.id = a.machine_id WHERE a.id = $1`, turn.AppID).Scan(&ready); err != nil {
 		return nil, err
 	}
-	if unsettled {
+	if !ready {
 		return nil, nil
 	}
 	job, err := startNext(ctx, tx, turn)
@@ -442,6 +449,9 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 			turn.AppID, deploymentID, drainGrace.Seconds()); err != nil {
 			return err
 		}
+		if err := unretireServingImage(ctx, tx, turn.AppID, deploymentID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -565,8 +575,8 @@ func (q *Queue) MarkContainersRemoved(ctx context.Context, turn Turn, plan Sweep
 // 서로 다른 이미지 가운데 최근 것 retain개(그 이미지를 쓴 기록이 마지막으로 끝난 때 기준), 대기·진행·확인 중인 기록이 쓰는 이미지.
 // 서비스한 적이 있는데 남기지 않는 이미지는 같은 트랜잭션에서 롤백할 수 없는 이미지(retired_images)로 적는다.
 // 롤백 접수(RequestRollback)와 같은 앱 행 잠금을 쓰므로, 먼저 접수된 롤백의 이미지는 대기 중인 기록의 이미지로 남고,
-// 여기서 적은 이미지로의 롤백은 그 뒤에 거절된다. 한 번 적은 이미지는 되돌리지 않으므로 이전 이미지 후보에서 빠진다
-// (retain을 늘려도 다시 롤백할 수 있게 되지 않는다). 서비스 중이거나 대기 중인 기록의 이미지는 적혀 있어도 남긴다.
+// 여기서 적은 이미지로의 롤백은 그 뒤에 거절된다. 다시 서비스한 이미지만 정리 대상 기록을 푼다.
+// 서비스 중이거나 대기 중인 기록의 이미지는 정리 대상으로 적혀 있어도 남긴다.
 // 차례를 잃었으면 ErrLost다.
 func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) ([]string, error) {
 	tx, err := q.pool.Begin(ctx)

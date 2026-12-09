@@ -5,19 +5,19 @@
 ## 바뀌는 파일
 - `internal/agent/protocol.go`: `PollRequest.Capacity *Capacity`(omitempty, `{Commands, Builds}` 남은 자리), `ObservePayload.EnsureNetworkFor`(선택, 서비스 컨테이너 이름), Kind `prune`, `PrunePayload{AppID, AppName, Keep []string}`, `PruneResult{Removed, InUse []string}`
 - `internal/deploy/deploy.go`: `BuildRequest.AppID`, `Flow.Run`이 채운다(데이터 한 칸, 흐름 그대로)
-- `internal/agent/agent.go`: 받은 명령을 Poll 루프에서 바로 보유 수(전체·빌드)에 넣고 끝나면 뺀다 → Capacity는 상한 − 보유 수. 실행은 세마포어(빌드 자리 먼저, 그다음 전체 자리, ctx와 select)로 막고, 기다리는 명령은 running으로 계속 보고하며 grant는 자리를 얻은 뒤에 받는다. prune 핸들러(sweep처럼 grant·grantWindow). 선택 인터페이스 `ProxyNetworks`(nil이면 건너뜀)를 switchTraffic의 PrepareSwitch 앞(요청의 컨테이너)과 observe의 `EnsureNetworkFor`가 있을 때 호출
-- `internal/dockerrt/runtime.go`: 앱 네트워크 준비(라벨 app-id·app로 찾고 다시 확인, 없으면 `liftoff-app-<id>-<name>`으로 생성, 이름 충돌이면 다시 조회, 실패는 모두 `deploy.Failf`), 새 컨테이너를 앱 네트워크에만 붙임, `Resources{Memory, MemorySwap=Memory, NanoCPUs, PidsLimit}`, Create 경고 로그, `EnsureProxyAttached(ctx, container)`(컨테이너 inspect → liftoff 라벨 네트워크마다 프록시를 inspect해 없을 때만 connect), `PruneImages`(라벨 필터 ImageList → ID가 Keep 밖이고 멈춘 것 포함 어떤 컨테이너도 그 ID를 쓰지 않으면 태그를 모두 떼고 ID로 삭제, Force 없음, 결과의 Deleted로 삭제 판정, 무태그 이미지 포함)
+- `internal/agent/agent.go`: 받은 명령을 Poll 루프에서 바로 보유 수(전체·빌드)에 넣고 끝나면 뺀다 → Capacity는 상한 − 보유 수. 실행은 세마포어(빌드 자리 먼저, 그다음 전체 자리, ctx와 select)로 막고, 기다리는 명령은 running으로 계속 보고하며 grant는 자리를 얻은 뒤에 받는다. prune 핸들러는 허락 전에 삭제 후보를 읽고 grantWindow 안에서 그 후보만 지운다. 선택 인터페이스 `ProxyNetworks`(nil이면 건너뜀)를 switchTraffic의 PrepareSwitch 앞(요청의 컨테이너)과 observe의 `EnsureNetworkFor`가 있을 때 호출
+- `internal/dockerrt/runtime.go`: 앱 네트워크 준비(라벨 app-id·app로 찾고 다시 확인, 없으면 `liftoff-app-<id>-<name>`으로 생성, 이름 충돌이면 다시 조회, 실패는 모두 `deploy.Failf`), 새 컨테이너를 앱 네트워크에만 붙임, `Resources{Memory, MemorySwap=Memory, NanoCPUs, PidsLimit}`, Create 경고 로그, `EnsureProxyAttached(ctx, container)`(컨테이너 inspect → liftoff 라벨 네트워크마다 프록시를 inspect해 없을 때만 connect), `PlanImagePrune`(라벨 필터 ImageList로 Keep 밖의 후보 ID·태그를 정함), 허락 뒤 컨테이너 사용 여부와 태그가 후보 ID를 가리키는지 확인하고 ID로 삭제(Force 없음, 결과의 Deleted로 삭제 판정, 무태그 이미지 포함)
 - `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`(새): 마지막 2000바이트 링 버퍼(stdout·stderr 같은 writer, 앞쪽 UTF-8 이어지는 바이트 버림), `--label dev.liftoff.app-id`
 - `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`(새), `go.mod`(go-units를 직접 의존으로): `LIFTOFF_MAX_COMMANDS`(8), `LIFTOFF_MAX_BUILDS`(2), `LIFTOFF_APP_MEMORY`(512m, go-units), `LIFTOFF_APP_CPUS`(1), `LIFTOFF_APP_PIDS`(512) 파싱·검증, `LIFTOFF_DOCKER_NETWORK`는 쓰지 않음
 - `internal/store/migrations/0006_app_isolation_limits.sql`: `retired_images(app_id, image, retired_at, PK)`, `apps.pruned_at`, commands kind CHECK에 `prune`
-- `internal/queue/queue.go`: Poll이 heartbeat·running 보고를 먼저 반영하고, 빌드 후보(빌드 자리까지)와 비빌드 후보(전체 자리까지)를 각각 `FOR UPDATE SKIP LOCKED`로 뽑아 합친 뒤 `(created_at,id)` 순 전체 자리만큼 전달, Capacity 없으면 지금처럼 16. `CommandPrune`
-- `internal/queue/turn.go`: `ClaimTurn(ctx, ClaimFilter{Work, Maintenance})` — 후보 선택과 잠금 뒤 목적 판정에 같은 조건(배포 자리 없으면 queued를 이유로 잡지 않고 잡아도 check, 유지보수 자리 없으면 unsettled 앱 제외). 유지보수 후보에 정리 시점(`sqlPruneDue`: 끝난 기록이 `pruned_at` 뒤에 있거나 interval 지남, 기록 있는 앱만) 추가. `PrunePlan(ctx, turn, retain)`: lockTurn 트랜잭션에서 retired가 아닌 이미지로 보관 대상 계산 → 보관 밖 서비스 이미지를 retired에 추가(되돌리지 않음) → Keep. `MarkPruned`
+- `internal/queue/queue.go`: Poll이 heartbeat·running 보고를 먼저 반영하고, 빌드 후보(빌드 자리까지)와 비빌드 후보(전체 자리까지)를 각각 `FOR UPDATE SKIP LOCKED`로 뽑아 합친 뒤 `(created_at,id)` 순 전체 자리만큼 전달, Capacity 없으면 지금처럼 16. 전달 뒤 전체·빌드 자리를 저장, 성공 배포·확정에서 서비스 이미지의 retired 기록 해제. `CommandPrune`
+- `internal/queue/turn.go`: `ClaimTurn(ctx, ClaimFilter{Work, Maintenance})` — 후보 선택과 잠금 뒤 목적 판정에 같은 조건(배포 자리 없으면 queued를 이유로 잡지 않고 잡아도 check, 유지보수 자리 없으면 unsettled 앱 제외, 빌드 자리 0이면 첫 대기 기록이 빌드를 하는 앱을 work에서 제외). `StartNext`에서도 빌드 자리 확인. 유지보수 후보에 정리 시점(`sqlPruneDue`: 끝난 기록이 `pruned_at` 뒤에 있거나 interval 지남, 기록 있는 앱만) 추가. `PrunePlan(ctx, turn, retain)`: lockTurn 트랜잭션에서 retired가 아닌 이미지로 보관 대상 계산 → 보관 밖 서비스 이미지를 retired에 추가(같은 이미지 ID가 다시 서비스되면 해제) → Keep. `MarkPruned`
 - `internal/queue/requests.go`: RequestRollback이 앱 행 잠금 뒤 대상 이미지가 retired면 `ErrImageNotRetained`(접수 전)
-- `internal/remote/runner.go`, `internal/remote/remote.go`: 종류별 자리 카운터(claim 직후 goroutine 시작 전 예약), 둘 다 없으면 housekeeping만 하고 쉼, 점검 차례에서 배포 자리를 못 얻으면 시작하지 않고 점검 기한만 미뤄 놓음, checkProxy만 `EnsureNetworkFor=turn.ServingContainer`, 유휴 경로에서 정리 시점이면 `Executor.Prune` → `MarkPruned`(실패해도 갱신해 interval 뒤 재시도)
+- `internal/remote/runner.go`, `internal/remote/remote.go`: 종류별 자리 카운터(claim 직후 goroutine 시작 전 예약), 둘 다 없으면 housekeeping만 하고 쉼, 점검 차례에서 배포 자리를 못 얻으면 시작하지 않고 점검 기한만 미뤄 놓음, checkProxy만 `EnsureNetworkFor=turn.ServingContainer`, 유휴 경로에서 정리 시점이거나 결과가 정해진 배포 직후 유지보수 자리가 있으면 같은 차례로 `Executor.Prune` → `MarkPruned`(전달되지 않으면 시각을 갱신하지 않음)
 - `internal/api/agent.go`, `internal/api/actions.go`: Capacity 전달, `image_not_retained` 409
 - `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`: `LIFTOFF_MAX_DEPLOYMENTS`(16), `LIFTOFF_MAX_MAINTENANCE`(16), `LIFTOFF_IMAGE_RETAIN`(5), `LIFTOFF_IMAGE_PRUNE_INTERVAL`(1h), `envInt`
 - `internal/agent/client.go`: Poll 요청에만 `PollTimeout`(기본 10초) 제한
-- `internal/store/migrations/0006_app_isolation_limits.sql`(서버 단계에서 추가): `machines.free_commands`, 대기 명령 부분 인덱스 두 개(빌드·비빌드)
+- `internal/store/migrations/0006_app_isolation_limits.sql`(서버 단계에서 추가): `machines.free_commands`·`machines.free_builds`, 대기 명령 부분 인덱스 두 개(빌드·비빌드)
 - `test/e2e/isolation_test.go`(새), `test/e2e/system_test.go`, `test/e2e/e2e_test.go`, `test/e2e/proxyfacts_test.go`, `test/e2e/rollback_test.go`, `test/e2e/late_test.go`, `test/e2e/proxycheck_test.go`, `test/e2e/proxyinstance_test.go`, `test/e2e/testdata/sampleapp/`: 격리·한도·정리·상한 시험, env 옵션과 시험 전용 프록시(프록시를 재시작하는 시험도 이것을 씀), 시험 끝의 앱 네트워크·이미지 정리와 그 순서(서버·에이전트를 멈춘 뒤), 메모리 할당(`/leak`)·연결 확인(`probe`) 경로, 허락받은 빌드의 시험 지점 주석
 - `docs/operations.md`(새), `README.md`: 서버를 모두 올린 뒤 에이전트를 올림, 새 환경 변수, 머신 설정 전제
 - 시험: `internal/agent/`, `internal/dockerrt/`, `internal/queue/`, `internal/api/`, `internal/remote/`(`runner_test.go`, `runner_db_test.go`)의 `_test.go`
@@ -38,15 +38,16 @@
 
 ## 결정·메모
 - 프록시 연결은 inspect 후 없을 때만 connect한다. 정기 점검은 서버가 DB의 서비스 컨테이너를 보내 연결을 보장하고(등록이 남은 채 연결만 끊긴 경우), 등록까지 사라지면 재등록의 전환 경로가 연결한다. settle의 observe는 연결하지 않는다.
-- 롤백 불가는 `(app_id, image)` 단위이고 되돌리지 않는다. 보관 개수를 늘려도 이미 정리 대상이 된 이미지는 롤백할 수 없다.
+- 롤백 불가는 `(app_id, image)` 단위다. 같은 이미지가 다시 서비스되면 성공을 기록하는 트랜잭션에서 retired 기록을 푼다. 보관 개수 변경만으로는 풀리지 않는다.
 - 업그레이드 순서는 모든 서버 → 에이전트다. 구버전 에이전트는 prune을 모르는 명령으로 실패해 아무것도 지우지 않으므로, 서버가 섞인 동안에는 이미지가 지워지지 않는다(별도 활성화 설정을 두지 않는다).
 - 서버 자리는 인스턴스별이고 전역 상한은 에이전트 상한이 맡는다.
-- 이미지 삭제는 ID로 판단하고 Force를 쓰지 않는다. grantWindow 안에서만 지우고 남은 것은 다음 정리 때 한다.
+- 허락 전에 후보 ID와 태그를 정해 차례 인계 뒤에 생긴 이미지를 보호한다. grantWindow 안에서 태그가 아직 후보 ID를 가리키는지 확인하고 떼며, 이미지는 ID로 Force 없이 삭제한다.
 - 빌드도 자리를 얻은 뒤 grant를 받는다. 자리를 기다리는 동안 무효가 된 빌드가 빌드 자리를 오래 잡지 않게 하려는 것이다. 시험 지점 build는 허락받은 빌드를 붙잡고, 빌드는 grant 안의 granted 지점을 지나지 않는다(허락받은 빌드는 제한 시간 뒤에도 시작한다). 허락받은 빌드를 시작하기 전에 에이전트가 멈추면 확실한 실패로 보고한다.
 - 서버의 Grant는 앱 행과 명령 행을 먼저 잠근 뒤 세대와 살아 있는 차례(보유자·기한)를 확인한다.
 - 전달되지 않은 유지보수 명령은 30초 뒤 무효로 하고 자리를 푼다.
-- Poll에서 알린 남은 자리를 `machines.free_commands`에 적고(폴링 상한으로 자름), 0을 알린 머신의 앱은 차례 후보에서 뺀다. 바쁜 머신의 앱이 유지보수 자리를 잡고 기다리는 일이 반복돼 근본 원인으로 고쳤다.
+- Poll에서 넘긴 수를 뺀 남은 전체·빌드 자리를 `machines.free_commands`와 `machines.free_builds`에 적는다(integer 범위로 자르고, 옛 에이전트는 NULL). 전체 자리가 0이면 차례 후보에서 빼고, 빌드 자리만 0이면 첫 대기 기록이 빌드할 때 work 후보에서 뺀다. 기존 이미지를 쓰는 롤백과 유지보수는 가능하다.
+- 결과가 정해진 배포 뒤에는 방금 끝난 기록 때문에 이미지 정리 시점이다. 배포 자리를 돌려주고, 유지보수 자리가 있으면 앱 차례를 놓기 전에 정리해 대기 배포가 이어져도 이미지가 쌓이지 않게 한다. 후보 조회용 임시 예약이 끝난 뒤 유지보수 자리를 확인한다.
 - 대기 명령 인덱스는 빌드·비빌드 부분 인덱스 두 개로 바꿨다(Poll의 두 후보 조회에 맞춤).
 - 에이전트 Poll은 서버의 보고 침묵 판정(20초)보다 짧은 10초 제한을 둔다. Poll 하나가 멈춰 정상 명령이 결과 모름이 되지 않게 한다.
-- 버전이 섞인 서버에서 옛 서버가 정리 대상 이미지로 롤백을 접수하는 경우는 코드로 막지 않는다. 업그레이드 순서(모든 서버 → 에이전트)에서는 옛 에이전트가 아무것도 지우지 않기 때문이다.
+- 버전이 섞인 동안 옛 서버가 롤백을 접수하면 대기·진행 중인 기록의 이미지가 정리 보관 집합에 들어간다. 업그레이드 순서(모든 서버 → 에이전트)대로 올리면 옛 에이전트가 있는 동안 이미지가 디스크에 남는다.
 - Docker Desktop에서는 여러 네트워크에 붙은 채 재시작된 컨테이너가 네트워크 하나를 떼면 호스트 공개 포트가 끊긴다(VM 안 엔진의 포트 매핑은 유지된다). 그래서 프록시를 재시작하는 e2e는 시험 전용 프록시를 쓰고, 공용 프록시는 재시작하지 않는다. Liftoff는 앱 네트워크를 떼거나 지우지 않는다.

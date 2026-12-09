@@ -326,8 +326,19 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 			job.AppID, job.DeploymentID); err != nil {
 			return err
 		}
+		if err := unretireServingImage(ctx, tx, job.AppID, job.DeploymentID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
+}
+
+// 다시 서비스한 이미지는 디스크에 있으므로 롤백 대상으로 삼을 수 있다.
+func unretireServingImage(ctx context.Context, tx pgx.Tx, appID, deploymentID int64) error {
+	_, err := tx.Exec(ctx, `
+		DELETE FROM retired_images r USING deployments d
+		WHERE r.app_id = $1 AND d.id = $2 AND d.app_id = r.app_id AND d.image = r.image`, appID, deploymentID)
+	return err
 }
 
 // MarkVerifying은 결과를 알 수 없게 된 기록을 확인 중으로 바꾼다. 세대를 올려, 그때까지 만든 명령 가운데
@@ -570,7 +581,7 @@ type Capacity struct {
 // 그 머신의 대기 중인 명령을 오래된 순으로 가져가 전달됨으로 바꾼다. capacity가 nil이면(남은 자리를 알리지 않는
 // 옛 에이전트) MaxPollCommands개까지 넘긴다. 있으면 전체는 Commands까지, 빌드는 Builds까지만 넘기며,
 // 빌드 자리가 없어도 빌드가 아닌 명령은 넘긴다. 자리가 0이어도 보고는 기록한다.
-// 알린 자리에서 넘긴 수를 뺀 값을 machines.free_commands에 적어, 차례를 잡을 때 받을 수 없는 머신의 앱을 고르지 않게 한다.
+// 알린 자리에서 넘긴 수를 빼 machines의 전체·빌드 자리에 적어, 받을 수 없는 일이 서버의 자리를 잡지 않게 한다.
 func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *Capacity) ([]Command, error) {
 	limit, builds := MaxPollCommands, MaxPollCommands
 	if capacity != nil {
@@ -597,18 +608,20 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 		}
 	}
 	// recordFree는 넘긴 뒤의 남은 자리를 적는다. 남은 자리를 알리지 않는 옛 에이전트면 모른다(NULL).
-	recordFree := func(delivered int) error {
-		var free *int
+	recordFree := func(delivered int, deliveredBuilds int) error {
+		var free, freeBuilds *int
 		if capacity != nil {
 			// 알린 값이 커도 실제 남은 자리를 적되, integer 열의 범위는 넘기지 않는다.
 			n := min(max(max(capacity.Commands, 0)-delivered, 0), math.MaxInt32)
+			b := min(max(max(capacity.Builds, 0)-deliveredBuilds, 0), math.MaxInt32)
 			free = &n
+			freeBuilds = &b
 		}
-		_, err := tx.Exec(ctx, `UPDATE machines SET free_commands = $2 WHERE id = $1`, machineID, free)
+		_, err := tx.Exec(ctx, `UPDATE machines SET free_commands = $2, free_builds = $3 WHERE id = $1`, machineID, free, freeBuilds)
 		return err
 	}
 	if limit == 0 {
-		if err := recordFree(0); err != nil {
+		if err := recordFree(0, 0); err != nil {
 			return nil, err
 		}
 		return []Command{}, tx.Commit(ctx)
@@ -647,7 +660,13 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 	if err != nil {
 		return nil, err
 	}
-	if err := recordFree(len(commands)); err != nil {
+	var deliveredBuilds int
+	for _, cmd := range commands {
+		if cmd.Kind == CommandBuild {
+			deliveredBuilds++
+		}
+	}
+	if err := recordFree(len(commands), deliveredBuilds); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

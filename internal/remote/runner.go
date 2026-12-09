@@ -57,6 +57,8 @@ type Runner struct {
 
 	deploys     slots
 	maintenance slots
+	// 차례 후보를 찾는 동안 임시로 잡은 자리를 배포 뒤 정리에서 사용 중인 자리로 보지 않는다.
+	claimMu sync.Mutex
 	// deliverWithin은 확정·점검·정리 명령의 전달 한도다. 0이면 maintenanceDeliverWithin이다(시험이 줄인다).
 	deliverWithin time.Duration
 }
@@ -89,6 +91,8 @@ func (s slots) release() {
 // (배포는 배포 자리, 확정·점검·정리는 유지보수 자리). 자리를 먼저 차지한 뒤 잡으므로, 그 사이에 다른 차례가
 // 자리를 가져가 상한을 넘는 일이 없다. 잡지 못하면 차지한 자리를 모두 돌려주고 nil이다.
 func (r *Runner) claim(ctx context.Context) *queue.Turn {
+	r.claimMu.Lock()
+	defer r.claimMu.Unlock()
 	work := r.deploys.tryAcquire()
 	maintenance := r.maintenance.tryAcquire()
 	if !work && !maintenance {
@@ -110,6 +114,12 @@ func (r *Runner) claim(ctx context.Context) *queue.Turn {
 		r.maintenance.release()
 	}
 	return turn
+}
+
+func (r *Runner) tryMaintenance() bool {
+	r.claimMu.Lock()
+	defer r.claimMu.Unlock()
+	return r.maintenance.tryAcquire()
 }
 
 // housekeeping은 만료된 작업 차례를 넘겨받고 대기 사유를 고친다.
@@ -299,13 +309,39 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 				r.maintenance.release()
 				holdsMaintenance = false
 			}
-			r.run(leased, turn, *job)
-			return
-		}
-		if turn.Purpose != queue.PurposeWork {
+			if !r.run(leased, *job) {
+				return
+			}
 			r.deploys.release()
 			holdsDeploy = false
+			// 방금 끝난 기록은 마지막 정리보다 새롭다. 대기가 이어져도 정리할 수 있게 차례를 놓기 전에 한다.
+			if quick.Err() == nil && r.tryMaintenance() {
+				holdsMaintenance = true
+				pruner := For(r.Queue, turn.Job())
+				pruner.deliverWithin = r.deliverWithin
+				r.prune(quick, log, turn, pruner)
+				if pruner.Undelivered() {
+					r.releaseUndelivered(quick, log, turn)
+					return
+				}
+				r.pruneCheckCommands(quick, log, turn)
+			}
+			r.release(log, turn, r.CheckInterval, 0, "")
+			return
 		}
+	}
+	if holdsDeploy {
+		r.deploys.release()
+		holdsDeploy = false
+	}
+	if !holdsMaintenance {
+		// 차례를 잡은 뒤 빌드 자리가 찼다면 남은 일은 유지보수 자리로만 한다.
+		holdsMaintenance = r.tryMaintenance()
+		if !holdsMaintenance {
+			r.release(log, turn, r.CheckInterval, 0, "")
+			return
+		}
+		exec.deliverWithin = r.deliverWithin
 	}
 	if state == proxyOK {
 		r.sweep(quick, log, turn, exec)
@@ -347,8 +383,8 @@ func (r *Runner) release(log *slog.Logger, turn queue.Turn, nextCheck, retryAfte
 	}
 }
 
-// run은 배포 기록 한 건을 실행한다.
-func (r *Runner) run(ctx context.Context, turn queue.Turn, job queue.Job) {
+// run은 배포 기록 한 건을 실행한다. 결과가 정해졌으면 true를 돌려준다.
+func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 	log := r.Log.With("deployment", job.DeploymentID, "app", job.AppName, "generation", job.Generation)
 	log.Info("deployment started", "commit", job.CommitSHA, "kind", job.Kind)
 
@@ -357,9 +393,7 @@ func (r *Runner) run(ctx context.Context, turn queue.Turn, job queue.Job) {
 	if res.Outcome != deploy.Unknown {
 		log.Info("deployment finished", "outcome", res.Outcome, "stage", res.Stage, "reason", res.Reason)
 		r.removeCanceled(ctx, log, job, exec)
-		// 결과 기록과 컨테이너 정리가 끝났으므로 작업 차례를 놓는다. 방금 전환했거나 그대로 뒀으므로 점검은 한 주기 뒤에 한다.
-		r.release(log, turn, r.CheckInterval, 0, "")
-		return
+		return true
 	}
 
 	// 결과를 알 수 없다. 다시 실행하지 않고 확인 중으로 둔다. 확정은 차례를 다시 잡은 서버가 한다.
@@ -379,6 +413,7 @@ func (r *Runner) run(ctx context.Context, turn queue.Turn, job queue.Job) {
 	default:
 		log.Warn("deployment outcome unknown; now verifying", "stage", res.Stage, "error", res.Err)
 	}
+	return false
 }
 
 // waitStartSettled는 그 기록이 허락받은 컨테이너 실행이 끝나기를 잠깐 기다린다.

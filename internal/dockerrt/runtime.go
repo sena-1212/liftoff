@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -188,34 +189,37 @@ func attachedTo(info client.ContainerInspectResult, networkID, networkName strin
 	return false
 }
 
-// PruneImages는 보관 대상과 컨테이너가 쓰는 이미지를 남긴다.
-func (r *Runtime) PruneImages(ctx context.Context, appID int64, appName string, keep []string) (agent.PruneResult, error) {
-	res := agent.PruneResult{Removed: []string{}, InUse: []string{}}
+// PlanImagePrune은 허락을 받기 전에 삭제 후보의 ID와 태그를 정한다.
+func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (agent.PruneResult, error), error) {
 	id := strconv.FormatInt(appID, 10)
 	images, err := r.cli.ImageList(ctx, client.ImageListOptions{All: true, Filters: appLabelFilters(id, appName)})
 	if err != nil {
-		return res, deploy.Failf("cannot list images of %s: %v", appName, err)
+		return nil, deploy.Failf("cannot list images of %s: %v", appName, err)
 	}
+	var candidates []image.Summary
+	for _, img := range images.Items {
+		if img.Labels[LabelAppID] == id && img.Labels[LabelApp] == appName && !slices.Contains(keep, img.ID) {
+			candidates = append(candidates, img)
+		}
+	}
+	return func(ctx context.Context) (agent.PruneResult, error) {
+		return r.pruneImages(ctx, candidates)
+	}, nil
+}
+
+func (r *Runtime) pruneImages(ctx context.Context, candidates []image.Summary) (agent.PruneResult, error) {
+	res := agent.PruneResult{Removed: []string{}, InUse: []string{}}
 	containers, err := r.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return res, deploy.Failf("cannot list containers for image pruning: %v", err)
 	}
-	// 보관 대상은 이미 남기기로 했으므로 InUse에는 정리하려던 이미지만 넣는다.
-	protected := make(map[string]bool, len(keep)+len(containers.Items))
+	inUse := make(map[string]bool, len(containers.Items))
 	for _, c := range containers.Items {
-		protected[c.ImageID] = true
+		inUse[c.ImageID] = true
 	}
-	for _, imageID := range keep {
-		protected[imageID] = false
-	}
-	for _, img := range images.Items {
-		if img.Labels[LabelAppID] != id || img.Labels[LabelApp] != appName {
-			continue
-		}
-		if inUse, skip := protected[img.ID]; skip {
-			if inUse {
-				res.InUse = append(res.InUse, img.ID)
-			}
+	for _, img := range candidates {
+		if inUse[img.ID] {
+			res.InUse = append(res.InUse, img.ID)
 			continue
 		}
 		removed, err := r.removeImage(ctx, img)
@@ -239,6 +243,19 @@ func (r *Runtime) removeImage(ctx context.Context, img image.Summary) (bool, err
 	for _, ref := range append(img.RepoTags, img.ID) {
 		if ref == "<none>:<none>" {
 			continue
+		}
+		if ref != img.ID {
+			// 목록을 읽은 뒤 다른 이미지로 옮겨 간 태그는 떼지 않는다.
+			info, err := r.cli.ImageInspect(ctx, ref)
+			if errdefs.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			if info.ID != img.ID {
+				continue
+			}
 		}
 		if pruneExpired(ctx) {
 			if err := ctx.Err(); err != nil {
