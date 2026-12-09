@@ -33,7 +33,7 @@
 - 운영자 토큰 없이 `GET https://api.mainship.cloud/apps/<이름>`을 부르면 401이고, 토큰을 붙이면 등록한 앱 정보가 나온다.
 - 검증용 GitHub 저장소에 `https://api.mainship.cloud/webhooks/github`, content type `application/json`, 운영 웹훅 시크릿으로 push 웹훅을 설정하고 운영자 API로 그 저장소를 등록한다. 등록 브랜치에 새 커밋을 push하면 그 전달의 GitHub 기록이 202이고, 운영자 API의 배포 이력에 같은 전체 SHA의 기록이 있다.
 - VM 재시작과 서버 프로세스 비정상 종료를 각각 시험해, 사람 손 없이 5분 안에 공개 `/healthz`가 다시 200이다.
-- 웹훅·운영자 호출의 요청 로그가 Cloud Logging에 있다. 공인 출구 IP를 아는 단말에서 IPv4로 임의의 `CF-Connecting-IP` 값을 넣어 호출하면, 그 요청 로그의 `client_ip`는 넣은 값이 아니라 단말의 출구 IP다. 로그에 운영자 토큰·웹훅 시크릿·DB 비밀번호 값이 없다.
+- 웹훅·운영자 호출의 요청 로그가 Cloud Logging에 있다. 공인 출구 IP를 아는 단말에서 IPv4로 호출한 요청 로그의 `client_ip`는 단말의 출구 IP다. 임의의 `CF-Connecting-IP` 값을 넣어 호출하면 Cloudflare가 그 요청을 거절해 원본에 닿지 않거나, 닿으면 그 요청 로그의 `client_ip`는 넣은 값이 아니라 단말의 출구 IP다. 로그에 운영자 토큰·웹훅 시크릿·DB 비밀번호 값이 없다.
 - `LIFTOFF_CLIENT_IP_HEADER`를 설정하지 않으면 그 헤더를 보내도 `client_ip`는 연결한 쪽의 IP다. 설정했고 헤더 값이 IP 하나면 `client_ip`는 그 값이다. 설정했는데 헤더가 없거나, 비었거나, IP가 아니거나, 여러 값이면 연결한 쪽의 IP다.
 - 본문을 읽기 상한보다 느리게 보내는 웹훅 요청은 상한의 두 배 안에 끊기고 배포 기록이 남지 않는다. 같은 상한에서 정상 속도로 보낸 웹훅은 202다. 운영에서 읽기 상한보다 오래 쉰 뒤의 운영자 조회와 웹훅도 그대로 처리된다.
 - Cloudflare에 요청 수 제한 규칙이 켜져 있다. 한 IP로 규칙 대상 경로에 10초 안에 임계값만큼 보내면 429가 없고, 3배를 보내면 429가 하나 이상이다. 10초 뒤 같은 IP에서 토큰을 붙인 앱 조회는 200이다.
@@ -47,7 +47,7 @@
 - HTTPS·인증·웹훅: `curl`로 healthz·HTTP 리다이렉트·토큰 유무를 확인하고, 검증용 저장소에 push한 뒤 GitHub 웹훅 Recent Deliveries의 응답 코드와 운영자 API 배포 이력의 SHA를 비교한다.
 - 원본 보호: Cloudflare SSL/TLS 모드나 Tunnel 설정을 확인하고, `gcloud compute firewall-rules list`로 VM에 걸리는 인바운드 규칙을 본다. 공인 주소가 있으면 외부에서 `curl`·`nc`로 각 포트에 연결해 본다. 공개 원본에 원본 인증을 쓰면 방화벽을 통과해 원본 인증 지점에 닿는 경로에서 계정 전용 인증 없이 요청해 거부되는지 본다. IAP 접속은 `gcloud compute ssh --tunnel-through-iap`로 확인한다.
 - 자동 복구: VM 재시작과, VM에서 서버 프로세스에 SIGKILL을 보내는 비정상 종료 뒤 공개 `/healthz`를 반복 호출해 5분 안에 200으로 돌아오는지 확인한다.
-- 클라이언트 IP: 헤더 미설정·설정 후 헤더 없음·빈 값·잘못된 값·여러 값·정상 값의 `client_ip`를 확인하는 단위 시험(`make test PKG=./internal/api/`). 운영에서는 출구 IP를 아는 단말에서 IPv4로 임의의 `CF-Connecting-IP`를 넣어 호출하고, 응답의 `X-Request-Id`로 Cloud Logging에서 그 요청을 찾아 `client_ip`와 비밀값 부재를 확인한다.
+- 클라이언트 IP: 헤더 미설정·설정 후 헤더 없음·빈 값·잘못된 값·여러 값·정상 값의 `client_ip`를 확인하는 단위 시험(`make test PKG=./internal/api/`). 운영에서는 출구 IP를 아는 단말에서 IPv4로 호출하고 응답의 `X-Request-Id`로 Cloud Logging에서 그 요청을 찾아 `client_ip`와 비밀값 부재를 확인한다. 임의의 `CF-Connecting-IP`를 넣은 호출은 Cloudflare 응답 코드를 보고, 원본까지 왔으면 같은 방법으로 `client_ip`를 확인한다.
 - 읽기 상한: 짧은 상한을 준 서버에 서명된 웹훅 본문을 상한보다 느리게 보내 연결이 끊기고 배포 기록이 없는지, 같은 상한에서 정상 속도의 웹훅은 202인지, 서버 설정에 상한이 들어 있는지 확인하는 시험(`make test PKG=./cmd/liftoff-server/`). 운영에서는 상한보다 오래 쉰 뒤 토큰을 붙인 앱 조회 200과 웹훅 202를 확인한다.
 - 요청 수 제한: 한 IP로 규칙 대상 경로에 10초 안에 임계값만큼, 그리고 3배를 보내 429 유무를 보고, 10초 뒤 토큰을 붙인 앱 조회 200을 확인한다.
 - 비밀값: 두 저장소를 `gitleaks`로 git 이력까지 검사하고, state 버킷의 IAM과 공개 접근 방지 설정을 확인한다.

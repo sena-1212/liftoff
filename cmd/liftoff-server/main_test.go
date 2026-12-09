@@ -192,8 +192,9 @@ func TestSlowWebhookBodyIsCutOff(t *testing.T) {
 	if err == nil && status == http.StatusAccepted {
 		t.Fatal("the slow webhook was accepted")
 	}
-	if elapsed >= 2*limit {
-		t.Fatalf("the connection was cut off after %v (status %d, error %v), want within %v", elapsed, status, err, 2*limit)
+	// 상한에 닿기 전에 다른 이유로 끊기거나 답한 것이면 상한을 시험한 것이 아니다.
+	if elapsed < limit*3/4 || elapsed >= 2*limit {
+		t.Fatalf("the connection was cut off after %v (status %d, error %v), want between %v and %v", elapsed, status, err, limit*3/4, 2*limit)
 	}
 	if status, _, err := send(fastSHA, 0); err != nil || status != http.StatusAccepted {
 		t.Fatalf("the webhook sent at a normal speed = %d, %v, want 202", status, err)
