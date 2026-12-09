@@ -30,7 +30,13 @@ func (s *system) deployed(app string, repo *gitRepo, sha string) int64 {
 // wantAnswer는 앱 주소가 그 커밋과 빌드 표식(이미지를 빌드한 기록 ID)으로 응답하는지 본다.
 func wantAnswer(t *testing.T, app, sha string, builtBy int64) {
 	t.Helper()
-	got := requestApp(t, app+".localhost", "/")
+	wantAnswerAt(t, proxyURL, app, sha, builtBy)
+}
+
+// wantAnswerAt은 wantAnswer와 같되 요청을 보낼 프록시 주소를 고른다.
+func wantAnswerAt(t *testing.T, base, app, sha string, builtBy int64) {
+	t.Helper()
+	got := requestAppAt(t, base, app+".localhost", "/")
 	if got.Status != http.StatusOK || got.SHA != sha || got.Deployment != strconv.FormatInt(builtBy, 10) {
 		t.Fatalf("app answered %+v, want sha %s built by deployment %d", got, sha, builtBy)
 	}

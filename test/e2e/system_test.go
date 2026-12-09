@@ -192,6 +192,8 @@ type systemOptions struct {
 }
 
 // ownProxy는 한 시험만 쓰는 프록시다. 공용 프록시와 이미지·네트워크가 같고 주소와 상태 볼륨이 다르다.
+// 프록시를 재시작·정지·재생성하는 시험은 반드시 이것을 쓴다. Docker Desktop(macOS)에서는 여러 네트워크에 붙은 채 (재)시작된
+// 컨테이너에서 네트워크 하나를 떼면 호스트 공개 포트가 죽는데, 공용 프록시가 그렇게 되면 이후 모든 시험의 요청이 실패한다.
 type ownProxy struct {
 	t       *testing.T
 	name    string
@@ -231,6 +233,23 @@ func (p *ownProxy) recreate() {
 	p.start(p.addr)
 }
 
+// proxyBase는 이 시스템이 쓰는 프록시의 HTTP 주소다.
+func (s *system) proxyBase() string {
+	if s.opts.proxy != nil {
+		return s.opts.proxy.url
+	}
+	return proxyURL
+}
+
+// restartProxy는 이 시스템의 시험 전용 프록시를 재시작한다. 공용 프록시는 재시작하지 않는다.
+func (s *system) restartProxy() {
+	s.t.Helper()
+	if s.opts.proxy == nil {
+		s.t.Fatal("restartProxy needs a test-only proxy (systemOptions.proxy)")
+	}
+	restartProxyContainer(s.t, s.opts.proxy.name)
+}
+
 // proxyName은 이 시스템이 쓰는 프록시 컨테이너의 이름이다.
 func (s *system) proxyName() string {
 	if s.opts.proxy != nil {
@@ -252,6 +271,9 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	}
 	st, dsn := storetest.New(t)
 	s := &system{t: t, st: st, dsn: dsn, opts: opts, holdDir: t.TempDir(), operatorToken: defaultOperatorToken}
+	// 정리는 거꾸로 실행되므로 서버와 에이전트를 띄우기 전에 등록해야 그것들이 멈춘 뒤에 앱 자원을 지운다.
+	// DB(위의 storetest.New)와 시험 전용 프록시(newSystem을 부르기 전에 만든다)는 이 정리가 끝난 뒤에 닫힌다.
+	t.Cleanup(s.cleanupApps)
 	s.startServers()
 	s.token = s.machineToken("default")
 	s.agentURL = s.serverURL
@@ -262,7 +284,6 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	if !opts.noAgent {
 		s.agent = s.startAgent("agent", s.agentURL, s.token)
 	}
-	t.Cleanup(s.cleanupApps)
 	return s
 }
 
@@ -614,7 +635,7 @@ func (s *system) paused(app string) bool {
 // 거절한 요청이 아무것도 바꾸지 않았는지 볼 때 쓴다.
 func (s *system) state(app string) string {
 	s.t.Helper()
-	got := requestApp(s.t, app+".localhost", "/")
+	got := requestAppAt(s.t, s.proxyBase(), app+".localhost", "/")
 	out := fmt.Sprintf("answer=%d/%s/%s paused=%t", got.Status, got.SHA, got.Deployment, s.paused(app))
 	for _, r := range s.history(app) {
 		out += fmt.Sprintf(" %d:%s:%s:%t", r.ID, r.Kind, r.Status, r.Serving)
