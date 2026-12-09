@@ -493,3 +493,138 @@ func TestPruneCommandOfLostTurnIsRefused(t *testing.T) {
 		t.Fatalf("MarkPruned after the turn was lost: %v, want ErrLost", err)
 	}
 }
+
+// failedAfterBuild는 첫 배포가 빌드한 뒤 컨테이너를 만들기 전에 실패한 앱을 만든다. 점검할 것은 없고 정리할 이미지만 있다.
+func (f *fixture) failedAfterBuild(app store.App) {
+	f.t.Helper()
+	ctx := context.Background()
+	f.push(app)
+	job := f.claim()
+	if job == nil || job.AppID != app.ID {
+		f.t.Fatalf("claim = %+v, want a deployment of %s", job, app.Name)
+	}
+	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, "sha256:built-"+app.Name, ""); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageStart, Reason: "no", Image: "sha256:built-" + app.Name}); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.q.Release(ctx, *job); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// 요구 11: 점검과 정리는 같은 유지보수 후보로 보고 기한이 오래 지난 앱부터 고른다. 점검 기한이 지난 앱이 계속 있어도
+// 오래 밀린 정리 앱이 결국 차례를 얻는다.
+func TestMaintenanceTakesTheMostOverdueFirst(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	pruneOnly := f.app("prune-only")
+	f.failedAfterBuild(pruneOnly)
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET next_check_at = now() - interval '10 minutes' WHERE id = $1`, pruneOnly.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.serve(f.app("shop"))
+	f.serve(f.app("news"))
+	// 점검한 앱은 바로 다시 점검 기한이 되게 놓아, 점검할 앱이 늘 있게 한다.
+	var order []string
+	for i := 0; i < 5; i++ {
+		turn := f.claimWith(maintenanceOnly)
+		if turn == nil {
+			t.Fatalf("nothing claimed after %v", order)
+		}
+		order = append(order, turn.AppName)
+		if turn.AppID == pruneOnly.ID {
+			if !turn.PruneDue {
+				t.Fatalf("turn = %+v, want the prune due", turn)
+			}
+			return
+		}
+		f.releaseTurn(*turn, 0)
+	}
+	t.Fatalf("turns were claimed as %v; the app that only needs a prune was never chosen", order)
+}
+
+// 요구 12·16: 작업 차례를 놓은 뒤나 임대가 만료되고 아직 아무도 넘겨받지 않은 동안에는, 세대가 같아도
+// 그 차례가 보낸 명령을 허락하지 않는다.
+func TestGrantNeedsTheTurnHeld(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name string
+		lose func(f *fixture, turn queue.Turn)
+	}{
+		{"released", func(f *fixture, turn queue.Turn) { f.releaseTurn(turn, time.Hour) }},
+		{"lease expired", func(f *fixture, turn queue.Turn) {
+			if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, turn.AppID); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			blog := f.app("blog")
+			f.serve(blog)
+			turn := f.pruneTurn(blog)
+			id, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandSweep, agent.SweepPayload{AppID: blog.ID, AppName: blog.Name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil || len(got) != 1 {
+				t.Fatalf("poll = %v, %v", kinds(got), err)
+			}
+			c.lose(f, turn)
+			var generation int64
+			if err := f.st.Pool().QueryRow(ctx, `SELECT generation FROM apps WHERE id = $1`, blog.ID).Scan(&generation); err != nil || generation != turn.Generation {
+				t.Fatalf("generation = %d, %v; want it unchanged (%d)", generation, err, turn.Generation)
+			}
+			if granted, err := f.q.Grant(ctx, f.machine(), id, "agent-1", "", nil); err != nil || granted {
+				t.Fatalf("grant = %v, %v; want refused", granted, err)
+			}
+			if cmd, err := f.q.WaitCommand(ctx, id); err != nil || cmd.Status != queue.CommandVoid {
+				t.Fatalf("command = %+v, %v; want void", cmd, err)
+			}
+		})
+	}
+}
+
+// 확정·점검·정리의 명령을 에이전트가 기한 안에 가져가지 않으면 무효로 하고 ErrNotDelivered를 돌려준다.
+// 이미 가져간 명령에는 이 기한을 쓰지 않는다.
+func TestWaitCommandWithinVoidsUndelivered(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	f.serve(blog)
+	turn := f.pruneTurn(blog)
+	pending, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandObserve, agent.ObservePayload{AppName: blog.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 에이전트는 연결돼 있지만 자리가 없어 가져가지 않는다.
+	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{}); err != nil || len(got) != 0 {
+		t.Fatalf("poll without slots = %v, %v", kinds(got), err)
+	}
+	start := time.Now()
+	cmd, err := f.q.WaitCommandWithin(ctx, pending, 300*time.Millisecond)
+	if !errors.Is(err, queue.ErrNotDelivered) || cmd.Status != queue.CommandVoid {
+		t.Fatalf("WaitCommandWithin = %+v, %v; want a void command and ErrNotDelivered", cmd, err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("took %v to give up", elapsed)
+	}
+	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil || len(got) != 0 {
+		t.Fatalf("the voided command was delivered: %v, %v", kinds(got), err)
+	}
+
+	delivered, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandObserve, agent.ObservePayload{AppName: blog.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil || len(got) != 1 {
+		t.Fatalf("poll = %v, %v", kinds(got), err)
+	}
+	short, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if _, err := f.q.WaitCommandWithin(short, delivered, 300*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitCommandWithin for a delivered command = %v, want it to keep waiting", err)
+	}
+}

@@ -18,6 +18,13 @@ const (
 	retryDelay = 2 * time.Second
 	// checkCommandsKept는 점검과 확정이 만든 명령을 남겨 두는 시간이다.
 	checkCommandsKept = time.Hour
+	// maintenanceDeliverWithin은 확정·점검·정리가 보낸 명령을 에이전트가 가져가기를 기다리는 한도다. 에이전트가 자리가 없어
+	// 가져가지 않는 동안 그 차례들이 이 서버의 유지보수 자리를 모두 쥐어 다른 머신의 점검·복구까지 막지 않게 한다.
+	maintenanceDeliverWithin = 30 * time.Second
+	// undeliveredRetry는 명령이 전달되지 않아 놓은 앱을 다시 손보기까지 쉬는 시간이다.
+	undeliveredRetry = 30 * time.Second
+	// undeliveredReason은 그때 대기 중인 기록에 보이는 대기 사유다.
+	undeliveredReason = "the agent did not take a maintenance command in time; it may be at its command limit"
 
 	DefaultCheckInterval  = 30 * time.Second
 	DefaultGrace          = 2 * time.Minute
@@ -50,6 +57,8 @@ type Runner struct {
 
 	deploys     slots
 	maintenance slots
+	// deliverWithin은 확정·점검·정리 명령의 전달 한도다. 0이면 maintenanceDeliverWithin이다(시험이 줄인다).
+	deliverWithin time.Duration
 }
 
 // slots는 한 종류의 일에 쓰는 자리다. 서버 인스턴스 안에서만 센다(전체 머신의 상한은 에이전트가 지킨다).
@@ -165,6 +174,9 @@ func (r *Runner) Run(ctx context.Context) {
 	if r.MaxMaintenance <= 0 {
 		r.MaxMaintenance = DefaultMaxMaintenance
 	}
+	if r.deliverWithin <= 0 {
+		r.deliverWithin = maintenanceDeliverWithin
+	}
 	r.deploys = newSlots(r.MaxDeployments)
 	r.maintenance = newSlots(r.MaxMaintenance)
 	// work는 종료 신호 뒤에도 한도까지 이어 가는 배포와 롤백의 ctx다.
@@ -225,11 +237,20 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	defer context.AfterFunc(stop, cancelQuick)()
 
 	exec := For(r.Queue, turn.Job())
+	if turn.Purpose != queue.PurposeWork {
+		// 확정·점검·정리의 명령은 에이전트가 한도 안에 가져가지 않으면 무효로 하고 차례를 놓는다(releaseUndelivered).
+		// 배포는 에이전트의 자리를 기다리는 것이 정상이므로 한도를 두지 않는다.
+		exec.deliverWithin = r.deliverWithin
+	}
 	if turn.Purpose == queue.PurposeSettle {
-		if settled, checkAfter := r.settle(quick, log, turn, exec); settled {
+		settled, checkAfter := r.settle(quick, log, turn, exec)
+		switch {
+		case exec.Undelivered():
+			r.releaseUndelivered(log, turn)
+		case settled:
 			// 확정했으면 바로 점검해 남은 컨테이너를 정리한다. 이전 대상이 드레인 중일 수 있으면 그 시간만큼 미룬다.
 			r.release(log, turn, checkAfter, 0, "")
-		} else {
+		default:
 			r.release(log, turn, -1, retryDelay, "waiting for an interrupted operation to be confirmed")
 		}
 		return
@@ -238,6 +259,9 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	// 대기 중인 기록을 실행하기 전에, 그리고 할 일이 없는 앱은 주기적으로, 프록시가 기록대로인지 본다.
 	state := r.checkProxy(quick, log, turn, exec)
 	switch {
+	case exec.Undelivered():
+		r.releaseUndelivered(log, turn)
+		return
 	case state == proxyUnsettled:
 		// 재등록 호출이 끝났는지 모른다. 확정 절차가 확인할 때까지 이 앱의 다음 작업을 시작하지 않는다.
 		r.release(log, turn, -1, retryDelay, "waiting for an interrupted operation to be confirmed")
@@ -287,13 +311,24 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		r.sweep(quick, log, turn, exec)
 	}
 	// 이미지 정리는 컨테이너 정리 후보가 없거나 드레인 유예 중이어도 한다. 에이전트는 컨테이너가 쓰는 이미지를 지우지 않는다.
-	if turn.PruneDue {
+	if turn.PruneDue && !exec.Undelivered() {
 		r.prune(quick, log, turn, exec)
 	}
 	if err := r.Queue.PruneCheckCommands(quick, turn, checkCommandsKept); err != nil && quick.Err() == nil {
 		log.Warn("could not prune old check commands", "error", err)
 	}
+	if exec.Undelivered() {
+		r.releaseUndelivered(log, turn)
+		return
+	}
 	r.release(log, turn, r.CheckInterval, 0, "")
+}
+
+// releaseUndelivered는 확정·점검·정리 명령을 에이전트가 한도 안에 가져가지 않아 무효로 한 뒤 차례를 놓는다.
+// 점검 기한은 그대로 두고 undeliveredRetry 뒤에 다시 손본다. 이미 가져간 명령은 보고 침묵 규칙(ErrAgentLost)을 따른다.
+func (r *Runner) releaseUndelivered(log *slog.Logger, turn queue.Turn) {
+	log.Warn("the agent did not take a maintenance command in time; trying again later", "after", undeliveredRetry)
+	r.release(log, turn, -1, undeliveredRetry, undeliveredReason)
 }
 
 // release는 작업 차례를 놓는다. waitReason은 대기 중인 작업을 시작하지 못한 까닭이고, 이력의 대기 사유로 보인다.
@@ -495,7 +530,8 @@ func (r *Runner) prune(ctx context.Context, log *slog.Logger, turn queue.Turn, e
 		return
 	}
 	res, err := exec.Prune(ctx, keep)
-	if ctx.Err() != nil || errors.Is(err, queue.ErrLost) {
+	// 에이전트가 명령을 가져가지 않았으면 아무것도 하지 않았으므로 정리한 것으로 적지 않는다(차례를 놓고 곧 다시 한다).
+	if ctx.Err() != nil || errors.Is(err, queue.ErrLost) || errors.Is(err, queue.ErrNotDelivered) {
 		return
 	}
 	switch {

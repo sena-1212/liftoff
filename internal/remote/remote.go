@@ -19,10 +19,18 @@ import (
 type Executor struct {
 	q   *queue.Queue
 	job queue.Job
+	// deliverWithin이 0보다 크면 에이전트가 그 안에 가져가지 않은 명령을 무효로 하고 기다리지 않는다.
+	// 확정·점검·정리에만 쓴다. 배포는 에이전트의 자리를 기다리는 것이 정상이다.
+	deliverWithin time.Duration
+	// undelivered는 기한 안에 전달되지 않아 무효로 한 명령이 있었는지다.
+	undelivered bool
 }
 
 // For는 job을 위한 Executor를 만든다.
 func For(q *queue.Queue, job queue.Job) *Executor { return &Executor{q: q, job: job} }
+
+// Undelivered는 에이전트가 기한 안에 가져가지 않아 무효로 한 명령이 있었는지다.
+func (e *Executor) Undelivered() bool { return e.undelivered }
 
 var (
 	_ deploy.Builder  = (*Executor)(nil)
@@ -38,7 +46,10 @@ func (e *Executor) run(ctx context.Context, kind queue.CommandKind, payload any)
 	if err != nil {
 		return queue.Command{}, fmt.Errorf("create %s command: %w", kind, err)
 	}
-	cmd, err := e.q.WaitCommand(ctx, id)
+	cmd, err := e.q.WaitCommandWithin(ctx, id, e.deliverWithin)
+	if errors.Is(err, queue.ErrNotDelivered) {
+		e.undelivered = true
+	}
 	if err != nil {
 		return queue.Command{}, fmt.Errorf("wait for %s command %s: %w", kind, id, err)
 	}

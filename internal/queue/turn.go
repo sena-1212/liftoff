@@ -147,8 +147,10 @@ func startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
 }
 
 // ClaimTurn은 손볼 것이 있는 앱 하나의 작업 차례를 filter의 자리 안에서 잡는다. 없으면 nil을 돌려준다.
-// 확정할 것이 있는 앱을 가장 먼저, 다음으로 대기 중인 기록이 있는 앱, 다음으로 프록시 점검 때가 된 앱,
-// 마지막으로 이미지 정리 때가 된 앱을 고른다. 확정할 것이 남은 앱에서는 다른 일을 시작하지 않는다.
+// 확정할 것이 있는 앱을 가장 먼저, 다음으로 대기 중인 기록이 있는 앱, 마지막으로 점검이나 이미지 정리 때가 된 앱을
+// 고른다. 점검과 정리는 둘 다 점검 기한(next_check_at)에 묶여 있으므로 한 종류의 후보로 보고 기한이 오래 지난 앱부터
+// 고른다. 점검을 먼저 고르면 점검할 앱이 늘 있을 때 정리만 필요한 앱이 차례를 얻지 못한다.
+// 확정할 것이 남은 앱에서는 다른 일을 시작하지 않는다.
 // 에이전트가 연결되지 않은 머신의 앱은 고르지 않는다.
 // 목적이 work면 배포 자리를, settle·check면 확정·점검·정리 자리를 쓴다.
 func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error) {
@@ -174,7 +176,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		  AND (a.retry_after IS NULL OR a.retry_after <= now())
 		  AND ($3 OR NOT `+sqlUnsettled+`)
 		  AND (($3 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($4 AND `+sqlHasQueued+`))
-		ORDER BY `+sqlUnsettled+` DESC, ($4 AND `+sqlHasQueued+`) DESC, `+sqlCheckDue+` DESC, a.next_check_at NULLS FIRST, a.id
+		ORDER BY `+sqlUnsettled+` DESC, ($4 AND `+sqlHasQueued+`) DESC, a.next_check_at NULLS FIRST, a.id
 		LIMIT 1
 		FOR NO KEY UPDATE OF a SKIP LOCKED`,
 		AgentTimeout.Seconds(), q.PruneInterval.Seconds(), filter.Maintenance, filter.Work).Scan(&appID)
