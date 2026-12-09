@@ -25,7 +25,12 @@ CREATE INDEX commands_pending_other_idx ON commands (machine_id, created_at, id)
     WHERE status = 'pending' AND kind <> 'build';
 DROP INDEX commands_pending_idx;
 
+-- 에이전트가 마지막 폴링에서 알린 남은 명령 자리에서 그때 넘긴 명령 수를 뺀 값. 비어 있으면 남은 자리를 알리지 않는
+-- 옛 에이전트라 모른다. 서버는 이 값이 0인 머신의 앱은 차례를 잡지 않는다(명령을 보내도 가져가지 않는다).
+ALTER TABLE machines ADD COLUMN free_commands integer;
+
 -- +goose Down
+ALTER TABLE machines DROP COLUMN free_commands;
 CREATE INDEX commands_pending_idx ON commands (machine_id, created_at) WHERE status = 'pending';
 DROP INDEX commands_pending_other_idx;
 DROP INDEX commands_pending_build_idx;

@@ -628,3 +628,123 @@ func TestWaitCommandWithinVoidsUndelivered(t *testing.T) {
 		t.Fatalf("WaitCommandWithin for a delivered command = %v, want it to keep waiting", err)
 	}
 }
+
+// 요구 12·16: 다른 연결이 앱 행을 바꾸지 않고 잠근 동안 Grant가 기다렸고 그 사이 임대가 만료됐으면, 잠금이 풀린 뒤의
+// 시각으로 보아 허락하지 않는다.
+func TestGrantSeesLeaseExpiredWhileWaitingForTheLock(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	f.serve(blog)
+	turn := f.pruneTurn(blog)
+	id, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandSweep, agent.SweepPayload{AppID: blog.ID, AppName: blog.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil || len(got) != 1 {
+		t.Fatalf("poll = %v, %v", kinds(got), err)
+	}
+	// 잠그기 전에 임대가 곧 끝나게 해 두고, 잠근 쪽은 행을 바꾸지 않는다.
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = clock_timestamp() + interval '300 milliseconds' WHERE id = $1`, blog.ID); err != nil {
+		t.Fatal(err)
+	}
+	holder, release := f.lockApp(blog)
+	granted := make(chan error, 1)
+	var ok bool
+	go func() {
+		var err error
+		ok, err = f.q.Grant(ctx, f.machine(), id, "agent-1", "", nil)
+		granted <- err
+	}()
+	f.waitBlocked(holder, 1)
+	for !f.query(`SELECT clock_timestamp() > turn_expires_at FROM apps WHERE id = $1`, blog.ID) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	release()
+	if err := <-granted; err != nil || ok {
+		t.Fatalf("grant = %v, %v; want refused for a lease that expired while waiting for the lock", ok, err)
+	}
+}
+
+func (f *fixture) query(sql string, args ...any) bool {
+	f.t.Helper()
+	var v bool
+	if err := f.st.Pool().QueryRow(context.Background(), sql, args...).Scan(&v); err != nil {
+		f.t.Fatal(err)
+	}
+	return v
+}
+
+// 에이전트가 마지막 폴링에서 남은 자리가 없다고 알린 머신의 앱은 점검·배포 후보가 아니고, 다른 머신의 앱은 후보다.
+// 그 머신에 자리가 생기면 다시 후보가 된다. 넘긴 명령 수만큼 남은 자리를 줄여 적는다.
+func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.st.IssueMachineToken(ctx, "edge"); err != nil {
+		t.Fatal(err)
+	}
+	var edge int64
+	if err := f.st.Pool().QueryRow(ctx, `SELECT id FROM machines WHERE name = 'edge'`).Scan(&edge); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.Poll(ctx, edge, "edge-agent", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	blog := f.app("blog")
+	f.serve(blog)
+	shop := f.app("shop")
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET machine_id = $2 WHERE id = $1`, shop.ID, edge); err != nil {
+		t.Fatal(err)
+	}
+	f.serve(shop)
+	f.push(blog) // blog는 점검 기한도 됐고 대기 중인 배포도 있다
+
+	free := func() *int {
+		var n *int
+		if err := f.st.Pool().QueryRow(ctx, `SELECT free_commands FROM machines WHERE id = $1`, f.machine()).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := free(); n == nil || *n != 0 {
+		t.Fatalf("free_commands = %v, want 0", n)
+	}
+	turn := f.claimWith(everything)
+	if turn == nil || turn.AppID != shop.ID {
+		t.Fatalf("turn = %+v, want shop on the machine with free slots", turn)
+	}
+	f.releaseTurn(*turn, time.Hour)
+	if turn := f.claimWith(everything); turn != nil {
+		t.Fatalf("claimed %+v on a machine without free slots", turn)
+	}
+
+	// 자리가 생기면 다시 후보다. 대기 중인 명령 하나를 넘기면 그만큼 줄여 적는다.
+	var generation int64
+	if err := f.st.Pool().QueryRow(ctx, `SELECT generation FROM apps WHERE id = $1`, blog.ID).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.CreateCommand(ctx, queue.Job{AppID: blog.ID, MachineID: f.machine(), Generation: generation, AppName: "blog"},
+		queue.CommandObserve, agent.ObservePayload{AppName: "blog"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 3, Builds: 1}); err != nil || len(got) != 1 {
+		t.Fatalf("poll = %v, %v", kinds(got), err)
+	}
+	if n := free(); n == nil || *n != 2 {
+		t.Fatalf("free_commands = %v, want 2", n)
+	}
+	turn = f.claimWith(everything)
+	if turn == nil || turn.AppID != blog.ID || turn.Purpose != queue.PurposeWork {
+		t.Fatalf("turn = %+v, want work for blog once its machine has free slots", turn)
+	}
+	// 남은 자리를 알리지 않는 옛 에이전트면 모른다(NULL).
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := free(); n != nil {
+		t.Fatalf("free_commands = %v after a poll without capacity, want NULL", *n)
+	}
+}

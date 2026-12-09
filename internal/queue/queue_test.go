@@ -57,7 +57,18 @@ func (f *fixture) push(app store.App) store.Deployment {
 // connectAgent는 기본 머신의 에이전트가 방금 명령을 가져간 것으로 만든다.
 func (f *fixture) connectAgent() {
 	f.t.Helper()
-	if _, err := f.q.Poll(context.Background(), f.machine(), "agent-1", nil, &queue.Capacity{}); err != nil {
+	f.heartbeat("agent-1")
+}
+
+// heartbeat는 기본 머신의 에이전트 instance가 명령을 하나도 가져가지 않고 폴링한 것으로 만든다. 남은 자리는 모르는 채로
+// 둬서(옛 에이전트처럼) 차례를 잡는 데 영향을 주지 않는다.
+func (f *fixture) heartbeat(instance string) {
+	f.t.Helper()
+	ctx := context.Background()
+	if _, err := f.q.Poll(ctx, f.machine(), instance, nil, &queue.Capacity{}); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET free_commands = NULL WHERE id = $1`, f.machine()); err != nil {
 		f.t.Fatal(err)
 	}
 }

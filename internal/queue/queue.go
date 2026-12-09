@@ -389,10 +389,10 @@ const (
 	CommandPrune    CommandKind = "prune"    // 앱의 쓰지 않는 이미지 정리
 )
 
-// NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령이 그렇다.
+// NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령과, 무효가 된 채 빌드 자리를 잡지 않도록 빌드가 그렇다.
 func (k CommandKind) NeedsGrant() bool {
 	switch k {
-	case CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort, CommandPrune:
+	case CommandBuild, CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort, CommandPrune:
 		return true
 	}
 	return false
@@ -569,6 +569,7 @@ type Capacity struct {
 // 그 머신의 대기 중인 명령을 오래된 순으로 가져가 전달됨으로 바꾼다. capacity가 nil이면(남은 자리를 알리지 않는
 // 옛 에이전트) MaxPollCommands개까지 넘긴다. 있으면 전체는 Commands까지, 빌드는 Builds까지만 넘기며,
 // 빌드 자리가 없어도 빌드가 아닌 명령은 넘긴다. 자리가 0이어도 보고는 기록한다.
+// 알린 자리에서 넘긴 수를 뺀 값을 machines.free_commands에 적어, 차례를 잡을 때 받을 수 없는 머신의 앱을 고르지 않게 한다.
 func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *Capacity) ([]Command, error) {
 	limit, builds := MaxPollCommands, MaxPollCommands
 	if capacity != nil {
@@ -594,7 +595,20 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			return nil, err
 		}
 	}
+	// recordFree는 넘긴 뒤의 남은 자리를 적는다. 남은 자리를 알리지 않는 옛 에이전트면 모른다(NULL).
+	recordFree := func(delivered int) error {
+		var free *int
+		if capacity != nil {
+			n := max(min(capacity.Commands, MaxPollCommands)-delivered, 0)
+			free = &n
+		}
+		_, err := tx.Exec(ctx, `UPDATE machines SET free_commands = $2 WHERE id = $1`, machineID, free)
+		return err
+	}
 	if limit == 0 {
+		if err := recordFree(0); err != nil {
+			return nil, err
+		}
 		return []Command{}, tx.Commit(ctx)
 	}
 	// 빌드와 빌드가 아닌 명령을 각 자리만큼 오래된 순으로 잠가 뽑고, 합친 것에서 오래된 순으로 전체 자리만큼 넘긴다.
@@ -631,6 +645,9 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 	if err != nil {
 		return nil, err
 	}
+	if err := recordFree(len(commands)); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -657,16 +674,7 @@ func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceI
 	if err != nil {
 		return false, err
 	}
-	// 명령을 보낸 실행이 아직 작업 차례를 쥐고 있을 때만 허락한다: 세대가 같고, 차례가 놓이지 않았고, 임대가 살아 있다.
-	// 세대만 보면 차례를 놓은 뒤나, 임대가 만료됐는데 아직 아무도 넘겨받지 않은 동안의 명령도 허락된다.
-	// 만료는 Renew처럼 앱 행을 잠근 뒤의 시각으로 본다(잠금을 기다리는 동안 만료될 수 있다).
-	var (
-		appGeneration int64
-		turnHeld      bool
-	)
-	if err := tx.QueryRow(ctx, `
-		SELECT generation, turn_holder IS NOT NULL AND turn_expires_at >= clock_timestamp()
-		FROM apps WHERE id = $1 FOR NO KEY UPDATE`, appID).Scan(&appGeneration, &turnHeld); err != nil {
+	if _, err := lockApp(ctx, tx, appID); err != nil {
 		return false, err
 	}
 	var (
@@ -682,8 +690,17 @@ func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceI
 		commandID, GrantTimeout.Seconds()).Scan(&status, &generation, &agent, &grantRecent); err != nil {
 		return false, err
 	}
+	// 명령을 보낸 실행이 아직 작업 차례를 쥐고 있을 때만 허락한다: 세대가 같고, 차례가 놓이지 않았고, 임대가 살아 있다.
+	// 세대만 보면 차례를 놓은 뒤나, 임대가 만료됐는데 아직 아무도 넘겨받지 않은 동안의 명령도 허락된다.
+	// 만료는 Renew처럼 두 잠금을 모두 얻은 뒤 새 문장의 시각으로 본다. 잠그는 문장 안에서 계산하면 잠금을 기다리기
+	// 전의 값으로 판정할 수 있다(그 사이 임대가 만료될 수 있다).
+	var current bool
+	if err := tx.QueryRow(ctx, `
+		SELECT generation = $2 AND turn_holder IS NOT NULL AND turn_expires_at >= clock_timestamp()
+		FROM apps WHERE id = $1`, appID, generation).Scan(&current); err != nil {
+		return false, err
+	}
 	sameAgent := agent != nil && *agent == instanceID
-	current := generation == appGeneration && turnHeld
 
 	switch {
 	case status == CommandDelivered && sameAgent && current:
