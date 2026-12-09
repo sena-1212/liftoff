@@ -1,0 +1,42 @@
+# app-isolation-limits
+
+앱끼리 영향을 막는 격리·자원 한도·동시 실행 상한·빌드 출력 상한·이미지 정리를 넣는다(spec/app-isolation-limits.md).
+
+## 바뀌는 파일
+- `internal/agent/protocol.go`: `PollRequest.Capacity *Capacity`(omitempty, `{Commands, Builds}` 남은 자리), `ObservePayload.EnsureNetworkFor`(선택, 서비스 컨테이너 이름), Kind `prune`, `PrunePayload{AppID, AppName, Keep []string}`, `PruneResult{Removed, InUse []string}`
+- `internal/deploy/deploy.go`: `BuildRequest.AppID`, `Flow.Run`이 채운다(데이터 한 칸, 흐름 그대로)
+- `internal/agent/agent.go`: 받은 명령을 Poll 루프에서 바로 보유 수(전체·빌드)에 넣고 끝나면 뺀다 → Capacity는 상한 − 보유 수. 실행은 세마포어(빌드 자리 먼저, 그다음 전체 자리, ctx와 select)로 막고, 기다리는 명령은 running으로 계속 보고하며 grant는 자리를 얻은 뒤에 받는다. prune 핸들러(sweep처럼 grant·grantWindow). 선택 인터페이스 `ProxyNetworks`(nil이면 건너뜀)를 switchTraffic의 PrepareSwitch 앞(요청의 컨테이너)과 observe의 `EnsureNetworkFor`가 있을 때 호출
+- `internal/dockerrt/runtime.go`: 앱 네트워크 준비(라벨 app-id·app로 찾고 다시 확인, 없으면 `liftoff-app-<id>-<name>`으로 생성, 이름 충돌이면 다시 조회, 실패는 모두 `deploy.Failf`), 새 컨테이너를 앱 네트워크에만 붙임, `Resources{Memory, MemorySwap=Memory, NanoCPUs, PidsLimit}`, Create 경고 로그, `EnsureProxyAttached(ctx, container)`(컨테이너 inspect → liftoff 라벨 네트워크마다 프록시를 inspect해 없을 때만 connect), `PruneImages`(라벨 필터 ImageList → ID가 Keep 밖이고 멈춘 것 포함 어떤 컨테이너도 그 ID를 쓰지 않으면 태그를 모두 떼고 ID로 삭제, Force 없음, 결과의 Deleted로 삭제 판정, 무태그 이미지 포함)
+- `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`(새): 마지막 2000바이트 링 버퍼(stdout·stderr 같은 writer, 앞쪽 UTF-8 이어지는 바이트 버림), `--label dev.liftoff.app-id`
+- `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`(새): `LIFTOFF_MAX_COMMANDS`(8), `LIFTOFF_MAX_BUILDS`(2), `LIFTOFF_APP_MEMORY`(512m, go-units), `LIFTOFF_APP_CPUS`(1), `LIFTOFF_APP_PIDS`(512) 파싱·검증, `LIFTOFF_DOCKER_NETWORK`는 쓰지 않음
+- `internal/store/migrations/0006_app_isolation_limits.sql`: `retired_images(app_id, image, retired_at, PK)`, `apps.pruned_at`, commands kind CHECK에 `prune`
+- `internal/queue/queue.go`: Poll이 heartbeat·running 보고를 먼저 반영하고, 빌드 후보(빌드 자리까지)와 비빌드 후보(전체 자리까지)를 각각 `FOR UPDATE SKIP LOCKED`로 뽑아 합친 뒤 `(created_at,id)` 순 전체 자리만큼 전달, Capacity 없으면 지금처럼 16. `CommandPrune`
+- `internal/queue/turn.go`: `ClaimTurn(ctx, ClaimFilter{Work, Maintenance})` — 후보 선택과 잠금 뒤 목적 판정에 같은 조건(배포 자리 없으면 queued를 이유로 잡지 않고 잡아도 check, 유지보수 자리 없으면 unsettled 앱 제외). 유지보수 후보에 정리 시점(`sqlPruneDue`: 끝난 기록이 `pruned_at` 뒤에 있거나 interval 지남, 기록 있는 앱만) 추가. `PrunePlan(ctx, turn, retain)`: lockTurn 트랜잭션에서 retired가 아닌 이미지로 보관 대상 계산 → 보관 밖 서비스 이미지를 retired에 추가(되돌리지 않음) → Keep. `MarkPruned`
+- `internal/queue/requests.go`: RequestRollback이 앱 행 잠금 뒤 대상 이미지가 retired면 `ErrImageNotRetained`(접수 전)
+- `internal/remote/runner.go`, `internal/remote/remote.go`: 종류별 자리 카운터(claim 직후 goroutine 시작 전 예약), 둘 다 없으면 housekeeping만 하고 쉼, 점검 차례에서 배포 자리를 못 얻으면 시작하지 않고 점검 기한만 미뤄 놓음, checkProxy만 `EnsureNetworkFor=turn.ServingContainer`, 유휴 경로에서 정리 시점이면 `Executor.Prune` → `MarkPruned`(실패해도 갱신해 interval 뒤 재시도)
+- `internal/api/agent.go`, `internal/api/actions.go`: Capacity 전달, `image_not_retained` 409
+- `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`: `LIFTOFF_MAX_DEPLOYMENTS`(16), `LIFTOFF_MAX_MAINTENANCE`(16), `LIFTOFF_IMAGE_RETAIN`(5), `LIFTOFF_IMAGE_PRUNE_INTERVAL`(1h), `envInt`
+- `test/e2e/isolation_test.go`(새), `test/e2e/system_test.go`, `test/e2e/testdata/sampleapp/`: 격리·한도·정리·상한 시험, env 옵션, 메모리 할당 경로
+- `docs/operations.md`(새), `README.md`: 서버를 모두 올린 뒤 에이전트를 올림, 새 환경 변수, 머신 설정 전제
+- 시험: `internal/agent/`, `internal/dockerrt/`, `internal/queue/`, `internal/api/`의 `_test.go`
+
+## 작업 순서
+1. [ ] 공유 계약: Capacity·Observe 필드·prune 타입, BuildRequest.AppID, CommandPrune, 마이그레이션 0006 (`internal/agent/protocol.go`, `internal/deploy/deploy.go`, `internal/queue/queue.go`, `internal/store/migrations/0006_app_isolation_limits.sql`) — `make test PKG=./internal/store/`
+2. [ ] 에이전트·Docker: 보유 수와 세마포어, Capacity, 네트워크·한도·프록시 연결, 링 버퍼·라벨, prune 실행, env (`internal/agent/agent.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`, `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`) — `make test PKG=./internal/agent/` 등 (C4, C7, C9, C12, C16 에이전트)
+3. [ ] 서버: Poll, ClaimTurn 필터·정리 시점, PrunePlan·retired·롤백 거절, runner 자리·prune, API, env (`internal/queue/queue.go`, `internal/queue/turn.go`, `internal/queue/requests.go`, `internal/remote/runner.go`, `internal/remote/remote.go`, `internal/api/agent.go`, `internal/api/actions.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`) — `make test` (C8, C10 대기열, C11, C14, C15, C16 서버)
+4. [ ] e2e와 문서 (`test/e2e/isolation_test.go`, `test/e2e/system_test.go`, `test/e2e/testdata/sampleapp/`, `docs/operations.md`, `README.md`) — `make e2e RUN='<새 시험>'` + `Rollback|ProxyRepair|DeploySwitches|TwoServers` (C1~C3, C5, C6, C10, C13, C17)
+5. [ ] 전체: `make test`, `make lint`, gitleaks, check-spec
+
+1을 커밋한 뒤 2와 3을 같은 커밋에서 나눈 worktree로 병렬 진행하고 병합한다. 4는 병합 뒤 진행하고, e2e는 한 번에 하나만 돌린다.
+
+## 테스트
+- 에이전트: 연속 두 Poll의 Capacity가 받은 명령을 반영, 상한 넘는 명령은 running 보고하며 대기하고 grant를 받지 않음, ctx 취소 때 대기 해제, 잘못된 env 거부, 링 버퍼(실패하는 자식 프로세스의 stdout·stderr 끝 표식, 1KiB·10MiB 용량 같음, UTF-8 경계), 네트워크 생성 실패 뒤 create·전환 호출 0회와 Failure(httptest Docker API), 모르는 kind 실패 답, prune grant 거부 시 삭제 0회, 사용 중·다중 태그·무태그 이미지
+- DB: Poll(빌드 17개 뒤 observe 1개·빌드 자리 0에서 observe 전달, 전체 자리 0에서도 보고 갱신, Capacity 없음 16개), ClaimTurn(상한별 후보·목적, 재획득 없음), 정리 시점(첫 배포가 빌드 뒤 실행 전 실패한 앱도 정리), PrunePlan(중복 ID, 현재 제외 이전 5, 대기 롤백 이미지, retain을 늘려도 retired 유지), 롤백·PrunePlan 잠금 순서를 양방향으로 고정해 먼저 접수된 롤백 보호·retired는 409와 상태 불변, 세대 잃은 prune grant 거절
+- e2e: 두 앱의 네트워크 집합, A 네임스페이스에서 B 이름·IP:실제 포트 실패와 프록시 경유 B 성공, 호스트 시험 엔드포인트 연결, 프록시 분리만 된 경우와 분리+등록 유실 경우 각각 정기 점검 복구, 한도 값·env 변경, 메모리 초과 중 다른 앱 응답·다른 앱 배포 완료·재시작, 7번 배포 뒤 이미지 6개·실패/늦은 빌드 이미지 없음, 서버 상한 1에서 다른 앱 대기·점검 계속, 공용 네트워크 컨테이너 재배포 중 반복 요청 실패 0
+
+## 결정·메모
+- 프록시 연결은 inspect 후 없을 때만 connect한다. 정기 점검은 서버가 DB의 서비스 컨테이너를 보내 연결을 보장하고(등록이 남은 채 연결만 끊긴 경우), 등록까지 사라지면 재등록의 전환 경로가 연결한다. settle의 observe는 연결하지 않는다.
+- 롤백 불가는 `(app_id, image)` 단위이고 되돌리지 않는다. 보관 개수를 늘려도 이미 정리 대상이 된 이미지는 롤백할 수 없다.
+- 업그레이드 순서는 모든 서버 → 에이전트다. 구버전 에이전트는 prune을 모르는 명령으로 실패해 아무것도 지우지 않으므로, 서버가 섞인 동안에는 이미지가 지워지지 않는다(별도 활성화 설정을 두지 않는다).
+- 서버 자리는 인스턴스별이고 전역 상한은 에이전트 상한이 맡는다.
+- 이미지 삭제는 ID로 판단하고 Force를 쓰지 않는다. grantWindow 안에서만 지우고 남은 것은 다음 정리 때 한다.
