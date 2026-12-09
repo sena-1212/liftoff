@@ -30,7 +30,12 @@ func NewHTTPServer(baseURL, token string) *HTTPServer {
 
 var _ Server = (*HTTPServer)(nil)
 
+// 폴링 한 번이 멈춰도 서버의 20초 유실 판정 전에 다시 보고할 수 있어야 한다.
+const pollTimeout = 10 * time.Second
+
 func (s *HTTPServer) Poll(ctx context.Context, req PollRequest) (PollResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, pollTimeout)
+	defer cancel()
 	var resp PollResponse
 	err := s.post(ctx, "/agent/v1/poll", req, &resp)
 	return resp, err

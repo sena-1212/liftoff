@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -55,7 +56,7 @@ func run(logger *slog.Logger) error {
 	if maxBuilds > maxCommands {
 		return errors.New("LIFTOFF_MAX_BUILDS must not exceed LIFTOFF_MAX_COMMANDS")
 	}
-	limits, err := appLimits()
+	limits, err := appLimits(logger)
 	if err != nil {
 		return err
 	}
@@ -125,11 +126,11 @@ func run(logger *slog.Logger) error {
 	return nil
 }
 
-func appLimits() (dockerrt.Limits, error) {
+func appLimits(logger *slog.Logger) (dockerrt.Limits, error) {
 	memory, err := units.RAMInBytes(envOr("LIFTOFF_APP_MEMORY", "512m"))
 	// RAMInBytes의 float64 변환이 넘치면 일부 플랫폼에서 MaxInt64로 포화된다.
-	if err != nil || memory <= 0 || memory == math.MaxInt64 {
-		return dockerrt.Limits{}, errors.New("LIFTOFF_APP_MEMORY must be a positive size such as 512m")
+	if err != nil || memory < 6*units.MiB || memory == math.MaxInt64 {
+		return dockerrt.Limits{}, errors.New("LIFTOFF_APP_MEMORY must be a valid size of at least 6MiB (6291456 bytes)")
 	}
 	cpus, err := strconv.ParseFloat(envOr("LIFTOFF_APP_CPUS", "1"), 64)
 	nanoCPUs := cpus * 1e9
@@ -140,6 +141,10 @@ func appLimits() (dockerrt.Limits, error) {
 	pids, err := strconv.ParseInt(envOr("LIFTOFF_APP_PIDS", "512"), 10, 64)
 	if err != nil || pids <= 0 {
 		return dockerrt.Limits{}, errors.New("LIFTOFF_APP_PIDS must be a positive integer")
+	}
+	// Docker 엔진이 다른 머신에 있을 수 있으므로 에이전트의 CPU 수는 경고에만 쓴다.
+	if localCPUs := runtime.NumCPU(); cpus > float64(localCPUs) {
+		logger.Warn("LIFTOFF_APP_CPUS exceeds local CPU count", "app_cpus", cpus, "local_cpus", localCPUs)
 	}
 	return dockerrt.Limits{Memory: memory, NanoCPUs: int64(nanoCPUs), Pids: pids}, nil
 }

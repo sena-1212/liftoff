@@ -110,45 +110,54 @@ func TestStartUsesMatchingNetworkAfterConflictAndSetsLimits(t *testing.T) {
 }
 
 func TestEnsureProxyAttachedSkipsLegacyAndExistingNetworks(t *testing.T) {
-	connects := 0
-	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
-		switch req.Method + " " + req.URL.Path {
-		case "GET /containers/blog-1/json":
-			fmt.Fprint(w, `{"NetworkSettings":{"Networks":{"blog":{"NetworkID":"blog-net"},"legacy":{"NetworkID":"legacy-net"}}}}`)
-		case "GET /networks/legacy-net":
-			fmt.Fprint(w, `{"Id":"legacy-net"}`)
-		case "GET /networks/blog-net":
-			fmt.Fprint(w, `{"Id":"blog-net","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}}`)
-		case "GET /containers/proxy/json":
-			if connects == 0 {
-				fmt.Fprint(w, `{"Id":"proxy-id","NetworkSettings":{"Networks":{}}}`)
-			} else {
-				fmt.Fprint(w, `{"Id":"proxy-id","NetworkSettings":{"Networks":{"blog":{"NetworkID":"blog-net"}}}}`)
+	for _, tc := range []struct{ name, endpointID, inspectRef string }{
+		{"by ID", "blog-net", "blog-net"},
+		{"by name", "", "blog"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpointID, inspectRef := tc.endpointID, tc.inspectRef
+			connects := 0
+			cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case "GET /containers/blog-1/json":
+					fmt.Fprintf(w, `{"NetworkSettings":{"Networks":{"blog":{"NetworkID":%q},"legacy":{"NetworkID":"legacy-net"}}}}`, endpointID)
+				case "GET /networks/legacy-net":
+					fmt.Fprint(w, `{"Id":"legacy-net"}`)
+				case "GET /networks/" + inspectRef:
+					fmt.Fprint(w, `{"Id":"blog-net","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}}`)
+				case "GET /containers/proxy/json":
+					if connects == 0 {
+						fmt.Fprint(w, `{"Id":"proxy-id","NetworkSettings":{"Networks":{}}}`)
+					} else {
+						fmt.Fprintf(w, `{"Id":"proxy-id","NetworkSettings":{"Networks":{"blog":{"NetworkID":%q}}}}`, endpointID)
+					}
+				case "POST /networks/blog-net/connect":
+					var opts network.ConnectRequest
+					if err := json.NewDecoder(req.Body).Decode(&opts); err != nil || opts.Container != "proxy-id" {
+						t.Errorf("connect options = %+v, error = %v", opts, err)
+					}
+					connects++
+				default:
+					t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			for range 2 {
+				if err := r.EnsureProxyAttached(t.Context(), "blog-1"); err != nil {
+					t.Fatal(err)
+				}
 			}
-		case "POST /networks/blog-net/connect":
-			var opts network.ConnectRequest
-			if err := json.NewDecoder(req.Body).Decode(&opts); err != nil || opts.Container != "proxy-id" {
-				t.Errorf("connect options = %+v, error = %v", opts, err)
+			if connects != 1 {
+				t.Errorf("proxy connect calls = %d, want 1", connects)
 			}
-			connects++
-		default:
-			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for range 2 {
-		if err := r.EnsureProxyAttached(t.Context(), "blog-1"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if connects != 1 {
-		t.Errorf("proxy connect calls = %d, want 1", connects)
+		})
 	}
 }
 
 func TestPruneImages(t *testing.T) {
 	var deletes []string
+	var logs bytes.Buffer
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
 		case "GET /images/json":
@@ -163,6 +172,7 @@ func TestPruneImages(t *testing.T) {
 				{"Id":"sha256:last-tag","RepoTags":["blog:last"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:untagged","RepoTags":["<none>:<none>"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:conflict","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
+				{"Id":"sha256:absent","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:other","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"other"}},
 				{"Id":"sha256:unlabelled"}
 			]`)
@@ -190,21 +200,26 @@ func TestPruneImages(t *testing.T) {
 			case "sha256:multi", "sha256:untagged":
 				fmt.Fprintf(w, `[{"Deleted":%q}]`, ref)
 			case "sha256:conflict":
-				http.Error(w, `{"message":"image is in use"}`, http.StatusConflict)
+				http.Error(w, `{"message":"image has dependent child images"}`, http.StatusConflict)
+			case "sha256:absent":
+				http.Error(w, `{"message":"no such image"}`, http.StatusNotFound)
 			default:
 				t.Errorf("unexpected image deletion: %s", ref)
 				w.WriteHeader(http.StatusNotFound)
 			}
 		}
 	})
-	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	got, err := r.PruneImages(t.Context(), 42, "blog", []string{"sha256:keep"})
 	if err != nil || !slices.Equal(got.Removed, []string{"sha256:multi", "sha256:last-tag", "sha256:untagged"}) ||
 		!slices.Equal(got.InUse, []string{"sha256:in-use", "sha256:conflict"}) {
 		t.Fatalf("PruneImages() = %+v, %v", got, err)
 	}
-	want := []string{"blog:old", "blog:alias", "sha256:multi", "blog:last", "sha256:untagged", "sha256:conflict"}
+	want := []string{"blog:old", "blog:alias", "sha256:multi", "blog:last", "sha256:untagged", "sha256:conflict", "sha256:absent"}
 	if !slices.Equal(deletes, want) {
 		t.Errorf("deletions = %v, want %v", deletes, want)
+	}
+	if !strings.Contains(logs.String(), "level=DEBUG msg=\"docker image already absent\" image=sha256:absent") {
+		t.Errorf("missing Debug log for already absent image: %s", &logs)
 	}
 }

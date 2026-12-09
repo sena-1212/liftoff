@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -17,6 +20,7 @@ func TestRunRejectsInvalidLimits(t *testing.T) {
 		{"LIFTOFF_MAX_BUILDS", "9"},
 		{"LIFTOFF_APP_MEMORY", "0m"},
 		{"LIFTOFF_APP_MEMORY", "-1m"},
+		{"LIFTOFF_APP_MEMORY", "6291455"},
 		{"LIFTOFF_APP_MEMORY", "1000000p"},
 		{"LIFTOFF_APP_CPUS", "0"},
 		{"LIFTOFF_APP_CPUS", "-1"},
@@ -47,16 +51,37 @@ func TestRunRejectsInvalidLimits(t *testing.T) {
 }
 
 func TestAppLimits(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	t.Setenv("LIFTOFF_APP_MEMORY", "")
 	t.Setenv("LIFTOFF_APP_CPUS", "")
 	t.Setenv("LIFTOFF_APP_PIDS", "")
-	if got, err := appLimits(); err != nil || got != (dockerrt.Limits{Memory: 512 << 20, NanoCPUs: 1e9, Pids: 512}) {
+	if got, err := appLimits(logger); err != nil || got != (dockerrt.Limits{Memory: 512 << 20, NanoCPUs: 1e9, Pids: 512}) {
 		t.Fatalf("default appLimits() = %+v, %v", got, err)
 	}
 	t.Setenv("LIFTOFF_APP_MEMORY", "1.5g")
 	t.Setenv("LIFTOFF_APP_CPUS", "0.75")
 	t.Setenv("LIFTOFF_APP_PIDS", "128")
-	if got, err := appLimits(); err != nil || got != (dockerrt.Limits{Memory: 1536 << 20, NanoCPUs: 750_000_000, Pids: 128}) {
+	if got, err := appLimits(logger); err != nil || got != (dockerrt.Limits{Memory: 1536 << 20, NanoCPUs: 750_000_000, Pids: 128}) {
 		t.Fatalf("configured appLimits() = %+v, %v", got, err)
+	}
+}
+
+func TestAppLimitsWarnsAboveLocalCPUCount(t *testing.T) {
+	t.Setenv("LIFTOFF_APP_MEMORY", "6m")
+	t.Setenv("LIFTOFF_APP_PIDS", "512")
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	local := runtime.NumCPU()
+	t.Setenv("LIFTOFF_APP_CPUS", fmt.Sprint(local))
+	if _, err := appLimits(logger); err != nil || logs.Len() != 0 {
+		t.Fatalf("CPU count at local limit: error = %v, logs = %q", err, &logs)
+	}
+	t.Setenv("LIFTOFF_APP_CPUS", fmt.Sprint(local+1))
+	got, err := appLimits(logger)
+	if err != nil || got.Memory != 6<<20 || got.NanoCPUs != int64(local+1)*1e9 {
+		t.Fatalf("appLimits() = %+v, %v", got, err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "LIFTOFF_APP_CPUS") {
+		t.Fatalf("logs = %q, want a CPU warning", &logs)
 	}
 }

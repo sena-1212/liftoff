@@ -101,7 +101,7 @@ func TestPollCapacityAndCommandLimits(t *testing.T) {
 				if mode == "release" {
 					close(release)
 					synctest.Wait()
-					if len(server.results) != 4 || builds != 2 || len(server.grants) != 2 {
+					if len(server.results) != 4 || builds != 2 || len(server.grants) != 4 {
 						t.Fatalf("after releasing seats: results = %v, builds = %d, grants = %d", server.results, builds, len(server.grants))
 					}
 				}
@@ -118,6 +118,37 @@ func TestPollCapacityAndCommandLimits(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestDeniedBuildReleasesSlotsWithoutBuildingOrReporting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		server := &pollRecorder{
+			fakeServer: newFakeServer(false),
+			polls:      make(chan PollRequest, 4),
+			replies:    make(chan PollResponse, 1),
+		}
+		builder := &deploy.FakeBuilder{}
+		a := &Agent{Server: server, Builder: builder, MaxCommands: 1, MaxBuilds: 1,
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		go a.Run(ctx)
+		<-server.polls
+		for _, id := range []string{"denied", "next"} {
+			server.replies <- PollResponse{Commands: []CommandMessage{
+				command(t, id, KindBuild, deploy.BuildRequest{}),
+			}}
+			<-server.polls
+			synctest.Wait()
+			if req := a.pollRequest(1, 1); *req.Capacity != (Capacity{Commands: 1, Builds: 1}) || len(req.Running) != 0 {
+				t.Fatalf("command %s still holds slots: capacity = %+v, running = %v", id, req.Capacity, req.Running)
+			}
+		}
+		if len(server.grants) != 2 || len(builder.Builds()) != 0 || len(server.results) != 0 {
+			t.Fatalf("grants = %d, builds = %v, results = %v", len(server.grants), builder.Builds(), server.results)
+		}
+	})
 }
 
 type imagePrunerFunc func(context.Context, int64, string, []string) (PruneResult, error)

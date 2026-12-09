@@ -139,46 +139,48 @@ func (r *Runtime) EnsureProxyAttached(ctx context.Context, name string) error {
 	if target.Container.NetworkSettings == nil {
 		return nil
 	}
-	for _, endpoint := range target.Container.NetworkSettings.Networks {
-		if endpoint == nil || endpoint.NetworkID == "" {
-			continue
+	for networkName, endpoint := range target.Container.NetworkSettings.Networks {
+		ref := networkName
+		if endpoint != nil && endpoint.NetworkID != "" {
+			ref = endpoint.NetworkID
 		}
-		net, err := r.cli.NetworkInspect(ctx, endpoint.NetworkID, client.NetworkInspectOptions{})
+		net, err := r.cli.NetworkInspect(ctx, ref, client.NetworkInspectOptions{})
 		if err != nil {
-			return fmt.Errorf("inspect network %s: %w", endpoint.NetworkID, err)
+			return fmt.Errorf("inspect network %s: %w", ref, err)
 		}
 		if net.Network.Labels[LabelAppID] == "" || net.Network.Labels[LabelApp] == "" {
 			continue
 		}
-		if err := r.attachProxy(ctx, endpoint.NetworkID); err != nil {
+		if err := r.attachProxy(ctx, net.Network.ID, networkName); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *Runtime) attachProxy(ctx context.Context, networkID string) error {
+func (r *Runtime) attachProxy(ctx context.Context, networkID, networkName string) error {
 	proxy, err := r.cli.ContainerInspect(ctx, r.proxyContainer, client.ContainerInspectOptions{})
 	if err != nil {
 		return fmt.Errorf("inspect proxy %s: %w", r.proxyContainer, err)
 	}
-	if attachedTo(proxy, networkID) {
+	if attachedTo(proxy, networkID, networkName) {
 		return nil
 	}
 	if _, err := r.cli.NetworkConnect(ctx, networkID, client.NetworkConnectOptions{Container: proxy.Container.ID}); err != nil {
 		// 다른 명령이 먼저 붙였으면 Docker의 오류 문구 대신 실제 연결 상태로 판단한다.
 		current, inspectErr := r.cli.ContainerInspect(ctx, r.proxyContainer, client.ContainerInspectOptions{})
-		if inspectErr != nil || !attachedTo(current, networkID) {
+		if inspectErr != nil || !attachedTo(current, networkID, networkName) {
 			return fmt.Errorf("attach proxy %s to network %s: %w", r.proxyContainer, networkID, err)
 		}
 	}
 	return nil
 }
 
-func attachedTo(info client.ContainerInspectResult, networkID string) bool {
+func attachedTo(info client.ContainerInspectResult, networkID, networkName string) bool {
 	if info.Container.NetworkSettings != nil {
-		for _, endpoint := range info.Container.NetworkSettings.Networks {
-			if endpoint != nil && endpoint.NetworkID == networkID {
+		for name, endpoint := range info.Container.NetworkSettings.Networks {
+			if endpoint != nil && (endpoint.NetworkID == networkID ||
+				(endpoint.NetworkID == "" && name == networkName)) {
 				return true
 			}
 		}
@@ -222,7 +224,7 @@ func (r *Runtime) PruneImages(ctx context.Context, appID int64, appName string, 
 			res.Removed = append(res.Removed, img.ID)
 		case errdefs.IsConflict(err):
 			res.InUse = append(res.InUse, img.ID)
-			r.log.Warn("docker image is in use", "image", img.ID, "error", err)
+			r.log.Warn("docker refused image deletion due to a conflict", "image", img.ID, "error", err)
 		case err != nil:
 			r.log.Warn("could not remove docker image", "image", img.ID, "error", err)
 			if pruneExpired(ctx) {
@@ -247,6 +249,7 @@ func (r *Runtime) removeImage(ctx context.Context, img image.Summary) (bool, err
 		deleted, err := r.cli.ImageRemove(ctx, ref, client.ImageRemoveOptions{})
 		if errdefs.IsNotFound(err) {
 			if ref == img.ID {
+				r.log.Debug("docker image already absent", "image", img.ID)
 				return false, nil
 			}
 			continue
