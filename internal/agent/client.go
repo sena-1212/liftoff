@@ -14,9 +14,10 @@ import (
 
 // HTTPServer는 서버 API를 HTTP로 부른다. 에이전트가 먼저 연결하므로 에이전트는 수신 포트를 열지 않는다.
 type HTTPServer struct {
-	BaseURL string
-	Token   string
-	Client  *http.Client
+	BaseURL     string
+	Token       string
+	Client      *http.Client
+	PollTimeout time.Duration
 }
 
 // NewHTTPServer는 baseURL의 서버를 부르는 클라이언트를 만든다.
@@ -25,16 +26,15 @@ func NewHTTPServer(baseURL, token string) *HTTPServer {
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		Token:   token,
 		Client:  &http.Client{Timeout: 30 * time.Second},
+		// 폴링 한 번이 멈춰도 서버의 20초 유실 판정 전에 다시 보고할 수 있어야 한다.
+		PollTimeout: 10 * time.Second,
 	}
 }
 
 var _ Server = (*HTTPServer)(nil)
 
-// 폴링 한 번이 멈춰도 서버의 20초 유실 판정 전에 다시 보고할 수 있어야 한다.
-const pollTimeout = 10 * time.Second
-
 func (s *HTTPServer) Poll(ctx context.Context, req PollRequest) (PollResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, pollTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.PollTimeout)
 	defer cancel()
 	var resp PollResponse
 	err := s.post(ctx, "/agent/v1/poll", req, &resp)

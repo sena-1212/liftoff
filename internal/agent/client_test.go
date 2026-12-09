@@ -13,7 +13,7 @@ import (
 )
 
 func TestAgentRetriesPollAfterHTTPTimeout(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	firstCanceled := make(chan struct{})
 	retried := make(chan struct{})
@@ -39,7 +39,9 @@ func TestAgentRetriesPollAfterHTTPTimeout(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	a := &Agent{Server: NewHTTPServer(server.URL, ""), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	client := NewHTTPServer(server.URL, "")
+	client.PollTimeout = 300 * time.Millisecond
+	a := &Agent{Server: client, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	stopped := make(chan struct{})
 	go func() {
 		a.Run(ctx)

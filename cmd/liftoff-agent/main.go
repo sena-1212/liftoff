@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -56,7 +55,7 @@ func run(logger *slog.Logger) error {
 	if maxBuilds > maxCommands {
 		return errors.New("LIFTOFF_MAX_BUILDS must not exceed LIFTOFF_MAX_COMMANDS")
 	}
-	limits, err := appLimits(logger)
+	limits, err := appLimits()
 	if err != nil {
 		return err
 	}
@@ -120,13 +119,14 @@ func run(logger *slog.Logger) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	warnDockerCPUCapacity(ctx, logger, cli, limits.NanoCPUs)
 	logger.Info("liftoff-agent started", "server", serverURL, "instance", a.InstanceID, "proxy", proxyContainer,
 		"max_commands", maxCommands, "max_builds", maxBuilds)
 	a.Run(ctx)
 	return nil
 }
 
-func appLimits(logger *slog.Logger) (dockerrt.Limits, error) {
+func appLimits() (dockerrt.Limits, error) {
 	memory, err := units.RAMInBytes(envOr("LIFTOFF_APP_MEMORY", "512m"))
 	// RAMInBytes의 float64 변환이 넘치면 일부 플랫폼에서 MaxInt64로 포화된다.
 	if err != nil || memory < 6*units.MiB || memory == math.MaxInt64 {
@@ -142,11 +142,21 @@ func appLimits(logger *slog.Logger) (dockerrt.Limits, error) {
 	if err != nil || pids <= 0 {
 		return dockerrt.Limits{}, errors.New("LIFTOFF_APP_PIDS must be a positive integer")
 	}
-	// Docker 엔진이 다른 머신에 있을 수 있으므로 에이전트의 CPU 수는 경고에만 쓴다.
-	if localCPUs := runtime.NumCPU(); cpus > float64(localCPUs) {
-		logger.Warn("LIFTOFF_APP_CPUS exceeds local CPU count", "app_cpus", cpus, "local_cpus", localCPUs)
-	}
 	return dockerrt.Limits{Memory: memory, NanoCPUs: int64(nanoCPUs), Pids: pids}, nil
+}
+
+func warnDockerCPUCapacity(ctx context.Context, logger *slog.Logger, cli *client.Client, nanoCPUs int64) {
+	// 데몬이 응답하지 않아도 시작이 오래 막히지 않게 한다.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := cli.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		logger.Warn("could not read Docker CPU count", "error", err)
+		return
+	}
+	if cpus := float64(nanoCPUs) / 1e9; cpus > float64(res.Info.NCPU) {
+		logger.Warn("LIFTOFF_APP_CPUS exceeds Docker CPU count", "app_cpus", cpus, "docker_cpus", res.Info.NCPU)
+	}
 }
 
 func envPositiveInt(key string, def int) (int, error) {
