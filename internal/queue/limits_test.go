@@ -1,0 +1,495 @@
+package queue_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/agent"
+	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
+)
+
+// everything은 배포 자리와 유지보수 자리가 모두 있는 서버의 필터다.
+var everything = queue.ClaimFilter{Work: true, Maintenance: true}
+
+var (
+	workOnly        = queue.ClaimFilter{Work: true}
+	maintenanceOnly = queue.ClaimFilter{Maintenance: true}
+)
+
+func (f *fixture) claimWith(filter queue.ClaimFilter) *queue.Turn {
+	f.t.Helper()
+	turn, err := f.q.ClaimTurn(context.Background(), filter)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return turn
+}
+
+// kinds는 명령의 종류를 차례대로 늘어놓는다.
+func kinds(cmds []queue.Command) []queue.CommandKind {
+	out := make([]queue.CommandKind, len(cmds))
+	for i, c := range cmds {
+		out[i] = c.Kind
+	}
+	return out
+}
+
+// 요구 6: 빌드 자리가 없으면 오래된 빌드가 쌓여 있어도 그 뒤의 다른 명령을 넘기고, 빌드 자리만큼만 빌드를 넘긴다.
+// 자리가 0이어도 실행 중 보고는 기록하고, 남은 자리를 알리지 않으면 지금처럼 16개까지 넘긴다.
+func TestPollRespectsCapacity(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	f.push(blog)
+	job := f.claim()
+	machine := f.machine()
+	var builds []string
+	for i := 0; i < 17; i++ {
+		id, err := f.q.CreateCommand(ctx, *job, queue.CommandBuild, map[string]int{"n": i})
+		if err != nil {
+			t.Fatal(err)
+		}
+		builds = append(builds, id)
+	}
+	observe, err := f.q.CreateCommand(ctx, *job, queue.CommandObserve, agent.ObservePayload{AppName: "blog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.q.Poll(ctx, machine, "agent-1", nil, &queue.Capacity{Commands: 4, Builds: 0})
+	if err != nil || len(got) != 1 || got[0].ID != observe {
+		t.Fatalf("poll without a build slot = %v (%v), want only the observe command", kinds(got), err)
+	}
+	got, err = f.q.Poll(ctx, machine, "agent-1", []string{observe}, &queue.Capacity{Commands: 4, Builds: 1})
+	if err != nil || len(got) != 1 || got[0].ID != builds[0] {
+		t.Fatalf("poll with one build slot = %v (%v), want the oldest build only", kinds(got), err)
+	}
+
+	// 자리가 없어도 보고는 기록하고 아무것도 넘기지 않는다.
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE commands SET reported_at = now() - interval '1 hour' WHERE id = ANY($1::uuid[])`,
+		[]string{observe, builds[0]}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now() - interval '1 hour' WHERE id = $1`, machine); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.q.Poll(ctx, machine, "agent-1", []string{observe, builds[0]}, &queue.Capacity{})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("poll without any slot = %v (%v), want nothing", kinds(got), err)
+	}
+	var stale int
+	if err := f.st.Pool().QueryRow(ctx, `
+		SELECT count(*) FROM commands WHERE id = ANY($1::uuid[]) AND reported_at < now() - interval '1 minute'`,
+		[]string{observe, builds[0]}).Scan(&stale); err != nil {
+		t.Fatal(err)
+	}
+	var seen bool
+	if err := f.st.Pool().QueryRow(ctx, `SELECT agent_seen_at > now() - interval '1 minute' FROM machines WHERE id = $1`,
+		machine).Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	if stale != 0 || !seen {
+		t.Fatalf("after a poll without slots: %d commands not reported, agent seen = %t", stale, seen)
+	}
+
+	// 남은 자리를 알리지 않는 옛 에이전트에는 오래된 순으로 16개를 넘긴다.
+	if _, err := f.q.CreateCommand(ctx, *job, queue.CommandObserve, agent.ObservePayload{AppName: "blog"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.q.Poll(ctx, machine, "agent-1", nil, nil)
+	if err != nil || len(got) != queue.MaxPollCommands {
+		t.Fatalf("poll without capacity delivered %d (%v), want %d", len(got), err, queue.MaxPollCommands)
+	}
+	for i, c := range got {
+		if c.ID != builds[i+1] {
+			t.Fatalf("poll without capacity delivered %v, want the 16 remaining builds in order", kinds(got))
+		}
+	}
+}
+
+// 요구 7: 배포 자리가 없으면 대기 중인 기록을 까닭으로 차례를 잡지 않고, 점검 기한도 된 앱은 점검으로 잡는다.
+// 유지보수 자리가 없으면 확정할 것이 남은 앱은 대기 중인 기록이 있어도 잡지 않는다.
+func TestClaimTurnFilter(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("queued only", func(t *testing.T) {
+		f := newFixture(t)
+		f.push(f.app("blog"))
+		if turn := f.claimWith(queue.ClaimFilter{}); turn != nil {
+			t.Fatalf("claimed %+v without any slot", turn)
+		}
+		if turn := f.claimWith(maintenanceOnly); turn != nil {
+			t.Fatalf("claimed %+v for a queued deployment without a deployment slot", turn)
+		}
+		turn := f.claimWith(workOnly)
+		if turn == nil || turn.Purpose != queue.PurposeWork {
+			t.Fatalf("turn = %+v, want work", turn)
+		}
+	})
+
+	t.Run("queued and check due", func(t *testing.T) {
+		f := newFixture(t)
+		blog := f.app("blog")
+		f.serve(blog)
+		f.push(blog)
+		turn := f.claimWith(maintenanceOnly)
+		if turn == nil || turn.Purpose != queue.PurposeCheck {
+			t.Fatalf("turn = %+v, want check", turn)
+		}
+		// 배포 자리가 없어 시작하지 않고 점검 기한만 미뤄 놓으면 곧바로 다시 잡지 않는다(정리할 때가 됐어도).
+		if !turn.PruneDue {
+			t.Fatalf("turn = %+v, want the prune due as well", turn)
+		}
+		f.releaseTurn(*turn, time.Hour)
+		if again := f.claimWith(maintenanceOnly); again != nil {
+			t.Fatalf("claimed %+v again right after the check was put off", again)
+		}
+		// 배포 자리가 있는 서버는 work로 잡는다.
+		if turn := f.claimWith(everything); turn == nil || turn.Purpose != queue.PurposeWork {
+			t.Fatalf("turn = %+v, want work", turn)
+		}
+	})
+
+	t.Run("unsettled", func(t *testing.T) {
+		f := newFixture(t)
+		blog := f.app("blog")
+		f.push(blog)
+		job := f.claim()
+		if err := f.q.MarkVerifying(ctx, *job, "unknown"); err != nil {
+			t.Fatal(err)
+		}
+		f.enqueue(blog)
+		if turn := f.claimWith(workOnly); turn != nil {
+			t.Fatalf("claimed %+v for an unsettled app without a maintenance slot", turn)
+		}
+		if turn := f.claimWith(maintenanceOnly); turn == nil || turn.Purpose != queue.PurposeSettle {
+			t.Fatalf("turn = %+v, want settle", turn)
+		}
+	})
+}
+
+// 요구 11: 끝난 기록이 있는 앱은 컨테이너를 만들기 전에 첫 배포가 실패했어도 정리 차례를 얻는다.
+// 끝난 기록이 없는 앱은 고르지 않고, 정리한 뒤로 끝난 기록이 없으면 정리 주기 전에는 다시 고르지 않는다.
+func TestPruneDue(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.app("empty")
+	f.push(f.app("waiting")) // 대기 중인 기록만 있다
+	blog := f.app("blog")
+	f.push(blog)
+	turn := f.claimWith(workOnly)
+	if turn == nil || turn.AppName != "blog" && turn.AppName != "waiting" {
+		t.Fatalf("turn = %+v", turn)
+	}
+	for turn.AppName != "blog" {
+		f.releaseTurn(*turn, -1)
+		if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET retry_after = now() + interval '1 hour' WHERE name = 'waiting'`); err != nil {
+			t.Fatal(err)
+		}
+		turn = f.claimWith(workOnly)
+	}
+	job, err := f.q.StartNext(ctx, *turn)
+	if err != nil || job == nil {
+		t.Fatalf("StartNext = %+v, %v", job, err)
+	}
+	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, "sha256:built", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageStart, Reason: "no", Image: "sha256:built"}); err != nil {
+		t.Fatal(err)
+	}
+	f.releaseTurn(*turn, 0)
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET retry_after = NULL WHERE name = 'waiting'`); err != nil {
+		t.Fatal(err)
+	}
+
+	check := f.claimWith(maintenanceOnly)
+	if check == nil || check.AppName != "blog" || check.Purpose != queue.PurposeCheck || !check.PruneDue {
+		t.Fatalf("turn = %+v, want a prune of blog", check)
+	}
+	keep, err := f.q.PrunePlan(ctx, *check, 5)
+	if err != nil || len(keep) != 0 {
+		t.Fatalf("PrunePlan = %v, %v; want nothing kept", keep, err)
+	}
+	if err := f.q.MarkPruned(ctx, *check); err != nil {
+		t.Fatal(err)
+	}
+	f.releaseTurn(*check, 0)
+	if again := f.claimWith(maintenanceOnly); again != nil {
+		t.Fatalf("claimed %+v though nothing has finished since the last prune", again)
+	}
+	// 정리 주기가 지나면 다시 정리한다.
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET pruned_at = now() - interval '2 hours' WHERE id = $1`, blog.ID); err != nil {
+		t.Fatal(err)
+	}
+	if again := f.claimWith(maintenanceOnly); again == nil || again.AppName != "blog" || !again.PruneDue {
+		t.Fatalf("turn = %+v, want a prune of blog after the interval", again)
+	}
+}
+
+// retired는 앱의 롤백할 수 없는 이미지다.
+func (f *fixture) retired(app store.App) []string {
+	f.t.Helper()
+	var images []string
+	if err := f.st.Pool().QueryRow(context.Background(), `
+		SELECT COALESCE(array_agg(image ORDER BY image), '{}') FROM retired_images WHERE app_id = $1`, app.ID).Scan(&images); err != nil {
+		f.t.Fatal(err)
+	}
+	return images
+}
+
+func sorted(images ...string) []string {
+	slices.Sort(images)
+	return images
+}
+
+// pruneTurn은 앱의 점검 차례를 잡는다.
+func (f *fixture) pruneTurn(app store.App) queue.Turn {
+	f.t.Helper()
+	turn := f.claimWith(maintenanceOnly)
+	if turn == nil || turn.AppID != app.ID {
+		f.t.Fatalf("turn = %+v, want a check of %s", turn, app.Name)
+	}
+	return *turn
+}
+
+// 요구 10·11: 서비스 중인 이미지, 그 전의 서로 다른 이미지 최근 5개(같은 이미지로 되돌린 이력은 한 번), 대기 중인 롤백의 이미지를
+// 남기고, 서비스한 적이 있는 나머지는 롤백할 수 없게 적는다. 보관 개수를 늘려도 적은 이미지는 되돌아오지 않는다.
+func TestPrunePlanKeepsServingRecentAndPending(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	var served []store.Deployment
+	for i := 0; i < 8; i++ {
+		served = append(served, f.serve(blog))
+	}
+	// 3번째 이미지로 되돌렸다가 새 배포를 했다. 3번째 이미지는 가장 최근에 서비스한 이전 이미지다.
+	if _, err := f.q.RequestRollback(ctx, blog.ID, served[2].ID); err != nil {
+		t.Fatal(err)
+	}
+	rollback := f.claim()
+	f.finish(*rollback, deploy.Succeeded)
+	if _, err := f.q.ResumeAutoDeploy(ctx, blog.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	latest := f.serve(blog)
+	// 2번째 이미지로 되돌리는 롤백이 대기 중이다.
+	if _, err := f.q.RequestRollback(ctx, blog.ID, served[1].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	turn := f.pruneTurn(blog)
+	keep, err := f.q.PrunePlan(ctx, turn, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sorted(image(latest.ID), image(served[2].ID), image(served[7].ID), image(served[6].ID), image(served[5].ID),
+		image(served[4].ID), image(served[1].ID))
+	if !slices.Equal(keep, want) {
+		t.Fatalf("keep = %v, want %v", keep, want)
+	}
+	wantRetired := sorted(image(served[0].ID), image(served[3].ID))
+	if got := f.retired(blog); !slices.Equal(got, wantRetired) {
+		t.Fatalf("retired = %v, want %v", got, wantRetired)
+	}
+
+	// 보관 개수를 늘려도 이미 적은 이미지는 남길 것이 되지 않는다.
+	keep, err = f.q.PrunePlan(ctx, turn, 10)
+	if err != nil || !slices.Equal(keep, want) {
+		t.Fatalf("keep with a larger retain = %v, %v; want %v", keep, err, want)
+	}
+	if got := f.retired(blog); !slices.Equal(got, wantRetired) {
+		t.Fatalf("retired with a larger retain = %v, want %v", got, wantRetired)
+	}
+}
+
+// 요구 13: 롤백할 수 없는 이미지로의 롤백은 image_not_retained로 거절하고 아무것도 바꾸지 않는다.
+func TestRollbackToRetiredImageRejected(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	first := f.serve(blog)
+	second := f.serve(blog)
+	f.serve(blog)
+	turn := f.pruneTurn(blog)
+	if _, err := f.q.PrunePlan(ctx, turn, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.releaseTurn(turn, time.Hour)
+	f.push(blog)
+	before := f.snapshot(blog)
+	if _, err := f.q.RequestRollback(ctx, blog.ID, first.ID); !errors.Is(err, queue.ErrImageNotRetained) {
+		t.Fatalf("rollback to a retired image: %v, want ErrImageNotRetained", err)
+	}
+	if after := f.snapshot(blog); after != before {
+		t.Fatalf("a rejected rollback changed the app:\nbefore %s\nafter  %s", before, after)
+	}
+	if _, err := f.q.RequestRollback(ctx, blog.ID, second.ID); err != nil {
+		t.Fatalf("rollback to a kept image: %v", err)
+	}
+}
+
+// lockApp은 다른 연결에서 앱 행을 잠근 트랜잭션을 열고 그 연결의 pid를 돌려준다. release를 부르면 잠금을 푼다.
+func (f *fixture) lockApp(app store.App) (pid int, release func()) {
+	f.t.Helper()
+	ctx := context.Background()
+	tx, err := f.st.Pool().Begin(ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM apps WHERE id = $1 FOR NO KEY UPDATE`, app.ID); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { tx.Rollback(ctx) })
+	return pid, func() {
+		if err := tx.Commit(ctx); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// waitBlocked는 holder가 쥔 잠금 뒤에 n개의 연결이 줄 서 기다릴 때까지 기다린다. 앞서 기다리는 연결 뒤에 선 연결도 센다.
+// 같은 DB를 다른 패키지의 시험도 쓰므로 잠금을 쥔 연결의 pid로 거른다.
+func (f *fixture) waitBlocked(holder, n int) {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var blocked int
+		if err := f.st.Pool().QueryRow(context.Background(), `
+			WITH first AS (
+				SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)))
+			SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND pg_blocking_pids(pid) && (ARRAY(SELECT pid FROM first) || $1::int)`,
+			holder).Scan(&blocked); err != nil {
+			f.t.Fatal(err)
+		}
+		if blocked >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("%d connections wait behind the lock, want %d", blocked, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// 요구 11·13: 롤백 접수와 정리할 이미지 지정은 앱 행 잠금으로 직렬화된다. 잠금을 쥔 연결 뒤에 두 요청을 차례로
+// 줄 세워 순서를 고정한다. 롤백이 먼저면 그 이미지는 남기고, 지정이 먼저면 그 이미지로의 롤백은 거절되고 아무것도 바뀌지 않는다.
+func TestRollbackAndPrunePlanAreSerialized(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*fixture, store.App, store.Deployment, queue.Turn) {
+		f := newFixture(t)
+		blog := f.app("blog")
+		var served []store.Deployment
+		for i := 0; i < 7; i++ {
+			served = append(served, f.serve(blog))
+		}
+		// 보관 5개면 첫 이미지는 정리 대상이다.
+		return f, blog, served[0], f.pruneTurn(blog)
+	}
+	type rollbackResult struct {
+		id  int64
+		err error
+	}
+	type planResult struct {
+		keep []string
+		err  error
+	}
+
+	t.Run("rollback first", func(t *testing.T) {
+		f, blog, oldest, turn := setup(t)
+		holder, release := f.lockApp(blog)
+		rolled := make(chan rollbackResult, 1)
+		go func() {
+			id, err := f.q.RequestRollback(ctx, blog.ID, oldest.ID)
+			rolled <- rollbackResult{id, err}
+		}()
+		f.waitBlocked(holder, 1)
+		planned := make(chan planResult, 1)
+		go func() {
+			keep, err := f.q.PrunePlan(ctx, turn, 5)
+			planned <- planResult{keep, err}
+		}()
+		f.waitBlocked(holder, 2)
+		release()
+		r, p := <-rolled, <-planned
+		if r.err != nil {
+			t.Fatalf("rollback: %v", r.err)
+		}
+		if p.err != nil || !slices.Contains(p.keep, image(oldest.ID)) {
+			t.Fatalf("keep = %v, %v; want the image of the accepted rollback kept", p.keep, p.err)
+		}
+		if got := f.retired(blog); len(got) != 0 {
+			t.Fatalf("retired = %v, want none", got)
+		}
+	})
+
+	t.Run("prune plan first", func(t *testing.T) {
+		f, blog, oldest, turn := setup(t)
+		before := f.snapshot(blog)
+		holder, release := f.lockApp(blog)
+		planned := make(chan planResult, 1)
+		go func() {
+			keep, err := f.q.PrunePlan(ctx, turn, 5)
+			planned <- planResult{keep, err}
+		}()
+		f.waitBlocked(holder, 1)
+		rolled := make(chan rollbackResult, 1)
+		go func() {
+			id, err := f.q.RequestRollback(ctx, blog.ID, oldest.ID)
+			rolled <- rollbackResult{id, err}
+		}()
+		f.waitBlocked(holder, 2)
+		release()
+		p, r := <-planned, <-rolled
+		if p.err != nil || slices.Contains(p.keep, image(oldest.ID)) {
+			t.Fatalf("keep = %v, %v; want the oldest image left out", p.keep, p.err)
+		}
+		if !errors.Is(r.err, queue.ErrImageNotRetained) {
+			t.Fatalf("rollback: %v, want ErrImageNotRetained", r.err)
+		}
+		if after := f.snapshot(blog); after != before {
+			t.Fatalf("a rejected rollback changed the app:\nbefore %s\nafter  %s", before, after)
+		}
+	})
+}
+
+// 요구 12·16: 작업 차례를 잃은 서버의 이미지 정리 명령은 허락받지 못하고, 그 서버는 정리를 정하거나 적을 수 없다.
+func TestPruneCommandOfLostTurnIsRefused(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	f.serve(blog)
+	turn := f.pruneTurn(blog)
+	id, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandPrune, agent.PrunePayload{AppID: blog.ID, AppName: blog.Name, Keep: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil || len(got) != 1 || got[0].ID != id {
+		t.Fatalf("poll = %v, %v", kinds(got), err)
+	}
+	// 임대가 만료돼 다른 서버가 넘겨받았다.
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, blog.ID); err != nil {
+		t.Fatal(err)
+	}
+	if took, err := queue.New(f.st.Pool(), "server-2").TakeOverExpired(ctx); err != nil || !took {
+		t.Fatalf("TakeOverExpired = %v, %v", took, err)
+	}
+	if granted, err := f.q.Grant(ctx, f.machine(), id, "agent-1", "", nil); err != nil || granted {
+		t.Fatalf("grant of the prune command after the turn was lost = %v, %v; want refused", granted, err)
+	}
+	if _, err := f.q.PrunePlan(ctx, turn, 5); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("PrunePlan after the turn was lost: %v, want ErrLost", err)
+	}
+	if err := f.q.MarkPruned(ctx, turn); !errors.Is(err, queue.ErrLost) {
+		t.Fatalf("MarkPruned after the turn was lost: %v, want ErrLost", err)
+	}
+}

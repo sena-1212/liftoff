@@ -150,9 +150,21 @@ func grantOf(cmd queue.Command) (deploy.SwitchGrant, agent.SwitchGrantInfo, erro
 
 // Observe는 에이전트에게 프록시 호출(callID, handle)의 상태와 앱의 현재 대상을 조회하게 한다.
 // callID가 비어 있으면 현재 대상만 조회한다. 돌려준 명령의 CreatedAt은 조회를 시킨 때의 DB 시각이다.
+// 확정이 쓰는 조회이므로 프록시의 네트워크 연결은 바꾸지 않는다.
 func (e *Executor) Observe(ctx context.Context, callID, handle string) (deploy.SwitchObservation, queue.Command, error) {
+	return e.observe(ctx, agent.ObservePayload{AppName: e.job.AppName, CallID: callID, Handle: handle})
+}
+
+// CheckTarget은 주기 점검의 조회다. 앱의 현재 대상을 조회하면서, 프록시가 serving 컨테이너의 앱 네트워크에
+// 붙어 있지 않으면 에이전트가 붙인다. serving이 비어 있으면 조회만 한다.
+func (e *Executor) CheckTarget(ctx context.Context, serving string) (deploy.SwitchObservation, error) {
+	obs, _, err := e.observe(ctx, agent.ObservePayload{AppName: e.job.AppName, EnsureNetworkFor: serving})
+	return obs, err
+}
+
+func (e *Executor) observe(ctx context.Context, payload agent.ObservePayload) (deploy.SwitchObservation, queue.Command, error) {
 	var obs deploy.SwitchObservation
-	cmd, err := e.run(ctx, queue.CommandObserve, agent.ObservePayload{AppName: e.job.AppName, CallID: callID, Handle: handle})
+	cmd, err := e.run(ctx, queue.CommandObserve, payload)
 	if err != nil {
 		return obs, cmd, err
 	}
@@ -182,6 +194,23 @@ func (e *Executor) Sweep(ctx context.Context, plan queue.Sweep) (agent.SweepResu
 	}
 	if err := json.Unmarshal(cmd.Result, &res); err != nil {
 		return res, fmt.Errorf("sweep command %s returned no result: %w", cmd.ID, err)
+	}
+	return res, nil
+}
+
+// Prune은 에이전트에게 그 앱의 이미지 가운데 keep에 없는 것을 지우게 한다. 이 명령을 모르는 옛 에이전트는
+// 실패로 답하고 아무것도 지우지 않는다.
+func (e *Executor) Prune(ctx context.Context, keep []string) (agent.PruneResult, error) {
+	var res agent.PruneResult
+	if keep == nil {
+		keep = []string{} // 남길 것이 없다는 뜻을 null이 아닌 빈 목록으로 보낸다
+	}
+	cmd, err := e.run(ctx, queue.CommandPrune, agent.PrunePayload{AppID: e.job.AppID, AppName: e.job.AppName, Keep: keep})
+	if err != nil {
+		return res, err
+	}
+	if err := json.Unmarshal(cmd.Result, &res); err != nil {
+		return res, fmt.Errorf("prune command %s returned no result: %w", cmd.ID, err)
 	}
 	return res, nil
 }

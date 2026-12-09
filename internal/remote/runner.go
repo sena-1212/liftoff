@@ -19,12 +19,17 @@ const (
 	// checkCommandsKept는 점검과 확정이 만든 명령을 남겨 두는 시간이다.
 	checkCommandsKept = time.Hour
 
-	DefaultCheckInterval = 30 * time.Second
-	DefaultGrace         = 2 * time.Minute
+	DefaultCheckInterval  = 30 * time.Second
+	DefaultGrace          = 2 * time.Minute
+	DefaultMaxDeployments = 16
+	DefaultMaxMaintenance = 16
+	// DefaultImageRetain은 서비스 중인 이미지 말고 롤백용으로 남기는 이전 이미지 수다(Kamal의 보관 관례).
+	DefaultImageRetain = 5
 )
 
 // Runner는 앱마다 작업 차례를 잡아 대기 중인 배포 기록을 실행하고, 중단된 작업의 결과를 확정하고,
-// 프록시가 기록대로인지 점검한다. 앱이 다르면 동시에 한다.
+// 프록시가 기록대로인지 점검하고, 쓰지 않는 이미지를 정리한다. 앱이 다르면 동시에 하되, 이 서버 인스턴스에서
+// 동시에 하는 배포와 확정·점검·정리의 수는 각 상한을 넘지 않는다.
 type Runner struct {
 	Queue *queue.Queue
 	Log   *slog.Logger
@@ -35,6 +40,67 @@ type Runner struct {
 	// Grace는 종료 신호를 받은 뒤 진행 중인 배포와 롤백이 끝나기를 기다리는 한도다.
 	// 넘기면 그 작업을 멈추고 확인 중으로 둔다.
 	Grace time.Duration
+	// MaxDeployments는 동시에 진행하는 배포·롤백·다시 배포 수의 상한이다. 0 이하면 DefaultMaxDeployments다.
+	MaxDeployments int
+	// MaxMaintenance는 동시에 하는 확정·점검·정리 수의 상한이다. 0 이하면 DefaultMaxMaintenance다.
+	// 배포와 따로 세므로, 배포가 상한을 다 써도 다른 앱의 확정·점검·정리는 계속된다.
+	MaxMaintenance int
+	// ImageRetain은 서비스 중인 이미지 말고 롤백용으로 남기는 이전 이미지 수다. 0이면 서비스 중인 것만 남긴다.
+	ImageRetain int
+
+	deploys     slots
+	maintenance slots
+}
+
+// slots는 한 종류의 일에 쓰는 자리다. 서버 인스턴스 안에서만 센다(전체 머신의 상한은 에이전트가 지킨다).
+type slots chan struct{}
+
+func newSlots(n int) slots { return make(slots, n) }
+
+// tryAcquire는 자리가 있으면 하나 차지하고 true를 돌려준다. 기다리지 않는다.
+func (s slots) tryAcquire() bool {
+	select {
+	case s <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// release는 차지한 자리 하나를 돌려준다. 차지하지 않은 자리를 돌려주는 것은 프로그램 오류다.
+func (s slots) release() {
+	select {
+	case <-s:
+	default:
+		panic("remote: released a slot that was not held")
+	}
+}
+
+// claim은 남은 자리 안에서 작업 차례 하나를 잡는다. 잡으면 그 목적의 자리 하나를 차지한 채로 돌려준다
+// (배포는 배포 자리, 확정·점검·정리는 유지보수 자리). 자리를 먼저 차지한 뒤 잡으므로, 그 사이에 다른 차례가
+// 자리를 가져가 상한을 넘는 일이 없다. 잡지 못하면 차지한 자리를 모두 돌려주고 nil이다.
+func (r *Runner) claim(ctx context.Context) *queue.Turn {
+	work := r.deploys.tryAcquire()
+	maintenance := r.maintenance.tryAcquire()
+	if !work && !maintenance {
+		return nil
+	}
+	turn, err := r.Queue.ClaimTurn(ctx, queue.ClaimFilter{Work: work, Maintenance: maintenance})
+	if err != nil {
+		if ctx.Err() == nil {
+			r.Log.Error("claim failed", "error", err)
+		}
+		turn = nil
+	}
+	keepWork := turn != nil && turn.Purpose == queue.PurposeWork
+	keepMaintenance := turn != nil && !keepWork
+	if work && !keepWork {
+		r.deploys.release()
+	}
+	if maintenance && !keepMaintenance {
+		r.maintenance.release()
+	}
+	return turn
 }
 
 // housekeeping은 만료된 작업 차례를 넘겨받고 대기 사유를 고친다.
@@ -93,20 +159,23 @@ func (r *Runner) Run(ctx context.Context) {
 	if r.Grace <= 0 {
 		r.Grace = DefaultGrace
 	}
+	if r.MaxDeployments <= 0 {
+		r.MaxDeployments = DefaultMaxDeployments
+	}
+	if r.MaxMaintenance <= 0 {
+		r.MaxMaintenance = DefaultMaxMaintenance
+	}
+	r.deploys = newSlots(r.MaxDeployments)
+	r.maintenance = newSlots(r.MaxMaintenance)
 	// work는 종료 신호 뒤에도 한도까지 이어 가는 배포와 롤백의 ctx다.
 	work, stopWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopWork()
 
 	var wg sync.WaitGroup
 	for ctx.Err() == nil {
+		// 자리가 모두 차도 만료된 차례의 인계와 대기 사유 갱신은 계속한다.
 		r.housekeeping(ctx)
-		turn, err := r.Queue.ClaimTurn(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				r.Log.Error("claim failed", "error", err)
-			}
-			turn = nil
-		}
+		turn := r.claim(ctx)
 		if turn == nil {
 			select {
 			case <-ctx.Done():
@@ -133,7 +202,18 @@ func (r *Runner) Run(ctx context.Context) {
 }
 
 // handle은 잡은 차례로 할 일을 한다. stop은 종료 신호, work는 배포와 롤백이 쓰는 ctx다.
+// claim이 차지한 그 목적의 자리는 끝날 때 돌려준다.
 func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
+	holdsDeploy := turn.Purpose == queue.PurposeWork
+	holdsMaintenance := !holdsDeploy
+	defer func() {
+		if holdsDeploy {
+			r.deploys.release()
+		}
+		if holdsMaintenance {
+			r.maintenance.release()
+		}
+	}()
 	log := r.Log.With("app", turn.AppName, "generation", turn.Generation)
 	// 임대를 잃으면 하던 일을 멈춘다. 그 뒤로는 세대가 달라 이 실행이 명령을 만들거나 기록을 바꿀 수 없다.
 	leased, cancel := context.WithCancel(work)
@@ -170,7 +250,13 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		r.release(log, turn, r.CheckInterval, 0, "")
 		return
 	}
-	if stop.Err() == nil {
+	// 점검 차례에도 그 사이 접수된 기록이 있으면 시작한다. 다만 배포 자리를 얻었을 때만이다. 못 얻으면 시작하지 않고
+	// 점검만 마쳐 다음 점검 기한으로 놓으므로, 같은 앱을 곧바로 다시 잡지 않고 대기 중인 기록은 다른 서버나
+	// 자리가 난 이 서버가 work로 잡는다.
+	if stop.Err() == nil && !holdsDeploy {
+		holdsDeploy = r.deploys.tryAcquire()
+	}
+	if stop.Err() == nil && holdsDeploy {
 		job, err := r.Queue.StartNext(quick, turn)
 		switch {
 		case errors.Is(err, queue.ErrLost):
@@ -184,12 +270,25 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 			}
 			return
 		case job != nil:
+			// 이제 배포다. 점검 차례로 차지한 유지보수 자리는 돌려준다.
+			if holdsMaintenance {
+				r.maintenance.release()
+				holdsMaintenance = false
+			}
 			r.run(leased, turn, *job)
 			return
+		}
+		if turn.Purpose != queue.PurposeWork {
+			r.deploys.release()
+			holdsDeploy = false
 		}
 	}
 	if state == proxyOK {
 		r.sweep(quick, log, turn, exec)
+	}
+	// 이미지 정리는 컨테이너 정리 후보가 없거나 드레인 유예 중이어도 한다. 에이전트는 컨테이너가 쓰는 이미지를 지우지 않는다.
+	if turn.PruneDue {
+		r.prune(quick, log, turn, exec)
 	}
 	if err := r.Queue.PruneCheckCommands(quick, turn, checkCommandsKept); err != nil && quick.Err() == nil {
 		log.Warn("could not prune old check commands", "error", err)
@@ -293,7 +392,9 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 	if turn.ServingContainer == "" {
 		return proxyOK
 	}
-	obs, _, err := exec.Observe(ctx, "", "")
+	// 조회하면서 프록시가 서비스 중인 컨테이너의 앱 네트워크에 닿게 한다. 프록시가 다시 만들어져 연결을 잃었어도
+	// 대상 등록이 남아 있으면 이것으로, 등록까지 사라졌으면 아래 재등록으로 새 배포 없이 복구된다.
+	obs, err := exec.CheckTarget(ctx, turn.ServingContainer)
 	if err != nil || !obs.TargetKnown {
 		if ctx.Err() == nil {
 			log.Warn("proxy check: the target could not be read; nothing changed", "error", err)
@@ -379,6 +480,32 @@ func (r *Runner) sweep(ctx context.Context, log *slog.Logger, turn queue.Turn, e
 	}
 	if err := r.Queue.MarkContainersRemoved(ctx, turn, plan, res.Removed, res.Absent); err != nil && ctx.Err() == nil {
 		log.Warn("could not record the swept containers", "error", err)
+	}
+}
+
+// prune은 그 앱의 이미지 가운데 남길 것을 정하고(롤백할 수 없게 될 이미지를 함께 적는다) 나머지를 에이전트에게 지우게 한다.
+// 정리 명령이 실패하거나 에이전트가 모르는 명령이어도 정리한 것으로 적어 정리 주기 뒤에 다시 한다.
+// 지우지 못한 이미지는 다음 정리 때 다시 해 본다. 종료 신호나 차례를 잃어 멈추면 적지 않는다.
+func (r *Runner) prune(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) {
+	keep, err := r.Queue.PrunePlan(ctx, turn, r.ImageRetain)
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
+			log.Warn("could not plan the image prune", "error", err)
+		}
+		return
+	}
+	res, err := exec.Prune(ctx, keep)
+	if ctx.Err() != nil || errors.Is(err, queue.ErrLost) {
+		return
+	}
+	switch {
+	case err != nil:
+		log.Warn("image prune failed; trying again after the prune interval", "error", err)
+	case len(res.Removed) > 0 || len(res.InUse) > 0:
+		log.Info("pruned images", "removed", res.Removed, "in_use", res.InUse)
+	}
+	if err := r.Queue.MarkPruned(ctx, turn); err != nil && ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
+		log.Warn("could not record the image prune", "error", err)
 	}
 }
 

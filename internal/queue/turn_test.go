@@ -15,7 +15,7 @@ import (
 
 func (f *fixture) turn() *queue.Turn {
 	f.t.Helper()
-	turn, err := f.q.ClaimTurn(context.Background())
+	turn, err := f.q.ClaimTurn(context.Background(), everything)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func (f *fixture) grantCommand(job queue.Job, kind queue.CommandKind, proxyInsta
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, 10); err != nil {
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil {
 		f.t.Fatal(err)
 	}
 	info, _ := json.Marshal(map[string]any{"proxy_instance": proxyInstance})
@@ -73,7 +73,7 @@ func TestClaimTurnPurposeAndOrder(t *testing.T) {
 	}
 	// 차례를 잡은 동안에는 다른 서버가 잡지 못한다.
 	other := queue.New(f.st.Pool(), "server-2")
-	if second, _ := other.ClaimTurn(ctx); second != nil {
+	if second, _ := other.ClaimTurn(ctx, everything); second != nil {
 		t.Fatalf("another server claimed %+v while the turn is held", second)
 	}
 	if _, err := other.StartNext(ctx, *turn); !errors.Is(err, queue.ErrLost) {
@@ -331,7 +331,7 @@ func TestSweepPlanMarksAbsentOnlyWhenStartIsKnown(t *testing.T) {
 	failed := f.failedWithStart(blog, queue.OutcomeFailed)
 	f.serve(blog)
 	restarted, _ := f.canceledWithOpenStart(blog, a)
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, 0); err != nil { // 명령을 가져간 에이전트가 재시작했다
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, &queue.Capacity{}); err != nil { // 명령을 가져간 에이전트가 재시작했다
 		t.Fatal(err)
 	}
 	turn := f.turn()
@@ -386,7 +386,7 @@ func TestSweepPlanCanceledAfterAgentRestart(t *testing.T) {
 	d, _ := f.canceledWithOpenStart(blog, a)
 	turn := queue.Turn{AppID: blog.ID, AppName: "blog"}
 	f.wantRemove(f.sweepPlan(turn), "blog", a.ID)
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, 0); err != nil {
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, &queue.Capacity{}); err != nil {
 		t.Fatal(err)
 	}
 	f.wantRemove(f.sweepPlan(turn), "blog", a.ID, d.ID)
@@ -513,7 +513,7 @@ func TestSweepPlanWaitsForDrainGrace(t *testing.T) {
 	if took, err := other.TakeOverExpired(ctx); err != nil || !took {
 		t.Fatalf("takeover = %v, %v", took, err)
 	}
-	check, err := other.ClaimTurn(ctx)
+	check, err := other.ClaimTurn(ctx, everything)
 	if err != nil || check == nil || check.Purpose != queue.PurposeCheck || check.ServingID != b.ID {
 		t.Fatalf("turn after takeover = %+v, %v; want a check with %d serving", check, err, b.ID)
 	}
@@ -583,10 +583,10 @@ func TestWaitCommandDetectsLostAgent(t *testing.T) {
 	cancel()
 
 	// 가져간 에이전트가 재시작해 새 인스턴스가 명령을 가져가면 알 수 없게 된다.
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, 10); err != nil {
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, 10); err != nil {
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if cmd, err := f.q.WaitCommand(ctx, id); !errors.Is(err, queue.ErrAgentLost) || cmd.Status != queue.CommandDelivered {
@@ -595,13 +595,13 @@ func TestWaitCommandDetectsLostAgent(t *testing.T) {
 
 	// 같은 에이전트라도 실행 중이라고 알리지 않은 지 오래되면 알 수 없게 된다. 알리는 동안에는 기다린다.
 	second, _ := f.q.CreateCommand(ctx, *job, queue.CommandBuild, map[string]string{})
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, 10); err != nil {
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-2", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.q.CommandSilence = time.Second
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if _, err := f.q.Poll(ctx, f.machine(), "agent-2", []string{second}, 10); err != nil {
+		if _, err := f.q.Poll(ctx, f.machine(), "agent-2", []string{second}, nil); err != nil {
 			t.Fatal(err)
 		}
 		short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)

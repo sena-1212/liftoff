@@ -49,11 +49,14 @@ type Queue struct {
 	Lease time.Duration
 	// CommandSilence는 에이전트가 가져간 명령을 실행 중이라고 알리지 않아도 기다리는 시간이다.
 	CommandSilence time.Duration
+	// PruneInterval은 새로 끝난 기록이 없어도 앱의 이미지를 다시 정리하는 주기다.
+	PruneInterval time.Duration
 }
 
 // New는 Queue를 만든다. owner는 이 서버 프로세스를 구별하는 값이며, 앱의 작업 차례를 잡을 때 적는다.
 func New(pool *pgxpool.Pool, owner string) *Queue {
-	return &Queue{pool: pool, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence}
+	return &Queue{pool: pool, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
+		PruneInterval: DefaultPruneInterval}
 }
 
 // Job은 가져간 배포 기록 한 건이다.
@@ -529,9 +532,25 @@ func (q *Queue) WaitCommand(ctx context.Context, id string) (Command, error) {
 	}
 }
 
-// Poll은 에이전트가 부른다. 그 머신의 대기 중인 명령을 가져가 전달됨으로 바꾸고,
-// 에이전트의 인스턴스 ID와 실행 중이라고 알린 명령을 기록한다.
-func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, limit int) ([]Command, error) {
+// MaxPollCommands는 폴링 한 번에 넘기는 명령 수의 상한이다. 남은 자리를 알리지 않는 에이전트에도 이만큼 넘긴다.
+const MaxPollCommands = 16
+
+// Capacity는 에이전트가 지금 더 받을 수 있는 명령 수(Commands)와 그 가운데 빌드 수(Builds)다.
+type Capacity struct {
+	Commands int
+	Builds   int
+}
+
+// Poll은 에이전트가 부른다. 에이전트의 인스턴스 ID와 실행 중이라고 알린 명령을 먼저 기록하고,
+// 그 머신의 대기 중인 명령을 오래된 순으로 가져가 전달됨으로 바꾼다. capacity가 nil이면(남은 자리를 알리지 않는
+// 옛 에이전트) MaxPollCommands개까지 넘긴다. 있으면 전체는 Commands까지, 빌드는 Builds까지만 넘기며,
+// 빌드 자리가 없어도 빌드가 아닌 명령은 넘긴다. 자리가 0이어도 보고는 기록한다.
+func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *Capacity) ([]Command, error) {
+	limit, builds := MaxPollCommands, MaxPollCommands
+	if capacity != nil {
+		limit = min(max(capacity.Commands, 0), MaxPollCommands)
+		builds = min(max(capacity.Builds, 0), limit)
+	}
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -551,15 +570,36 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			return nil, err
 		}
 	}
+	if limit == 0 {
+		return []Command{}, tx.Commit(ctx)
+	}
+	// 빌드와 빌드가 아닌 명령을 각 자리만큼 오래된 순으로 잠가 뽑고, 합친 것에서 오래된 순으로 전체 자리만큼 넘긴다.
+	// 따로 뽑으므로 빌드가 많이 쌓여 있어도 빌드 자리가 없을 때 그 뒤의 다른 명령이 넘어간다.
+	// 뽑았지만 넘기지 않은 행의 잠금은 이 트랜잭션이 끝나면 풀린다.
 	rows, err := tx.Query(ctx, `
-		UPDATE commands SET status = 'delivered', agent_instance_id = $2, delivered_at = now(), reported_at = now()
-		WHERE id IN (
-			SELECT id FROM commands
-			WHERE machine_id = $1 AND status = 'pending'
-			ORDER BY created_at
+		WITH builds AS (
+			SELECT id, created_at FROM commands
+			WHERE machine_id = $1 AND status = 'pending' AND kind = 'build'
+			ORDER BY created_at, id
+			LIMIT $4
+			FOR UPDATE SKIP LOCKED
+		), others AS (
+			SELECT id, created_at FROM commands
+			WHERE machine_id = $1 AND status = 'pending' AND kind <> 'build'
+			ORDER BY created_at, id
 			LIMIT $3
-			FOR UPDATE SKIP LOCKED)
-		RETURNING `+commandColumns, machineID, instanceID, limit)
+			FOR UPDATE SKIP LOCKED
+		), picked AS (
+			SELECT id FROM (SELECT * FROM builds UNION ALL SELECT * FROM others) c
+			ORDER BY created_at, id
+			LIMIT $3
+		), delivered AS (
+			UPDATE commands SET status = 'delivered', agent_instance_id = $2, delivered_at = now(), reported_at = now()
+			WHERE id IN (SELECT id FROM picked)
+			RETURNING *
+		)
+		SELECT `+commandColumns+` FROM delivered ORDER BY delivered.created_at, delivered.id`,
+		machineID, instanceID, limit, builds)
 	if err != nil {
 		return nil, err
 	}

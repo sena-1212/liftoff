@@ -7,10 +7,9 @@ import (
 	"strings"
 
 	"github.com/sena-1212/liftoff/internal/agent"
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
-
-const maxPollCommands = 16
 
 // 에이전트용 API. 에이전트가 서버로 연결해 명령을 가져가고 결과를 보낸다.
 
@@ -57,7 +56,12 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "instance_id is required")
 		return
 	}
-	commands, err := s.queue.Poll(r.Context(), machine, req.InstanceID, req.Running, maxPollCommands)
+	// 남은 자리를 알리지 않는 옛 에이전트에는 지금처럼 넘긴다(nil).
+	var capacity *queue.Capacity
+	if req.Capacity != nil {
+		capacity = &queue.Capacity{Commands: req.Capacity.Commands, Builds: req.Capacity.Builds}
+	}
+	commands, err := s.queue.Poll(r.Context(), machine, req.InstanceID, req.Running, capacity)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
