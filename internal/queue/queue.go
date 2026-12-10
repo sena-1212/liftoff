@@ -627,13 +627,12 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			free = &n
 			freeBuilds = &b
 		}
-		// 빌드가 필요한지는 startNext와 같이 본다. 이미지가 있는 롤백만 빌드하지 않는다.
 		_, err := tx.Exec(ctx, `
 			UPDATE machines SET free_commands = $2,
 			    free_builds = CASE WHEN $3::integer IS NULL THEN NULL ELSE GREATEST($3::integer - (
 			        SELECT count(*) FROM deployments d JOIN apps a ON a.id = d.app_id
 			        WHERE a.machine_id = $1 AND d.status = 'running'
-			          AND NOT (d.kind = 'rollback' AND COALESCE(d.image, '') <> '')
+			          AND `+sqlNeedsBuild+`
 			          AND NOT EXISTS (SELECT 1 FROM commands c
 			                          WHERE c.deployment_id = d.id AND c.kind = 'build' AND c.status <> 'pending')
 			    ), 0) END

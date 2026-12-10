@@ -19,9 +19,12 @@ const (
 	sqlHasRunning   = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'running')`
 	sqlHasVerifying = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'verifying')`
 	sqlHasActive    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status IN ('running', 'verifying'))`
-	// startNext와 같은 순서로 첫 기록만 본다. 이미지가 있는 롤백은 빌드 자리가 없어도 시작할 수 있다.
+	// 기록 d가 빌드해야 하는지. 이미지가 있는 롤백만 빌드하지 않는다. 시작(startNext), 빌드 자리 예약(StartNext),
+	// 차례 후보(sqlReadyWork), 폴링의 빌드 자리 계산(Poll)이 같은 기준을 쓰도록 이 조각을 함께 쓴다.
+	sqlNeedsBuild = `NOT (d.kind = 'rollback' AND COALESCE(d.image, '') <> '')`
+	// startNext와 같은 순서로 첫 기록만 본다. 빌드하지 않는 기록은 빌드 자리가 없어도 시작할 수 있다.
 	sqlReadyWork = `COALESCE((
-		SELECT m.free_builds IS NULL OR m.free_builds > 0 OR (d.kind = 'rollback' AND COALESCE(d.image, '') <> '')
+		SELECT m.free_builds IS NULL OR m.free_builds > 0 OR NOT ` + sqlNeedsBuild + `
 		FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' ORDER BY d.id LIMIT 1
 	), false)`
 	// 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록). 작업 차례가 비었는데 남아 있으면 그 호출을 시킨 실행이 멈춘 것이다.
@@ -127,7 +130,7 @@ func startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
 	job := turn.Job()
 	// 롤백은 대상 기록이 서비스했던 이미지를 갖고 있다. 다른 종류는 대기 중일 때 이미지가 없다.
 	err := tx.QueryRow(ctx, `
-		SELECT d.id, d.commit_sha, d.kind, CASE WHEN d.kind = 'rollback' THEN COALESCE(d.image, '') ELSE '' END,
+		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+sqlNeedsBuild+` THEN '' ELSE d.image END,
 		       a.repo_url, a.branch
 		FROM deployments d JOIN apps a ON a.id = d.app_id
 		WHERE d.app_id = $1 AND d.status = 'queued'
@@ -258,6 +261,7 @@ func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
 	if err != nil || job == nil {
 		return nil, err
 	}
+	// startNext는 sqlNeedsBuild로 이미지를 정하므로, 이미지가 비었으면 빌드하는 기록이다.
 	if job.Image == "" {
 		// 다른 앱도 같은 머신에서 시작할 수 있으므로 빌드 자리 하나를 원자적으로 예약한다. 빌드 명령을 넘기기 전의
 		// 폴링도 이 배포를 빼고 자리를 적으므로(Poll), 예약은 빌드 명령이 에이전트에게 넘어갈 때까지 이어진다.
