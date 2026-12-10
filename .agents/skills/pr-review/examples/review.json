@@ -4,7 +4,8 @@
   "assessments": {
     "intent": {"grade": "red", "reason_ko": "설명과 달리 정확히 $1.00인 주문이 거절돼요.", "reason_en": "Rejects exactly $1.00, contrary to the description."},
     "architecture": {"grade": "green", "reason_ko": "기존 최소 결제 판정 함수에서 처리해요.", "reason_en": "Uses the existing minimum-charge function."},
-    "tests": {"grade": "orange", "reason_ko": "$1.00 경계값 테스트가 필요해요.", "reason_en": "Add a test for the $1.00 boundary."}
+    "tests": {"grade": "orange", "reason_ko": "$1.00 경계값 테스트가 필요해요.", "reason_en": "Add a test for the $1.00 boundary."},
+    "impact": {"grade": "red", "reason_ko": "모든 결제의 승인 여부가 바뀌어 고객 결제에 바로 영향을 줘요.", "reason_en": "Changes whether every charge is approved, so customer payments are affected."}
   },
   "irreversible": {"flag": false, "reason": ""},
   "comments": [
