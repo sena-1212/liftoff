@@ -5,6 +5,7 @@ Python 3.11+, standard library only. Based on pr-review-lite's setup.py (MIT).
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -41,11 +42,21 @@ def workflow(auto_merge):
     return text.encode()
 
 
+USES = re.compile(r"^(\s*-?\s*uses:\s*)(([^@\s]+)@.*)$", re.M)
+
+
+def keep_action_pins(new, old):
+    """With --update, an action the repository already pins keeps its version: Dependabot may have bumped it."""
+    pinned = {match.group(3): match.group(2) for match in USES.finditer(old)}
+    return USES.sub(lambda match: match.group(1) + pinned.get(match.group(3), match.group(2)), new)
+
+
 def config_bytes(args, existing=None):
     """config.json for a new install, or with --update the existing one with only the given options changed."""
     config = {"auto_merge": "off", "provider": "auto", "model": "", "openai_model": "", "anthropic_model": "",
               "language": "Korean", "sensitive_paths": [],
-              "max_rounds": 3, "incident_days": 90, "split_lines": 200, "split_files": 10}
+              "max_rounds": 3, "incident_days": 90, "split_lines": 200, "split_files": 10,
+              "max_model_kb": 100, "max_output_tokens": 6000, "model_timeout_sec": 90}
     if existing:
         loaded = json.loads(existing)
         if not isinstance(loaded, dict):
@@ -145,6 +156,8 @@ def main():
             content = new_config
         elif source.endswith(".yml"):
             content = workflow(level)
+            if args.update and dest.is_file() and not dest.is_symlink():
+                content = keep_action_pins(content.decode(), dest.read_text(encoding="utf-8")).encode()
         else:
             content = (KIT / source).read_bytes()
         if dest.resolve() != dest or dest.is_symlink():
