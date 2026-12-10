@@ -295,12 +295,13 @@ def sensitive(path):
                 or any(fnmatchcase(name, pattern) for pattern in SENSITIVE_FILES))
 
 
-AGENT_FOLDERS = ("/.claude/", "/.codex/", "/.husky/", "/.githooks/")
+# .agents/skills/ is where `npx skills add` puts the skills; .claude/skills/ then only links to it.
+AGENT_FOLDERS = ("/.claude/", "/.agents/", "/.codex/", "/.husky/", "/.githooks/")
 
 
 def review_file(path):
     """Files that steer the review or the agent: REVIEW.md, the kit and its config, CLAUDE.md, AGENTS.md,
-    agent settings, hooks and skills (.claude/, .codex/, .mcp.json) and Git hooks (.husky/, .githooks/)."""
+    agent settings, hooks and skills (.claude/, .agents/, .codex/, .mcp.json) and Git hooks (.husky/, .githooks/)."""
     name = path.rpartition("/")[2]
     return (name in {"review.md", "claude.md", "agents.md", ".mcp.json"} or path.startswith(".github/pr-review/")
             or any(folder in f"/{path}" for folder in AGENT_FOLDERS))
@@ -469,6 +470,8 @@ def validate_review(raw, files, *, allow_legacy=False, linked=()):
         review["assessments"] = {}
         for key in ASSESSMENTS:
             if not isinstance(assessments.get(key), dict):
+                if allow_legacy:   # a review saved before this assessment existed (e.g. impact) still counts
+                    continue
                 raise ValueError(f"assessments.{key} is missing.")
             item = assessments[key]
             grade = item["grade"]

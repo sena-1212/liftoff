@@ -55,7 +55,7 @@ python3 -I <skill>/setup.py TARGET --dry-run --auto-merge medium --provider auto
 **7. 사용자가 할 일을 안내한다.** 대신 하지 않는다.
 - 설치한 파일과 REVIEW.md를 기본 브랜치에 올린다. 워크플로는 기본 브랜치에 있어야 돈다.
 - 시크릿: `gh secret set PR_REVIEW_OPENAI_API_KEY -R OWNER/REPO` 또는 `PR_REVIEW_ANTHROPIC_API_KEY`. Anthropic은 모델 이름이 있어야 쓰인다: 저장소 변수 `PR_REVIEW_ANTHROPIC_MODEL`(또는 `--anthropic-model`). 키를 둘 다 넣고 `auto`로 쓰면 제공사별 변수(`PR_REVIEW_OPENAI_MODEL`, `PR_REVIEW_ANTHROPIC_MODEL`)를 쓴다.
-- 나중에 등급을 올리거나 kit을 새 버전으로 바꿀 때는 `--apply --update --auto-merge medium`처럼 다시 돌린다. `config.json`은 준 옵션만 바뀌고 워크플로와 kit 파일은 교체된다.
+- 나중에 등급을 올리거나 kit을 새 버전으로 바꿀 때는 `--apply --update --auto-merge medium`처럼 다시 돌린다. `config.json`은 준 옵션만 바뀌고 워크플로와 kit 파일은 교체된다. 워크플로에서 저장소가 고정해 둔 액션 버전(Dependabot이 올린 것 등)은 그대로 둔다.
 - 자동 머지를 켰다면 1단계에서 본 두 가지를 알린다. 브랜치 보호가 승인 리뷰를 요구하면 머지가 막힌다. `GITHUB_TOKEN`으로 머지한 커밋은 `push` 워크플로를 시작하지 않으므로, 배포가 `push`에 걸려 있으면 배포 트리거를 바꿔야 한다.
 - 자동 머지를 급히 끄려면 저장소 변수 `PR_REVIEW_AUTO_MERGE=off`.
 - `config.json`에서 더 바꿀 수 있는 것: `skip_paths`(리뷰에서 뺄 경로), `skip_bots`(봇 PR 건너뛰기, 기본 켬), `skip_labels`, `skip_title_keywords`, `max_model_kb`(모델에 주는 입력 한도, 기본 100KB. 넘는 PR은 모델 리뷰 없이 사람에게 간다. 올리면 그만큼 큰 PR도 자동 머지 대상이 된다), `max_output_tokens`(모델 응답 상한, 기본 6000. 사고에 쓴 토큰도 여기에 든다. 워크플로 로그의 `Model review failed:` 줄에 `cut off`가 나오면 올린다), `model_timeout_sec`(모델 호출 한 번의 제한 시간, 기본 90초. 같은 줄에 `timed out`이 나오면 올리되 워크플로의 `timeout-minutes`보다 짧게 둔다). 에이전트가 봇 계정으로 PR을 올리는 저장소라면 `skip_bots`를 `false`로 둔다.
