@@ -1,0 +1,11 @@
+{
+  "checks": [
+    {"name": "health", "url": "https://example.com/healthz", "expect_status": 200, "max_latency_ms": 1500},
+    {"name": "errors-5m", "command": "./scripts/error-count.sh 5m", "max": 5}
+  ],
+  "interval_sec": 30,
+  "duration_min": 10,
+  "confirm": 3,
+  "rollback_command": "./scripts/rollback.sh",
+  "rollback_mode": "auto"
+}

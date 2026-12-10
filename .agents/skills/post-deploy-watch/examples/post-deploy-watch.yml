@@ -1,0 +1,51 @@
+# Example only. Not installed by pr-review-setup, and not yet run in a real repository.
+# Adapt the trigger to how this repository deploys. It assumes:
+#   - the deploy creates GitHub deployments (otherwise start it with workflow_dispatch from the deploy job),
+#   - post-deploy-watch/scripts/watch.py was copied to .github/pr-review/watch.py,
+#   - .github/pr-review/watch.json holds the checks and the rollback command.
+name: Post-deploy watch
+on:
+  deployment_status:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Deployed commit
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    if: github.event_name == 'workflow_dispatch' || github.event.deployment_status.state == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 50
+          persist-credentials: false
+      - name: Watch the deploy and roll back when a check stays bad
+        env:
+          SHA: ${{ inputs.sha || github.event.deployment.sha }}
+        run: |
+          # Paths of the deployed commit, for the incident record. Replace this with the range
+          # between the previous and the new deploy if one deploy carries several commits.
+          paths=$(git diff --name-only "$SHA^" "$SHA" | paste -sd, -)
+          set +e
+          python3 -I .github/pr-review/watch.py watch --config .github/pr-review/watch.json \
+            --sha "$SHA" --paths "$paths" --execute --incidents incidents.jsonl
+          code=$?
+          set -e
+          if [ -s incidents.jsonl ]; then
+            {
+              echo "### Incident record"
+              echo "Add this line to .github/pr-review/incidents.jsonl in a pull request (post-deploy-watch step 5):"
+              echo '```json'
+              cat incidents.jsonl
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # 0 healthy, 10 rolled back, 11 broken and not rolled back, 12 uncertain: anything but 0 fails the job.
+          exit "$code"

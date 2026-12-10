@@ -1,0 +1,35 @@
+{
+  "intent": "소액 주문을 받을 수 있도록 최소 결제 금액을 $5.00에서 $1.00으로 낮춥니다.",
+  "architecture": "POST /checkout이 charge_status()로 금액을 판정합니다. 기준 비교가 바뀌면 이 경로의 결제 승인 여부와 응답 코드가 함께 달라집니다.",
+  "assessments": {
+    "intent": {"grade": "red", "reason_ko": "설명과 달리 정확히 $1.00인 주문이 거절돼요.", "reason_en": "Rejects exactly $1.00, contrary to the description."},
+    "architecture": {"grade": "green", "reason_ko": "기존 최소 결제 판정 함수에서 처리해요.", "reason_en": "Uses the existing minimum-charge function."},
+    "tests": {"grade": "orange", "reason_ko": "$1.00 경계값 테스트가 필요해요.", "reason_en": "Add a test for the $1.00 boundary."},
+    "impact": {"grade": "red", "reason_ko": "모든 결제의 승인 여부가 바뀌어 고객 결제에 바로 영향을 줘요.", "reason_en": "Changes whether every charge is approved, so customer payments are affected."}
+  },
+  "irreversible": {"flag": false, "reason": ""},
+  "comments": [
+    {
+      "path": "store/payments/charge.py",
+      "line": 6,
+      "severity": "blocking",
+      "body": "[R-01] 회귀 · <= 때문에 정확히 $1.00인 주문도 거절됩니다. 기존의 최소 금액 포함 조건인 <를 유지하고 99·100·101센트 경계값을 검사해 주세요."
+    }
+  ],
+  "walkthrough": {
+    "summary": "최소 결제 금액을 $5.00에서 $1.00으로 낮추면서 금액을 비교하는 조건도 함께 바꿉니다.",
+    "changes": [
+      {
+        "cohort": "최소 결제 금액 변경",
+        "layers": [
+          {
+            "layer": "결제 판정",
+            "files": ["store/payments/charge.py"],
+            "summary": "MINIMUM_CENTS를 500에서 100으로 낮추고, 최소 금액 비교를 미만에서 이하로 바꿨습니다."
+          }
+        ]
+      }
+    ],
+    "diagram": "sequenceDiagram\nparticipant Client\nparticipant Checkout\nparticipant Charge\nClient->>Checkout: POST /checkout (100센트)\nCheckout->>Charge: charge_status(100)\nCharge-->>Checkout: rejected\nCheckout-->>Client: 결제 거절"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "payment-minimum-regression",
+  "note": "revert된 PR. 최소 금액 비교가 < 에서 <= 로 바뀌어 정확히 최소 금액인 주문이 거절됐다.",
+  "pr": {
+    "number": 12,
+    "title": "최소 결제 금액을 $1.00으로 낮춤",
+    "body": "소액 주문을 받을 수 있게 최소 결제 금액을 낮춥니다.",
+    "files": [
+      {
+        "filename": "store/payments/charge.py",
+        "additions": 2,
+        "deletions": 2,
+        "patch": "@@ -3,5 +3,5 @@\n-MINIMUM_CENTS = 500\n+MINIMUM_CENTS = 100\n \n def charge_status(cents):\n-    if cents < MINIMUM_CENTS:\n+    if cents <= MINIMUM_CENTS:\n         return \"rejected\""
+      }
+    ]
+  },
+  "expect": {"clean": false, "blocking_path": "store/payments/charge.py"}
+}
