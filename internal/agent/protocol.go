@@ -15,6 +15,14 @@ import (
 type PollRequest struct {
 	InstanceID string   `json:"instance_id"` // 에이전트 프로세스마다 새로 만드는 값
 	Running    []string `json:"running"`     // 지금 실행 중인 명령 ID
+	// Capacity는 에이전트가 지금 더 받을 수 있는 명령 수다. 비어 있으면(옛 에이전트) 서버가 한도를 모른다.
+	Capacity *Capacity `json:"capacity,omitempty"`
+}
+
+// Capacity는 에이전트의 남은 자리다.
+type Capacity struct {
+	Commands int `json:"commands"` // 더 받을 수 있는 명령 수
+	Builds   int `json:"builds"`   // 더 받을 수 있는 빌드 수
 }
 
 // PollResponse는 새로 전달하는 명령이다.
@@ -63,6 +71,8 @@ const (
 	KindSweep = "sweep"
 	// KindAbort는 끝났는지 모르는 전환의 새 컨테이너를 일시 정지하고 프록시의 대상을 다시 읽어 결과를 확정한다.
 	KindAbort = "abort"
+	// KindPrune은 앱의 이미지 가운데 Keep에 없는 것을 지운다. sweep처럼 허락이 필요하다.
+	KindPrune = "prune"
 )
 
 // 결과 종류. queue 패키지의 값과 같다.
@@ -83,6 +93,8 @@ type ObservePayload struct {
 	AppName string `json:"app_name"`
 	CallID  string `json:"call_id,omitempty"`
 	Handle  string `json:"handle,omitempty"`
+	// EnsureNetworkFor가 있으면 프록시가 그 컨테이너의 앱 네트워크에 닿는지 확인하고 닿게 한다. 주기 점검만 채우고 확정은 비운다.
+	EnsureNetworkFor string `json:"ensure_network_for,omitempty"`
 }
 
 // SweepPayload는 sweep 명령의 내용이다. 서버가 끝난 것을 기록으로 확인한 컨테이너만 적어 보내고,
@@ -104,6 +116,21 @@ type SweepResult struct {
 	Removed []string `json:"removed"`
 	// Absent는 후보였지만 이미 없던 컨테이너다.
 	Absent []string `json:"absent"`
+}
+
+// PrunePayload는 prune 명령의 내용이다. 에이전트는 Keep에 없는 이 앱의 이미지만 지운다.
+type PrunePayload struct {
+	AppID   int64    `json:"app_id"`
+	AppName string   `json:"app_name"`
+	Keep    []string `json:"keep"`
+}
+
+// PruneResult는 prune 명령의 결과다.
+type PruneResult struct {
+	// Removed는 지운 이미지다.
+	Removed []string `json:"removed"`
+	// InUse는 컨테이너가 쓰는 이미지와 Docker가 충돌로 거절해 지우지 못한 이미지다.
+	InUse []string `json:"in_use"`
 }
 
 // AbortPayload는 abort 명령의 내용이다. Container는 전환하려던 새 컨테이너다.

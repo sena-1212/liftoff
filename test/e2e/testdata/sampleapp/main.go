@@ -1,15 +1,18 @@
 // sampleapp은 e2e 시험이 배포하는 앱이다.
 // 어떤 버전이 응답했는지 알 수 있게 커밋 SHA와 배포 기록 ID를 돌려주고,
-// 포트·헬스체크·응답 지연·비정상 종료를 설정 파일과 시험용 경로로 조절한다.
+// 포트·헬스체크·응답 지연·비정상 종료·메모리 소진을 설정 파일과 시험용 경로로 조절한다.
+// 인자로 probe를 주면 서버가 아니라 연결 확인 도구로 돌아, 다른 컨테이너의 네트워크 안에서 연결을 시험한다.
 package main
 
 import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -39,7 +42,52 @@ func loadConfig(path string) (config, error) {
 	return cfg, nil
 }
 
+// probe는 `probe tcp 주소` 또는 `probe http 주소`로 연결을 확인한다. 연결되면 0, 안 되면 1로 끝난다.
+// 이미지에 셸과 도구가 없어도 시험이 컨테이너의 네트워크 안에서 연결을 시험할 수 있게 같은 바이너리에 넣었다.
+func probe(args []string) int {
+	if len(args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: probe tcp|http target")
+		return 2
+	}
+	switch args[0] {
+	case "tcp":
+		conn, err := net.DialTimeout("tcp", args[1], 3*time.Second)
+		if err != nil {
+			fmt.Println("probe failed:", err)
+			return 1
+		}
+		conn.Close()
+	case "http":
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Get(args[1])
+		if err != nil {
+			fmt.Println("probe failed:", err)
+			return 1
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fmt.Println("probe failed: status", resp.StatusCode)
+			return 1
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "unknown probe mode", args[0])
+		return 2
+	}
+	fmt.Println("probe ok")
+	return 0
+}
+
+const leakLimit = 1 << 30 // 메모리 한도가 빠진 회귀가 생겨도 호스트 메모리를 다 쓰지 않게 하는 전체 할당 상한
+
+var (
+	leakMu    sync.Mutex // 동시에 한 요청만 할당한다
+	leaked    [][]byte
+	leakTotal int
+)
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "probe" {
+		os.Exit(probe(os.Args[2:]))
+	}
 	cfg, err := loadConfig("/app.json")
 	if err != nil {
 		log.Fatal(err)
@@ -77,6 +125,30 @@ func main() {
 			time.Sleep(100 * time.Millisecond)
 			os.Exit(1)
 		}()
+	})
+	// /leak 은 요청이 끝나지 않은 채 메모리를 계속 할당한다. 컨테이너의 메모리 한도에 닿으면 커널이 프로세스를 죽인다.
+	// 페이지를 실제로 쓰지 않으면 한도에 잡히지 않으므로 할당한 덩어리를 채운다.
+	// 한도가 없어도 leakLimit까지만 할당하고, 요청이 끊기면 멈춘다.
+	mux.HandleFunc("/leak", func(w http.ResponseWriter, r *http.Request) {
+		if !leakMu.TryLock() {
+			http.Error(w, "already leaking", http.StatusServiceUnavailable)
+			return
+		}
+		defer leakMu.Unlock()
+		for leakTotal < leakLimit {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+			chunk := make([]byte, 4<<20)
+			for i := range chunk {
+				chunk[i] = 1
+			}
+			leaked = append(leaked, chunk)
+			leakTotal += len(chunk)
+		}
+		http.Error(w, "leak limit reached", http.StatusInsufficientStorage)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -8,12 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
+	"github.com/docker/go-units"
 	"github.com/moby/moby/client"
 
 	"github.com/sena-1212/liftoff/internal/agent"
@@ -41,7 +44,21 @@ func run(logger *slog.Logger) error {
 	if serverURL == "" {
 		return errors.New("LIFTOFF_SERVER_URL is required")
 	}
-	network := envOr("LIFTOFF_DOCKER_NETWORK", "liftoff")
+	maxCommands, err := envPositiveInt("LIFTOFF_MAX_COMMANDS", agent.DefaultMaxCommands)
+	if err != nil {
+		return err
+	}
+	maxBuilds, err := envPositiveInt("LIFTOFF_MAX_BUILDS", agent.DefaultMaxBuilds)
+	if err != nil {
+		return err
+	}
+	if maxBuilds > maxCommands {
+		return errors.New("LIFTOFF_MAX_BUILDS must not exceed LIFTOFF_MAX_COMMANDS")
+	}
+	limits, err := appLimits()
+	if err != nil {
+		return err
+	}
 	proxyContainer := envOr("LIFTOFF_PROXY_CONTAINER", "kamal-proxy")
 
 	// Docker 엔진의 위치는 DOCKER_HOST로 정한다.
@@ -71,16 +88,20 @@ func run(logger *slog.Logger) error {
 	if _, err := rand.Read(instance); err != nil {
 		return err
 	}
-	runtime := dockerrt.NewRuntime(cli, network)
+	runtime := dockerrt.NewRuntime(cli, proxyContainer, limits, logger.With("component", "docker"))
 	a := &agent.Agent{
-		Server:     agent.NewHTTPServer(serverURL, os.Getenv("LIFTOFF_AGENT_TOKEN")),
-		Builder:    builder,
-		Runtime:    runtime,
-		Containers: runtime,
-		Freezer:    runtime,
-		Proxy:      proxy,
-		InstanceID: hex.EncodeToString(instance),
-		Log:        logger.With("component", "agent"),
+		Server:        agent.NewHTTPServer(serverURL, os.Getenv("LIFTOFF_AGENT_TOKEN")),
+		Builder:       builder,
+		Runtime:       runtime,
+		Containers:    runtime,
+		Freezer:       runtime,
+		Proxy:         proxy,
+		ProxyNetworks: runtime,
+		ImagePruner:   runtime,
+		MaxCommands:   maxCommands,
+		MaxBuilds:     maxBuilds,
+		InstanceID:    hex.EncodeToString(instance),
+		Log:           logger.With("component", "agent"),
 	}
 
 	// 시험 전용: 이 폴더에 중단 지점 이름의 파일이 있는 동안 그 지점에서 멈춘다.
@@ -98,9 +119,56 @@ func run(logger *slog.Logger) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	logger.Info("liftoff-agent started", "server", serverURL, "instance", a.InstanceID, "proxy", proxyContainer, "network", network)
+	warnDockerCPUCapacity(ctx, logger, cli, limits.NanoCPUs)
+	logger.Info("liftoff-agent started", "server", serverURL, "instance", a.InstanceID, "proxy", proxyContainer,
+		"max_commands", maxCommands, "max_builds", maxBuilds)
 	a.Run(ctx)
 	return nil
+}
+
+func appLimits() (dockerrt.Limits, error) {
+	memory, err := units.RAMInBytes(envOr("LIFTOFF_APP_MEMORY", "512m"))
+	// RAMInBytes의 float64 변환이 넘치면 일부 플랫폼에서 MaxInt64로 포화된다.
+	if err != nil || memory < 6*units.MiB || memory == math.MaxInt64 {
+		return dockerrt.Limits{}, errors.New("LIFTOFF_APP_MEMORY must be a valid size of at least 6MiB (6291456 bytes)")
+	}
+	cpus, err := strconv.ParseFloat(envOr("LIFTOFF_APP_CPUS", "1"), 64)
+	nanoCPUs := cpus * 1e9
+	// float64의 2^63은 int64로 표현할 수 없다. 범위 비교로 NaN도 거른다.
+	if err != nil || !(nanoCPUs >= 1 && nanoCPUs < float64(math.MaxInt64)) {
+		return dockerrt.Limits{}, errors.New("LIFTOFF_APP_CPUS must be positive and fit in Docker's NanoCPUs")
+	}
+	pids, err := strconv.ParseInt(envOr("LIFTOFF_APP_PIDS", "512"), 10, 64)
+	if err != nil || pids <= 0 {
+		return dockerrt.Limits{}, errors.New("LIFTOFF_APP_PIDS must be a positive integer")
+	}
+	return dockerrt.Limits{Memory: memory, NanoCPUs: int64(nanoCPUs), Pids: pids}, nil
+}
+
+func warnDockerCPUCapacity(ctx context.Context, logger *slog.Logger, cli *client.Client, nanoCPUs int64) {
+	// 데몬이 응답하지 않아도 시작이 오래 막히지 않게 한다.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := cli.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		logger.Warn("could not read Docker CPU count", "error", err)
+		return
+	}
+	if cpus := float64(nanoCPUs) / 1e9; cpus > float64(res.Info.NCPU) {
+		logger.Warn("LIFTOFF_APP_CPUS exceeds Docker CPU count", "app_cpus", cpus, "docker_cpus", res.Info.NCPU)
+	}
+}
+
+func envPositiveInt(key string, def int) (int, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", key)
+	}
+	return n, nil
 }
 
 func envOr(key, def string) string {

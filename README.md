@@ -14,4 +14,5 @@ Liftoff는 이 일을 대신해, 자기 웹 앱을 쉽고 즐겁게 배포할 �
 
 ## 문서
 - [설계 결정과 제약](docs/design.md)
+- [운영: 업그레이드 순서, 환경 변수, 머신 설정](docs/operations.md)
 - 작업별 의도, 명세, 계획: `intent/`, `spec/`, `plan/`

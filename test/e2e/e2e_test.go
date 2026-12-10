@@ -173,23 +173,42 @@ var appClient = &http.Client{Timeout: 30 * time.Second}
 
 func requestApp(t *testing.T, host, path string) appResponse {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, proxyURL+path, nil)
+	return requestAppAt(t, proxyURL, host, path)
+}
+
+// requestAppAt은 requestApp과 같되 요청을 보낼 프록시 주소를 고른다.
+func requestAppAt(t *testing.T, base, host, path string) appResponse {
+	t.Helper()
+	got, err := fetchApp(base, host, path)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("request %s%s: %v", host, path, err)
+	}
+	return got
+}
+
+// fetchApp은 base 주소의 프록시를 거쳐 host의 앱에 요청한다. 오류를 돌려주므로 goroutine에서도 쓸 수 있다.
+func fetchApp(base, host, path string) (appResponse, error) {
+	req, err := http.NewRequest(http.MethodGet, base+path, nil)
+	if err != nil {
+		return appResponse{}, err
 	}
 	req.Host = host
 	resp, err := appClient.Do(req)
 	if err != nil {
-		t.Fatalf("request %s%s: %v", host, path, err)
+		return appResponse{}, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return appResponse{}, fmt.Errorf("read body (status %d): %w", resp.StatusCode, err)
+	}
+	// 200이 아닌 응답의 본문은 JSON이 아닐 수 있다.
 	var parsed struct {
 		SHA        string `json:"sha"`
 		Deployment string `json:"deployment"`
 	}
 	json.Unmarshal(bytes.TrimSpace(body), &parsed)
-	return appResponse{Status: resp.StatusCode, SHA: parsed.SHA, Deployment: parsed.Deployment}
+	return appResponse{Status: resp.StatusCode, SHA: parsed.SHA, Deployment: parsed.Deployment}, nil
 }
 
 // eventually는 cond가 true가 될 때까지 기다린다. 제한 시간을 넘기면 시험을 멈춘다.

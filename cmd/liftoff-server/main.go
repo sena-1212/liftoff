@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -96,6 +97,10 @@ func run(logger *slog.Logger) error {
 	if listenAddr == "" {
 		listenAddr = "127.0.0.1:8080"
 	}
+	limits, err := readLimits()
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -134,14 +139,20 @@ func run(logger *slog.Logger) error {
 	if q.CommandSilence, err = envDuration("LIFTOFF_COMMAND_SILENCE", q.CommandSilence, time.Second); err != nil {
 		return err
 	}
-	runner := &remote.Runner{Queue: q, Log: logger.With("component", "runner")}
+	q.PruneInterval = limits.pruneInterval
+	runner := &remote.Runner{
+		Queue: q, Log: logger.With("component", "runner"),
+		MaxDeployments: limits.maxDeployments, MaxMaintenance: limits.maxMaintenance, ImageRetain: limits.imageRetain,
+	}
 	if runner.CheckInterval, err = envDuration("LIFTOFF_PROXY_CHECK_INTERVAL", remote.DefaultCheckInterval, time.Second); err != nil {
 		return err
 	}
 	if runner.Grace, err = envDuration("LIFTOFF_SHUTDOWN_GRACE", remote.DefaultGrace, time.Second); err != nil {
 		return err
 	}
-	logger.Info("liftoff-server runner started", "server", serverID, "lease", q.Lease, "check_interval", runner.CheckInterval)
+	logger.Info("liftoff-server runner started", "server", serverID, "lease", q.Lease, "check_interval", runner.CheckInterval,
+		"max_deployments", runner.MaxDeployments, "max_maintenance", runner.MaxMaintenance,
+		"image_retain", runner.ImageRetain, "image_prune_interval", q.PruneInterval)
 	runnerDone := make(chan struct{})
 	go func() {
 		defer close(runnerDone)
@@ -215,6 +226,48 @@ func isTokenChar(c byte) bool {
 		return true
 	}
 	return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+}
+
+// limits는 동시 작업 상한과 이미지 보관 설정이다.
+type limits struct {
+	maxDeployments int
+	maxMaintenance int
+	imageRetain    int
+	pruneInterval  time.Duration
+}
+
+// readLimits는 동시 작업 상한과 이미지 보관 설정을 읽는다. DB에 연결하기 전에 불러 잘못된 값이면 바로 끝낸다.
+func readLimits() (limits, error) {
+	var (
+		l   limits
+		err error
+	)
+	if l.maxDeployments, err = envInt("LIFTOFF_MAX_DEPLOYMENTS", remote.DefaultMaxDeployments, 1); err != nil {
+		return l, err
+	}
+	if l.maxMaintenance, err = envInt("LIFTOFF_MAX_MAINTENANCE", remote.DefaultMaxMaintenance, 1); err != nil {
+		return l, err
+	}
+	if l.imageRetain, err = envInt("LIFTOFF_IMAGE_RETAIN", remote.DefaultImageRetain, 0); err != nil {
+		return l, err
+	}
+	if l.pruneInterval, err = envDuration("LIFTOFF_IMAGE_PRUNE_INTERVAL", queue.DefaultPruneInterval, time.Second); err != nil {
+		return l, err
+	}
+	return l, nil
+}
+
+// envInt는 환경 변수의 정수를 읽는다. 없으면 def를 돌려주고, 정수가 아니거나 min보다 작으면 오류다.
+func envInt(key string, def, min int) (int, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < min {
+		return 0, fmt.Errorf("%s must be an integer of at least %d", key, min)
+	}
+	return n, nil
 }
 
 // envDuration은 환경 변수의 시간을 읽는다. 없으면 def를 돌려주고, min보다 작으면 오류다.

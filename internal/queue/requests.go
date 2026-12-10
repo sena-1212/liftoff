@@ -19,6 +19,7 @@ var (
 	ErrVerifying          = errors.New("queue: the outcome of a deployment is being verified")
 	ErrNotRedeployable    = errors.New("queue: only a failed auto deployment or redeploy can be redeployed")
 	ErrUnfinishedWork     = errors.New("queue: the app has work that has not finished")
+	ErrImageNotRetained   = errors.New("queue: the image of the deployment is no longer kept for rollbacks")
 )
 
 // lockAppRow는 앱 행을 잠근다. 앱이 없으면 store.ErrNotFound를 돌려준다.
@@ -84,6 +85,16 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64) (int
 		if servingImage != nil && *servingImage == *image {
 			return 0, ErrAlreadyServing
 		}
+	}
+	// 정리 대상으로 정한 이미지는 지워지는 중이거나 지워졌다. 그 정함(PrunePlan)과 이 접수는 같은 앱 행 잠금으로
+	// 직렬화되므로, 먼저 접수된 롤백의 이미지는 정리 대상이 되지 않고, 정리 대상이 된 뒤의 요청은 여기서 거절된다.
+	var retired bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM retired_images WHERE app_id = $1 AND image = $2)`,
+		appID, *image).Scan(&retired); err != nil {
+		return 0, err
+	}
+	if retired {
+		return 0, ErrImageNotRetained
 	}
 	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
 		return 0, err

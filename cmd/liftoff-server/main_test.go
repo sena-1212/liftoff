@@ -98,6 +98,49 @@ func TestRunRejectsBadClientIPHeader(t *testing.T) {
 	}
 }
 
+// 요구 7·10: 동시 작업 상한과 이미지 보관 설정이 잘못됐으면 DB에 연결하기 전에 그 변수 이름의 오류로 시작하지 않는다.
+func TestRunRejectsBadLimits(t *testing.T) {
+	for _, c := range []struct{ key, value, want string }{
+		{"LIFTOFF_MAX_DEPLOYMENTS", "0", "LIFTOFF_MAX_DEPLOYMENTS must be an integer of at least 1"},
+		{"LIFTOFF_MAX_DEPLOYMENTS", "many", "LIFTOFF_MAX_DEPLOYMENTS must be an integer of at least 1"},
+		{"LIFTOFF_MAX_MAINTENANCE", "-1", "LIFTOFF_MAX_MAINTENANCE must be an integer of at least 1"},
+		{"LIFTOFF_MAX_MAINTENANCE", "1.5", "LIFTOFF_MAX_MAINTENANCE must be an integer of at least 1"},
+		{"LIFTOFF_IMAGE_RETAIN", "-1", "LIFTOFF_IMAGE_RETAIN must be an integer of at least 0"},
+		{"LIFTOFF_IMAGE_PRUNE_INTERVAL", "1h30", "LIFTOFF_IMAGE_PRUNE_INTERVAL must be a duration of at least 1s"},
+		{"LIFTOFF_IMAGE_PRUNE_INTERVAL", "500ms", "LIFTOFF_IMAGE_PRUNE_INTERVAL must be a duration of at least 1s"},
+	} {
+		t.Run(c.key+"="+c.value, func(t *testing.T) {
+			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
+			t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
+			t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
+			t.Setenv("LIFTOFF_LISTEN_ADDR", "127.0.0.1:0")
+			t.Setenv(c.key, c.value)
+			if err := run(discardLogger()); err == nil || err.Error() != c.want {
+				t.Fatalf("run() = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+// 요구 7·10: 설정하지 않으면 기본값(배포 16, 유지보수 16, 보관 5, 정리 주기 1시간)이고, 설정하면 그 값이다. 보관은 0도 된다.
+func TestReadLimits(t *testing.T) {
+	for _, key := range []string{"LIFTOFF_MAX_DEPLOYMENTS", "LIFTOFF_MAX_MAINTENANCE", "LIFTOFF_IMAGE_RETAIN", "LIFTOFF_IMAGE_PRUNE_INTERVAL"} {
+		t.Setenv(key, "")
+	}
+	got, err := readLimits()
+	if want := (limits{16, 16, 5, time.Hour}); err != nil || got != want {
+		t.Fatalf("readLimits() = %+v, %v; want %+v", got, err, want)
+	}
+	t.Setenv("LIFTOFF_MAX_DEPLOYMENTS", "1")
+	t.Setenv("LIFTOFF_MAX_MAINTENANCE", "3")
+	t.Setenv("LIFTOFF_IMAGE_RETAIN", "0")
+	t.Setenv("LIFTOFF_IMAGE_PRUNE_INTERVAL", "10m")
+	got, err = readLimits()
+	if want := (limits{1, 3, 0, 10 * time.Minute}); err != nil || got != want {
+		t.Fatalf("readLimits() = %+v, %v; want %+v", got, err, want)
+	}
+}
+
 func TestClientIPHeader(t *testing.T) {
 	for _, ok := range []string{"", "CF-Connecting-IP", "X-Real-IP", "True-Client-IP", "x_y.z!#$%&'*+^`|~9"} {
 		if got, err := clientIPHeader(func(string) string { return ok }); err != nil || got != ok {

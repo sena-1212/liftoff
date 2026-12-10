@@ -173,6 +173,89 @@ type systemOptions struct {
 	checkInterval string // 프록시 점검 주기. 비우면 서버 기본값
 	silence       string // 에이전트가 명령을 실행 중이라고 알리지 않아도 기다리는 시간. 비우면 서버 기본값
 	grace         string // 종료 신호 뒤 진행 중인 작업을 기다리는 한도. 비우면 서버 기본값
+
+	// 아래는 에이전트의 한도 환경 변수다. 비우면 에이전트 기본값을 쓴다.
+	maxCommands string // LIFTOFF_MAX_COMMANDS
+	maxBuilds   string // LIFTOFF_MAX_BUILDS
+	appMemory   string // LIFTOFF_APP_MEMORY
+	appCPUs     string // LIFTOFF_APP_CPUS
+	appPIDs     string // LIFTOFF_APP_PIDS
+
+	// 아래는 서버의 상한·이미지 보관 환경 변수다. 비우면 서버 기본값을 쓴다.
+	maxDeployments     string // LIFTOFF_MAX_DEPLOYMENTS
+	maxMaintenance     string // LIFTOFF_MAX_MAINTENANCE
+	imageRetain        string // LIFTOFF_IMAGE_RETAIN
+	imagePruneInterval string // LIFTOFF_IMAGE_PRUNE_INTERVAL
+
+	// proxy가 있으면 공용 프록시 대신 그 프록시를 쓴다. 프록시를 다시 만드는 시험이 공용 프록시를 건드리지 않게 한다.
+	proxy *ownProxy
+}
+
+// ownProxy는 한 시험만 쓰는 프록시다. 공용 프록시와 이미지·네트워크가 같고 주소와 상태 볼륨이 다르다.
+// 프록시를 재시작·정지·재생성하는 시험은 반드시 이것을 쓴다. Docker Desktop(macOS)에서는 여러 네트워크에 붙은 채 (재)시작된
+// 컨테이너에서 네트워크 하나를 떼면 호스트 공개 포트가 죽는데, 공용 프록시가 그렇게 되면 이후 모든 시험의 요청이 실패한다.
+type ownProxy struct {
+	t       *testing.T
+	name    string
+	addr    string
+	url     string
+	volumes []string
+}
+
+func newOwnProxy(t *testing.T) *ownProxy {
+	t.Helper()
+	p := &ownProxy{t: t, name: uniqueName("liftoff-e2e-proxy")}
+	// 볼륨은 다시 만들 때마다 늘어난다. 컨테이너를 먼저 지워야 볼륨이 지워진다.
+	t.Cleanup(func() {
+		tryDocker("rm", "-f", p.name)
+		for _, v := range p.volumes {
+			tryDocker("volume", "rm", "-f", v)
+		}
+	})
+	p.start("")
+	return p
+}
+
+// start는 새 상태 볼륨으로 프록시를 띄운다. addr이 있으면 그 주소로 연다.
+func (p *ownProxy) start(addr string) {
+	p.t.Helper()
+	volume := fmt.Sprintf("%s-%d", p.name, len(p.volumes))
+	docker(p.t, "volume", "create", volume)
+	p.volumes = append(p.volumes, volume)
+	p.addr = startOwnProxy(p.t, p.name, volume, addr)
+	p.url = "http://" + p.addr
+}
+
+// recreate는 프록시 컨테이너를 지우고 새 볼륨으로 다시 만든다. 앱 네트워크 연결과 대상 등록이 모두 사라진다.
+func (p *ownProxy) recreate() {
+	p.t.Helper()
+	docker(p.t, "rm", "-f", p.name)
+	p.start(p.addr)
+}
+
+// proxyBase는 이 시스템이 쓰는 프록시의 HTTP 주소다.
+func (s *system) proxyBase() string {
+	if s.opts.proxy != nil {
+		return s.opts.proxy.url
+	}
+	return proxyURL
+}
+
+// restartProxy는 이 시스템의 시험 전용 프록시를 재시작한다. 공용 프록시는 재시작하지 않는다.
+func (s *system) restartProxy() {
+	s.t.Helper()
+	if s.opts.proxy == nil {
+		s.t.Fatal("restartProxy needs a test-only proxy (systemOptions.proxy)")
+	}
+	restartProxyContainer(s.t, s.opts.proxy.name)
+}
+
+// proxyName은 이 시스템이 쓰는 프록시 컨테이너의 이름이다.
+func (s *system) proxyName() string {
+	if s.opts.proxy != nil {
+		return s.opts.proxy.name
+	}
+	return proxyContainer
 }
 
 func newSystem(t *testing.T, opts systemOptions) *system {
@@ -188,6 +271,9 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	}
 	st, dsn := storetest.New(t)
 	s := &system{t: t, st: st, dsn: dsn, opts: opts, holdDir: t.TempDir(), operatorToken: defaultOperatorToken}
+	// 정리는 거꾸로 실행되므로 서버와 에이전트를 띄우기 전에 등록해야 그것들이 멈춘 뒤에 앱 자원을 지운다.
+	// DB(위의 storetest.New)와 시험 전용 프록시(newSystem을 부르기 전에 만든다)는 이 정리가 끝난 뒤에 닫힌다.
+	t.Cleanup(s.cleanupApps)
 	s.startServers()
 	s.token = s.machineToken("default")
 	s.agentURL = s.serverURL
@@ -198,7 +284,6 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	if !opts.noAgent {
 		s.agent = s.startAgent("agent", s.agentURL, s.token)
 	}
-	t.Cleanup(s.cleanupApps)
 	return s
 }
 
@@ -393,16 +478,28 @@ func (s *system) machineToken(name string) string {
 // startAgent는 serverURL의 서버에 연결하는 에이전트를 띄운다.
 func (s *system) startAgent(name, serverURL, token string) *process {
 	s.t.Helper()
-	return startProcess(s.t, name, "liftoff-agent",
-		"LIFTOFF_SERVER_URL="+serverURL,
-		"LIFTOFF_AGENT_TOKEN="+token,
-		"LIFTOFF_DOCKER_NETWORK="+proxyNetwork,
-		"LIFTOFF_PROXY_CONTAINER="+proxyContainer,
-		"LIFTOFF_DEPLOY_TIMEOUT="+s.opts.deployTimeout,
-		"LIFTOFF_DRAIN_TIMEOUT="+s.opts.drainTimeout,
-		"LIFTOFF_TEST_HOLD_DIR="+s.holdDir,
-		"DOCKER_HOST="+dockerHost(s.t),
-	)
+	// 앱 컨테이너는 에이전트가 앱마다 만드는 네트워크에 붙으므로 공용 네트워크를 알려 주지 않는다.
+	env := []string{
+		"LIFTOFF_SERVER_URL=" + serverURL,
+		"LIFTOFF_AGENT_TOKEN=" + token,
+		"LIFTOFF_PROXY_CONTAINER=" + s.proxyName(),
+		"LIFTOFF_DEPLOY_TIMEOUT=" + s.opts.deployTimeout,
+		"LIFTOFF_DRAIN_TIMEOUT=" + s.opts.drainTimeout,
+		"LIFTOFF_TEST_HOLD_DIR=" + s.holdDir,
+		"DOCKER_HOST=" + dockerHost(s.t),
+	}
+	for key, value := range map[string]string{
+		"LIFTOFF_MAX_COMMANDS": s.opts.maxCommands,
+		"LIFTOFF_MAX_BUILDS":   s.opts.maxBuilds,
+		"LIFTOFF_APP_MEMORY":   s.opts.appMemory,
+		"LIFTOFF_APP_CPUS":     s.opts.appCPUs,
+		"LIFTOFF_APP_PIDS":     s.opts.appPIDs,
+	} {
+		if value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	return startProcess(s.t, name, "liftoff-agent", env...)
 }
 
 // hold는 에이전트를 중단 지점에서 붙잡는다. release를 부를 때까지 그 지점에 온 명령이 멈춘다.
@@ -455,6 +552,11 @@ func (s *system) startServerAt(name, addr string) *process {
 		"LIFTOFF_PROXY_CHECK_INTERVAL": s.opts.checkInterval,
 		"LIFTOFF_COMMAND_SILENCE":      s.opts.silence,
 		"LIFTOFF_SHUTDOWN_GRACE":       s.opts.grace,
+
+		"LIFTOFF_MAX_DEPLOYMENTS":      s.opts.maxDeployments,
+		"LIFTOFF_MAX_MAINTENANCE":      s.opts.maxMaintenance,
+		"LIFTOFF_IMAGE_RETAIN":         s.opts.imageRetain,
+		"LIFTOFF_IMAGE_PRUNE_INTERVAL": s.opts.imagePruneInterval,
 	} {
 		if value != "" {
 			env = append(env, key+"="+value)
@@ -533,7 +635,7 @@ func (s *system) paused(app string) bool {
 // 거절한 요청이 아무것도 바꾸지 않았는지 볼 때 쓴다.
 func (s *system) state(app string) string {
 	s.t.Helper()
-	got := requestApp(s.t, app+".localhost", "/")
+	got := requestAppAt(s.t, s.proxyBase(), app+".localhost", "/")
 	out := fmt.Sprintf("answer=%d/%s/%s paused=%t", got.Status, got.SHA, got.Deployment, s.paused(app))
 	for _, r := range s.history(app) {
 		out += fmt.Sprintf(" %d:%s:%s:%t", r.ID, r.Kind, r.Status, r.Serving)
@@ -565,12 +667,12 @@ func (s *system) buildCommands(app string) int {
 	return n
 }
 
-// buildHeld는 그 기록의 빌드 명령을 에이전트가 가져가 붙잡고 있는지다(hold("build")를 건 뒤에 쓴다).
+// buildHeld는 그 기록의 빌드 명령을 에이전트가 허락받은 뒤 붙잡고 있는지다(hold("build")를 건 뒤에 쓴다).
 func (s *system) buildHeld(deploymentID int64) bool {
 	s.t.Helper()
 	var n int
 	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT count(*) FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'delivered'`,
+		SELECT count(*) FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started'`,
 		deploymentID).Scan(&n); err != nil {
 		s.t.Fatal(err)
 	}
@@ -599,17 +701,29 @@ func (s *system) agentConnected() bool {
 	return connected
 }
 
-// cleanupApps는 시험이 만든 앱의 컨테이너, 프록시 서비스, 이미지와 전환 호출의 결과 파일을 지운다.
+// cleanupApps는 시험이 만든 앱의 컨테이너, 프록시 서비스, 앱 네트워크, 이미지와 전환 호출의 결과 파일을 지운다.
 func (s *system) cleanupApps() {
+	proxy := s.proxyName()
 	for _, app := range s.apps {
 		if ids, _ := tryDocker("ps", "-aq", "--filter", "label=dev.liftoff.app="+app); ids != "" {
 			tryDocker(append([]string{"rm", "-f"}, strings.Fields(ids)...)...)
 		}
-		tryDocker("exec", proxyContainer, "kamal-proxy", "remove", app)
+		tryDocker("exec", proxy, "kamal-proxy", "remove", app)
+		// 앱 네트워크는 프록시가 붙어 있으면 지워지지 않는다. 컨테이너를 지운 뒤 프록시를 떼고 지운다.
+		if ids, _ := tryDocker("network", "ls", "-q", "--filter", "label=dev.liftoff.app="+app); ids != "" {
+			for _, id := range strings.Fields(ids) {
+				tryDocker("network", "disconnect", "-f", id, proxy)
+				tryDocker("network", "rm", id)
+			}
+		}
 		// 이름으로 지운다. 같은 내용으로 빌드한 다른 앱의 이미지와 ID가 같을 수 있어, ID로 지우면
 		// 그 앱의 컨테이너가 쓰는 동안에는 지워지지 않고 이름이 남는다.
 		if tags, _ := tryDocker("images", "--format", "{{.Repository}}:{{.Tag}}", "liftoff-"+app); tags != "" {
 			tryDocker(append([]string{"rmi", "-f"}, strings.Fields(tags)...)...)
+		}
+		// 이미지 정리가 태그를 먼저 떼어 이름이 없는 이미지가 남을 수 있으므로 라벨로도 지운다.
+		if ids, _ := tryDocker("images", "-aq", "--filter", "label=dev.liftoff.app="+app); ids != "" {
+			tryDocker(append([]string{"rmi", "-f"}, strings.Fields(ids)...)...)
 		}
 	}
 	// 결과 파일은 이 시험의 전환·재등록 호출 것만 지운다. 같은 프록시를 쓰는 다른 실행이 아직 읽지 않은 결과를 지우지 않는다.
@@ -621,7 +735,7 @@ func (s *system) cleanupApps() {
 		return
 	}
 	defer rows.Close()
-	driver := kamalproxy.New(dockerClient(s.t), proxyContainer)
+	driver := kamalproxy.New(dockerClient(s.t), proxy)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {

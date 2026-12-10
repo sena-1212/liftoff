@@ -76,23 +76,34 @@ func newProxyFacts(t *testing.T) *proxyFacts {
 // 프록시를 재시작하는 시험이 공용 프록시를 쓰는 다른 실행이나 로컬 앱의 요청과 exec를 끊지 않게 한다.
 func newProxyFactsOwnProxy(t *testing.T) *proxyFacts {
 	t.Helper()
-	image := docker(t, "inspect", proxyContainer, "--format", "{{.Config.Image}}")
 	name := uniqueName("liftoff-e2e-proxy")
 	docker(t, "volume", "create", name)
 	t.Cleanup(func() { tryDocker("volume", "rm", "-f", name) })
 	t.Cleanup(func() { tryDocker("rm", "-f", name) })
+	addr := startOwnProxy(t, name, name, "")
+	return newProxyFactsOn(t, name, "http://"+addr)
+}
+
+// startOwnProxy는 name 프록시를 공용 프록시와 같은 이미지·네트워크로 띄우고 호스트에 열린 주소를 돌려준다. 상태 볼륨은 volume이다.
+// fixedAddr가 비어 있지 않으면 그 주소에 연다(같은 주소로 프록시를 다시 만들 때).
+func startOwnProxy(t *testing.T, name, volume, fixedAddr string) string {
+	t.Helper()
+	image := docker(t, "inspect", proxyContainer, "--format", "{{.Config.Image}}")
 	// Docker가 고르는 포트(-p 127.0.0.1::80)는 컨테이너를 재시작하면 바뀌므로 빈 포트를 골라 고정한다.
 	// 고른 뒤 Docker가 바인딩하기 전에 다른 프로세스가 그 포트를 잡을 수 있어, 바인딩에 실패하면 새 포트로 다시 띄운다.
 	var addr string
 	for attempt := 1; ; attempt++ {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+		addr = fixedAddr
+		if addr == "" {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr = l.Addr().String()
+			l.Close()
 		}
-		addr = l.Addr().String()
-		l.Close()
 		out, err := tryDocker("run", "-d", "--name", name, "--network", proxyNetwork, "--restart", "unless-stopped",
-			"-p", addr+":80", "-v", name+":/home/kamal-proxy/.config/kamal-proxy", image)
+			"-p", addr+":80", "-v", volume+":/home/kamal-proxy/.config/kamal-proxy", image)
 		if err == nil {
 			break
 		}
@@ -101,9 +112,12 @@ func newProxyFactsOwnProxy(t *testing.T) *proxyFacts {
 		if !portTaken || attempt == 3 {
 			t.Fatalf("docker run proxy on %s (attempt %d): %v\n%s", addr, attempt, err, out)
 		}
+		if fixedAddr != "" {
+			time.Sleep(time.Second) // 방금 지운 프록시의 포트가 풀리기를 기다린다
+		}
 	}
 	waitProxyAnswers(t, name, "proxy to answer after start")
-	return newProxyFactsOn(t, name, "http://"+addr)
+	return addr
 }
 
 func newProxyFactsOn(t *testing.T, proxy, url string) *proxyFacts {
@@ -281,12 +295,6 @@ func (f *proxyFacts) requestApp(path string) appResponse {
 func (f *proxyFacts) proxyStartedAt() string {
 	f.t.Helper()
 	return docker(f.t, "inspect", f.proxy, "--format", "{{.State.StartedAt}}")
-}
-
-// restartProxy는 공용 프록시를 재시작한다.
-func restartProxy(t *testing.T) {
-	t.Helper()
-	restartProxyContainer(t, proxyContainer)
 }
 
 func restartProxyContainer(t *testing.T, proxy string) {

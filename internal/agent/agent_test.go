@@ -46,6 +46,10 @@ func (s *fakeServer) Grant(ctx context.Context, id string, req GrantRequest) (Gr
 }
 
 func (s *fakeServer) Result(ctx context.Context, id string, req ResultRequest) error {
+	// 실제 HTTP 보고처럼 취소된 컨텍스트로는 보내지 못한다. 멈추는 중의 결과 보고가 취소와 분리됐는지 시험이 잡게 한다.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	s.results[id] = req
 	s.mu.Unlock()

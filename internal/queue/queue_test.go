@@ -57,7 +57,18 @@ func (f *fixture) push(app store.App) store.Deployment {
 // connectAgent는 기본 머신의 에이전트가 방금 명령을 가져간 것으로 만든다.
 func (f *fixture) connectAgent() {
 	f.t.Helper()
-	if _, err := f.q.Poll(context.Background(), f.machine(), "agent-1", nil, 0); err != nil {
+	f.heartbeat("agent-1")
+}
+
+// heartbeat는 기본 머신의 에이전트 instance가 명령을 하나도 가져가지 않고 폴링한 것으로 만든다. 남은 자리는 모르는 채로
+// 둬서(옛 에이전트처럼) 차례를 잡는 데 영향을 주지 않는다.
+func (f *fixture) heartbeat(instance string) {
+	f.t.Helper()
+	ctx := context.Background()
+	if _, err := f.q.Poll(ctx, f.machine(), instance, nil, &queue.Capacity{}); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET free_commands = NULL, free_builds = NULL WHERE id = $1`, f.machine()); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -285,15 +296,15 @@ func TestCommandLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 다른 머신의 에이전트는 이 명령을 받지 못한다.
-	if got, err := f.q.Poll(ctx, machine+1, "other-machine", nil, 10); err != nil || len(got) != 0 {
+	if got, err := f.q.Poll(ctx, machine+1, "other-machine", nil, nil); err != nil || len(got) != 0 {
 		t.Fatalf("poll from another machine = %v, %v", got, err)
 	}
 	// 가져가기 전에는 허락받을 수 없다.
-	delivered, err := f.q.Poll(ctx, machine, "agent-1", nil, 10)
+	delivered, err := f.q.Poll(ctx, machine, "agent-1", nil, nil)
 	if err != nil || len(delivered) != 1 || delivered[0].ID != id || delivered[0].Kind != queue.CommandStart {
 		t.Fatalf("poll = %+v, %v", delivered, err)
 	}
-	if again, _ := f.q.Poll(ctx, machine, "agent-1", []string{id}, 10); len(again) != 0 {
+	if again, _ := f.q.Poll(ctx, machine, "agent-1", []string{id}, nil); len(again) != 0 {
 		t.Fatalf("command delivered twice: %+v", again)
 	}
 
@@ -342,7 +353,7 @@ func TestGrantRefusesOldGeneration(t *testing.T) {
 	deliveredID, _ := f.q.CreateCommand(ctx, *job, queue.CommandSwitch, map[string]string{})
 	startedID, _ := f.q.CreateCommand(ctx, *job, queue.CommandStart, map[string]string{})
 	// 뒤의 둘만 전달하려고 먼저 만든 명령을 건너뛸 수 없으므로 셋 다 가져가고, 하나만 허락받는다.
-	if got, _ := f.q.Poll(ctx, machine, "agent-1", nil, 10); len(got) != 3 {
+	if got, _ := f.q.Poll(ctx, machine, "agent-1", nil, nil); len(got) != 3 {
 		t.Fatalf("poll delivered %d commands, want 3", len(got))
 	}
 	if granted, _ := f.q.Grant(ctx, machine, startedID, "agent-1", "", nil); !granted {

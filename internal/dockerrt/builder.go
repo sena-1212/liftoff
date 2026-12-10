@@ -1,8 +1,9 @@
 package dockerrt
 
 import (
-	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -31,11 +32,10 @@ var _ deploy.Builder = (*Builder)(nil)
 const (
 	defaultCloneTimeout = 5 * time.Minute
 	defaultBuildTimeout = 20 * time.Minute
-	outputTailBytes     = 2000
 )
 
-// queryTimeout은 빌드 안의 짧은 조회(이미지 확인, 커밋 확인) 한 번을 기다리는 시간이다(kubelet runtimeRequestTimeout의
-// 기본값, 에이전트의 호출당 제한 시간과 같다). Docker 데몬이 응답하지 않아도 빌드 명령이 실행 중으로 계속 남지 않게 한다.
+// queryTimeout은 빌드 안의 짧은 조회(커밋 확인) 한 번을 기다리는 시간이다(kubelet runtimeRequestTimeout의
+// 기본값, 에이전트의 호출당 제한 시간과 같다). 조회가 돌아오지 않아도 빌드 명령이 실행 중으로 계속 남지 않게 한다.
 // 시험에서 줄일 수 있게 변수로 둔다.
 var queryTimeout = 2 * time.Minute
 
@@ -57,22 +57,40 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (string, e
 		return "", fmt.Errorf("stat Dockerfile: %w", err)
 	}
 
-	tag := fmt.Sprintf("liftoff-%s:%d", req.AppName, req.DeploymentID)
-	if err := b.run(ctx, b.buildTimeout(), "docker build", "",
-		"docker", "build", "--quiet",
+	// 같은 배포의 빌드가 둘 돌 수 있다(차례를 잃은 서버의 빌드가 에이전트에서 이어지는 동안 다시 시도한 빌드).
+	// 태그는 빌드마다 새로 만들어 다른 빌드가 같은 태그를 옮기지 못하게 한다. Docker는 ID로 지울 때도 그 ID의 태그를
+	// 이름으로 지우므로, 태그가 겹치면 정리가 다른 빌드의 새 이미지에서 태그를 뗄 수 있다.
+	// 이미지 ID도 태그로 조회하지 않고 이 빌드가 --iidfile로 적은 파일에서 읽는다.
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return "", fmt.Errorf("generate image tag: %w", err)
+	}
+	tag := fmt.Sprintf("liftoff-%s:%d-%s", req.AppName, req.DeploymentID, hex.EncodeToString(suffix))
+	iidFile := filepath.Join(dir, "image-id")
+	args := []string{"build", "--quiet",
 		"--tag", tag,
-		"--build-arg", "LIFTOFF_COMMIT_SHA="+req.CommitSHA,
-		"--build-arg", "LIFTOFF_DEPLOYMENT_ID="+strconv.FormatInt(req.DeploymentID, 10),
-		"--label", LabelApp+"="+req.AppName,
-		"--label", LabelDeploymentID+"="+strconv.FormatInt(req.DeploymentID, 10),
-		src); err != nil {
+		"--iidfile", iidFile,
+		"--build-arg", "LIFTOFF_COMMIT_SHA=" + req.CommitSHA,
+		"--build-arg", "LIFTOFF_DEPLOYMENT_ID=" + strconv.FormatInt(req.DeploymentID, 10),
+		"--label", LabelApp + "=" + req.AppName,
+		"--label", LabelDeploymentID + "=" + strconv.FormatInt(req.DeploymentID, 10),
+	}
+	// 옛 서버가 보내지 않은 앱 ID는 이미지에 기록하지 않는다.
+	if req.AppID != 0 {
+		args = append(args, "--label", LabelAppID+"="+strconv.FormatInt(req.AppID, 10))
+	}
+	if err := b.run(ctx, b.buildTimeout(), "docker build", "", "docker", append(args, src)...); err != nil {
 		return "", err
 	}
-	out, err := query(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", tag)
+	data, err := os.ReadFile(iidFile) // #nosec G304 -- 이 빌드가 만든 임시 폴더 안의 경로다.
 	if err != nil {
-		return "", fmt.Errorf("inspect built image %s: %w", tag, err)
+		return "", fmt.Errorf("read built image ID: %w", err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	id := strings.TrimSpace(string(data))
+	if id == "" {
+		return "", fmt.Errorf("read built image ID: %s is empty", iidFile)
+	}
+	return id, nil
 }
 
 // gitProtocols는 등록 때 허용한 전송 방식(http, https, file)만 쓰게 하는 git 설정이다.
@@ -128,10 +146,10 @@ func (b *Builder) buildTimeout() time.Duration {
 func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, name string, args ...string) error {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, name, args...)
+	cmd := exec.CommandContext(runCtx, name, args...) // #nosec G702 -- 실행 파일과 옵션은 코드에서 정하고, 값은 셸 없이 별도 인자로 넘긴다.
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	var output bytes.Buffer
+	var output outputTail
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	cmd.WaitDelay = 5 * time.Second
@@ -147,7 +165,7 @@ func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, nam
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return deploy.Failf("%s failed: %s", what, tail(output.String()))
+		return deploy.Failf("%s failed: %s", what, output.String())
 	}
 	return fmt.Errorf("%s: %w", what, err) // 명령을 시작하지 못했다(git이나 docker가 없음)
 }
@@ -164,16 +182,4 @@ func query(ctx context.Context, name string, args ...string) ([]byte, error) {
 		return nil, ctx.Err()
 	}
 	return out, err
-}
-
-// tail은 출력의 끝부분만 남긴다. 실패 이유로 기록한다.
-func tail(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > outputTailBytes {
-		s = "..." + s[len(s)-outputTailBytes:]
-	}
-	if s == "" {
-		return "(no output)"
-	}
-	return s
 }

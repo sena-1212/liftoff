@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,11 +50,14 @@ type Queue struct {
 	Lease time.Duration
 	// CommandSilence는 에이전트가 가져간 명령을 실행 중이라고 알리지 않아도 기다리는 시간이다.
 	CommandSilence time.Duration
+	// PruneInterval은 새로 끝난 기록이 없어도 앱의 이미지를 다시 정리하는 주기다.
+	PruneInterval time.Duration
 }
 
 // New는 Queue를 만든다. owner는 이 서버 프로세스를 구별하는 값이며, 앱의 작업 차례를 잡을 때 적는다.
 func New(pool *pgxpool.Pool, owner string) *Queue {
-	return &Queue{pool: pool, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence}
+	return &Queue{pool: pool, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
+		PruneInterval: DefaultPruneInterval}
 }
 
 // Job은 가져간 배포 기록 한 건이다.
@@ -322,8 +326,19 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 			job.AppID, job.DeploymentID); err != nil {
 			return err
 		}
+		if err := unretireServingImage(ctx, tx, job.AppID, job.DeploymentID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
+}
+
+// 다시 서비스한 이미지는 디스크에 있으므로 롤백 대상으로 삼을 수 있다.
+func unretireServingImage(ctx context.Context, tx pgx.Tx, appID, deploymentID int64) error {
+	_, err := tx.Exec(ctx, `
+		DELETE FROM retired_images r USING deployments d
+		WHERE r.app_id = $1 AND d.id = $2 AND d.app_id = r.app_id AND d.image = r.image`, appID, deploymentID)
+	return err
 }
 
 // MarkVerifying은 결과를 알 수 없게 된 기록을 확인 중으로 바꾼다. 세대를 올려, 그때까지 만든 명령 가운데
@@ -383,12 +398,13 @@ const (
 	CommandRegister CommandKind = "register" // 프록시가 잃은 대상의 재등록
 	CommandSweep    CommandKind = "sweep"    // 남은 컨테이너 정리
 	CommandAbort    CommandKind = "abort"    // 끝났는지 모르는 전환의 새 컨테이너를 멈춰 결과를 확정
+	CommandPrune    CommandKind = "prune"    // 앱의 쓰지 않는 이미지 정리
 )
 
-// NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령이 그렇다.
+// NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령과, 무효가 된 채 빌드 자리를 잡지 않도록 빌드가 그렇다.
 func (k CommandKind) NeedsGrant() bool {
 	switch k {
-	case CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort:
+	case CommandBuild, CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort, CommandPrune:
 		return true
 	}
 	return false
@@ -496,10 +512,20 @@ func (q *Queue) CreateCommand(ctx context.Context, job Job, kind CommandKind, pa
 // 그 명령을 실행 중이라고 알리지 않으면 그때까지의 명령과 함께 ErrAgentLost를 돌려준다.
 // 아직 가져가지 않은 명령도 그 머신의 에이전트가 CommandSilence 동안 명령을 가져가지 않았으면 같다(연결이 끊긴 것이다).
 func (q *Queue) WaitCommand(ctx context.Context, id string) (Command, error) {
+	return q.WaitCommandWithin(ctx, id, 0)
+}
+
+// ErrNotDelivered는 에이전트가 기한 안에 명령을 가져가지 않아 그 명령을 무효로 바꿨을 때 돌려준다. 명령은 실행되지 않는다.
+var ErrNotDelivered = errors.New("queue: the agent did not take the command in time")
+
+// WaitCommandWithin은 WaitCommand와 같지만, deliverWithin이 0보다 크면 명령을 만든 뒤 그 시간 안에 에이전트가
+// 가져가지 않은 명령을 무효로 바꾸고 ErrNotDelivered를 돌려준다. 에이전트가 연결돼 있어도 자리가 없어 가져가지 않는
+// 동안, 그 명령을 기다리는 차례가 서버의 자리를 오래 쥐지 않게 한다. 이미 가져간 명령에는 이 기한을 쓰지 않는다.
+func (q *Queue) WaitCommandWithin(ctx context.Context, id string, deliverWithin time.Duration) (Command, error) {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		var agentLost bool
+		var agentLost, late bool
 		cmd, err := scanCommand(q.pool.QueryRow(ctx, `
 			SELECT `+commandColumns+`,
 			       status IN ('delivered', 'started') AND (
@@ -509,8 +535,9 @@ func (q *Queue) WaitCommand(ctx context.Context, id string) (Command, error) {
 			           OR outcome IS NOT NULL)
 			       OR status = 'pending' AND COALESCE(
 			           (SELECT m.agent_seen_at FROM machines m WHERE m.id = commands.machine_id)
-			               < now() - make_interval(secs => $2), true)
-			FROM commands WHERE id = $1`, id, q.CommandSilence.Seconds()), &agentLost)
+			               < now() - make_interval(secs => $2), true),
+			       status = 'pending' AND $3::float8 > 0 AND created_at < now() - make_interval(secs => $3::float8)
+			FROM commands WHERE id = $1`, id, q.CommandSilence.Seconds(), deliverWithin.Seconds()), &agentLost, &late)
 		if err != nil {
 			return Command{}, err
 		}
@@ -520,6 +547,19 @@ func (q *Queue) WaitCommand(ctx context.Context, id string) (Command, error) {
 		if agentLost {
 			return cmd, ErrAgentLost
 		}
+		if late {
+			// 폴링이 같은 행을 잠가 전달하는 중이면 그 뒤에 상태를 다시 보므로, 전달된 명령은 무효로 바뀌지 않는다.
+			tag, err := q.pool.Exec(ctx, `
+				UPDATE commands SET status = 'void', finished_at = now() WHERE id = $1 AND status = 'pending'`, id)
+			if err != nil {
+				return Command{}, err
+			}
+			if tag.RowsAffected() == 1 {
+				cmd.Status = CommandVoid
+				return cmd, ErrNotDelivered
+			}
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return Command{}, ctx.Err()
@@ -528,9 +568,33 @@ func (q *Queue) WaitCommand(ctx context.Context, id string) (Command, error) {
 	}
 }
 
-// Poll은 에이전트가 부른다. 그 머신의 대기 중인 명령을 가져가 전달됨으로 바꾸고,
-// 에이전트의 인스턴스 ID와 실행 중이라고 알린 명령을 기록한다.
-func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, limit int) ([]Command, error) {
+// MaxPollCommands는 폴링 한 번에 넘기는 명령 수의 상한이다. 남은 자리를 알리지 않는 에이전트에도 이만큼 넘긴다.
+const MaxPollCommands = 16
+
+// Capacity는 에이전트가 지금 더 받을 수 있는 명령 수(Commands)와 그 가운데 빌드 수(Builds)다.
+type Capacity struct {
+	Commands int
+	Builds   int
+}
+
+// HasFreeCommands는 마지막 폴링에서 전체 자리가 0이라고 알렸는지 본다. 모르는 경우에는 명령을 보낼 수 있다.
+func (q *Queue) HasFreeCommands(ctx context.Context, machineID int64) (bool, error) {
+	var available bool
+	err := q.pool.QueryRow(ctx, `SELECT free_commands IS DISTINCT FROM 0 FROM machines WHERE id = $1`, machineID).Scan(&available)
+	return available, err
+}
+
+// Poll은 에이전트가 부른다. 에이전트의 인스턴스 ID와 실행 중이라고 알린 명령을 먼저 기록하고,
+// 그 머신의 대기 중인 명령을 오래된 순으로 가져가 전달됨으로 바꾼다. capacity가 nil이면(남은 자리를 알리지 않는
+// 옛 에이전트) MaxPollCommands개까지 넘긴다. 있으면 전체는 Commands까지, 빌드는 Builds까지만 넘기며,
+// 빌드 자리가 없어도 빌드가 아닌 명령은 넘긴다. 자리가 0이어도 보고는 기록한다.
+// 알린 자리에서 넘긴 수를 빼 machines의 전체·빌드 자리에 적어, 받을 수 없는 일이 서버의 자리를 잡지 않게 한다.
+func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *Capacity) ([]Command, error) {
+	limit, builds := MaxPollCommands, MaxPollCommands
+	if capacity != nil {
+		limit = min(max(capacity.Commands, 0), MaxPollCommands)
+		builds = min(max(capacity.Builds, 0), limit)
+	}
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -550,20 +614,78 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			return nil, err
 		}
 	}
+	// recordFree는 넘긴 뒤의 남은 자리를 적는다. 남은 자리를 알리지 않는 옛 에이전트면 모른다(NULL).
+	// 빌드 자리에서는 시작했지만 빌드 명령을 아직 넘기지 않은 배포(StartNext가 예약한 자리)도 뺀다. 에이전트가 알린
+	// 값에는 아직 없으므로, 빼지 않으면 그 예약이 사라져 자리보다 많은 빌드가 시작된다. 배포가 끝나거나 빌드 명령을
+	// 넘기면 빠진다. 이 트랜잭션은 처음에 machines 행을 잠그므로, StartNext의 예약과 이 계산은 한쪽이 끝난 뒤에 돈다.
+	recordFree := func(delivered int, deliveredBuilds int) error {
+		var free, freeBuilds *int
+		if capacity != nil {
+			// 알린 값이 커도 실제 남은 자리를 적되, integer 열의 범위는 넘기지 않는다.
+			n := min(max(max(capacity.Commands, 0)-delivered, 0), math.MaxInt32)
+			b := min(max(max(capacity.Builds, 0)-deliveredBuilds, 0), math.MaxInt32)
+			free = &n
+			freeBuilds = &b
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE machines SET free_commands = $2,
+			    free_builds = CASE WHEN $3::integer IS NULL THEN NULL ELSE GREATEST($3::integer - (
+			        SELECT count(*) FROM deployments d JOIN apps a ON a.id = d.app_id
+			        WHERE a.machine_id = $1 AND d.status = 'running'
+			          AND `+sqlNeedsBuild+`
+			          AND NOT EXISTS (SELECT 1 FROM commands c
+			                          WHERE c.deployment_id = d.id AND c.kind = 'build' AND c.status <> 'pending')
+			    ), 0) END
+			WHERE id = $1`, machineID, free, freeBuilds)
+		return err
+	}
+	if limit == 0 {
+		if err := recordFree(0, 0); err != nil {
+			return nil, err
+		}
+		return []Command{}, tx.Commit(ctx)
+	}
+	// 빌드와 빌드가 아닌 명령을 각 자리만큼 오래된 순으로 잠가 뽑고, 합친 것에서 오래된 순으로 전체 자리만큼 넘긴다.
+	// 따로 뽑으므로 빌드가 많이 쌓여 있어도 빌드 자리가 없을 때 그 뒤의 다른 명령이 넘어간다.
+	// 뽑았지만 넘기지 않은 행의 잠금은 이 트랜잭션이 끝나면 풀린다.
 	rows, err := tx.Query(ctx, `
-		UPDATE commands SET status = 'delivered', agent_instance_id = $2, delivered_at = now(), reported_at = now()
-		WHERE id IN (
-			SELECT id FROM commands
-			WHERE machine_id = $1 AND status = 'pending'
-			ORDER BY created_at
+		WITH builds AS (
+			SELECT id, created_at FROM commands
+			WHERE machine_id = $1 AND status = 'pending' AND kind = 'build'
+			ORDER BY created_at, id
+			LIMIT $4
+			FOR UPDATE SKIP LOCKED
+		), others AS (
+			SELECT id, created_at FROM commands
+			WHERE machine_id = $1 AND status = 'pending' AND kind <> 'build'
+			ORDER BY created_at, id
 			LIMIT $3
-			FOR UPDATE SKIP LOCKED)
-		RETURNING `+commandColumns, machineID, instanceID, limit)
+			FOR UPDATE SKIP LOCKED
+		), picked AS (
+			SELECT id FROM (SELECT * FROM builds UNION ALL SELECT * FROM others) c
+			ORDER BY created_at, id
+			LIMIT $3
+		), delivered AS (
+			UPDATE commands SET status = 'delivered', agent_instance_id = $2, delivered_at = now(), reported_at = now()
+			WHERE id IN (SELECT id FROM picked)
+			RETURNING *
+		)
+		SELECT `+commandColumns+` FROM delivered ORDER BY delivered.created_at, delivered.id`,
+		machineID, instanceID, limit, builds)
 	if err != nil {
 		return nil, err
 	}
 	commands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Command, error) { return scanCommand(row) })
 	if err != nil {
+		return nil, err
+	}
+	var deliveredBuilds int
+	for _, cmd := range commands {
+		if cmd.Kind == CommandBuild {
+			deliveredBuilds++
+		}
+	}
+	if err := recordFree(len(commands), deliveredBuilds); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -573,7 +695,8 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 }
 
 // Grant는 에이전트가 컨테이너 실행·전환·삭제를 시작해도 되는지 정한다.
-// 명령을 가져간 그 에이전트 인스턴스이고 명령의 세대가 앱의 현재 세대와 같을 때만 허락한다.
+// 명령을 가져간 그 에이전트 인스턴스이고, 명령의 세대가 앱의 현재 세대와 같고, 그 세대의 작업 차례가 아직
+// 잡혀 있을(임대가 유효할) 때만 허락한다. 작업 차례를 가진 서버가 보낸 명령만 실행된다.
 // 허락하지 않는 명령은 무효로 바꾼다. 허락 응답이 유실됐을 때를 위해, 같은 인스턴스가 GrantTimeout 안에
 // 다시 물으면 같은 답을 준다.
 func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceID, handle string, info json.RawMessage) (bool, error) {
@@ -591,8 +714,7 @@ func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceI
 	if err != nil {
 		return false, err
 	}
-	appGeneration, err := lockApp(ctx, tx, appID)
-	if err != nil {
+	if _, err := lockApp(ctx, tx, appID); err != nil {
 		return false, err
 	}
 	var (
@@ -608,8 +730,17 @@ func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceI
 		commandID, GrantTimeout.Seconds()).Scan(&status, &generation, &agent, &grantRecent); err != nil {
 		return false, err
 	}
+	// 명령을 보낸 실행이 아직 작업 차례를 쥐고 있을 때만 허락한다: 세대가 같고, 차례가 놓이지 않았고, 임대가 살아 있다.
+	// 세대만 보면 차례를 놓은 뒤나, 임대가 만료됐는데 아직 아무도 넘겨받지 않은 동안의 명령도 허락된다.
+	// 만료는 Renew처럼 두 잠금을 모두 얻은 뒤 새 문장의 시각으로 본다. 잠그는 문장 안에서 계산하면 잠금을 기다리기
+	// 전의 값으로 판정할 수 있다(그 사이 임대가 만료될 수 있다).
+	var current bool
+	if err := tx.QueryRow(ctx, `
+		SELECT generation = $2 AND turn_holder IS NOT NULL AND turn_expires_at >= clock_timestamp()
+		FROM apps WHERE id = $1`, appID, generation).Scan(&current); err != nil {
+		return false, err
+	}
 	sameAgent := agent != nil && *agent == instanceID
-	current := generation == appGeneration
 
 	switch {
 	case status == CommandDelivered && sameAgent && current:

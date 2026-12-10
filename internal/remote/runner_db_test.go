@@ -1,0 +1,512 @@
+package remote
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/agent"
+	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
+)
+
+// fakeAgent는 시험용 에이전트다. 명령을 Poll로 가져가 허락이 필요하면 Grant를 받고 바로 성공으로 답한다.
+// 프록시의 대상은 앱마다 기억해 전환과 조회에 쓴다. hold가 닫히지 않은 앱의 빌드는 끝내지 않고 실행 중으로 알린다.
+type fakeAgent struct {
+	q       *queue.Queue
+	st      *store.Store
+	machine int64
+
+	mu       sync.Mutex
+	running  map[string]bool
+	targets  map[string]string        // 앱 이름 → 프록시의 대상 컨테이너
+	hold     map[string]chan struct{} // 앱 이름 → 닫히면 그 앱의 빌드를 끝낸다
+	images   map[int64][]string       // 앱 ID → 빌드했고 아직 정리하지 않은 이미지
+	capacity *queue.Capacity
+	// staleFree가 참이면 폴링 뒤 서버에 적힌 남은 자리를 모름(NULL)으로 되돌린다. 자리가 없다고 알린 직후에 서버가
+	// 차례를 잡는 틈을 흉내 낸다(그때는 전달 기한이 막는다).
+	staleFree bool
+	// pollMu는 폴링과 자리 알림 바꾸기를 직렬로 만든다. 전환을 끝내기 전에 알림을 바꿔 두면 그 뒤 폴링이 옛 값으로 덮어쓰지 않는다.
+	pollMu sync.Mutex
+	// starve는 첫 전환 명령을 끝내기 전에 정해져, 그 뒤 배포 뒤 정리 판단에 보이는 자리 알림을 고정한다.
+	// starveUnknown: 남은 자리를 알리지 않고(NULL) 정리 명령이 무효가 될 때까지 아무 명령도 가져가지 않는다. 정리 명령이 만들어지지만 전달되지 않는다.
+	// starveZero: 남은 자리 0을 계속 알린다. 서버는 정리 명령을 만들지 않는다.
+	starve starveMode
+	// starveOnSwitch가 있으면 첫 전환 명령을 끝내기 전에 starve로 바꾼다. 배포가 끝나는 때와 맞추려는 것이다.
+	starveOnSwitch starveMode
+}
+
+type starveMode int
+
+const (
+	starveNone starveMode = iota
+	starveUnknown
+	starveZero
+)
+
+const fakeProxy = "proxy-1"
+
+func (a *fakeAgent) setCapacity(c *queue.Capacity, staleFree bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.capacity = c
+	a.staleFree = staleFree
+}
+
+func (a *fakeAgent) loop(ctx context.Context, t *testing.T) {
+	for ctx.Err() == nil {
+		cmds, err := a.pollOnce(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				t.Errorf("poll: %v", err)
+			}
+			return
+		}
+		for _, cmd := range cmds {
+			a.mu.Lock()
+			a.running[cmd.ID] = true
+			a.mu.Unlock()
+			go a.handle(ctx, t, cmd)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func (a *fakeAgent) pollOnce(ctx context.Context) ([]queue.Command, error) {
+	a.pollMu.Lock()
+	defer a.pollMu.Unlock()
+	a.mu.Lock()
+	ids := make([]string, 0, len(a.running))
+	for id := range a.running {
+		ids = append(ids, id)
+	}
+	capacity, staleFree, starve := a.capacity, a.staleFree, a.starve
+	a.mu.Unlock()
+	if starve == starveUnknown {
+		// 정리 명령이 무효가 되면(배포 뒤 정리를 포기한 것) 다음 배포의 점검 명령을 가져가도록 되돌린다.
+		var voided bool
+		if err := a.st.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM commands WHERE kind = 'prune' AND status = 'void')`).Scan(&voided); err != nil {
+			return nil, err
+		}
+		if voided {
+			starve = starveNone
+		}
+	}
+	switch starve {
+	case starveUnknown:
+		// 폴링하지 않고 보고 시각만 갱신해 머신을 살려 둔다. 이 값은 폴링이 덮어쓰지 않으므로 NULL로 고정된다.
+		_, err := a.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now(), free_commands = NULL, free_builds = NULL WHERE id = $1`, a.machine)
+		return nil, err
+	case starveZero:
+		capacity, staleFree = &queue.Capacity{}, false
+	}
+	cmds, err := a.q.Poll(ctx, a.machine, "fake-agent", ids, capacity)
+	if err == nil && staleFree {
+		_, err = a.st.Pool().Exec(ctx, `UPDATE machines SET free_commands = NULL, free_builds = NULL WHERE id = $1`, a.machine)
+	}
+	return cmds, err
+}
+
+// starveNow는 이 시점부터 자리 알림을 mode로 고정한다. 그 값이 서버에 적힌 뒤에 돌아온다.
+func (a *fakeAgent) starveNow(ctx context.Context, mode starveMode) error {
+	a.pollMu.Lock()
+	defer a.pollMu.Unlock()
+	a.mu.Lock()
+	a.starve = mode
+	a.mu.Unlock()
+	if mode == starveZero {
+		_, err := a.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now(), free_commands = 0, free_builds = 0 WHERE id = $1`, a.machine)
+		return err
+	}
+	return nil
+}
+
+func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command) {
+	defer func() {
+		a.mu.Lock()
+		delete(a.running, cmd.ID)
+		a.mu.Unlock()
+	}()
+	if cmd.Kind.NeedsGrant() {
+		info, _ := json.Marshal(agent.SwitchGrantInfo{ProxyInstance: fakeProxy})
+		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", "", info)
+		if err != nil || !granted {
+			return
+		}
+	}
+	var result any = struct{}{}
+	switch cmd.Kind {
+	case queue.CommandBuild:
+		var req deploy.BuildRequest
+		json.Unmarshal(cmd.Payload, &req)
+		a.mu.Lock()
+		gate := a.hold[req.AppName]
+		a.mu.Unlock()
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return
+			}
+		}
+		imageID := "sha256:" + cmd.ID
+		a.mu.Lock()
+		a.images[req.AppID] = append(a.images[req.AppID], imageID)
+		a.mu.Unlock()
+		result = agent.BuildResult{Image: imageID}
+	case queue.CommandSwitch, queue.CommandRegister:
+		var req deploy.SwitchRequest
+		json.Unmarshal(cmd.Payload, &req)
+		a.mu.Lock()
+		a.targets[req.AppName] = req.Container
+		mode := a.starveOnSwitch
+		a.mu.Unlock()
+		if cmd.Kind == queue.CommandSwitch && mode != starveNone {
+			if err := a.starveNow(ctx, mode); err != nil && ctx.Err() == nil {
+				t.Errorf("starve: %v", err)
+			}
+		}
+		result = deploy.SwitchObservation{Call: deploy.CallSucceeded, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
+			TargetKnown: true, Target: req.Container}
+	case queue.CommandObserve:
+		var req agent.ObservePayload
+		json.Unmarshal(cmd.Payload, &req)
+		a.mu.Lock()
+		target := a.targets[req.AppName]
+		a.mu.Unlock()
+		result = deploy.SwitchObservation{ProxyInstance: fakeProxy, TargetKnown: true, Target: target}
+	case queue.CommandSweep:
+		var req agent.SweepPayload
+		json.Unmarshal(cmd.Payload, &req)
+		result = agent.SweepResult{Removed: req.Remove, Absent: []string{}}
+	case queue.CommandPrune:
+		var req agent.PrunePayload
+		json.Unmarshal(cmd.Payload, &req)
+		res := agent.PruneResult{Removed: []string{}, InUse: []string{}}
+		a.mu.Lock()
+		a.images[req.AppID] = slices.DeleteFunc(a.images[req.AppID], func(id string) bool {
+			if slices.Contains(req.Keep, id) {
+				return false
+			}
+			res.Removed = append(res.Removed, id)
+			return true
+		})
+		a.mu.Unlock()
+		result = res
+	}
+	raw, _ := json.Marshal(result)
+	if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, "fake-agent", queue.OutcomeOK, "", raw); err != nil && ctx.Err() == nil {
+		t.Errorf("finish %s: %v", cmd.Kind, err)
+	}
+}
+
+type runnerFixture struct {
+	t     *testing.T
+	st    *store.Store
+	agent *fakeAgent
+	n     atomic.Int64
+}
+
+// startRunner는 실제 DB와 Runner, 시험용 에이전트를 띄운다. configure로 Runner 값을 바꾼다.
+func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
+	st, _ := storetest.New(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	q := queue.New(st.Pool(), "server-1")
+	var machine int64
+	if err := st.Pool().QueryRow(ctx, `SELECT id FROM machines WHERE name = 'default'`).Scan(&machine); err != nil {
+		t.Fatal(err)
+	}
+	fa := &fakeAgent{q: q, st: st, machine: machine, running: map[string]bool{}, targets: map[string]string{},
+		hold: map[string]chan struct{}{}, images: map[int64][]string{}}
+	agentDone := make(chan struct{})
+	go func() { defer close(agentDone); fa.loop(ctx, t) }()
+	r := &Runner{Queue: q, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond,
+		CheckInterval: 300 * time.Millisecond, Grace: 2 * time.Second}
+	configure(r)
+	runnerDone := make(chan struct{})
+	go func() { defer close(runnerDone); r.Run(ctx) }()
+	t.Cleanup(func() {
+		fa.mu.Lock()
+		for name, gate := range fa.hold {
+			close(gate)
+			delete(fa.hold, name)
+		}
+		fa.mu.Unlock()
+		cancel()
+		<-runnerDone
+		<-agentDone
+	})
+	return &runnerFixture{t: t, st: st, agent: fa}
+}
+
+func (f *runnerFixture) app(name string) store.App {
+	f.t.Helper()
+	app, err := f.st.CreateApp(context.Background(), store.NewApp{
+		Name: name, RepoURL: "/repos/" + name, RepoKey: "/repos/" + name, Branch: "main", HealthPath: "/up", Port: 80,
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return app
+}
+
+func (f *runnerFixture) push(app store.App) int64 {
+	f.t.Helper()
+	n := f.n.Add(1)
+	created, err := f.st.CreateAutoDeployments(context.Background(), store.Push{
+		DeliveryID: fmt.Sprintf("d-%d", n), RepoKey: app.RepoKey, Branch: "main", CommitSHA: fmt.Sprintf("sha-%d", n),
+	})
+	if err != nil || len(created) != 1 {
+		f.t.Fatalf("push: %v, %v", created, err)
+	}
+	return created[0].ID
+}
+
+func (f *runnerFixture) status(id int64) string {
+	f.t.Helper()
+	var status string
+	if err := f.st.Pool().QueryRow(context.Background(), `SELECT status FROM deployments WHERE id = $1`, id).Scan(&status); err != nil {
+		f.t.Fatal(err)
+	}
+	return status
+}
+
+// eventually는 cond가 참이 될 때까지 기다린다.
+func (f *runnerFixture) eventually(what string, cond func() bool) {
+	f.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			f.t.Fatalf("timed out waiting until %s", what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (f *runnerFixture) query(sql string, args ...any) bool {
+	f.t.Helper()
+	var ok bool
+	if err := f.st.Pool().QueryRow(context.Background(), sql, args...).Scan(&ok); err != nil {
+		f.t.Fatal(err)
+	}
+	return ok
+}
+
+func TestRunnerPrunesWhileDeploymentsKeepQueuing(t *testing.T) {
+	const retain = 2
+	f := startRunner(t, func(r *Runner) {
+		r.ImageRetain = retain
+		r.CheckInterval = time.Hour
+		r.MaxDeployments = 1
+		r.MaxMaintenance = 1
+	})
+	app := f.app("blog")
+	gate := make(chan struct{}, 1)
+	f.agent.mu.Lock()
+	f.agent.hold[app.Name] = gate
+	f.agent.mu.Unlock()
+
+	waitForBuild := func(id int64) {
+		f.eventually("build is waiting at the gate", func() bool {
+			return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started')`, id)
+		})
+	}
+	current := f.push(app)
+	waitForBuild(current)
+	for i := 0; i < 5; i++ {
+		// 매번 다음 배포가 대기 중인 상태에서 현재 빌드를 끝낸다.
+		next := f.push(app)
+		gate <- struct{}{}
+		waitForBuild(next)
+		if got := f.status(current); got != "succeeded" {
+			t.Fatalf("deployment %d = %s, want succeeded", current, got)
+		}
+		current = next
+	}
+	if !f.query(`
+		SELECT count(*) = 5 FROM commands
+		WHERE app_id = $1 AND kind = 'prune' AND deployment_id IS NULL AND outcome = 'ok' AND delivered_at IS NOT NULL`, app.ID) {
+		t.Fatal("want a delivered and completed prune after each finished deployment")
+	}
+	f.agent.mu.Lock()
+	count := len(f.agent.images[app.ID])
+	f.agent.mu.Unlock()
+	if count != retain+1 {
+		t.Fatalf("agent has %d images, want %d while deployments keep queuing", count, retain+1)
+	}
+}
+
+// 요구 7(완료 기준 10): 배포 상한 1에서 앱 A의 배포가 진행 중인 동안 B의 대기 배포는 B의 점검 차례가 돌아도 시작하지 않고,
+// 다른 앱 C의 점검은 계속 끝난다. A가 끝나면 B가 시작해 끝난다.
+func TestRunnerDeploymentLimit(t *testing.T) {
+	f := startRunner(t, func(r *Runner) { r.MaxDeployments = 1; r.MaxMaintenance = 4 })
+	a, b, c := f.app("a"), f.app("b"), f.app("c")
+	for _, app := range []store.App{c, b} {
+		id := f.push(app)
+		f.eventually(app.Name+" serves", func() bool { return f.status(id) == "succeeded" })
+	}
+
+	gate := make(chan struct{})
+	f.agent.mu.Lock()
+	f.agent.hold["a"] = gate
+	f.agent.mu.Unlock()
+	aID := f.push(a)
+	f.eventually("the build of a is running", func() bool {
+		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status IN ('delivered', 'started'))`, aID)
+	})
+
+	var since time.Time
+	if err := f.st.Pool().QueryRow(context.Background(), `SELECT now()`).Scan(&since); err != nil {
+		t.Fatal(err)
+	}
+	bID := f.push(b)
+	checked := func(app store.App) func() bool {
+		return func() bool {
+			return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'observe'
+				AND deployment_id IS NULL AND status = 'finished' AND created_at > $2)`, app.ID, since)
+		}
+	}
+	// B의 배포를 접수한 뒤에 시작한 B의 점검 차례가 끝까지 갔다: 그 차례의 조회가 끝났고, 그 뒤에 차례를 놓으며
+	// 다음 점검 기한을 그 조회보다 뒤로 적었다. 점검 차례는 점검 기한이 지난 뒤에만 잡히므로 이 조건은 그 차례의 해제다.
+	f.eventually("a check turn of b that began after its deployment was accepted has finished", func() bool {
+		return f.query(`
+			SELECT EXISTS (
+				SELECT 1 FROM commands c JOIN apps a ON a.id = c.app_id
+				WHERE c.app_id = $1 AND c.kind = 'observe' AND c.deployment_id IS NULL AND c.status = 'finished'
+				  AND c.created_at > (SELECT created_at FROM deployments WHERE id = $2)
+				  AND a.next_check_at > c.created_at)`, b.ID, bID)
+	})
+	f.eventually("c is checked while a is deploying", checked(c))
+	time.Sleep(time.Second)
+	if got := f.status(aID); got != "running" {
+		t.Fatalf("the deployment of a is %s, want running", got)
+	}
+	// 게이트를 열기 직전까지 B는 시작하지 않았다.
+	if got := f.status(bID); got != "queued" {
+		t.Fatalf("the deployment of b is %s while a is deploying with a limit of 1, want queued", got)
+	}
+	close(gate)
+	f.agent.mu.Lock()
+	delete(f.agent.hold, "a")
+	f.agent.mu.Unlock()
+	f.eventually("a finishes", func() bool { return f.status(aID) == "succeeded" })
+	f.eventually("b starts and finishes after a", func() bool { return f.status(bID) == "succeeded" })
+}
+
+// 남은 자리가 없다고 알린 머신의 앱은 차례를 잡지 않는다. 자리가 생기면 다시 점검한다.
+func TestRunnerSkipsMachineWithoutFreeSlots(t *testing.T) {
+	f := startRunner(t, func(r *Runner) { r.CheckInterval = 200 * time.Millisecond })
+	c := f.app("c")
+	id := f.push(c)
+	f.eventually("c serves", func() bool { return f.status(id) == "succeeded" })
+	f.agent.setCapacity(&queue.Capacity{}, false)
+	f.eventually("the machine reports no free slots", func() bool {
+		return f.query(`SELECT COALESCE(free_commands = 0, false) FROM machines WHERE id = $1`, f.agent.machine)
+	})
+	// 그 순간 잡혀 있던 차례가 끝날 시간을 준 뒤부터 센다.
+	time.Sleep(time.Second)
+	var since time.Time
+	if err := f.st.Pool().QueryRow(context.Background(), `SELECT now()`).Scan(&since); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND created_at > $2)`, c.ID, since) {
+		t.Fatal("a turn was claimed for an app whose machine has no free slots")
+	}
+	f.agent.setCapacity(nil, false)
+	f.eventually("c is checked again once its machine has free slots", func() bool {
+		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'observe' AND status = 'finished' AND created_at > $2)`,
+			c.ID, since)
+	})
+}
+
+// 남은 자리를 알린 뒤 차례를 잡기 전에 자리가 찼거나 보고가 늦어, 에이전트가 점검 명령을 가져가지 않으면 기한 뒤 그 명령을
+// 무효로 하고 차례를 재시도 간격과 대기 사유와 함께 놓는다(유지보수 자리를 쥐고 있지 않는다).
+func TestRunnerReleasesTurnWhenMaintenanceCommandIsNotTaken(t *testing.T) {
+	f := startRunner(t, func(r *Runner) { r.deliverWithin = 300 * time.Millisecond; r.CheckInterval = 200 * time.Millisecond })
+	c := f.app("c")
+	id := f.push(c)
+	f.eventually("the deployment and its prune finish", func() bool {
+		return f.query(`
+			SELECT d.status = 'succeeded' AND COALESCE(a.pruned_at >= d.finished_at, false)
+			FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.id = $1`, id)
+	})
+	f.agent.setCapacity(&queue.Capacity{}, true)
+	f.eventually("an undelivered check command is voided and the turn is released", func() bool {
+		return f.query(`
+			SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'observe' AND status = 'void' AND delivered_at IS NULL)
+			   AND (SELECT turn_holder IS NULL AND retry_after > now() AND wait_reason = $2 FROM apps WHERE id = $1)`,
+			c.ID, undeliveredReason)
+	})
+}
+
+// 배포 뒤 정리 명령이 전달되지 않아도(남은 자리를 알리지 않아 명령은 만들어지지만 에이전트가 가져가지 않는다) 그 앱의
+// 다음 대기 배포는 재시도 간격 없이 곧바로 시작한다.
+func TestRunnerStartsNextDeploymentWhenPostDeploymentPruneIsNotTaken(t *testing.T) {
+	f := startRunner(t, func(r *Runner) { r.deliverWithin = 300 * time.Millisecond; r.CheckInterval = time.Hour })
+	app := f.app("blog")
+	gate := make(chan struct{}, 1)
+	f.agent.mu.Lock()
+	f.agent.hold[app.Name] = gate
+	f.agent.starveOnSwitch = starveUnknown
+	f.agent.mu.Unlock()
+	first := f.push(app)
+	f.eventually("the first build is waiting at the gate", func() bool {
+		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started')`, first)
+	})
+	next := f.push(app)
+	gate <- struct{}{}
+	f.eventually("the post-deployment prune is created and voided as undelivered", func() bool {
+		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'prune' AND status = 'void' AND delivered_at IS NULL)`, app.ID)
+	})
+	// 재시도 간격(30초)이 걸렸다면 시험 제한 시간(15초) 안에 시작하지 못한다.
+	f.eventually("the next deployment starts without a retry delay", func() bool {
+		return f.status(first) == "succeeded" && f.status(next) == "running"
+	})
+}
+
+// 머신이 남은 자리 0을 계속 알리는 동안 배포가 끝나면 정리 명령을 만들지 않고, 차례를 재시도 간격 없이 놓는다.
+// 자리가 나면 다음 대기 배포가 곧 시작한다.
+func TestRunnerSkipsPostDeploymentPruneWhileMachineReportsNoFreeSlots(t *testing.T) {
+	f := startRunner(t, func(r *Runner) { r.deliverWithin = 300 * time.Millisecond; r.CheckInterval = time.Hour })
+	app := f.app("blog")
+	gate := make(chan struct{}, 1)
+	f.agent.mu.Lock()
+	f.agent.hold[app.Name] = gate
+	f.agent.starveOnSwitch = starveZero
+	f.agent.mu.Unlock()
+	first := f.push(app)
+	f.eventually("the first build is waiting at the gate", func() bool {
+		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started')`, first)
+	})
+	next := f.push(app)
+	gate <- struct{}{}
+	f.eventually("the first deployment finishes and the turn is released without a retry delay", func() bool {
+		return f.status(first) == "succeeded" &&
+			f.query(`SELECT turn_holder IS NULL AND retry_after IS NULL FROM apps WHERE id = $1`, app.ID)
+	})
+	if f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'prune')`, app.ID) {
+		t.Fatal("a prune command was created while the machine reported no free slots")
+	}
+	if got := f.status(next); got != "queued" {
+		t.Fatalf("the next deployment is %s while the machine has no free slots, want queued", got)
+	}
+	f.agent.mu.Lock()
+	f.agent.starve = starveNone
+	delete(f.agent.hold, app.Name)
+	f.agent.mu.Unlock()
+	f.agent.setCapacity(nil, false)
+	f.eventually("the next deployment starts once slots are free", func() bool { return f.status(next) == "succeeded" })
+}

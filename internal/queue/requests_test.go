@@ -200,7 +200,7 @@ func TestRollbackCancelsWorkBeforeSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, 10); err != nil {
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waiting := f.push(blog)
