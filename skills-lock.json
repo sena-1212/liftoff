@@ -1,0 +1,33 @@
+{
+  "skills": {
+    "post-deploy-watch": {
+      "commit": "46287e0708ec098cbf9c0f2d4de51cc8e8c2c286",
+      "computedHash": "40e278c57a9de1c8f269b8f7eee28f1f763f9e409eb8a0a05790433c85f04400",
+      "skillPath": "post-deploy-watch/SKILL.md",
+      "source": "sena-1212/review-skills",
+      "sourceType": "github"
+    },
+    "pr-review": {
+      "commit": "46287e0708ec098cbf9c0f2d4de51cc8e8c2c286",
+      "computedHash": "3be5aac46b8f883158623b067ad09fbaca4b4243218109c0ca95eee5e58150e5",
+      "skillPath": "pr-review/SKILL.md",
+      "source": "sena-1212/review-skills",
+      "sourceType": "github"
+    },
+    "pr-review-setup": {
+      "commit": "46287e0708ec098cbf9c0f2d4de51cc8e8c2c286",
+      "computedHash": "d5bb398798e996053a695201cf89335852ad50dfebbdbfd2542348c4c5006041",
+      "skillPath": "pr-review-setup/SKILL.md",
+      "source": "sena-1212/review-skills",
+      "sourceType": "github"
+    },
+    "review-md": {
+      "commit": "46287e0708ec098cbf9c0f2d4de51cc8e8c2c286",
+      "computedHash": "12f802c53aa5ca288b72f9018f48bbb9d2e9b4ebb9baa5c195bb045d0774fd5d",
+      "skillPath": "review-md/SKILL.md",
+      "source": "sena-1212/review-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
