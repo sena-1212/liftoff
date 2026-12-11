@@ -176,14 +176,14 @@ func TestSettleVerifyingDeployment(t *testing.T) {
 	// 다른 서버(이전 세대)는 확정하지 못한다.
 	stale := *turn
 	stale.Generation--
-	if err := f.q.SettleCommand(ctx, stale, switchID, json.RawMessage(`{}`)); !errors.Is(err, queue.ErrLost) {
+	if _, err := f.q.SettleCommand(ctx, stale, switchID, json.RawMessage(`{}`)); !errors.Is(err, queue.ErrLost) {
 		t.Fatalf("SettleCommand with a stale turn: %v, want ErrLost", err)
 	}
 	if err := f.q.FinishVerifying(ctx, stale, b.ID, deploy.Result{Outcome: deploy.Succeeded}, 0); !errors.Is(err, queue.ErrLost) {
 		t.Fatalf("FinishVerifying with a stale turn: %v, want ErrLost", err)
 	}
 
-	if err := f.q.SettleCommand(ctx, *turn, switchID, json.RawMessage(`{"Call":"succeeded"}`)); err != nil {
+	if _, err := f.q.SettleCommand(ctx, *turn, switchID, json.RawMessage(`{"Call":"succeeded"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if cmd, _ := f.q.WaitCommand(ctx, switchID); cmd.Status != queue.CommandFinished {
@@ -439,7 +439,7 @@ func TestSweepPlanUsesTheProxyTheCallRanIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.q.SettleCommand(ctx, *turn, callID, observation); err != nil {
+	if _, err := f.q.SettleCommand(ctx, *turn, callID, observation); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.q.FinishVerifying(ctx, *turn, b.ID, deploy.Result{
@@ -470,7 +470,7 @@ func (f *fixture) settleSwitch(res deploy.Result, drainGrace time.Duration, befo
 	if claimed == nil || claimed.Purpose != queue.PurposeSettle {
 		f.t.Fatalf("turn = %+v, want settle", claimed)
 	}
-	if err := f.q.SettleCommand(ctx, *claimed, switchID, json.RawMessage(`{"Call":"succeeded"}`)); err != nil {
+	if _, err := f.q.SettleCommand(ctx, *claimed, switchID, json.RawMessage(`{"Call":"succeeded"}`)); err != nil {
 		f.t.Fatal(err)
 	}
 	if before != nil {
@@ -676,7 +676,7 @@ func TestUnknownProxyCallStaysOpen(t *testing.T) {
 	if err != nil || pending.Deployment != nil || len(pending.OpenCalls) != 1 || pending.OpenCalls[0].ID != id {
 		t.Fatalf("unsettled = %+v, %v", pending, err)
 	}
-	if err := f.q.SettleCommand(ctx, *settle, id, json.RawMessage(`{}`)); err != nil {
+	if _, err := f.q.SettleCommand(ctx, *settle, id, json.RawMessage(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	// 확정한 뒤에 온 에이전트의 같은 보고는 이미 끝난 것으로 받는다.

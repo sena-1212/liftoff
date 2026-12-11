@@ -29,10 +29,14 @@ const (
 	), false)`
 	// 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록). 작업 차례가 비었는데 남아 있으면 그 호출을 시킨 실행이 멈춘 것이다.
 	sqlHasOpenCall = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind IN ('switch', 'register') AND c.status = 'started')`
-	// 허락된 Docker 시작은 서버가 차례를 잃은 뒤에도 계속될 수 있다. 확실한 결과가 올 때까지 다음 차례와 배포를 막는다.
+	// 허락받고 결과가 아직 없는 restart. 허락된 Docker 시작은 서버가 차례를 잃은 뒤에도 계속될 수 있으므로, 확실한 결과가
+	// 오거나 확정 절차가 기한 뒤에 확정할 때까지 배포와 점검을 막는다. 상태는 허락할 때 started가 되므로 늘 허락받은 것이다.
 	sqlHasOpenRestart = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind = 'restart' AND c.status = 'started')`
-	// 확정할 것이 있다: 확인 중인 기록이나 끝났는지 모르는 프록시 호출.
-	sqlUnsettled = `(` + sqlHasVerifying + ` OR ` + sqlHasOpenCall + `)`
+	// 자동 재시작을 해도 되는 앱: 대기 중인 기록이 없다. 배포·롤백이 컨테이너를 바꾸거나 다시 서비스하므로 먼저다.
+	// 재시작이 결과 모름으로 끝나기를 되풀이해도(확정 기한마다 차단) 대기 중인 배포가 시작하지 못하는 일이 없게 한다.
+	sqlRestartAllowed = `NOT ` + sqlHasQueued
+	// 확정할 것이 있다: 확인 중인 기록, 끝났는지 모르는 프록시 호출이나 restart.
+	sqlUnsettled = `(` + sqlHasVerifying + ` OR ` + sqlHasOpenCall + ` OR ` + sqlHasOpenRestart + `)`
 	// 점검 기한이 됐다.
 	sqlNextCheckDue = `(a.next_check_at IS NULL OR a.next_check_at <= now())`
 	// 점검할 것이 있는 앱: 서비스 중인 버전이 있거나, 서비스한 적이 없어도 컨테이너를 만든 기록이 있다(남은 컨테이너 정리).
@@ -205,7 +209,6 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		  AND m.agent_seen_at > now() - make_interval(secs => $1)
 		  AND (m.free_commands IS NULL OR m.free_commands > 0)
 		  AND NOT `+sqlHasRunning+`
-		  AND NOT `+sqlHasOpenRestart+`
 		  AND (a.retry_after IS NULL OR a.retry_after <= now())
 		  AND ($3 OR NOT `+sqlUnsettled+`)
 		  AND (($3 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($4 AND `+sqlReadyWork+`))
@@ -225,7 +228,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	// work 차례의 배포 명령은 전달 기한이 없어 배포처럼 에이전트 자리가 날 때까지 기다린다.
 	var free, unsettled, readyWork, checkDue, pruneDue bool
 	if err := tx.QueryRow(ctx, `
-		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+` AND NOT `+sqlHasOpenRestart+`
+		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+`
 		       AND (a.retry_after IS NULL OR a.retry_after <= now()),
 		       `+sqlUnsettled+`, `+sqlReadyWork+`, `+sqlCheckDue+`, `+sqlPruneDue+`
 		FROM apps a JOIN machines m ON m.id = a.machine_id
@@ -273,7 +276,7 @@ func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
 	// 점검 차례에서도 시작할 수 있으므로 빌드 자리를 다시 본다.
 	var ready bool
 	if err := tx.QueryRow(ctx, `
-		SELECT NOT `+sqlUnsettled+` AND NOT `+sqlHasOpenRestart+` AND `+sqlReadyWork+`
+		SELECT NOT `+sqlUnsettled+` AND `+sqlReadyWork+`
 		FROM apps a JOIN machines m ON m.id = a.machine_id WHERE a.id = $1`, turn.AppID).Scan(&ready); err != nil {
 		return nil, err
 	}
@@ -364,6 +367,16 @@ type Unsettled struct {
 	Switch *Command
 	// OpenCalls는 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록)이다.
 	OpenCalls []Command
+	// OpenRestarts는 허락받고 결과가 아직 없는 restart 명령이다.
+	OpenRestarts []OpenRestart
+}
+
+// OpenRestart는 허락받고 결과가 아직 없는 restart 명령이다.
+type OpenRestart struct {
+	Command
+	// Wait는 확정할 수 있을 때(허락 시각 + GrantTimeout + RestartSettleMargin)까지 남은 시간이다. DB 시각으로 잰다.
+	// 0이면 지금 확정할 수 있다.
+	Wait time.Duration
 }
 
 // AbortAttempted는 그 앱에서 그 컨테이너를 일시 정지하는 abort 명령을 만든 적이 있는지다.
@@ -387,6 +400,23 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 		return u, err
 	}
 	u.OpenCalls, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Command, error) { return scanCommand(row) })
+	if err != nil {
+		return u, err
+	}
+	rows, err = q.pool.Query(ctx, `
+		SELECT `+commandColumns+`,
+		       GREATEST(extract(epoch FROM granted_at + make_interval(secs => $2) - now()), 0)::float8
+		FROM commands
+		WHERE app_id = $1 AND kind = 'restart' AND status = 'started'
+		ORDER BY granted_at`, turn.AppID, restartSettleAfter.Seconds())
+	if err != nil {
+		return u, err
+	}
+	u.OpenRestarts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (OpenRestart, error) {
+		var wait float64
+		cmd, err := scanCommand(row, &wait)
+		return OpenRestart{Command: cmd, Wait: time.Duration(wait * float64(time.Second))}, err
+	})
 	if err != nil {
 		return u, err
 	}
@@ -421,25 +451,47 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 	return u, nil
 }
 
-// SettleCommand는 끝난 것을 조회로 확인한 프록시 호출을 끝난 것으로 적는다. 그 호출의 실제 결과는
-// 조회 결과(observation)에 있다. 에이전트가 뒤늦게 보내는 같은 명령의 결과는 반영하지 않는다.
-func (q *Queue) SettleCommand(ctx context.Context, turn Turn, commandID string, observation json.RawMessage) error {
+// SettleCommand는 끝난 것을 조회로 확인한 프록시 호출이나, 결과가 오지 않고 확정 기한(OpenRestart.Wait)이 지난
+// restart를 끝난 것으로 적는다(결과는 unknown). 실제 결과는 조회 결과(observation)에 있다. restart는 조회하지 못했으면
+// observation이 nil이고, 그 사실을 사유에 적는다. 에이전트가 뒤늦게 보내는 같은 명령의 결과는 반영하지 않는다.
+// 기한 전의 restart는 적지 않고 오류를 돌려준다. settled는 이 호출이 적었는지다. 그 사이 에이전트의 결과로 이미
+// 끝났으면 false다.
+func (q *Queue) SettleCommand(ctx context.Context, turn Turn, commandID string, observation json.RawMessage) (settled bool, err error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
 	if err := q.lockTurn(ctx, tx, turn); err != nil {
-		return err
+		return false, err
 	}
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE commands
 		SET status = 'finished', outcome = 'unknown', result = $3, finished_at = now(),
-		    reason = 'settled by observation after the run that issued it stopped'
-		WHERE id = $1 AND app_id = $2 AND status = 'started'`, commandID, turn.AppID, observation); err != nil {
-		return err
+		    reason = CASE
+		        WHEN kind <> 'restart' THEN 'settled by observation after the run that issued it stopped'
+		        WHEN $3::jsonb IS NULL THEN 'settled after the restart result did not arrive in time; the container state could not be read'
+		        ELSE 'settled by reading the container state after the restart result did not arrive in time' END
+		WHERE id = $1 AND app_id = $2 AND status = 'started'
+		  AND (kind <> 'restart' OR granted_at <= now() - make_interval(secs => $4))`,
+		commandID, turn.AppID, observation, restartSettleAfter.Seconds())
+	if err != nil {
+		return false, err
 	}
-	return tx.Commit(ctx)
+	if tag.RowsAffected() == 0 {
+		// 그 사이 에이전트의 결과로 끝났으면 할 일이 없다. 아직 started면 기한 전의 restart다.
+		var open bool
+		err := tx.QueryRow(ctx, `SELECT status = 'started' FROM commands WHERE id = $1 AND app_id = $2`,
+			commandID, turn.AppID).Scan(&open)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+		if open {
+			return false, fmt.Errorf("queue: restart command %s cannot be settled until %s after its grant", commandID, restartSettleAfter)
+		}
+		return false, nil
+	}
+	return true, tx.Commit(ctx)
 }
 
 // FinishVerifying은 확인 중인 기록의 결과(성공 또는 실패)를 한 번 기록한다. 성공이면 그 기록을 서비스 중으로 표시한다.
@@ -532,15 +584,22 @@ func (q *Queue) RecordContainerState(ctx context.Context, turn Turn, container, 
 	return nil
 }
 
-// RestartDue는 그 앱의 restart 명령을 지금 만들 만한지다: 마지막으로 실행을 허락한 때에서 RestartRetry가 지났거나
-// 허락한 적이 없다. 아무것도 적지 않는다. 간격은 허락(Grant)이 같은 기준으로 다시 확인하고 적으므로, 여기서는 허락받지
-// 못할 명령을 점검마다 만들지 않으려고 본다.
+// RestartDue는 그 앱의 restart 명령을 지금 만들 만한지다: 대기 중인 기록이 없고, 마지막으로 실행을 허락한 때에서
+// RestartRetry가 지났거나 허락한 적이 없다. 아무것도 적지 않는다. 같은 조건을 허락(Grant)이 다시 확인하고 적으므로,
+// 여기서는 허락받지 못할 명령을 점검마다 만들지 않으려고 본다.
 func (q *Queue) RestartDue(ctx context.Context, turn Turn) (bool, error) {
 	var due bool
 	err := q.pool.QueryRow(ctx, `
-		SELECT container_restart_at IS NULL OR container_restart_at <= now() - make_interval(secs => $2)
-		FROM apps WHERE id = $1`, turn.AppID, q.RestartRetry.Seconds()).Scan(&due)
+		SELECT `+sqlRestartAllowed+` AND (a.container_restart_at IS NULL OR a.container_restart_at <= now() - make_interval(secs => $2))
+		FROM apps a WHERE a.id = $1`, turn.AppID, q.RestartRetry.Seconds()).Scan(&due)
 	return due, err
+}
+
+// RestartOpen은 그 앱에 허락받고 결과가 아직 없는 restart가 있는지다.
+func (q *Queue) RestartOpen(ctx context.Context, turn Turn) (bool, error) {
+	var open bool
+	err := q.pool.QueryRow(ctx, `SELECT `+sqlHasOpenRestart+` FROM apps a WHERE a.id = $1`, turn.AppID).Scan(&open)
+	return open, err
 }
 
 // sqlCallProxy는 전환 호출(commands c)이 돈 프록시 인스턴스다. 확정 때 적어 둔 조회 결과에 호출이 남긴 값이 있으면

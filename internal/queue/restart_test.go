@@ -2,6 +2,7 @@ package queue_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -264,10 +265,21 @@ func TestOpenRestartBlocksDeploymentAcrossTurns(t *testing.T) {
 					t.Fatalf("takeover = %t, %v", took, err)
 				}
 			}
+			// 확정 차례만 잡히고, 그 차례로도 배포를 시작하지 않는다.
 			assertBlocked := func() {
 				t.Helper()
-				if got, err := peer.ClaimTurn(ctx, everything); err != nil || got != nil {
-					t.Fatalf("peer claimed turn before confirmed restart result: %+v, %v", got, err)
+				if got, err := peer.ClaimTurn(ctx, queue.ClaimFilter{Work: true}); err != nil || got != nil {
+					t.Fatalf("peer claimed a work turn before confirmed restart result: %+v, %v", got, err)
+				}
+				got, err := peer.ClaimTurn(ctx, everything)
+				if err != nil || got == nil || got.Purpose != queue.PurposeSettle {
+					t.Fatalf("peer turn before confirmed restart result = %+v, %v; want a settle turn", got, err)
+				}
+				if job, err := peer.StartNext(ctx, *got); err != nil || job != nil {
+					t.Fatalf("StartNext in the settle turn = %+v, %v", job, err)
+				}
+				if err := peer.ReleaseTurn(ctx, *got, -1, 0, ""); err != nil {
+					t.Fatal(err)
 				}
 				if got, err := peer.ClaimNext(ctx); err != nil || got != nil {
 					t.Fatalf("peer claimed deployment before confirmed restart result: %+v, %v", got, err)
@@ -289,5 +301,182 @@ func TestOpenRestartBlocksDeploymentAcrossTurns(t *testing.T) {
 				t.Fatalf("peer could not claim queued deployment after restart result: %+v, %v", job, err)
 			}
 		})
+	}
+}
+
+// openRestart는 서비스 중인 앱에서 restart를 허락받은 뒤 에이전트가 결과를 unknown으로 알리고, 차례를 놓은 상태를 만든다.
+// 대기 중인 배포 하나를 함께 만든다.
+func (f *fixture) openRestart() (store.App, string, store.Deployment) {
+	f.t.Helper()
+	ctx := f.t.Context()
+	app := f.servingApp("blog")
+	turn := *f.turn()
+	id := f.restartCommand(f.q, turn)
+	if !f.grantRestart(id) {
+		f.t.Fatal("restart was not granted")
+	}
+	f.finishRestart(id, queue.OutcomeUnknown)
+	next := f.push(app)
+	if err := f.q.ReleaseTurn(ctx, turn, 0, 0, ""); err != nil {
+		f.t.Fatal(err)
+	}
+	return app, id, next
+}
+
+// settleTurn은 확정 차례를 잡아 그 앱의 결과가 오지 않은 restart를 돌려준다.
+func (f *fixture) settleTurn(app store.App) (queue.Turn, []queue.OpenRestart) {
+	f.t.Helper()
+	ctx := f.t.Context()
+	if got, err := f.q.ClaimTurn(ctx, queue.ClaimFilter{Work: true}); err != nil || got != nil {
+		f.t.Fatalf("work turn with an open restart = %+v, %v", got, err)
+	}
+	turn, err := f.q.ClaimTurn(ctx, everything)
+	if err != nil || turn == nil || turn.AppID != app.ID || turn.Purpose != queue.PurposeSettle {
+		f.t.Fatalf("turn with an open restart = %+v, %v; want a settle turn", turn, err)
+	}
+	pending, err := f.q.Unsettled(ctx, *turn)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return *turn, pending.OpenRestarts
+}
+
+// pastRestartDeadline은 restart의 허락 시각을 확정 기한이 막 지난 때로 옮긴다.
+func (f *fixture) pastRestartDeadline(id string) {
+	f.t.Helper()
+	if _, err := f.st.Pool().Exec(f.t.Context(), `
+		UPDATE commands SET granted_at = now() - make_interval(secs => $2) - interval '1 second' WHERE id = $1`,
+		id, (queue.GrantTimeout + queue.RestartSettleMargin).Seconds()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// 결과가 오지 않은 restart는 허락 시각 + GrantTimeout + RestartSettleMargin 전에는 확정할 수 없고, 그동안은 확정 차례만
+// 잡힌다. 기한 뒤에는 조회 결과(읽지 못했으면 없이)와 함께 결과 모름으로 끝나 배포 차단이 풀린다. 늦게 온 에이전트 결과는
+// 반영하지 않는다.
+func TestOpenRestartSettlesAfterDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		observation json.RawMessage
+		reason      string
+	}{
+		{"observed", json.RawMessage(`{"container":{"state":"running"}}`),
+			"settled by reading the container state after the restart result did not arrive in time"},
+		{"not observed", nil,
+			"settled after the restart result did not arrive in time; the container state could not be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := t.Context()
+			app, id, next := f.openRestart()
+
+			turn, open := f.settleTurn(app)
+			if len(open) != 1 || open[0].ID != id {
+				t.Fatalf("open restarts = %+v, want %s", open, id)
+			}
+			if wait := open[0].Wait; wait <= queue.RestartSettleMargin || wait > queue.GrantTimeout+queue.RestartSettleMargin {
+				t.Fatalf("wait before settling = %s", wait)
+			}
+			if _, err := f.q.SettleCommand(ctx, turn, id, tc.observation); err == nil {
+				t.Fatal("a restart was settled before its deadline")
+			}
+			if job, err := f.q.StartNext(ctx, turn); err != nil || job != nil {
+				t.Fatalf("StartNext before the restart is settled = %+v, %v", job, err)
+			}
+			if !f.query(`SELECT status = 'started' FROM commands WHERE id = $1`, id) {
+				t.Fatal("the restart is not open any more before its deadline")
+			}
+			if err := f.q.ReleaseTurn(ctx, turn, -1, 0, ""); err != nil {
+				t.Fatal(err)
+			}
+
+			f.pastRestartDeadline(id)
+			turn, open = f.settleTurn(app)
+			if len(open) != 1 || open[0].Wait != 0 {
+				t.Fatalf("open restarts after the deadline = %+v", open)
+			}
+			if settled, err := f.q.SettleCommand(ctx, turn, id, tc.observation); err != nil || !settled {
+				t.Fatalf("settle after the deadline = %t, %v", settled, err)
+			}
+			if settled, err := f.q.SettleCommand(ctx, turn, id, tc.observation); err != nil || settled {
+				t.Fatalf("settling a finished restart again = %t, %v; want nothing settled", settled, err)
+			}
+			if !f.query(`SELECT status = 'finished' AND outcome = 'unknown' AND reason = $2 AND result IS NOT DISTINCT FROM $3::jsonb
+				FROM commands WHERE id = $1`, id, tc.reason, tc.observation) {
+				t.Fatal("the settled restart does not record the observation and reason")
+			}
+
+			// 늦게 온 에이전트 결과는 반영하지 않는다.
+			if _, err := f.q.FinishCommand(ctx, f.machine(), id, "agent-1", queue.OutcomeOK, "", json.RawMessage(`{"started":true}`)); err != nil {
+				t.Fatal(err)
+			}
+			if !f.query(`SELECT outcome = 'unknown' AND reason = $2 FROM commands WHERE id = $1`, id, tc.reason) {
+				t.Fatal("a late agent result replaced the settled restart")
+			}
+
+			job, err := f.q.StartNext(ctx, turn)
+			if err != nil || job == nil || job.DeploymentID != next.ID {
+				t.Fatalf("StartNext after the restart was settled = %+v, %v", job, err)
+			}
+		})
+	}
+}
+
+// 확정 기한 전에 에이전트의 확실한 결과가 오면 기한을 기다리지 않고 배포가 진행된다. 그 뒤의 확정은 아무것도 적지 않는다.
+func TestOpenRestartDefiniteResultBeforeDeadline(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	app, id, next := f.openRestart()
+	turn, open := f.settleTurn(app)
+	if len(open) != 1 || open[0].Wait <= 0 {
+		t.Fatalf("open restarts = %+v, want one before its deadline", open)
+	}
+	if err := f.q.ReleaseTurn(ctx, turn, -1, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	f.finishRestart(id, queue.OutcomeOK)
+	work, err := f.q.ClaimTurn(ctx, everything)
+	if err != nil || work == nil || work.AppID != app.ID || work.Purpose != queue.PurposeWork {
+		t.Fatalf("turn after a definite restart result = %+v, %v; want a work turn", work, err)
+	}
+	if settled, err := f.q.SettleCommand(ctx, *work, id, nil); err != nil || settled {
+		t.Fatalf("settling a restart the agent finished = %t, %v; want nothing settled", settled, err)
+	}
+	if !f.query(`SELECT outcome = 'ok' FROM commands WHERE id = $1`, id) {
+		t.Fatal("settling replaced the agent's restart result")
+	}
+	job, err := f.q.StartNext(ctx, *work)
+	if err != nil || job == nil || job.DeploymentID != next.ID {
+		t.Fatalf("StartNext after a definite restart result = %+v, %v", job, err)
+	}
+}
+
+// 대기 중인 기록이 있는 앱은 다시 시작하지 않는다: 명령을 만들 만하지 않고(RestartDue), 이미 만든 명령도 허락하지
+// 않고 무효로 한다. 배포·롤백이 먼저다. 기록이 대기에서 벗어나면 다시 할 수 있다.
+func TestRestartWaitsForQueuedDeployment(t *testing.T) {
+	f := newFixture(t)
+	app := f.servingApp("blog")
+	turn := *f.turn()
+	id := f.restartCommand(f.q, turn)
+	next := f.push(app)
+	if f.restartDue(f.q, turn) {
+		t.Fatal("restart is due while a deployment is queued")
+	}
+	if f.grantRestart(id) {
+		t.Fatal("a restart was granted while a deployment is queued")
+	}
+	if !f.query(`SELECT status = 'void' FROM commands WHERE id = $1`, id) ||
+		!f.query(`SELECT container_restart_at IS NULL FROM apps WHERE id = $1`, app.ID) {
+		t.Fatal("the refused restart is not void or recorded a restart time")
+	}
+	if _, err := f.st.Pool().Exec(t.Context(), `UPDATE deployments SET status = 'canceled', finished_at = now() WHERE id = $1`, next.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !f.restartDue(f.q, turn) {
+		t.Fatal("restart is not due after the queued deployment left the queue")
+	}
+	if !f.grantRestart(f.restartCommand(f.q, turn)) {
+		t.Fatal("restart was not granted after the queued deployment left the queue")
 	}
 }

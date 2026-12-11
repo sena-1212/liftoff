@@ -3,6 +3,7 @@ package remote
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -28,6 +29,9 @@ const (
 	postDeployPruneDeliverWithin = 3 * time.Second
 	// undeliveredRetry는 명령이 전달되지 않아 놓은 앱을 다시 손보기까지 쉬는 시간이다.
 	undeliveredRetry = 30 * time.Second
+	// openRestartRecheck는 결과가 오지 않은 restart의 확정 기한을 기다리는 동안 그 앱을 다시 보는 최대 간격이다.
+	// 에이전트의 확실한 결과가 늦게 와도 배포가 확정 기한까지 기다리지 않게 한다. 기한 전의 확인은 쿼리 하나다.
+	openRestartRecheck = 15 * time.Second
 	// undeliveredReason은 그때 대기 중인 기록에 보이는 대기 사유다.
 	undeliveredReason = "the agent did not take a maintenance command in time; it may be at its command limit"
 
@@ -68,6 +72,8 @@ type Runner struct {
 	claimMu sync.Mutex
 	// deliverWithin은 확정·점검·정리 명령의 전달 한도다. 0이면 maintenanceDeliverWithin이다(시험이 줄인다).
 	deliverWithin time.Duration
+	// restartRecheck는 확정 기한 전의 restart를 다시 보는 최대 간격이다. 0이면 openRestartRecheck다(시험이 줄인다).
+	restartRecheck time.Duration
 }
 
 // slots는 한 종류의 일에 쓰는 자리다. 서버 인스턴스 안에서만 센다(전체 머신의 상한은 에이전트가 지킨다).
@@ -194,6 +200,9 @@ func (r *Runner) Run(ctx context.Context) {
 	if r.deliverWithin <= 0 {
 		r.deliverWithin = maintenanceDeliverWithin
 	}
+	if r.restartRecheck <= 0 {
+		r.restartRecheck = openRestartRecheck
+	}
 	r.deploys = newSlots(r.MaxDeployments)
 	r.maintenance = newSlots(r.MaxMaintenance)
 	// work는 종료 신호 뒤에도 한도까지 이어 가는 배포와 롤백의 ctx다.
@@ -260,15 +269,16 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		exec.deliverWithin = r.deliverWithin
 	}
 	if turn.Purpose == queue.PurposeSettle {
-		settled, checkAfter := r.settle(quick, log, turn, exec)
+		settled, after := r.settle(quick, log, turn, exec)
 		switch {
 		case exec.Undelivered():
 			r.releaseUndelivered(quick, log, turn)
 		case settled:
 			// 확정했으면 바로 점검해 남은 컨테이너를 정리한다. 이전 대상이 드레인 중일 수 있으면 그 시간만큼 미룬다.
-			r.release(log, turn, checkAfter, 0, "")
+			r.release(log, turn, after, 0, "")
 		default:
-			r.release(log, turn, -1, retryDelay, "waiting for an interrupted operation to be confirmed")
+			// 기한이 정해진 것(restart)을 기다리면 그때 다시 손본다.
+			r.release(log, turn, -1, cmp.Or(after, retryDelay), "waiting for an interrupted operation to be confirmed")
 		}
 		return
 	}
@@ -280,7 +290,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		r.releaseUndelivered(quick, log, turn)
 		return
 	case state == proxyUnsettled:
-		// 재등록 호출이 끝났는지 모른다. 확정 절차가 확인할 때까지 이 앱의 다음 작업을 시작하지 않는다.
+		// 재등록이나 재시작이 끝났는지 모른다. 확정 절차가 확인할 때까지 이 앱의 다음 작업과 정리를 시작하지 않는다.
 		r.release(log, turn, -1, retryDelay, "waiting for an interrupted operation to be confirmed")
 		return
 	case state == proxyUnread && turn.Purpose == queue.PurposeWork:
@@ -475,7 +485,7 @@ const (
 	proxyMismatch                     // 대상이 기록과 다르다. 바꾸지 않고 표시만 한다
 	proxyUnread                       // 조회하지 못했다. 아무것도 바꾸지 않았다
 	proxyUnrepaired                   // 대상이 없는데 다시 등록하지 못했다
-	proxyUnsettled                    // 재등록 호출이 끝났는지 모른다
+	proxyUnsettled                    // 재등록 호출이나 재시작이 끝났는지 모른다
 )
 
 // checkProxy는 프록시에 그 앱의 대상이 기록상 서비스 중인 컨테이너인지 본다(요구 17·18).
@@ -505,8 +515,11 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 	}
 	switch obs.Target {
 	case turn.ServingContainer:
-		r.checkContainer(ctx, log, turn, exec, obs.Container, true)
+		restartOpen := r.checkContainer(ctx, log, turn, exec, obs.Container, true)
 		record(false)
+		if restartOpen {
+			return proxyUnsettled
+		}
 		return proxyOK
 	case "":
 		r.checkContainer(ctx, log, turn, exec, obs.Container, false)
@@ -555,9 +568,10 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 // checkContainer는 주기 점검이 읽은 서비스 중인 컨테이너의 상태를 그대로 적고, 멈춰 있고 restartable이면 다시 시작한다.
 // 일시 정지(끝났는지 모르는 전환을 막으려고 abort가 건 것일 수 있다)와 Docker가 다시 시작하는 중인 것은 그대로 둔다.
 // 없거나 지울 수만 있는 컨테이너는 새로 만들지 않고 경고만 남긴다. 상태를 알리지 않은 옛 에이전트면 아무것도 하지 않는다.
-func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, seen *agent.ContainerStatus, restartable bool) {
+// 다시 시작했는데 끝났는지 모르면 true를 돌려준다.
+func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, seen *agent.ContainerStatus, restartable bool) (restartOpen bool) {
 	if seen == nil || seen.State == "" {
-		return
+		return false
 	}
 	log = log.With("container", turn.ServingContainer)
 	r.recordContainer(ctx, log, turn, seen.State)
@@ -565,10 +579,15 @@ func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queu
 	case agent.ContainerStopped:
 		if !restartable {
 			log.Warn("the serving container is stopped, but the proxy target is not it or could not be read; not starting it")
-			return
+			return false
 		}
-		if r.RestartEnabled {
-			r.restartContainer(ctx, log, turn, exec)
+		switch {
+		case !r.RestartEnabled:
+		case turn.Purpose == queue.PurposeWork:
+			// 대기 중인 배포·롤백이 컨테이너를 바꾸거나 다시 서비스하므로 먼저다(허락도 같은 기준으로 거절한다).
+			log.Warn("the serving container is stopped; the queued deployment runs instead of a restart")
+		default:
+			return r.restartContainer(ctx, log, turn, exec)
 		}
 	case agent.ContainerMissing, agent.ContainerRemoving:
 		log.Warn("the serving container does not exist or is being removed; it is not recreated automatically. Redeploy or roll back the app",
@@ -578,6 +597,7 @@ func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queu
 	case agent.ContainerRestarting:
 		log.Warn("the serving container is being restarted by Docker")
 	}
+	return false
 }
 
 func (r *Runner) recordContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, state string) {
@@ -588,18 +608,19 @@ func (r *Runner) recordContainer(ctx context.Context, log *slog.Logger, turn que
 
 // restartContainer는 멈춘 서비스 중인 컨테이너를 다시 시작한다. 마지막 재시작 허락에서 간격이 지나지 않았으면
 // 명령을 만들지 않는다(간격은 허락이 다시 확인한다). 명령이 상태를 새로 읽었으면 그 상태를 적고, 읽지 못했으면
-// 점검이 읽은 멈춤 상태를 그대로 둔다.
-func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) {
+// 점검이 읽은 멈춤 상태를 그대로 둔다. 확실한 실패가 아닌 오류면 허락받고 결과가 없는 restart가 남았는지 DB로 보고,
+// 남았으면(읽지 못해도) 시작이 계속될 수 있으므로 true를 돌려준다.
+func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) (open bool) {
 	due, err := r.Queue.RestartDue(ctx, turn)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Warn("could not read the last restart attempt", "error", err)
 		}
-		return
+		return false
 	}
 	if !due {
 		log.Warn("the serving container is stopped; waiting before starting it again", "retry_interval", r.Queue.RestartRetry)
-		return
+		return false
 	}
 	log.Warn("the serving container is stopped; starting it again")
 	res, err := exec.Restart(ctx, turn.ServingContainer)
@@ -607,7 +628,19 @@ func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn qu
 		if ctx.Err() == nil {
 			log.Warn("could not confirm the serving container restart", "error", err)
 		}
-		return
+		var failure *deploy.Failure
+		if errors.As(err, &failure) {
+			return false
+		}
+		// 무효가 됐거나, 허락 전에 에이전트를 잃었거나, 명령을 만들지 못했으면 아무것도 시작되지 않았다.
+		open, err := r.Queue.RestartOpen(ctx, turn)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn("could not read whether the restart is still open; treating it as open", "error", err)
+			}
+			return true
+		}
+		return open
 	}
 	if res.State != "" {
 		r.recordContainer(ctx, log, turn, res.State)
@@ -617,6 +650,7 @@ func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn qu
 	} else {
 		log.Info("the agent did not restart the serving container", "state", res.State)
 	}
+	return false
 }
 
 // sweep은 끝난 것이 기록으로 확인된 그 앱의 남은 컨테이너를 지운다(실패하거나 취소된 작업, 밀려난 버전, 중단된 정리가 남긴 것).
@@ -680,15 +714,31 @@ func (r *Runner) prune(ctx context.Context, log *slog.Logger, turn queue.Turn, e
 
 // settle은 중단된 작업의 결과를 확정한다(요구 15). 다시 실행하지 않고, 에이전트가 조회한 프록시의 상태로
 // 이미 보낸 프록시 호출이 끝났거나 더는 효력을 낼 수 없음을 확인한 뒤, 전환됐으면 성공으로 아니면 실패로 기록한다.
-// 아직 정할 수 없으면 false를 돌려주며, 그때는 아무것도 바꾸지 않았다.
-// checkAfter는 확정한 뒤 다음 점검(남은 컨테이너 정리)을 미룰 시간이다.
-func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) (settled bool, checkAfter time.Duration) {
+// 아직 정할 수 없으면 false를 돌려준다. 그때는 앞서 확정한 restart와 프록시 호출 말고는 아무것도 바꾸지 않았다.
+// after는 확정했으면 다음 점검(남은 컨테이너 정리)을 미룰 시간이고, 못 했으면 다시 손보기까지 기다릴 시간이다(0이면 정하지 않음).
+func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) (settled bool, after time.Duration) {
 	pending, err := r.Queue.Unsettled(ctx, turn)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Error("could not read what needs settling", "error", err)
 		}
 		return false, 0
+	}
+
+	// 0. 결과가 오지 않은 restart를 확정한다. 기한 전에는 Docker가 늦게 시작할 수 있으므로 그 앱에서 아무것도 하지 않고
+	// 다시 손본다(에이전트의 결과가 늦게 올 수 있으므로 기한보다 자주 본다).
+	var wait time.Duration
+	for _, open := range pending.OpenRestarts {
+		wait = max(wait, open.Wait)
+	}
+	if wait > 0 {
+		log.Info("settle: waiting before settling a container restart whose result did not arrive", "deadline_in", wait)
+		return false, min(wait, r.restartRecheck)
+	}
+	for _, open := range pending.OpenRestarts {
+		if !r.settleRestart(ctx, log, turn, exec, open.Command) {
+			return false, 0
+		}
 	}
 
 	// observed는 호출을 조회해 판정한다. 정할 수 없으면 ok가 false다.
@@ -729,7 +779,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 		if !ok {
 			return false, 0
 		}
-		if err := r.Queue.SettleCommand(ctx, turn, call.ID, res.raw.Result); err != nil {
+		if _, err := r.Queue.SettleCommand(ctx, turn, call.ID, res.raw.Result); err != nil {
 			if ctx.Err() == nil {
 				log.Error("settle: could not record the settled proxy call", "command", call.ID, "error", err)
 			}
@@ -815,6 +865,47 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 		}
 	}
 	return true, 0
+}
+
+// settleRestart는 결과가 오지 않고 확정 기한이 지난 restart를 끝난 것으로 적는다. 기한이 지났으므로 늦은 시작은 없다고
+// 보고, 컨테이너 상태를 읽어 결과로 남긴다. 읽지 못해도 확정한다. 늦은 시작이 없다는 근거는 읽은 상태가 아니라 시간이고,
+// 읽힐 때까지 막으면 프록시나 에이전트가 고쳐질 때까지 배포가 멈춘다. 확정했으면 true다.
+func (r *Runner) settleRestart(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, cmd queue.Command) bool {
+	var payload agent.RestartPayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+		log.Warn("settle: the restart command has no container", "command", cmd.ID, "error", err)
+	}
+	log = log.With("command", cmd.ID, "container", payload.Container)
+	var observation json.RawMessage
+	state := ""
+	obs, obsCmd, err := exec.ObserveContainer(ctx, payload.Container)
+	switch {
+	case ctx.Err() != nil:
+		return false
+	case err != nil:
+		log.Warn("settle: could not read the state of the container whose restart result did not arrive; settling without it", "error", err)
+	default:
+		observation = obsCmd.Result
+		if obs.Container != nil {
+			state = obs.Container.State
+		}
+		if state != "" && payload.Container == turn.ServingContainer {
+			r.recordContainer(ctx, log, turn, state)
+		}
+	}
+	settled, err := r.Queue.SettleCommand(ctx, turn, cmd.ID, observation)
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
+			log.Error("settle: could not record the settled restart", "error", err)
+		}
+		return false
+	}
+	if settled {
+		log.Warn("settled a container restart whose result did not arrive", "state", state)
+	} else {
+		log.Info("settle: the agent reported the restart result first; nothing settled")
+	}
+	return true
 }
 
 // confirmSwitch는 조회로 얻은 전환 판정(observed)을 에이전트의 abort로 마무리한다. abort는 새 컨테이너를 일시 정지해

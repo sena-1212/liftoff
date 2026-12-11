@@ -49,6 +49,10 @@ type fakeAgent struct {
 	targetUnknown bool
 	// restart가 있으면 restart 명령의 결과를 정한다(ok가 false면 실패로 답한다). 없으면 시작해 running이 된다.
 	restart func(container string) (result agent.RestartResult, ok bool)
+	// restartUnknown이 참이면 restart를 허락받은 뒤 결과를 unknown으로 알린다(Docker 시작이 답하지 않은 것).
+	restartUnknown bool
+	// observeFails가 참이면 조회를 실패로 답한다(프록시를 읽지 못한 것).
+	observeFails bool
 	// seen은 가져간 명령을 가져간 순서대로 모은다.
 	seen []queue.Command
 }
@@ -227,6 +231,15 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		var req agent.ObservePayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
+		fails := a.observeFails
+		a.mu.Unlock()
+		if fails {
+			if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, "fake-agent", queue.OutcomeFailed, "proxy could not be observed", nil); err != nil && ctx.Err() == nil {
+				t.Errorf("finish observe: %v", err)
+			}
+			return
+		}
+		a.mu.Lock()
 		target := a.targets[req.AppName]
 		state, known := a.containers[req.InspectContainer]
 		targetKnown := !a.targetUnknown
@@ -243,8 +256,14 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		var req agent.RestartPayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
-		hook := a.restart
+		hook, unknown := a.restart, a.restartUnknown
 		a.mu.Unlock()
+		if unknown {
+			if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, "fake-agent", queue.OutcomeUnknown, "docker start did not answer", nil); err != nil && ctx.Err() == nil {
+				t.Errorf("finish restart: %v", err)
+			}
+			return
+		}
 		res, ok := agent.RestartResult{Started: true, State: agent.ContainerRunning}, true
 		if hook != nil {
 			res, ok = hook(req.Container)

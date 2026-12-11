@@ -176,17 +176,28 @@ func (e *Executor) Observe(ctx context.Context, callID, handle string) (deploy.S
 // 붙어 있지 않으면 에이전트가 붙인다. serving 컨테이너의 상태도 읽게 한다(옛 에이전트는 알리지 않는다).
 // serving이 비어 있으면 대상만 조회한다.
 func (e *Executor) CheckTarget(ctx context.Context, serving string) (agent.ObserveResult, error) {
-	var res agent.ObserveResult
-	cmd, err := e.run(ctx, queue.CommandObserve, agent.ObservePayload{
+	res, _, err := e.inspect(ctx, agent.ObservePayload{
 		AppName: e.job.AppName, EnsureNetworkFor: serving, InspectContainer: serving,
 	})
+	return res, err
+}
+
+// ObserveContainer는 확정의 조회다. 앱의 현재 대상과 container의 상태를 읽고, 프록시의 네트워크 연결은 바꾸지 않는다.
+// 돌려준 명령의 Result는 그 조회 결과 그대로다.
+func (e *Executor) ObserveContainer(ctx context.Context, container string) (agent.ObserveResult, queue.Command, error) {
+	return e.inspect(ctx, agent.ObservePayload{AppName: e.job.AppName, InspectContainer: container})
+}
+
+func (e *Executor) inspect(ctx context.Context, payload agent.ObservePayload) (agent.ObserveResult, queue.Command, error) {
+	var res agent.ObserveResult
+	cmd, err := e.run(ctx, queue.CommandObserve, payload)
 	if err != nil {
-		return res, err
+		return res, cmd, err
 	}
 	if err := json.Unmarshal(cmd.Result, &res); err != nil {
-		return res, fmt.Errorf("observe command %s returned no observation: %w", cmd.ID, err)
+		return res, cmd, fmt.Errorf("observe command %s returned no observation: %w", cmd.ID, err)
 	}
-	return res, nil
+	return res, cmd, nil
 }
 
 // Restart는 에이전트에게 멈춘 컨테이너를 다시 시작하게 한다. 결과는 한 일과 마지막으로 읽은 상태다.

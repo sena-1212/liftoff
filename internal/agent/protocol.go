@@ -118,7 +118,7 @@ type ObservePayload struct {
 	Handle  string `json:"handle,omitempty"`
 	// EnsureNetworkFor가 있으면 프록시가 그 컨테이너의 앱 네트워크에 닿는지 확인하고 닿게 한다. 주기 점검만 채우고 확정은 비운다.
 	EnsureNetworkFor string `json:"ensure_network_for,omitempty"`
-	// InspectContainer가 있으면 그 컨테이너의 상태도 읽어 ObserveResult.Container로 알린다. 주기 점검만 채운다.
+	// InspectContainer가 있으면 그 컨테이너의 상태도 읽어 ObserveResult.Container로 알린다. 주기 점검과 restart 확정이 채운다.
 	// 옛 에이전트는 이 값을 모르고 상태를 알리지 않는다.
 	InspectContainer string `json:"inspect_container,omitempty"`
 }

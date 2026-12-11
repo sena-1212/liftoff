@@ -95,7 +95,9 @@
 
 재시작의 Docker 시작 요청은 허락 기한 안에서 기다린다. 요청이 이미 Docker에 도달했다면 연결이 끊어져도 Docker가 처리할 수 있다. 서버가 종료되거나 임대가 만료돼도 확실한 결과가 오기 전까지 해당 앱의 다음 배포·롤백을 대기에 둔다. 대기 사유는 `waiting for the container restart result`로 표시한다. Docker가 시작 실패로 답하면(없는 컨테이너, 포트 충돌 같은 500 응답) 실패가 확실하므로 배포를 막지 않는다.
 
-결과를 영구히 잃은 경우에는 대상 머신에서 해당 컨테이너를 성공적으로 제거해 늦은 시작이 불가능함을 확인한 뒤, 해당 명령 ID의 `commands` 행을 `status = 'void', finished_at = now()`로 바꾸고 대기 배포를 진행한다. 대상 컨테이너는 그 명령의 `payload.container`에서 확인한다. 수정 대상은 그 앱에 속하고 `kind = 'restart' AND status = 'started'`인 행으로 한정한다.
+에이전트가 결과를 끝내 알리지 못하면(허락 직후 에이전트 재시작, 호스트 재부팅 등) 서버가 허락 시각에서 약 2분 뒤 컨테이너 상태를 읽어 그 restart를 결과 모름(`unknown`)으로 확정하고, 대기 배포를 진행한다. 상태를 읽지 못해도 확정하며, 늦게 온 에이전트 결과는 반영하지 않는다.
+
+대기 중인 배포·롤백이 있는 앱은 자동으로 다시 시작하지 않는다(배포·롤백이 먼저다). 재시작을 멈추려면 모든 서버에 `LIFTOFF_CONTAINER_RESTART_ENABLED=false`를 설정한다.
 
 마지막으로 본 상태와 시각, 마지막 재시작 허락 시각은 `GET /apps/{name}`의 `container`(`name`, `state`, `checked_at`, `restart_attempted_at`)로 본다. `state`와 `checked_at`은 에이전트가 실제로 읽은 상태만 적는다. 다시 시작한 뒤 상태를 다시 읽지 못했으면 점검에서 읽은 `stopped`가 남는다.
 
