@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/gitref"
 )
 
 // 앱마다 정할 수 있는 시간의 기본값과 상한이다. 값을 정하지 않은 앱은 기본값(에이전트의 설정이 있으면 그 값)을 쓴다.
@@ -60,13 +62,21 @@ type BuildRequest struct {
 	AppName      string
 	RepoURL      string
 	Branch       string
-	CommitSHA    string
+	CommitSHA    string // 비어 있으면 빌드가 등록 브랜치의 HEAD를 정한다.
+}
+
+// BuildResult는 만든 이미지와 빌드에 쓴 커밋이다. 빌드가 실패해도 정해진 커밋은 돌려줄 수 있다.
+type BuildResult struct {
+	Image     string `json:"image"`
+	CommitSHA string `json:"commit_sha,omitempty"`
 }
 
 // Builder는 저장소의 한 커밋으로 이미지를 만든다.
+// 요청의 CommitSHA가 비어 있으면 refs/heads/<Branch>를 받는 시점의 커밋을 빌드한다. 같은 이름의 태그는 대상에서 제외한다.
+// 성공하면 전체 커밋 SHA를 돌려준다. *Failure와 함께 돌려준 SHA는 실패 기록에 남는다.
+// 요청에 CommitSHA가 있으면 흐름은 결과의 SHA를 사용하지 않는다.
 type Builder interface {
-	// Build는 만든 이미지를 가리키는 값(이미지 ID)을 돌려준다.
-	Build(ctx context.Context, req BuildRequest) (image string, err error)
+	Build(ctx context.Context, req BuildRequest) (BuildResult, error)
 }
 
 // ContainerSpec은 띄울 컨테이너다.
@@ -170,6 +180,7 @@ type Result struct {
 	Stage     Stage  // 실패했거나 결과를 알 수 없는 단계
 	Reason    string // 실패 이유
 	Image     string // 쓴 이미지
+	CommitSHA string // 빌드가 정한 커밋
 	Container string // 새 컨테이너 이름(띄우기 전이면 빈 값)
 	// KeepContainer가 true면 실패했지만 새 컨테이너를 남겨 두었다.
 	KeepContainer bool
@@ -202,7 +213,7 @@ func (f Flow) Run(ctx context.Context, job Job, rec Recorder) Result {
 	res := Result{Image: job.Image}
 
 	if res.Image == "" {
-		image, err := f.Builder.Build(ctx, BuildRequest{
+		built, err := f.Builder.Build(ctx, BuildRequest{
 			DeploymentID: job.DeploymentID,
 			AppID:        job.AppID,
 			AppName:      job.AppName,
@@ -210,10 +221,16 @@ func (f Flow) Run(ctx context.Context, job Job, rec Recorder) Result {
 			Branch:       job.Branch,
 			CommitSHA:    job.CommitSHA,
 		})
+		if job.CommitSHA == "" && (err == nil || built.CommitSHA != "") {
+			if !gitref.IsCommitSHA(built.CommitSHA) {
+				return f.stop(ctx, rec, job, res, StageBuild, Failf("build returned an invalid commit SHA for deploy latest"))
+			}
+			res.CommitSHA = built.CommitSHA
+		}
 		if err != nil {
 			return f.stop(ctx, rec, job, res, StageBuild, err)
 		}
-		res.Image = image
+		res.Image = built.Image
 	}
 	if err := rec.StageCompleted(ctx, StageBuild, res); err != nil {
 		return f.stop(ctx, rec, job, res, StageBuild, err)

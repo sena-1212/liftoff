@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -50,7 +51,7 @@ type Runner struct {
 	// Grace는 종료 신호를 받은 뒤 진행 중인 배포와 롤백이 끝나기를 기다리는 한도다.
 	// 넘기면 그 작업을 멈추고 확인 중으로 둔다.
 	Grace time.Duration
-	// MaxDeployments는 동시에 진행하는 배포·롤백·다시 배포 수의 상한이다. 0 이하면 DefaultMaxDeployments다.
+	// MaxDeployments는 동시에 진행하는 자동 배포·최신 배포·롤백·다시 배포 수의 상한이다. 0 이하면 DefaultMaxDeployments다.
 	MaxDeployments int
 	// MaxMaintenance는 동시에 하는 확정·점검·정리 수의 상한이다. 0 이하면 DefaultMaxMaintenance다.
 	// 배포와 따로 세므로, 배포가 상한을 다 써도 다른 앱의 확정·점검·정리는 계속된다.
@@ -397,7 +398,7 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 	exec := For(r.Queue, job)
 	res := deploy.Flow{Builder: exec, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(), exec)
 	if res.Outcome != deploy.Unknown {
-		log.Info("deployment finished", "outcome", res.Outcome, "stage", res.Stage, "reason", res.Reason)
+		log.Info("deployment finished", "commit", cmp.Or(res.CommitSHA, job.CommitSHA), "outcome", res.Outcome, "stage", res.Stage, "reason", res.Reason)
 		r.removeCanceled(ctx, log, job, exec)
 		return true
 	}

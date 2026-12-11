@@ -261,11 +261,11 @@ func (a *Agent) build(ctx context.Context, cmd CommandMessage) (result any, skip
 		// 서버는 허락한 명령을 시작한 것으로 보므로, 결과를 보내 유실 판정까지 기다리지 않게 한다.
 		return nil, false, deploy.Failf("not started: agent is stopping")
 	}
-	image, err := a.Builder.Build(ctx, req)
-	if err != nil {
+	built, err := a.Builder.Build(ctx, req)
+	if err != nil && (req.CommitSHA != "" || built.CommitSHA == "") {
 		return nil, false, err
 	}
-	return BuildResult{Image: image}, false, nil
+	return built, false, err
 }
 
 func (a *Agent) start(ctx context.Context, cmd CommandMessage) (skipped bool, err error) {
@@ -671,14 +671,13 @@ func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, 
 	req := ResultRequest{InstanceID: a.InstanceID, Outcome: OutcomeOK}
 	var failure *deploy.Failure
 	switch {
-	case execErr == nil:
-		if result != nil {
-			req.Result, _ = json.Marshal(result)
-		}
 	case errors.As(execErr, &failure):
 		req.Outcome, req.Reason = OutcomeFailed, failure.Reason
-	default:
+	case execErr != nil:
 		req.Outcome, req.Reason = OutcomeUnknown, execErr.Error()
+	}
+	if result != nil && req.Outcome != OutcomeUnknown {
+		req.Result, _ = json.Marshal(result)
 	}
 	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)
 

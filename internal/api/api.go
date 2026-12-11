@@ -21,6 +21,8 @@ type Server struct {
 	// ClientIPHeader는 요청 로그의 client_ip를 읽을 헤더 이름이다. 서버 앞의 프록시가 실제 클라이언트 IP를 넣어 주고
 	// 그 프록시를 거치지 않은 요청은 서버에 닿지 않을 때만 설정한다. 비어 있으면 연결한 쪽의 IP를 쓴다.
 	ClientIPHeader string
+	// DeployLatestEnabled는 서버와 에이전트 업그레이드가 끝난 뒤 최신 배포 접수를 연다.
+	DeployLatestEnabled bool
 }
 
 // New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
@@ -46,6 +48,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /apps/{name}", s.requireOperator(s.handleGetApp))
 	mux.HandleFunc("PATCH /apps/{name}", s.requireOperator(s.handleUpdateApp))
 	mux.HandleFunc("GET /apps/{name}/deployments", s.requireOperator(s.handleListDeployments))
+	mux.HandleFunc("POST /apps/{name}/deployments", s.requireOperator(s.handleDeployLatest))
 	mux.HandleFunc("POST /apps/{name}/rollbacks", s.requireOperator(s.handleRollback))
 	mux.HandleFunc("POST /apps/{name}/auto-deploy/resume", s.requireOperator(s.handleResumeAutoDeploy))
 	mux.HandleFunc("POST /apps/{name}/deployments/{id}/redeploy", s.requireOperator(s.handleRedeploy))
