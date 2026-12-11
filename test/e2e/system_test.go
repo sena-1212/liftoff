@@ -542,6 +542,7 @@ func (s *system) startServerAt(name, addr string) *process {
 	s.t.Helper()
 	env := []string{
 		"LIFTOFF_DATABASE_URL=" + s.dsn,
+		"LIFTOFF_CONTAINER_RESTART_ENABLED=true",
 		"LIFTOFF_DEPLOY_LATEST_ENABLED=true",
 		"LIFTOFF_WEBHOOK_SECRET=" + webhookSecret,
 		"LIFTOFF_OPERATOR_TOKEN=" + s.operatorToken,

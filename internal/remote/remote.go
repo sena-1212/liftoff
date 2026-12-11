@@ -173,10 +173,46 @@ func (e *Executor) Observe(ctx context.Context, callID, handle string) (deploy.S
 }
 
 // CheckTarget은 주기 점검의 조회다. 앱의 현재 대상을 조회하면서, 프록시가 serving 컨테이너의 앱 네트워크에
-// 붙어 있지 않으면 에이전트가 붙인다. serving이 비어 있으면 조회만 한다.
-func (e *Executor) CheckTarget(ctx context.Context, serving string) (deploy.SwitchObservation, error) {
-	obs, _, err := e.observe(ctx, agent.ObservePayload{AppName: e.job.AppName, EnsureNetworkFor: serving})
-	return obs, err
+// 붙어 있지 않으면 에이전트가 붙인다. serving 컨테이너의 상태도 읽게 한다(옛 에이전트는 알리지 않는다).
+// serving이 비어 있으면 대상만 조회한다.
+func (e *Executor) CheckTarget(ctx context.Context, serving string) (agent.ObserveResult, error) {
+	res, _, err := e.inspect(ctx, agent.ObservePayload{
+		AppName: e.job.AppName, EnsureNetworkFor: serving, InspectContainer: serving,
+	})
+	return res, err
+}
+
+// ObserveContainer는 확정의 조회다. 앱의 현재 대상과 container의 상태를 읽고, 프록시의 네트워크 연결은 바꾸지 않는다.
+// 돌려준 명령의 Result는 그 조회 결과 그대로다.
+func (e *Executor) ObserveContainer(ctx context.Context, container string) (agent.ObserveResult, queue.Command, error) {
+	return e.inspect(ctx, agent.ObservePayload{AppName: e.job.AppName, InspectContainer: container})
+}
+
+func (e *Executor) inspect(ctx context.Context, payload agent.ObservePayload) (agent.ObserveResult, queue.Command, error) {
+	var res agent.ObserveResult
+	cmd, err := e.run(ctx, queue.CommandObserve, payload)
+	if err != nil {
+		return res, cmd, err
+	}
+	if err := json.Unmarshal(cmd.Result, &res); err != nil {
+		return res, cmd, fmt.Errorf("observe command %s returned no observation: %w", cmd.ID, err)
+	}
+	return res, cmd, nil
+}
+
+// Restart는 에이전트에게 멈춘 컨테이너를 다시 시작하게 한다. 결과는 한 일과 마지막으로 읽은 상태다.
+// 앱의 마지막 재시작 허락에서 간격이 지나지 않았으면 허락받지 못해 무효가 된다(오류).
+// 이 명령을 모르는 옛 에이전트는 실패로 답하고 아무것도 하지 않는다.
+func (e *Executor) Restart(ctx context.Context, container string) (agent.RestartResult, error) {
+	var res agent.RestartResult
+	cmd, err := e.run(ctx, queue.CommandRestart, agent.RestartPayload{Container: container, AppName: e.job.AppName})
+	if err != nil {
+		return res, err
+	}
+	if err := json.Unmarshal(cmd.Result, &res); err != nil {
+		return res, fmt.Errorf("restart command %s returned no result: %w", cmd.ID, err)
+	}
+	return res, nil
 }
 
 func (e *Executor) observe(ctx context.Context, payload agent.ObservePayload) (deploy.SwitchObservation, queue.Command, error) {

@@ -26,6 +26,14 @@ import (
 // 에이전트는 이보다 짧은 시간 안에 시작하지 못하면 실행하지 않는다.
 const GrantTimeout = deploy.GrantTimeout
 
+// RestartSettleMargin은 결과가 오지 않은 restart를 서버가 확정하기 전에 허락 기한(GrantTimeout) 뒤로 더 기다리는 시간이다.
+// 에이전트는 허락을 요청하고 몇 초 안에만 Docker 시작을 요청하지만, 연결이 끊긴 뒤에도 Docker가 시작을 마칠 수 있고
+// 머신의 시계가 다를 수 있다. 이 시간이 지나면 늦은 시작은 없다고 본다.
+const RestartSettleMargin = 2 * time.Minute
+
+// restartSettleAfter는 허락한 때부터 결과가 오지 않은 restart를 확정할 수 있을 때까지의 시간이다.
+const restartSettleAfter = GrantTimeout + RestartSettleMargin
+
 const (
 	// DefaultLease는 작업 차례의 임대 시간이다. 차례를 잡은 서버가 이 시간 안에 갱신하지 않으면 다른 서버가 넘겨받는다.
 	DefaultLease = 15 * time.Second
@@ -33,6 +41,9 @@ const (
 	AgentTimeout = 5 * time.Second
 	// DefaultCommandSilence 동안 에이전트가 가져간 명령을 실행 중이라고 알리지 않으면 그 명령의 결과를 알 수 없다고 본다.
 	DefaultCommandSilence = 20 * time.Second
+	// DefaultRestartRetry는 멈춘 컨테이너를 다시 시작하는 명령의 실행 사이에 두는 최소 간격이다. Docker 재시작 정책의
+	// 최대 대기(1분)와 같게 둔다.
+	DefaultRestartRetry = time.Minute
 )
 
 // ErrLost는 이 실행이 더는 그 기록을 맡고 있지 않을 때 돌려준다(세대가 바뀌었거나 상태가 달라졌다).
@@ -52,12 +63,15 @@ type Queue struct {
 	CommandSilence time.Duration
 	// PruneInterval은 새로 끝난 기록이 없어도 앱의 이미지를 다시 정리하는 주기다.
 	PruneInterval time.Duration
+	// RestartRetry는 앱마다 restart 명령의 실행을 허락하는 최소 간격이다(마지막으로 허락한 때부터). 허락(Grant)과
+	// 명령을 만들기 전의 확인(RestartDue)이 함께 쓴다.
+	RestartRetry time.Duration
 }
 
 // New는 Queue를 만든다. owner는 이 서버 프로세스를 구별하는 값이며, 앱의 작업 차례를 잡을 때 적는다.
 func New(pool *pgxpool.Pool, owner string) *Queue {
 	return &Queue{pool: pool, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
-		PruneInterval: DefaultPruneInterval}
+		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry}
 }
 
 // Job은 가져간 배포 기록 한 건이다.
@@ -126,6 +140,7 @@ func (q *Queue) ClaimNext(ctx context.Context) (*Job, error) {
 		  AND `+sqlHasQueued+`
 		  AND NOT `+sqlHasActive+`
 		  AND NOT `+sqlHasOpenCall+`
+		  AND NOT `+sqlHasOpenRestart+`
 		ORDER BY (SELECT min(d.id) FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued')
 		LIMIT 1
 		FOR NO KEY UPDATE OF a SKIP LOCKED`, AgentTimeout.Seconds()).Scan(&appID)
@@ -139,7 +154,8 @@ func (q *Queue) ClaimNext(ctx context.Context) (*Job, error) {
 	// 앱 행을 잠근 뒤 새 문장으로 다시 확인한다. 위의 조건은 잠금을 얻기 전의 모습일 수 있다.
 	var busy bool
 	if err := tx.QueryRow(ctx, `
-		SELECT a.turn_holder IS NOT NULL OR `+sqlHasActive+` OR `+sqlHasOpenCall+` FROM apps a WHERE a.id = $1`,
+		SELECT a.turn_holder IS NOT NULL OR `+sqlHasActive+` OR `+sqlHasOpenCall+` OR `+sqlHasOpenRestart+`
+		FROM apps a WHERE a.id = $1`,
 		appID).Scan(&busy); err != nil {
 		return nil, err
 	}
@@ -247,7 +263,8 @@ func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
 			SELECT d2.id,
 			       CASE WHEN m.agent_seen_at > now() - make_interval(secs => $1) THEN NULL
 			            ELSE 'the agent of machine ' || m.name || ' is not connected' END AS agent_reason,
-			       a.wait_reason
+			       CASE WHEN `+sqlHasOpenRestart+` THEN 'waiting for the container restart result'
+			            ELSE a.wait_reason END AS wait_reason
 			FROM deployments d2
 			JOIN apps a ON a.id = d2.app_id
 			JOIN machines m ON m.id = a.machine_id
@@ -410,12 +427,14 @@ const (
 	CommandSweep    CommandKind = "sweep"    // 남은 컨테이너 정리
 	CommandAbort    CommandKind = "abort"    // 끝났는지 모르는 전환의 새 컨테이너를 멈춰 결과를 확정
 	CommandPrune    CommandKind = "prune"    // 앱의 쓰지 않는 이미지 정리
+	CommandRestart  CommandKind = "restart"  // 멈춘 채 남은 서비스 중인 컨테이너를 다시 시작
 )
 
 // NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령과, 무효가 된 채 빌드 자리를 잡지 않도록 빌드가 그렇다.
 func (k CommandKind) NeedsGrant() bool {
 	switch k {
-	case CommandBuild, CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort, CommandPrune:
+	case CommandBuild, CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort, CommandPrune,
+		CommandRestart:
 		return true
 	}
 	return false
@@ -729,16 +748,16 @@ func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceI
 		return false, err
 	}
 	var (
-		status      string
-		generation  int64
-		agent       *string
-		grantRecent bool
+		kind       CommandKind
+		status     string
+		generation int64
+		agent      *string
+		grantedAt  *time.Time
 	)
 	if err := tx.QueryRow(ctx, `
-		SELECT status, generation, agent_instance_id,
-		       COALESCE(granted_at > now() - make_interval(secs => $2), false)
+		SELECT kind, status, generation, agent_instance_id, granted_at
 		FROM commands WHERE id = $1 FOR UPDATE`,
-		commandID, GrantTimeout.Seconds()).Scan(&status, &generation, &agent, &grantRecent); err != nil {
+		commandID).Scan(&kind, &status, &generation, &agent, &grantedAt); err != nil {
 		return false, err
 	}
 	// 명령을 보낸 실행이 아직 작업 차례를 쥐고 있을 때만 허락한다: 세대가 같고, 차례가 놓이지 않았고, 임대가 살아 있다.
@@ -746,22 +765,34 @@ func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceI
 	// 만료는 Renew처럼 두 잠금을 모두 얻은 뒤 새 문장의 시각으로 본다. 잠그는 문장 안에서 계산하면 잠금을 기다리기
 	// 전의 값으로 판정할 수 있다(그 사이 임대가 만료될 수 있다).
 	var current bool
+	var grantTime time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT generation = $2 AND turn_holder IS NOT NULL AND turn_expires_at >= clock_timestamp()
-		FROM apps WHERE id = $1`, appID, generation).Scan(&current); err != nil {
+		SELECT generation = $2 AND turn_holder IS NOT NULL AND turn_expires_at >= statement_timestamp(),
+		       statement_timestamp()
+		FROM apps WHERE id = $1`, appID, generation).Scan(&current, &grantTime); err != nil {
 		return false, err
 	}
 	sameAgent := agent != nil && *agent == instanceID
 
+	// 다시 시작의 간격은 실제로 실행을 허락한 때로 잰다. 명령을 만든 뒤 서버가 멈추거나 전달이 늦어도 간격이
+	// 어긋나지 않는다. 그 사이 대기 중인 기록이 생겼으면 배포가 먼저다. 앱 행을 잠근 채 확인하고 적으므로 서버가 여러 대여도
+	// 같다. 때가 아니면 무효로 한다.
+	restartDue := true
+	if status == CommandDelivered && sameAgent && current && kind == CommandRestart {
+		var err error
+		if restartDue, err = q.markRestart(ctx, tx, appID, grantTime); err != nil {
+			return false, err
+		}
+	}
 	switch {
-	case status == CommandDelivered && sameAgent && current:
+	case status == CommandDelivered && sameAgent && current && restartDue:
 		if _, err := tx.Exec(ctx, `
-			UPDATE commands SET status = 'started', granted_at = now(), handle = NULLIF($2, ''), grant_info = $3
-			WHERE id = $1`, commandID, handle, info); err != nil {
+			UPDATE commands SET status = 'started', granted_at = $4, handle = NULLIF($2, ''), grant_info = $3
+			WHERE id = $1`, commandID, handle, info, grantTime); err != nil {
 			return false, err
 		}
 		return true, tx.Commit(ctx)
-	case status == CommandStarted && sameAgent && current && grantRecent:
+	case status == CommandStarted && sameAgent && current && grantedAt != nil && grantedAt.After(grantTime.Add(-GrantTimeout)):
 		return true, nil
 	case status == CommandPending || status == CommandDelivered:
 		if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void', finished_at = now() WHERE id = $1`, commandID); err != nil {
@@ -773,16 +804,30 @@ func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceI
 	}
 }
 
+// markRestart는 잠근 앱에 대기 중인 기록이 없고 마지막 restart 허락에서 RestartRetry가 지났으면(허락한 적이 없어도)
+// 지금(허락 시각과 같은 DB 시각)을 적고 true를 돌려준다.
+func (q *Queue) markRestart(ctx context.Context, tx pgx.Tx, appID int64, grantTime time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE apps a SET container_restart_at = $2
+		WHERE a.id = $1 AND `+sqlRestartAllowed+`
+		  AND (a.container_restart_at IS NULL OR a.container_restart_at <= $2::timestamptz - make_interval(secs => $3))`,
+		appID, grantTime, q.RestartRetry.Seconds())
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // FinishCommand는 에이전트가 보낸 결과를 기록한다. 같은 결과를 다시 보내도 한 번만 반영된다.
 // 무효가 된 명령이거나 다른 에이전트 인스턴스가 가져간 명령이면 false를 돌려준다.
 func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error) {
 	if outcome == OutcomeUnknown {
-		// 실행 시작을 허락받은 프록시 호출(전환, 재등록)을 에이전트가 끝까지 지켜보지 못했다. 호출은 프록시 안에서
-		// 계속될 수 있으므로 끝난 것으로 적지 않는다. 기다리던 서버는 결과를 알 수 없다고 보고, 확정 절차가 조회로 정한다.
+		// 허락받은 프록시 호출이나 Docker 재시작을 에이전트가 끝까지 지켜보지 못했다. 외부 호출이
+		// 계속될 수 있으므로 끝난 것으로 적지 않는다.
 		tag, err := q.pool.Exec(ctx, `
 			UPDATE commands SET outcome = 'unknown', reason = NULLIF($4, '')
 			WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3
-			  AND status = 'started' AND kind IN ('switch', 'register')`,
+			  AND status = 'started' AND kind IN ('switch', 'register', 'restart')`,
 			commandID, machineID, instanceID, reason)
 		if err != nil {
 			return false, err

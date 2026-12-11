@@ -363,6 +363,58 @@ func (r *Runtime) paused(ctx context.Context, name string) pausedState {
 	return pausedNo
 }
 
+// State는 컨테이너의 상태를 Liftoff의 상태 값으로 돌려준다. 컨테이너가 없으면 agent.ContainerMissing이다.
+func (r *Runtime) State(ctx context.Context, name string) (string, error) {
+	info, err := r.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		return agent.ContainerMissing, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inspect container %s: %w", name, err)
+	}
+	if info.Container.State == nil {
+		return "", fmt.Errorf("inspect container %s: no state", name)
+	}
+	return containerState(info.Container.State.Status), nil
+}
+
+// containerState는 Docker의 컨테이너 상태를 Liftoff의 상태 값으로 바꾼다. 다시 시작할 수 있는 만들기만 한 것(created)과
+// 끝난 것(exited)만 멈춤이다. 지우다 실패한 것(dead)은 지우는 것만 되고, 지우는 중인 것(removing)도 시작할 수 없다.
+// Docker가 새로 더한 상태는 그대로 돌려준다(서버는 아무것도 하지 않는다).
+func containerState(status container.ContainerState) string {
+	switch status {
+	case container.StateRunning:
+		return agent.ContainerRunning
+	case container.StatePaused:
+		return agent.ContainerPaused
+	case container.StateRestarting:
+		return agent.ContainerRestarting
+	case container.StateCreated, container.StateExited:
+		return agent.ContainerStopped
+	case container.StateDead:
+		return agent.ContainerDead
+	case container.StateRemoving:
+		return agent.ContainerRemoving
+	default:
+		return string(status)
+	}
+}
+
+// StartStopped는 멈춘 컨테이너를 만들 때의 설정(재시작 정책, 자원 한도, 네트워크) 그대로 시작한다.
+// 시작 요청은 Docker 안에서 동기로 끝나므로, 데몬이 500으로 답했으면(포트 충돌, OCI 런타임 오류) 시작은 실패로 끝났다.
+// 결과를 모른다고 알리면 서버가 그 앱의 배포를 계속 막으므로 확실한 실패로 알린다.
+func (r *Runtime) StartStopped(ctx context.Context, name string) error {
+	if _, err := r.cli.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
+		if errdefs.IsInternal(err) {
+			return deploy.Failf("start container %s: %v", name, err)
+		}
+		return definite(err, "start container %s", name)
+	}
+	return nil
+}
+
+var _ agent.ContainerStates = (*Runtime)(nil)
+
 // List는 Liftoff가 만든 그 앱의 컨테이너 이름을 돌려준다(멈춘 것 포함).
 // 앱 ID와 앱 이름 라벨이 둘 다 맞는 것만 고른다. 한 Docker 엔진을 다른 Liftoff DB와 함께 쓰면 앱 ID가 겹칠 수 있어서다.
 func (r *Runtime) List(ctx context.Context, appID int64, appName string) ([]string, error) {
