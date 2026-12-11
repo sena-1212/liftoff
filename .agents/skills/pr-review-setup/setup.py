@@ -56,7 +56,8 @@ def config_bytes(args, existing=None):
     config = {"auto_merge": "off", "provider": "auto", "model": "", "openai_model": "", "anthropic_model": "",
               "language": "Korean", "sensitive_paths": [],
               "max_rounds": 3, "incident_days": 90, "split_lines": 200, "split_files": 10,
-              "max_model_kb": 100, "max_output_tokens": 6000, "model_timeout_sec": 90}
+              "max_model_kb": 100, "max_output_tokens": 6000, "model_timeout_sec": 90,
+              "verify_blocking": True}
     if existing:
         loaded = json.loads(existing)
         if not isinstance(loaded, dict):

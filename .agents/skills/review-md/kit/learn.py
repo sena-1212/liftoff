@@ -234,6 +234,42 @@ def human_feedback(repo, days):
     return found
 
 
+def finding_outcomes(repo, days):
+    """How the review bot's findings on PRs merged in the last days ended.
+
+    A finding counts as addressed when the code under it changed before the merge (GitHub marks the
+    thread outdated), and as disputed when someone reacted with 👎. This is the resolution rate that
+    Anthropic and Cursor tune their reviewers on; a change to the line for another reason also counts,
+    so it reads a little high.
+    """
+    root = kit.pull_path(repo, 1).rsplit("/", 1)[0]
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    counts = {level: {"total": 0, "addressed": 0, "disputed": 0} for level in kit.SEVERITIES}
+    page = 1
+    while True:
+        closed = kit.gh(root + f"?state=closed&sort=updated&direction=desc&per_page=100&page={page}")
+        recent = [entry for entry in closed if datetime.fromisoformat(entry["updated_at"]) >= cutoff]
+        for entry in recent:
+            if not entry.get("merged_at") or datetime.fromisoformat(entry["merged_at"]) < cutoff:
+                continue
+            node = kit.graphql(repo, entry["number"], "reviewThreads(first:100){nodes{isOutdated comments(first:1)"
+                               "{nodes{body reactionGroups{content reactors{totalCount}}}}}}")
+            for thread in node["reviewThreads"]["nodes"]:
+                first = (thread["comments"]["nodes"] or [{}])[0]
+                level = next((key for key, label in kit.SEVERITIES.items() if label in (first.get("body") or "")),
+                             None)
+                if level is None:   # a person's comment, not a finding
+                    continue
+                counts[level]["total"] += 1
+                counts[level]["addressed"] += bool(thread["isOutdated"])
+                counts[level]["disputed"] += any(group["content"] == "THUMBS_DOWN" and group["reactors"]["totalCount"]
+                                                 for group in first.get("reactionGroups") or [])
+        if len(closed) < 100 or len(recent) != len(closed):
+            break
+        page += 1
+    return counts
+
+
 def parse_rules(text):
     body = section_body(text, RULES)
     rules = []
@@ -357,7 +393,9 @@ def main():
     check.add_argument("folder", type=Path)
     check.add_argument("--review-dir", type=Path, help="score saved <case>.review.json files instead of calling a model")
     check.add_argument("--rules", type=Path, help="REVIEW.md to give the reviewer")
-    metrics = actions.add_parser("metrics", help="revert ratio on the current branch")
+    metrics = actions.add_parser("metrics", help="revert ratio on the current branch, and with --repo how "
+                                 "the review bot's findings ended")
+    metrics.add_argument("--repo", help="OWNER/REPO: also count findings on merged PRs that were fixed or disputed")
     metrics.add_argument("--git", type=Path, default=Path("."))
     metrics.add_argument("--days", type=int, default=30)
     metrics.add_argument("--baseline", type=float, help="usual revert ratio, e.g. 0.02")
@@ -426,6 +464,15 @@ def main():
             reverts, total = revert_ratio(args.git, args.days)
             ratio = reverts / total if total else 0.0
             print(f"최근 {args.days}일 · 커밋 {total} · revert {reverts} · 비율 {ratio:.3f}")
+            if args.repo:
+                counts = finding_outcomes(args.repo, args.days)
+                total_findings = sum(item["total"] for item in counts.values())
+                fixed = sum(item["addressed"] for item in counts.values())
+                print(f"머지된 PR의 리뷰 지적 {total_findings}건 · 코드가 바뀐 지적 {fixed}건"
+                      f"({fixed / total_findings:.0%})" if total_findings else "머지된 PR의 리뷰 지적 0건")
+                for level, item in counts.items():
+                    if item["total"]:
+                        print(f"- {kit.SEVERITIES[level]}: {item['total']}건 · 바뀜 {item['addressed']} · 👎 {item['disputed']}")
             if args.baseline is not None and ratio > args.baseline * args.factor:
                 print(f"revert 비율이 기준선 {args.baseline:.3f}의 {args.factor:g}배를 넘었어요. "
                       "저장소 변수 PR_REVIEW_AUTO_MERGE=off 로 자동 머지를 끄고 원인을 확인하세요.")

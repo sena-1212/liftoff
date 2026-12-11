@@ -60,14 +60,15 @@ python3 -I <skill>/kit/learn.py eval REPO_DIR/.github/pr-review/evals --rules RE
 
 **8. 자동 머지가 안전한지 본다.**
 ```bash
-python3 -I <skill>/kit/learn.py metrics --git REPO_DIR --days 30 --baseline 0.02
+python3 -I <skill>/kit/learn.py metrics --git REPO_DIR --days 30 --baseline 0.02 --repo OWNER/REPO
 ```
 revert 비율이 기준선의 3배를 넘으면 종료 코드 3과 함께 자동 머지를 끄라고 안내한다. 끄는 것은 사용자가 한다(저장소 변수 `PR_REVIEW_AUTO_MERGE=off`).
-완료: revert 비율과, 3배를 넘었다면 사용자에게 알렸다는 확인.
+`--repo`를 주면 머지된 PR의 리뷰 지적 가운데 코드가 바뀐 지적의 비율과 👎를 받은 지적 수도 등급별로 나온다. 줄이 다른 이유로 바뀐 경우도 세므로 조금 높게 나온다. REVIEW.md를 고친 뒤 이 비율이 떨어지면 쓸모없는 지적이 늘었다는 뜻이니, 6단계 평가 세트로 원인을 찾는다.
+완료: revert 비율, 지적 처리 비율, 그리고 3배를 넘었다면 사용자에게 알렸다는 확인.
 
 ## 근거
 
-- 각 단계 명령의 출력: 바이트 수, 삭제 후보, `N/N 통과`, revert 비율.
+- 각 단계 명령의 출력: 바이트 수, 삭제 후보, `N/N 통과`, revert 비율, 지적 처리 비율.
 - 규칙마다 근거(PR 번호, 장애 기록, 파일·명령).
 
 ## 하지 말 것

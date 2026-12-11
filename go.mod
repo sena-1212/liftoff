@@ -2,7 +2,7 @@ module github.com/sena-1212/liftoff
 
 go 1.27
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/containerd/errdefs v1.0.0

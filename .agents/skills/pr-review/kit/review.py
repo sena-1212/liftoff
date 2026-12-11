@@ -58,6 +58,7 @@ DEFAULTS = {
     "max_model_kb": 100,      # largest model input (kB); a bigger PR gets no model review and goes to a person
     "max_output_tokens": 6000,  # cap on the model's answer, thinking included; a cut-off answer is no review
     "model_timeout_sec": 90,    # how long one model call may take; keep it under the workflow's timeout-minutes
+    "verify_blocking": True,    # check each blocking finding once more against the whole file (one more call)
 }
 AUTO_MERGE_LEVELS = ("off", "low", "medium")
 PROVIDERS = {"openai": "PR_REVIEW_OPENAI_API_KEY", "anthropic": "PR_REVIEW_ANTHROPIC_API_KEY"}
@@ -146,8 +147,9 @@ def load_config(source):
     for key in ("sensitive_paths", "skip_paths", "skip_labels", "skip_title_keywords"):
         if not isinstance(config[key], list) or not all(isinstance(item, str) and item for item in config[key]):
             raise ValueError(f"{key} must be a list of strings.")
-    if type(config["skip_bots"]) is not bool:
-        raise ValueError("skip_bots must be true or false.")
+    for key in ("skip_bots", "verify_blocking"):
+        if type(config[key]) is not bool:
+            raise ValueError(f"{key} must be true or false.")
     for key in ("max_model_kb", "max_output_tokens", "model_timeout_sec"):
         if type(config[key]) is not int or config[key] < 1:
             raise ValueError(f"{key} must be a whole number, 1 or more.")
@@ -640,12 +642,12 @@ def http_json(url, headers, payload, timeout=90):
 
 
 def call_openai(key, model, system, context, post=http_json,
-                max_tokens=DEFAULTS["max_output_tokens"], timeout=DEFAULTS["model_timeout_sec"]):
+                max_tokens=DEFAULTS["max_output_tokens"], timeout=DEFAULTS["model_timeout_sec"], schema=None):
     result = post("https://api.openai.com/v1/responses", {"Authorization": f"Bearer {key}"}, {
         "model": model or OPENAI_DEFAULT_MODEL, "store": False, "max_output_tokens": max_tokens,
         "instructions": system, "input": context,
         "text": {"format": {"type": "json_schema", "name": "pr_review", "strict": True,
-                            "schema": REVIEW_SCHEMA}},
+                            "schema": schema or REVIEW_SCHEMA}},
     }, timeout=timeout)
     if result.get("status") != "completed":
         raise ValueError("Model response was incomplete.")
@@ -657,7 +659,7 @@ def call_openai(key, model, system, context, post=http_json,
 
 
 def call_anthropic(key, model, system, context, post=http_json,
-                   max_tokens=DEFAULTS["max_output_tokens"], timeout=DEFAULTS["model_timeout_sec"]):
+                   max_tokens=DEFAULTS["max_output_tokens"], timeout=DEFAULTS["model_timeout_sec"], schema=None):
     """Structured output through output_config.format. Forced tool_choice returns 400 on current
     models (platform.claude.com/docs, define-tools and structured-outputs, checked 2026-12-05)."""
     if not model:
@@ -666,7 +668,7 @@ def call_anthropic(key, model, system, context, post=http_json,
                   {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}, {
         "model": model, "max_tokens": max_tokens, "system": system,
         "messages": [{"role": "user", "content": context}],
-        "output_config": {"format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
+        "output_config": {"format": {"type": "json_schema", "schema": schema or REVIEW_SCHEMA}},
     }, timeout=timeout)
     if result.get("stop_reason") == "max_tokens":
         raise ValueError(f"Model response was cut off at {max_tokens} tokens (max_output_tokens in config.json).")
@@ -754,8 +756,12 @@ def review_context(pr, rules, rereview=None, files=None, left_out=(), limit=DEFA
         extras.pop()
 
 
-def model_review(pr, rules, config, env, calls=CALLS, rereview=None):
-    """Review the PR. With rereview, also tell the model what changed since its last review."""
+def model_review(pr, rules, config, env, calls=CALLS, rereview=None, read_text=None):
+    """Review the PR. With rereview, also tell the model what changed since its last review.
+
+    read_text(path) gives a file's whole text at the PR head; with it, blocking findings are checked
+    once more (verify_blocking). Without it, as in the eval, the findings stay as the model gave them.
+    """
     files = [file for file in pr["files"] if not skipped(file["filename"], config)]
     left_out = [file["filename"] for file in pr["files"] if skipped(file["filename"], config)]
     if not files:
@@ -774,9 +780,68 @@ def model_review(pr, rules, config, env, calls=CALLS, rereview=None):
                           instructions(language, marked), context,
                           max_tokens=config["max_output_tokens"], timeout=config["model_timeout_sec"])
     review = validate_review(raw, files, linked=[item["number"] for item in pr.get("issues") or []])
+    if config["verify_blocking"] and read_text is not None:
+        review["verification"] = verify_blocking(
+            review, files, lambda system, text: calls[provider](
+                env[PROVIDERS[provider]], model_name(provider, config, env), system, text,
+                max_tokens=config["max_output_tokens"], timeout=config["model_timeout_sec"], schema=VERIFY_SCHEMA),
+            language, read_text, config["max_model_kb"] * 1000)
     if left_out:
         review["skipped_files"] = left_out
     return provider, review
+
+
+VERIFY_SCHEMA = object_schema(verdicts={"type": "array", "items": object_schema(
+    index={"type": "integer"}, real={"type": "boolean"}, reason=STRING)})
+MAX_VERIFY_FILE_BYTES = 60_000
+
+
+def verify_instructions(language):
+    return (
+        "Another reviewer marked these pull request findings as blocking. Check each one against the code. "
+        "patch is the change to the file and file_text is the whole file at the PR head, or null when it was "
+        "not available. A finding is real when the code shows the problem it describes. It is not real when "
+        "the code contradicts it, for example when what it calls missing is defined or done in file_text. "
+        "When the code you were given cannot settle it, answer real=true. Return one verdict per finding, "
+        f"with its index and a one-sentence reason in {language}."
+    )
+
+
+def verify_blocking(review, files, ask, language, read_text, limit):
+    """Check blocking findings once more with each file's whole text, the way Anthropic's Code Review
+    and Cursor's Bugbot confirm findings before posting them. A finding the code contradicts becomes a
+    suggestion with the reason; on any failure every finding stays. Returns {"checked", "downgraded",
+    "failed"}."""
+    blocking = [comment for comment in review["comments"] if comment.get("severity") == "blocking"]
+    result = {"checked": len(blocking), "downgraded": 0, "failed": False}
+    if not blocking:
+        return result
+    patches = {file["filename"]: file.get("patch") for file in files}
+    texts = {}
+    for comment in blocking:
+        if comment["path"] not in texts:
+            text = read_text(comment["path"])
+            texts[comment["path"]] = text if text is not None and len(text.encode()) <= MAX_VERIFY_FILE_BYTES else None
+    findings = [{"index": index, "path": comment["path"], "line": comment["line"], "body": comment["body"],
+                 "patch": patches.get(comment["path"]), "file_text": texts[comment["path"]]}
+                for index, comment in enumerate(blocking)]
+    context = json.dumps({"findings": findings}, ensure_ascii=False)
+    try:
+        if len(context.encode()) > limit:
+            raise ValueError("The blocking findings and their files exceed max_model_kb.")
+        verdicts = {item["index"]: item for item in ask(verify_instructions(language), context)["verdicts"]}
+    except (HTTPError, URLError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print(f"Blocking check failed, findings kept: {type(error).__name__}: {error}", file=sys.stderr)
+        return {**result, "failed": True}
+    for index, comment in enumerate(blocking):
+        verdict = verdicts.get(index) or {}
+        if verdict.get("real") is False:
+            reason = cut_text(verdict.get("reason") or "-", 300, "reason")
+            comment["severity"] = "suggestion"
+            comment["body"] = cut_text(f"{comment['body']} (검증 / Check: {reason})", 1200, "comments[].body")
+            result["downgraded"] += 1
+    review["comments"].sort(key=lambda item: SEVERITY_RANK.get(item.get("severity"), 3))
+    return result
 
 
 def safe_md(value):
@@ -1235,9 +1300,16 @@ def github_review(repo, number, expected_head, *, post, merge_if_ready=False, wa
                                            limit=config["max_model_kb"] * 1000)[1]:
             rereview = None
         try:
-            provider, review = model_review(pr, rules, config, env, rereview=rereview)
+            provider, review = model_review(pr, rules, config, env, rereview=rereview,
+                                            read_text=lambda path: read_file(repo, path, expected_head))
             used = "REVIEW.md 사용 / used REVIEW.md" if rules else "REVIEW.md 없음 / no REVIEW.md"
             source = f"모델 리뷰({provider}) · {used}"
+            checked = review.pop("verification", None)
+            if checked and checked["failed"]:
+                source += " · 막는 지적 검증 실패, 지적 유지 / blocking check failed, findings kept"
+            elif checked and checked["checked"]:
+                source += (f" · 막는 지적 {checked['checked']}건 검증, {checked['downgraded']}건 낮춤 / "
+                           f"checked {checked['checked']} blocking, {checked['downgraded']} downgraded")
             if cut:
                 source += (f" · ⚠️ REVIEW.md가 {MAX_RULES_BYTES // 1000}KB를 넘어 뒤쪽 {cut}바이트를 읽지 못함(응축 필요) / "
                            f"REVIEW.md is over {MAX_RULES_BYTES // 1000} KB: the last {cut} bytes were not read")

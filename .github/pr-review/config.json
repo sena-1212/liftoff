@@ -12,5 +12,6 @@
   "split_files": 10,
   "max_model_kb": 350,
   "max_output_tokens": 12000,
-  "model_timeout_sec": 240
+  "model_timeout_sec": 240,
+  "verify_blocking": true
 }
