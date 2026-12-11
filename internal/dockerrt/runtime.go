@@ -25,8 +25,6 @@ const (
 	LabelAppID        = "dev.liftoff.app-id"
 	LabelApp          = "dev.liftoff.app"
 	LabelDeploymentID = "dev.liftoff.deployment-id"
-
-	stopTimeoutSeconds = 10
 )
 
 // Runtime은 Docker 컨테이너를 띄우고 지운다. deploy.Runtime을 구현한다.
@@ -300,7 +298,8 @@ func pruneExpired(ctx context.Context) bool {
 // Remove는 컨테이너를 멈추고 지운다. 이미 없으면 성공이다.
 // 일시 정지된 컨테이너는 종료 신호 없이 바로 지운다. 멈추려고 하면 Docker가 신호를 전하려고 정지를 풀어,
 // 끝나기 전에 헬스체크에 응답할 수 있다(끝났는지 모르는 전환을 막으려고 정지해 둔 컨테이너다).
-func (r *Runtime) Remove(ctx context.Context, name string) error {
+// 종료 대기는 WithStopTimeout이 정한 시간이고, 정하지 않았으면 deploy.DefaultStopTimeout이다.
+func (r *Runtime) Remove(ctx context.Context, name string, opts ...deploy.RemoveOption) error {
 	info, err := r.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
 		return nil
@@ -309,7 +308,11 @@ func (r *Runtime) Remove(ctx context.Context, name string) error {
 		return fmt.Errorf("inspect container %s: %w", name, err)
 	}
 	if info.Container.State == nil || !info.Container.State.Paused {
-		timeout := stopTimeoutSeconds
+		stop := deploy.ResolveRemoveOptions(opts).StopTimeout
+		if stop <= 0 {
+			stop = deploy.DefaultStopTimeout
+		}
+		timeout := int((stop + time.Second - 1) / time.Second) // 초 단위로 올린다. 0초는 바로 강제 종료다
 		if _, err := r.cli.ContainerStop(ctx, name, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !errdefs.IsNotFound(err) {
 			return fmt.Errorf("stop container %s: %w", name, err)
 		}

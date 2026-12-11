@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func testJob() Job {
@@ -222,4 +223,38 @@ func TestFlowAcceptsOtherImplementations(t *testing.T) {
 			t.Fatalf("result = %+v, hosts = %v", res, proxy.hosts)
 		}
 	})
+}
+
+// 헬스체크 대기는 전환 요청에 실린다. 컨테이너는 그것을 만든 배포가 정한 종료 대기로 멈춘다: 이전 컨테이너는 이전 배포의 값으로,
+// 실패한 새 컨테이너는 새 배포의 값으로 지운다.
+func TestFlowStopsEachContainerWithItsOwnTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		proxyErr error
+		wantGone string // 지워지는 컨테이너
+		wantStop time.Duration
+	}{
+		{"success removes the previous container with the previous deployment's value", nil, "liftoff-blog-6", 25 * time.Second},
+		{"failure removes the new container with the new deployment's value", Failf("target failed to become healthy"), "liftoff-blog-7", 4 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runtime, proxy := &FakeRuntime{}, &FakeProxy{Err: tt.proxyErr}
+			runtime.Start(context.Background(), ContainerSpec{Name: "liftoff-blog-6"})
+			job := testJob()
+			job.PreviousContainer = "liftoff-blog-6"
+			job.DeployTimeout, job.StopTimeout, job.PreviousStopTimeout = 90*time.Second, 4*time.Second, 25*time.Second
+
+			Flow{&FakeBuilder{}, runtime, proxy}.Run(context.Background(), job, &MemoryRecorder{})
+
+			if reqs := proxy.Requests(); len(reqs) != 1 || reqs[0].DeployTimeout != 90*time.Second {
+				t.Fatalf("switch requests = %+v, want DeployTimeout 90s", reqs)
+			}
+			if got := runtime.StopTimeouts(); !reflect.DeepEqual(got, []time.Duration{tt.wantStop}) {
+				t.Fatalf("stop timeouts = %v, want one removal of %s with %s", got, tt.wantGone, tt.wantStop)
+			}
+			if _, still := runtime.Containers()[tt.wantGone]; still {
+				t.Fatalf("%s was not removed", tt.wantGone)
+			}
+		})
+	}
 }

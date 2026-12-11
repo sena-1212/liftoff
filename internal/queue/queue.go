@@ -62,35 +62,44 @@ func New(pool *pgxpool.Pool, owner string) *Queue {
 
 // Job은 가져간 배포 기록 한 건이다.
 type Job struct {
-	DeploymentID      int64
-	AppID             int64
-	MachineID         int64
-	Generation        int64
-	Kind              store.Kind
-	AppName           string
-	RepoURL           string
-	Branch            string
-	CommitSHA         string
-	HealthPath        string
-	Port              int
-	Image             string // 롤백이 쓸 이미지. 빌드하는 작업이면 빈 값
-	PreviousContainer string // 지금 서비스 중인 컨테이너. 첫 배포면 빈 값
+	DeploymentID int64
+	AppID        int64
+	MachineID    int64
+	Generation   int64
+	Kind         store.Kind
+	AppName      string
+	RepoURL      string
+	Branch       string
+	CommitSHA    string
+	HealthPath   string
+	Port         int
+	// DeployTimeout과 StopTimeout은 앱에 정한 헬스체크 대기와 종료 대기다. 0이면 정하지 않았다(에이전트의 설정을 쓴다).
+	// 배포를 시작할 때 그 기록에 고정한 값이라 그 뒤에 앱 설정을 바꿔도 이 작업에는 영향이 없다.
+	DeployTimeout time.Duration
+	StopTimeout   time.Duration
+	// PreviousStopTimeout은 PreviousContainer를 만든 배포가 시작할 때 고정한 종료 대기다. 컨테이너는 그것을 만든 배포의 값으로 멈춘다.
+	PreviousStopTimeout time.Duration
+	Image               string // 롤백이 쓸 이미지. 빌드하는 작업이면 빈 값
+	PreviousContainer   string // 지금 서비스 중인 컨테이너. 첫 배포면 빈 값
 }
 
 // DeployJob은 배포 흐름에 넘길 값으로 바꾼다.
 func (j Job) DeployJob() deploy.Job {
 	return deploy.Job{
-		DeploymentID:      j.DeploymentID,
-		AppID:             j.AppID,
-		AppName:           j.AppName,
-		Host:              j.AppName + ".localhost",
-		RepoURL:           j.RepoURL,
-		Branch:            j.Branch,
-		CommitSHA:         j.CommitSHA,
-		Port:              j.Port,
-		HealthPath:        j.HealthPath,
-		Image:             j.Image,
-		PreviousContainer: j.PreviousContainer,
+		DeploymentID:        j.DeploymentID,
+		AppID:               j.AppID,
+		AppName:             j.AppName,
+		Host:                j.AppName + ".localhost",
+		RepoURL:             j.RepoURL,
+		Branch:              j.Branch,
+		CommitSHA:           j.CommitSHA,
+		Port:                j.Port,
+		HealthPath:          j.HealthPath,
+		DeployTimeout:       j.DeployTimeout,
+		StopTimeout:         j.StopTimeout,
+		PreviousStopTimeout: j.PreviousStopTimeout,
+		Image:               j.Image,
+		PreviousContainer:   j.PreviousContainer,
 	}
 }
 

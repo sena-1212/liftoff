@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/webhook"
 )
@@ -48,6 +50,16 @@ type createAppRequest struct {
 	Branch     string `json:"branch"`
 	HealthPath string `json:"health_path"`
 	Port       int    `json:"port"`
+	// DeployTimeoutSeconds는 새 버전이 헬스체크를 통과하기를 기다리는 시간(초), StopTimeoutSeconds는 이전 버전에 종료
+	// 신호를 보낸 뒤 강제로 끝내기까지 기다리는 시간(초)이다. 0이거나 없으면 기본값이다(port와 같다).
+	DeployTimeoutSeconds int `json:"deploy_timeout_seconds"`
+	StopTimeoutSeconds   int `json:"stop_timeout_seconds"`
+}
+
+// updateAppRequest는 앱 수정 요청이다. 없는 필드는 바꾸지 않고, 0은 기본값으로 되돌린다.
+type updateAppRequest struct {
+	DeployTimeoutSeconds *int `json:"deploy_timeout_seconds"`
+	StopTimeoutSeconds   *int `json:"stop_timeout_seconds"`
 }
 
 type appResponse struct {
@@ -58,8 +70,12 @@ type appResponse struct {
 	Port       int    `json:"port"`
 	Host       string `json:"host"`
 	// AutoDeployPaused는 롤백 요청으로 자동 배포가 멈춰 있는지다. 재개 요청으로 푼다.
-	AutoDeployPaused bool      `json:"auto_deploy_paused"`
-	CreatedAt        time.Time `json:"created_at"`
+	AutoDeployPaused bool `json:"auto_deploy_paused"`
+	// DeployTimeoutSeconds와 StopTimeoutSeconds는 정하지 않은 앱에서는 기본값(30, 10)이다. 에이전트에 따로 정한 값이
+	// 있으면 그 값이 쓰인다(docs/operations.md).
+	DeployTimeoutSeconds int       `json:"deploy_timeout_seconds"`
+	StopTimeoutSeconds   int       `json:"stop_timeout_seconds"`
+	CreatedAt            time.Time `json:"created_at"`
 }
 
 func toAppResponse(a store.App) appResponse {
@@ -72,7 +88,20 @@ func toAppResponse(a store.App) appResponse {
 		Host:             a.Name + ".localhost",
 		AutoDeployPaused: a.AutoDeployPaused,
 		CreatedAt:        a.CreatedAt,
+
+		DeployTimeoutSeconds: cmp.Or(a.DeployTimeoutSeconds, int(deploy.DefaultDeployTimeout.Seconds())),
+		StopTimeoutSeconds:   cmp.Or(a.StopTimeoutSeconds, int(deploy.DefaultStopTimeout.Seconds())),
 	}
+}
+
+// validTimeoutSeconds는 초 단위 값이 0(기본값)이거나 1초 이상 limit 이하인지 본다.
+func validTimeoutSeconds(v int, limit time.Duration) bool {
+	// 초 단위로 비교한다. 나노초로 바꿔 곱하면 큰 값이 넘쳐 음수가 되어 검사를 지난다.
+	return v >= 0 && v <= int(limit/time.Second)
+}
+
+func timeoutRangeMessage(field string, limit time.Duration) string {
+	return fmt.Sprintf("%s must be between 1 and %d seconds, or 0 for the default", field, int(limit.Seconds()))
 }
 
 // validate는 요청을 검증하고 기본값을 채운 등록 값을 돌려준다.
@@ -106,13 +135,21 @@ func (r createAppRequest) validate() (store.NewApp, error) {
 	if port < 1 || port > 65535 {
 		return store.NewApp{}, errors.New("port must be between 1 and 65535")
 	}
+	if !validTimeoutSeconds(r.DeployTimeoutSeconds, deploy.MaxDeployTimeout) {
+		return store.NewApp{}, errors.New(timeoutRangeMessage("deploy_timeout_seconds", deploy.MaxDeployTimeout))
+	}
+	if !validTimeoutSeconds(r.StopTimeoutSeconds, deploy.MaxStopTimeout) {
+		return store.NewApp{}, errors.New(timeoutRangeMessage("stop_timeout_seconds", deploy.MaxStopTimeout))
+	}
 	return store.NewApp{
-		Name:       name,
-		RepoURL:    repo.URL,
-		RepoKey:    repo.Key,
-		Branch:     r.Branch,
-		HealthPath: healthPath,
-		Port:       port,
+		Name:                 name,
+		RepoURL:              repo.URL,
+		RepoKey:              repo.Key,
+		Branch:               r.Branch,
+		HealthPath:           healthPath,
+		Port:                 port,
+		DeployTimeoutSeconds: r.DeployTimeoutSeconds,
+		StopTimeoutSeconds:   r.StopTimeoutSeconds,
 	}, nil
 }
 
@@ -134,7 +171,7 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be a single JSON object with name, repo_url, branch, health_path and port")
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be a single JSON object with name, repo_url, branch, health_path, port, deploy_timeout_seconds and stop_timeout_seconds")
 		return
 	}
 	in, err := req.validate()
@@ -157,6 +194,43 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	app, ok := s.loadApp(w, r)
 	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, toAppResponse(app))
+}
+
+// validate는 요청을 검증하고 저장할 값을 돌려준다.
+func (r updateAppRequest) validate() (store.AppUpdate, error) {
+	if r.DeployTimeoutSeconds == nil && r.StopTimeoutSeconds == nil {
+		return store.AppUpdate{}, errors.New("request body must be a JSON object with deploy_timeout_seconds or stop_timeout_seconds")
+	}
+	if r.DeployTimeoutSeconds != nil && !validTimeoutSeconds(*r.DeployTimeoutSeconds, deploy.MaxDeployTimeout) {
+		return store.AppUpdate{}, errors.New(timeoutRangeMessage("deploy_timeout_seconds", deploy.MaxDeployTimeout))
+	}
+	if r.StopTimeoutSeconds != nil && !validTimeoutSeconds(*r.StopTimeoutSeconds, deploy.MaxStopTimeout) {
+		return store.AppUpdate{}, errors.New(timeoutRangeMessage("stop_timeout_seconds", deploy.MaxStopTimeout))
+	}
+	return store.AppUpdate{DeployTimeoutSeconds: r.DeployTimeoutSeconds, StopTimeoutSeconds: r.StopTimeoutSeconds}, nil
+}
+
+// handleUpdateApp은 앱의 설정을 바꾼다. 배포는 시작하는 순간 읽은 값을 기록에 고정하므로, 바뀐 값은 그 뒤에 시작하는 배포(와 그 배포가 만든 컨테이너를 멈출 때)부터 쓴다.
+func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
+	var req updateAppRequest
+	if !decodeOptionalBody(w, r, &req) {
+		return
+	}
+	in, err := req.validate()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	app, err := s.store.UpdateApp(r.Context(), r.PathValue("name"), in)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "app_not_found", fmt.Sprintf("no app named %q", r.PathValue("name")))
+		return
+	}
+	if err != nil {
+		s.internalError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toAppResponse(app))

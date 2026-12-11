@@ -410,12 +410,13 @@ func TestWebhookRequiresDeliveryID(t *testing.T) {
 	}
 }
 
-// managementRoutes는 운영자 토큰을 요구하는 관리 경로 6개다. 본문은 토큰이 맞으면 처리될 만한 값이다.
+// managementRoutes는 운영자 토큰을 요구하는 관리 경로 7개다. 본문은 토큰이 맞으면 처리될 만한 값이다.
 var managementRoutes = []struct {
 	name, method, path, body string
 }{
 	{"create app", http.MethodPost, "/apps", fmt.Sprintf(`{"name":"other","repo_url":%q,"branch":"main"}`, repoURL)},
 	{"get app", http.MethodGet, "/apps/blog", ""},
+	{"update app", http.MethodPatch, "/apps/blog", `{"deploy_timeout_seconds":60}`},
 	{"history", http.MethodGet, "/apps/blog/deployments", ""},
 	{"redeploy", http.MethodPost, "/apps/blog/deployments/1/redeploy", ""},
 	{"rollback", http.MethodPost, "/apps/blog/rollbacks", `{"deployment_id":1}`},
@@ -457,7 +458,7 @@ func newAuthServer(t *testing.T) (srv *httptest.Server, dsn, agentToken string) 
 	return srv, dsn, agentToken
 }
 
-// 요구 2·3·4: 관리 경로 6개는 토큰이 없거나, Bearer 형식이 아니거나, 틀리거나, 에이전트 토큰이면 401과
+// 요구 2·3·4: 관리 경로 7개는 토큰이 없거나, Bearer 형식이 아니거나, 틀리거나, 에이전트 토큰이면 401과
 // WWW-Authenticate: Bearer, error.code=invalid_operator_token으로 답하고 앱 정보를 담지 않는다.
 func TestManagementRoutesRequireOperatorToken(t *testing.T) {
 	srv, _, agentToken := newAuthServer(t)
@@ -515,6 +516,7 @@ func dbSnapshot(t *testing.T, dsn string) string {
 // 자동 배포 1)를 고치는 SQL이다. 동작끼리 전제를 깨뜨릴 수 있어(롤백은 자동 배포를 멈춘다) 동작마다 서버를 따로 만든다.
 var actionSetup = map[string]string{
 	"create app": "",
+	"update app": "",
 	// 실패한 자동 배포 1은 다시 배포할 수 있다.
 	"redeploy": `UPDATE deployments SET status = 'failed', failure_stage = 'build', failure_reason = 'it failed', finished_at = now() WHERE id = 1`,
 	// 배포 1은 서비스된 적이 있고(성공, 이미지 있음), 지금은 다른 이미지의 배포 2가 서비스 중이다.
@@ -545,7 +547,7 @@ func execSQL(t *testing.T, dsn, stmt string) {
 // 토큰이면 2xx이고 DB가 바뀌는 것(b)을 함께 확인한다.
 func TestFailedOperatorAuthChangesNothing(t *testing.T) {
 	for _, route := range managementRoutes {
-		if route.method != http.MethodPost {
+		if route.method == http.MethodGet {
 			continue
 		}
 		t.Run(route.name, func(t *testing.T) {

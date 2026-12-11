@@ -452,7 +452,12 @@ func (r *Runner) removeCanceled(ctx context.Context, log *slog.Logger, job queue
 	for _, id := range ids {
 		r.waitStartSettled(ctx, id)
 		name := deploy.ContainerName(job.AppName, id)
-		if err := exec.Remove(ctx, name); err != nil {
+		stop, err := r.Queue.StopTimeoutOf(ctx, id)
+		if err != nil {
+			log.Warn("could not read the stop timeout of a canceled deployment", "deployment", id, "error", err)
+			continue
+		}
+		if err := exec.Remove(ctx, name, deploy.WithStopTimeout(stop)); err != nil {
 			log.Warn("could not remove the container of a canceled deployment", "container", name, "error", err)
 		}
 	}
@@ -496,12 +501,13 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 	case "":
 		log.Warn("the proxy has no target for the app; registering the serving version again", "container", turn.ServingContainer)
 		judgement, err := exec.Register(ctx, deploy.SwitchRequest{
-			DeploymentID: turn.ServingID,
-			AppName:      turn.AppName,
-			Host:         turn.AppName + ".localhost",
-			Container:    turn.ServingContainer,
-			Port:         turn.Port,
-			HealthPath:   turn.HealthPath,
+			DeploymentID:  turn.ServingID,
+			AppName:       turn.AppName,
+			Host:          turn.AppName + ".localhost",
+			Container:     turn.ServingContainer,
+			Port:          turn.Port,
+			HealthPath:    turn.HealthPath,
+			DeployTimeout: turn.ServingDeployTimeout,
 		})
 		var failure *deploy.Failure
 		switch {
@@ -659,6 +665,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	if dep == nil {
 		return true, 0
 	}
+
 	log = log.With("deployment", dep.ID)
 	container := deploy.ContainerName(turn.AppName, dep.ID)
 	outcome := deploy.Result{Image: dep.Image, Container: container}
@@ -718,13 +725,13 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 				log.Info("the previous container is left to drain; the next check removes it", "container", prev, "after", drainGrace)
 				return true, drainGrace
 			}
-			if err := exec.Remove(ctx, prev); err != nil && ctx.Err() == nil {
+			if err := exec.Remove(ctx, prev, deploy.WithStopTimeout(turn.ServingStopTimeout)); err != nil && ctx.Err() == nil {
 				log.Warn("could not remove the previous container", "container", prev, "error", err)
 			}
 		}
 	case !outcome.KeepContainer:
 		r.waitStartSettled(ctx, dep.ID)
-		if err := exec.Remove(ctx, container); err != nil && ctx.Err() == nil {
+		if err := exec.Remove(ctx, container, deploy.WithStopTimeout(dep.StopTimeout)); err != nil && ctx.Err() == nil {
 			log.Warn("could not remove the container of the failed deployment", "container", container, "error", err)
 		}
 	}

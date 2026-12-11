@@ -28,12 +28,12 @@ func (r hangingRuntime) Start(ctx context.Context, spec deploy.ContainerSpec) er
 	return r.FakeRuntime.Start(ctx, spec)
 }
 
-func (r hangingRuntime) Remove(ctx context.Context, name string) error {
+func (r hangingRuntime) Remove(ctx context.Context, name string, opts ...deploy.RemoveOption) error {
 	if name == r.hang {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	return r.FakeRuntime.Remove(ctx, name)
+	return r.FakeRuntime.Remove(ctx, name, opts...)
 }
 
 // hangingProxy는 hang으로 정한 호출이 ctx가 끝날 때까지 막히는 프록시다.
