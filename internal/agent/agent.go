@@ -74,6 +74,14 @@ type ContainerFreezer interface {
 	Unpause(ctx context.Context, name string) error
 }
 
+// ContainerStates는 컨테이너의 상태를 읽고, 멈춘 컨테이너를 그 설정 그대로 다시 시작한다. 서비스 중인 컨테이너의 점검에 쓴다.
+type ContainerStates interface {
+	// State는 Container* 값 가운데 하나를 돌려준다. 컨테이너가 없으면 ContainerMissing이다.
+	State(ctx context.Context, name string) (string, error)
+	// StartStopped는 멈춘 컨테이너를 시작한다.
+	StartStopped(ctx context.Context, name string) error
+}
+
 type ProxyNetworks interface {
 	EnsureProxyAttached(ctx context.Context, container string) error
 }
@@ -91,7 +99,9 @@ type Agent struct {
 	// Containers가 없으면 sweep 명령은 실패로 답한다.
 	Containers ContainerLister
 	// Freezer가 없으면 abort 명령은 실패로 답한다.
-	Freezer       ContainerFreezer
+	Freezer ContainerFreezer
+	// States가 없으면 observe는 컨테이너 상태를 알리지 않고 restart 명령은 실패로 답한다.
+	States        ContainerStates
 	Proxy         ProxyDriver
 	ProxyNetworks ProxyNetworks
 	ImagePruner   ImagePruner
@@ -230,6 +240,8 @@ func (a *Agent) execute(ctx context.Context, cmd CommandMessage) {
 		result, skipped, err = a.prune(ctx, cmd)
 	case KindAbort:
 		result, skipped, err = a.abort(ctx, cmd)
+	case KindRestart:
+		result, skipped, err = a.restart(ctx, cmd)
 	default:
 		err = deploy.Failf("unknown command kind %q", cmd.Kind)
 	}
@@ -344,13 +356,74 @@ func (a *Agent) observe(ctx context.Context, cmd CommandMessage) (any, error) {
 	if err != nil {
 		return nil, deploy.Failf("proxy could not be observed: %v", err)
 	}
-	obs := deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: instance}
+	res := ObserveResult{SwitchObservation: deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: instance}}
 	targetCtx, cancelTarget := context.WithTimeout(ctx, callTimeout)
 	defer cancelTarget()
 	if target, err := a.Proxy.Target(targetCtx, payload.AppName); err == nil {
-		obs.Target, obs.TargetKnown = target, true
+		res.Target, res.TargetKnown = target, true
 	}
-	return obs, nil
+	if payload.InspectContainer != "" && a.States != nil {
+		// 읽지 못하면 상태를 비워 보낸다. 서버는 모르는 상태로 보고 아무것도 바꾸지 않는다.
+		stateCtx, cancelState := context.WithTimeout(ctx, callTimeout)
+		defer cancelState()
+		if state, err := a.States.State(stateCtx, payload.InspectContainer); err == nil {
+			res.Container = &ContainerStatus{State: state}
+		} else {
+			a.Log.Warn("could not read the container state", "container", payload.InspectContainer, "error", err)
+		}
+	}
+	return res, nil
+}
+
+// restart는 멈춘 채 남은 서비스 중인 컨테이너를 다시 시작한다. 허락받은 뒤 상태를 다시 읽어 멈춰 있을 때만 시작한다.
+// 그 밖의 상태(돎, Docker가 다시 시작하는 중, 일시 정지(abort가 건 것일 수 있다), 없음, 지우는 중)면 아무것도 하지 않고
+// 읽은 상태를 알린다. 시작했으면 상태를 다시 읽어 알리되, 읽지 못하면 상태 없이 시작했다고만 알린다.
+func (a *Agent) restart(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
+	var payload RestartPayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+		return nil, false, deploy.Failf("invalid restart payload: %v", err)
+	}
+	if a.States == nil {
+		return nil, false, deploy.Failf("nothing changed: this agent cannot read container states")
+	}
+	asked := time.Now()
+	if granted, err := a.grant(ctx, cmd.ID, "", nil, "granted"); err != nil || !granted {
+		return nil, !granted && err == nil, err
+	}
+	readCtx, cancel := context.WithDeadline(ctx, asked.Add(grantWindow))
+	defer cancel()
+	state, err := a.States.State(readCtx, payload.Container)
+	if err != nil {
+		return nil, false, deploy.Failf("nothing changed: cannot read the container state: %v", err)
+	}
+	if state != ContainerStopped {
+		return RestartResult{State: state}, false, nil
+	}
+	target, err := a.Proxy.Target(readCtx, payload.AppName)
+	if err != nil {
+		return nil, false, deploy.Failf("container not restarted: cannot read proxy target: %v", err)
+	}
+	if target != payload.Container {
+		return RestartResult{State: state}, false, nil
+	}
+	// 상태와 대상을 읽는 사이 허락 제한 시간이 지났으면 다른 서버가 차례를 넘겨받았을 수 있다.
+	if elapsedSince(asked) > grantWindow {
+		return nil, false, deploy.Failf("not started: more than %s passed since permission was requested", grantWindow)
+	}
+	startCtx, cancelStart := context.WithTimeout(ctx, callTimeout)
+	defer cancelStart()
+	if err := a.States.StartStopped(startCtx, payload.Container); err != nil {
+		return nil, false, err
+	}
+	res := RestartResult{Started: true}
+	stateCtx, cancelState := context.WithTimeout(ctx, callTimeout)
+	defer cancelState()
+	if state, err := a.States.State(stateCtx, payload.Container); err == nil {
+		res.State = state
+	} else {
+		a.Log.Warn("started the container but could not read its state", "container", payload.Container, "error", err)
+	}
+	return res, false, nil
 }
 
 // sweep은 서버가 정해 보낸 후보 컨테이너만 지운다. 후보가 아닌 컨테이너는 앱의 것이어도 지우지 않고,

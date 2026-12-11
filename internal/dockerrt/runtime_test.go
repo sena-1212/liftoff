@@ -300,3 +300,71 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 		t.Fatal("agent did not report the prune result")
 	}
 }
+
+// State는 Docker의 컨테이너 상태를 Liftoff의 상태로 바꾼다. 없는 컨테이너는 missing이고, 다시 시작할 수 있는
+// 끝났거나 만들기만 한 것만 stopped다. 지우다 실패한 것(dead)과 지우는 중인 것(removing)은 stopped가 아니다.
+// Docker에 닿지 못하면 오류다.
+func TestStateMapsDockerStatus(t *testing.T) {
+	cases := map[string]string{
+		"running": agent.ContainerRunning, "paused": agent.ContainerPaused, "restarting": agent.ContainerRestarting,
+		"exited": agent.ContainerStopped, "created": agent.ContainerStopped, "dead": agent.ContainerDead,
+		"removing": agent.ContainerRemoving,
+	}
+	for status, want := range cases {
+		t.Run(status, func(t *testing.T) {
+			cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+				if req.Method+" "+req.URL.Path != "GET /containers/blog-1/json" {
+					t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
+				}
+				fmt.Fprintf(w, `{"Id":"blog-1","State":{"Status":%q}}`, status)
+			})
+			r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if got, err := r.State(t.Context(), "blog-1"); err != nil || got != want {
+				t.Fatalf("State() = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+	t.Run("missing", func(t *testing.T) {
+		cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+			http.Error(w, `{"message":"No such container: blog-1"}`, http.StatusNotFound)
+		})
+		r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if got, err := r.State(t.Context(), "blog-1"); err != nil || got != agent.ContainerMissing {
+			t.Fatalf("State() = %q, %v; want missing", got, err)
+		}
+	})
+	t.Run("docker error", func(t *testing.T) {
+		cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+			http.Error(w, `{"message":"daemon is busy"}`, http.StatusInternalServerError)
+		})
+		r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if got, err := r.State(t.Context(), "blog-1"); err == nil {
+			t.Fatalf("State() = %q, want an error", got)
+		}
+	})
+}
+
+// StartStopped는 만든 설정 그대로 시작만 한다. Docker가 거절하면(없는 컨테이너) 확실한 실패다.
+func TestStartStopped(t *testing.T) {
+	var starts []string
+	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method + " " + req.URL.Path {
+		case "POST /containers/blog-1/start":
+			starts = append(starts, "blog-1")
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /containers/gone/start":
+			http.Error(w, `{"message":"No such container: gone"}`, http.StatusNotFound)
+		default:
+			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := r.StartStopped(t.Context(), "blog-1"); err != nil || !slices.Equal(starts, []string{"blog-1"}) {
+		t.Fatalf("StartStopped() = %v, starts = %v", err, starts)
+	}
+	var failure *deploy.Failure
+	if err := r.StartStopped(t.Context(), "gone"); !errors.As(err, &failure) {
+		t.Fatalf("StartStopped(gone) = %v, want a definite failure", err)
+	}
+}

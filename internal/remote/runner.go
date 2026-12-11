@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
 )
@@ -57,6 +58,8 @@ type Runner struct {
 	MaxMaintenance int
 	// ImageRetain은 서비스 중인 이미지 말고 롤백용으로 남기는 이전 이미지 수다. 0이면 서비스 중인 것만 남긴다.
 	ImageRetain int
+	// RestartEnabled는 호환 버전의 서버와 에이전트를 배치한 뒤 자동 재시작 명령을 발행한다.
+	RestartEnabled bool
 
 	deploys     slots
 	maintenance slots
@@ -477,8 +480,13 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 	}
 	// 조회하면서 프록시가 서비스 중인 컨테이너의 앱 네트워크에 닿게 한다. 프록시가 다시 만들어져 연결을 잃었어도
 	// 대상 등록이 남아 있으면 이것으로, 등록까지 사라졌으면 아래 재등록으로 새 배포 없이 복구된다.
+	// 컨테이너 상태는 읽혔으면 언제나 적는다. 다시 시작은 프록시가 그 컨테이너로 보낼 때만
+	// 한다. 대상이 없거나 다르거나 모르면 그 컨테이너가 서비스 중이라는 근거가 없다(되살리면 큐 소비자 같은 일이 다시 돈다).
 	obs, err := exec.CheckTarget(ctx, turn.ServingContainer)
 	if err != nil || !obs.TargetKnown {
+		if err == nil {
+			r.checkContainer(ctx, log, turn, exec, obs.Container, false)
+		}
 		if ctx.Err() == nil {
 			log.Warn("proxy check: the target could not be read; nothing changed", "error", err)
 		}
@@ -491,9 +499,11 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 	}
 	switch obs.Target {
 	case turn.ServingContainer:
+		r.checkContainer(ctx, log, turn, exec, obs.Container, true)
 		record(false)
 		return proxyOK
 	case "":
+		r.checkContainer(ctx, log, turn, exec, obs.Container, false)
 		log.Warn("the proxy has no target for the app; registering the serving version again", "container", turn.ServingContainer)
 		judgement, err := exec.Register(ctx, deploy.SwitchRequest{
 			DeploymentID: turn.ServingID,
@@ -527,10 +537,78 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 			return proxyUnrepaired
 		}
 	default:
+		r.checkContainer(ctx, log, turn, exec, obs.Container, false)
 		log.Warn("proxy target differs from the serving record; leaving it as it is",
 			"target", obs.Target, "recorded", turn.ServingContainer)
 		record(true)
 		return proxyMismatch
+	}
+}
+
+// checkContainer는 주기 점검이 읽은 서비스 중인 컨테이너의 상태를 그대로 적고, 멈춰 있고 restartable이면 다시 시작한다.
+// 일시 정지(끝났는지 모르는 전환을 막으려고 abort가 건 것일 수 있다)와 Docker가 다시 시작하는 중인 것은 그대로 둔다.
+// 없거나 지울 수만 있는 컨테이너는 새로 만들지 않고 경고만 남긴다. 상태를 알리지 않은 옛 에이전트면 아무것도 하지 않는다.
+func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, seen *agent.ContainerStatus, restartable bool) {
+	if seen == nil || seen.State == "" {
+		return
+	}
+	log = log.With("container", turn.ServingContainer)
+	r.recordContainer(ctx, log, turn, seen.State)
+	switch seen.State {
+	case agent.ContainerStopped:
+		if !restartable {
+			log.Warn("the serving container is stopped, but the proxy target is not it or could not be read; not starting it")
+			return
+		}
+		if r.RestartEnabled {
+			r.restartContainer(ctx, log, turn, exec)
+		}
+	case agent.ContainerMissing, agent.ContainerRemoving:
+		log.Warn("the serving container does not exist or is being removed; it is not recreated automatically. Redeploy or roll back the app",
+			"state", seen.State)
+	case agent.ContainerDead:
+		log.Warn("the serving container is dead and Docker can only remove it; remove it and redeploy, or roll back the app")
+	case agent.ContainerRestarting:
+		log.Warn("the serving container is being restarted by Docker")
+	}
+}
+
+func (r *Runner) recordContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, state string) {
+	if err := r.Queue.RecordContainerState(ctx, turn, turn.ServingContainer, state); err != nil && ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
+		log.Warn("could not record the container state", "error", err)
+	}
+}
+
+// restartContainer는 멈춘 서비스 중인 컨테이너를 다시 시작한다. 마지막 재시작 허락에서 간격이 지나지 않았으면
+// 명령을 만들지 않는다(간격은 허락이 다시 확인한다). 명령이 상태를 새로 읽었으면 그 상태를 적고, 읽지 못했으면
+// 점검이 읽은 멈춤 상태를 그대로 둔다.
+func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) {
+	due, err := r.Queue.RestartDue(ctx, turn)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn("could not read the last restart attempt", "error", err)
+		}
+		return
+	}
+	if !due {
+		log.Warn("the serving container is stopped; waiting before starting it again", "retry_interval", r.Queue.RestartRetry)
+		return
+	}
+	log.Warn("the serving container is stopped; starting it again")
+	res, err := exec.Restart(ctx, turn.ServingContainer)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn("could not start the serving container; trying again later", "retry_interval", r.Queue.RestartRetry, "error", err)
+		}
+		return
+	}
+	if res.State != "" {
+		r.recordContainer(ctx, log, turn, res.State)
+	}
+	if res.Started {
+		log.Info("the serving container was started again", "state", res.State)
+	} else {
+		log.Info("the serving container was not stopped any more; nothing started", "state", res.State)
 	}
 }
 

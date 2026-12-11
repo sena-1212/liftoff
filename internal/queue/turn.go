@@ -486,6 +486,32 @@ func (q *Queue) RecordProxyCheck(ctx context.Context, turn Turn, mismatch bool) 
 	return nil
 }
 
+// RecordContainerState는 주기 점검이 본 서비스 중인 컨테이너(container)의 상태와 그 시각(DB 시각)을 적는다.
+// 차례를 잃었으면 ErrLost다.
+func (q *Queue) RecordContainerState(ctx context.Context, turn Turn, container, state string) error {
+	tag, err := q.pool.Exec(ctx, `
+		UPDATE apps SET container_name = $4, container_state = $5, container_checked_at = now()
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3`, turn.AppID, turn.Generation, q.owner, container, state)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLost
+	}
+	return nil
+}
+
+// RestartDue는 그 앱의 restart 명령을 지금 만들 만한지다: 마지막으로 실행을 허락한 때에서 RestartRetry가 지났거나
+// 허락한 적이 없다. 아무것도 적지 않는다. 간격은 허락(Grant)이 같은 기준으로 다시 확인하고 적으므로, 여기서는 허락받지
+// 못할 명령을 점검마다 만들지 않으려고 본다.
+func (q *Queue) RestartDue(ctx context.Context, turn Turn) (bool, error) {
+	var due bool
+	err := q.pool.QueryRow(ctx, `
+		SELECT container_restart_at IS NULL OR container_restart_at <= now() - make_interval(secs => $2)
+		FROM apps WHERE id = $1`, turn.AppID, q.RestartRetry.Seconds()).Scan(&due)
+	return due, err
+}
+
 // sqlCallProxy는 전환 호출(commands c)이 돈 프록시 인스턴스다. 확정 때 적어 둔 조회 결과에 호출이 남긴 값이 있으면
 // 그 값이고, 없으면 허락 때 에이전트가 알려 준 값이다. 판정(deploy.JudgeSwitch)이 쓰는 값과 같아야 한다.
 const sqlCallProxy = `COALESCE(NULLIF(c.result->>'CallProxy', ''), c.grant_info->>'proxy_instance')`

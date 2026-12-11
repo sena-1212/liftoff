@@ -142,6 +142,7 @@ func run(logger *slog.Logger) error {
 	q.PruneInterval = limits.pruneInterval
 	runner := &remote.Runner{
 		Queue: q, Log: logger.With("component", "runner"),
+		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",
 		MaxDeployments: limits.maxDeployments, MaxMaintenance: limits.maxMaintenance, ImageRetain: limits.imageRetain,
 	}
 	if runner.CheckInterval, err = envDuration("LIFTOFF_PROXY_CHECK_INTERVAL", remote.DefaultCheckInterval, time.Second); err != nil {

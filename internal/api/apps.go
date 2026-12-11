@@ -60,9 +60,26 @@ type appResponse struct {
 	// AutoDeployPaused는 롤백 요청으로 자동 배포가 멈춰 있는지다. 재개 요청으로 푼다.
 	AutoDeployPaused bool      `json:"auto_deploy_paused"`
 	CreatedAt        time.Time `json:"created_at"`
+	// Container는 주기 점검이 마지막으로 본 서비스 중인 컨테이너다. 아직 본 적이 없으면(옛 에이전트 포함) 없다.
+	Container *containerResponse `json:"container,omitempty"`
+}
+
+// containerResponse는 서비스 중인 컨테이너의 마지막 점검 결과다.
+type containerResponse struct {
+	// Name은 상태를 본 컨테이너다. 그 뒤 서비스 중인 버전이 바뀌었으면 다음 점검 전까지 이전 컨테이너다.
+	Name string `json:"name"`
+	// State는 running, stopped, missing, paused, restarting, dead, removing 가운데 하나다.
+	State     string    `json:"state"`
+	CheckedAt time.Time `json:"checked_at"`
+	// RestartAttemptedAt은 Liftoff가 멈춘 컨테이너의 다시 시작을 마지막으로 허락한 시각이다(에이전트가 실행을 시작한 때).
+	RestartAttemptedAt *time.Time `json:"restart_attempted_at,omitempty"`
 }
 
 func toAppResponse(a store.App) appResponse {
+	var container *containerResponse
+	if c := a.Container; c != nil {
+		container = &containerResponse{Name: c.Name, State: c.State, CheckedAt: c.CheckedAt, RestartAttemptedAt: c.RestartAt}
+	}
 	return appResponse{
 		Name:             a.Name,
 		RepoURL:          a.RepoURL,
@@ -72,6 +89,7 @@ func toAppResponse(a store.App) appResponse {
 		Host:             a.Name + ".localhost",
 		AutoDeployPaused: a.AutoDeployPaused,
 		CreatedAt:        a.CreatedAt,
+		Container:        container,
 	}
 }
 

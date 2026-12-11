@@ -95,6 +95,7 @@ func run(logger *slog.Logger) error {
 		Runtime:       runtime,
 		Containers:    runtime,
 		Freezer:       runtime,
+		States:        runtime,
 		Proxy:         proxy,
 		ProxyNetworks: runtime,
 		ImagePruner:   runtime,

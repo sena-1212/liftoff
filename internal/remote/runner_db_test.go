@@ -43,6 +43,12 @@ type fakeAgent struct {
 	starve starveMode
 	// starveOnSwitch가 있으면 첫 전환 명령을 끝내기 전에 starve로 바꾼다. 배포가 끝나는 때와 맞추려는 것이다.
 	starveOnSwitch starveMode
+	// containers는 컨테이너 이름 → 상태다. 여기 없는 컨테이너는 옛 에이전트처럼 상태를 알리지 않는다.
+	containers map[string]string
+	// targetUnknown이 참이면 조회는 되지만 프록시의 대상을 읽지 못했다고 답한다.
+	targetUnknown bool
+	// restart가 있으면 restart 명령의 결과를 정한다(ok가 false면 실패로 답한다). 없으면 시작해 running이 된다.
+	restart func(container string) (result agent.RestartResult, ok bool)
 }
 
 type starveMode int
@@ -185,8 +191,38 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
 		target := a.targets[req.AppName]
+		state, known := a.containers[req.InspectContainer]
+		targetKnown := !a.targetUnknown
 		a.mu.Unlock()
-		result = deploy.SwitchObservation{ProxyInstance: fakeProxy, TargetKnown: true, Target: target}
+		if !targetKnown {
+			target = ""
+		}
+		res := agent.ObserveResult{SwitchObservation: deploy.SwitchObservation{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
+		if req.InspectContainer != "" && known {
+			res.Container = &agent.ContainerStatus{State: state}
+		}
+		result = res
+	case queue.CommandRestart:
+		var req agent.RestartPayload
+		json.Unmarshal(cmd.Payload, &req)
+		a.mu.Lock()
+		hook := a.restart
+		a.mu.Unlock()
+		res, ok := agent.RestartResult{Started: true, State: agent.ContainerRunning}, true
+		if hook != nil {
+			res, ok = hook(req.Container)
+		} else {
+			a.mu.Lock()
+			a.containers[req.Container] = agent.ContainerRunning
+			a.mu.Unlock()
+		}
+		if !ok {
+			if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, "fake-agent", queue.OutcomeFailed, "docker refused", nil); err != nil && ctx.Err() == nil {
+				t.Errorf("finish restart: %v", err)
+			}
+			return
+		}
+		result = res
 	case queue.CommandSweep:
 		var req agent.SweepPayload
 		json.Unmarshal(cmd.Payload, &req)
@@ -229,12 +265,13 @@ func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
 		t.Fatal(err)
 	}
 	fa := &fakeAgent{q: q, st: st, machine: machine, running: map[string]bool{}, targets: map[string]string{},
-		hold: map[string]chan struct{}{}, images: map[int64][]string{}}
+		hold: map[string]chan struct{}{}, images: map[int64][]string{}, containers: map[string]string{}}
+	r := &Runner{RestartEnabled: true, Queue: q, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond,
+		CheckInterval: 300 * time.Millisecond, Grace: 2 * time.Second}
+	// 에이전트와 Runner가 함께 쓰는 Queue의 값도 바꿀 수 있으므로 둘을 띄우기 전에 고친다.
+	configure(r)
 	agentDone := make(chan struct{})
 	go func() { defer close(agentDone); fa.loop(ctx, t) }()
-	r := &Runner{Queue: q, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond,
-		CheckInterval: 300 * time.Millisecond, Grace: 2 * time.Second}
-	configure(r)
 	runnerDone := make(chan struct{})
 	go func() { defer close(runnerDone); r.Run(ctx) }()
 	t.Cleanup(func() {
