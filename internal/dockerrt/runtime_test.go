@@ -344,7 +344,8 @@ func TestStateMapsDockerStatus(t *testing.T) {
 	})
 }
 
-// StartStopped는 만든 설정 그대로 시작만 한다. Docker가 거절하면(없는 컨테이너) 확실한 실패다.
+// StartStopped는 만든 설정 그대로 시작만 한다. Docker가 거절하거나(없는 컨테이너) 시작에 실패했다고 답하면(500)
+// 확실한 실패다. 데몬이 처리했는지 알 수 없는 응답(503)은 확실한 실패로 보지 않는다.
 func TestStartStopped(t *testing.T) {
 	var starts []string
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
@@ -354,6 +355,10 @@ func TestStartStopped(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/gone/start":
 			http.Error(w, `{"message":"No such container: gone"}`, http.StatusNotFound)
+		case "POST /containers/port-busy/start":
+			http.Error(w, `{"message":"driver failed programming external connectivity: port is already allocated"}`, http.StatusInternalServerError)
+		case "POST /containers/busy/start":
+			http.Error(w, `{"message":"service unavailable"}`, http.StatusServiceUnavailable)
 		default:
 			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -366,5 +371,11 @@ func TestStartStopped(t *testing.T) {
 	var failure *deploy.Failure
 	if err := r.StartStopped(t.Context(), "gone"); !errors.As(err, &failure) {
 		t.Fatalf("StartStopped(gone) = %v, want a definite failure", err)
+	}
+	if err := r.StartStopped(t.Context(), "port-busy"); !errors.As(err, &failure) || !strings.Contains(failure.Reason, "already allocated") {
+		t.Fatalf("StartStopped(port-busy) = %v, want a definite failure with the Docker error", err)
+	}
+	if err := r.StartStopped(t.Context(), "busy"); err == nil || errors.As(err, &failure) {
+		t.Fatalf("StartStopped(busy) = %v, want an error that is not a definite failure", err)
 	}
 }

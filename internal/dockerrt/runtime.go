@@ -401,8 +401,13 @@ func containerState(status container.ContainerState) string {
 }
 
 // StartStopped는 멈춘 컨테이너를 만들 때의 설정(재시작 정책, 자원 한도, 네트워크) 그대로 시작한다.
+// 시작 요청은 Docker 안에서 동기로 끝나므로, 데몬이 500으로 답했으면(포트 충돌, OCI 런타임 오류) 시작은 실패로 끝났다.
+// 결과를 모른다고 알리면 서버가 그 앱의 배포를 계속 막으므로 확실한 실패로 알린다.
 func (r *Runtime) StartStopped(ctx context.Context, name string) error {
 	if _, err := r.cli.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
+		if errdefs.IsInternal(err) {
+			return deploy.Failf("start container %s: %v", name, err)
+		}
 		return definite(err, "start container %s", name)
 	}
 	return nil
