@@ -15,8 +15,8 @@
       "sourceType": "github"
     },
     "pr-review-setup": {
-      "commit": "a7ccefb9a2c52ac061178d2f02c27845c8b9d4f1",
-      "computedHash": "667aa7979f859c3fbc7f5834fd81e5d70076dcfcce70a1416744e0d0ba6ceb9c",
+      "commit": "8262057bd0e8a0e11cf97e7cfd84a165fa7360d9",
+      "computedHash": "8b67a1010da4937d662878b64afe5e9c1ef65dfd479dc6101ad6c03a26836fc1",
       "skillPath": "pr-review-setup/SKILL.md",
       "source": "sena-1212/review-skills",
       "sourceType": "github"
