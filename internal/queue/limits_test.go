@@ -203,7 +203,7 @@ func TestPruneDue(t *testing.T) {
 	if err != nil || job == nil {
 		t.Fatalf("StartNext = %+v, %v", job, err)
 	}
-	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, "sha256:built", ""); err != nil {
+	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, deploy.Result{Image: "sha256:built"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageStart, Reason: "no", Image: "sha256:built"}); err != nil {
@@ -371,7 +371,7 @@ func TestServingImageAgainAllowsRollback(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				if err := f.q.StageCompleted(ctx, *job, deploy.StageStart, res.Image, res.Container); err != nil {
+				if err := f.q.StageCompleted(ctx, *job, deploy.StageStart, res); err != nil {
 					t.Fatal(err)
 				}
 				if err := f.q.MarkVerifying(ctx, *job, "switch answer lost"); err != nil {
@@ -563,7 +563,7 @@ func (f *fixture) failedAfterBuild(app store.App) {
 	if job == nil || job.AppID != app.ID {
 		f.t.Fatalf("claim = %+v, want a deployment of %s", job, app.Name)
 	}
-	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, "sha256:built-"+app.Name, ""); err != nil {
+	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, deploy.Result{Image: "sha256:built-" + app.Name}); err != nil {
 		f.t.Fatal(err)
 	}
 	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageStart, Reason: "no", Image: "sha256:built-" + app.Name}); err != nil {

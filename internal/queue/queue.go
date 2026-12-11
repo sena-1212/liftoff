@@ -256,15 +256,16 @@ func lockApp(ctx context.Context, tx pgx.Tx, appID int64) (generation int64, err
 	return generation, err
 }
 
-// StageCompleted는 끝낸 단계와 그때까지 정해진 이미지·컨테이너를 기록한다.
-func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage, image, container string) error {
+// StageCompleted는 끝낸 단계와 그때까지 정해진 이미지·컨테이너·커밋을 기록한다.
+func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage, res deploy.Result) error {
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE deployments
 		SET completed_stage = $3,
 		    image = COALESCE(NULLIF($4, ''), image),
-		    container = COALESCE(NULLIF($5, ''), container)
+		    container = COALESCE(NULLIF($5, ''), container),
+		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(stage), image, container)
+		job.DeploymentID, job.Generation, string(stage), res.Image, res.Container, res.CommitSHA)
 	if err != nil {
 		return err
 	}
@@ -311,9 +312,10 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 		    image = COALESCE(NULLIF($6, ''), image),
 		    container = COALESCE(NULLIF($7, ''), container),
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
-		    keep_container = $8
+		    keep_container = $8,
+		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $9)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, res.Container, res.KeepContainer)
+		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, res.Container, res.KeepContainer, res.CommitSHA)
 	if err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -37,6 +38,41 @@ func TestFlowDeploysAndRemovesPrevious(t *testing.T) {
 	}
 	if last, ok := rec.Last(); !ok || last.Outcome != Succeeded || rec.FinishedCount() != 1 {
 		t.Fatalf("recorded = %+v, %v", last, ok)
+	}
+}
+
+func TestFlowValidatesResolvedCommitSHA(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, resolved string
+		buildErr                  error
+		want                      Outcome
+		wantSHA                   string
+	}{
+		{"SHA-1", "", strings.Repeat("a", 40), nil, Succeeded, strings.Repeat("a", 40)},
+		{"SHA-256", "", strings.Repeat("a", 64), nil, Succeeded, strings.Repeat("a", 64)},
+		{"missing", "", "", nil, Failed, ""},
+		{"short", "", strings.Repeat("a", 39), nil, Failed, ""},
+		{"uppercase", "", strings.Repeat("A", 40), nil, Failed, ""},
+		{"non-hex", "", strings.Repeat("g", 40), nil, Failed, ""},
+		{"zero", "", strings.Repeat("0", 40), nil, Failed, ""},
+		{"valid SHA on failure", "", strings.Repeat("b", 40), Failf("build failed"), Failed, strings.Repeat("b", 40)},
+		{"invalid SHA on failure", "", "invalid", Failf("build failed"), Failed, ""},
+		{"pinned request ignores returned SHA", strings.Repeat("c", 40), "invalid", nil, Succeeded, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := testJob()
+			job.CommitSHA = tc.requested
+			builder := &FakeBuilder{ResolvedCommitSHA: tc.resolved, Err: tc.buildErr}
+			runtime := &FakeRuntime{}
+			rec := &MemoryRecorder{}
+			res := (Flow{builder, runtime, &FakeProxy{}}).Run(t.Context(), job, rec)
+			if res.Outcome != tc.want || res.CommitSHA != tc.wantSHA {
+				t.Fatalf("result = %+v, want %s with SHA %q", res, tc.want, tc.wantSHA)
+			}
+			if tc.want == Failed && (res.Stage != StageBuild || len(rec.Stages()) != 0 || len(runtime.Containers()) != 0) {
+				t.Fatalf("invalid build proceeded beyond build: %+v", res)
+			}
+		})
 	}
 }
 
@@ -177,8 +213,8 @@ func TestFlowCanceledBeforeSwitch(t *testing.T) {
 // 기준 25: 구현을 하나씩 바꿔도 같은 흐름이 돈다(이 파일의 흐름 코드는 그대로다).
 type upperBuilder struct{ FakeBuilder }
 
-func (b *upperBuilder) Build(ctx context.Context, req BuildRequest) (string, error) {
-	return "OTHER-BUILDER:" + req.CommitSHA, nil
+func (b *upperBuilder) Build(ctx context.Context, req BuildRequest) (BuildResult, error) {
+	return BuildResult{Image: "OTHER-BUILDER:" + req.CommitSHA, CommitSHA: req.CommitSHA}, nil
 }
 
 type countingRuntime struct {
