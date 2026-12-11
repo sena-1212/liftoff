@@ -62,13 +62,14 @@ type Driver struct {
 	cli       *client.Client
 	container string
 	// DeployTimeout은 새 대상의 헬스체크를 기다리는 시간, DrainTimeout은 이전 대상의 요청이 끝나기를 기다리는 시간이다.
+	// 요청(deploy.SwitchRequest)이 헬스체크 대기를 정하면 그 호출에는 DeployTimeout 대신 그 값을 쓴다.
 	DeployTimeout time.Duration
 	DrainTimeout  time.Duration
 }
 
 // New는 container라는 이름의 kamal-proxy 컨테이너를 다루는 Driver를 만든다.
 func New(cli *client.Client, container string) *Driver {
-	return &Driver{cli: cli, container: container, DeployTimeout: 30 * time.Second, DrainTimeout: 30 * time.Second}
+	return &Driver{cli: cli, container: container, DeployTimeout: deploy.DefaultDeployTimeout, DrainTimeout: 30 * time.Second}
 }
 
 // Timeouts는 헬스체크 대기 시간과 드레인 시간이다.
@@ -134,12 +135,16 @@ func (d *Driver) PrepareSwitch(ctx context.Context, callID string, req deploy.Sw
 	if !callIDPattern.MatchString(callID) {
 		return "", fmt.Errorf("invalid call id %q", callID)
 	}
+	deployTimeout := d.DeployTimeout
+	if req.DeployTimeout > 0 {
+		deployTimeout = req.DeployTimeout
+	}
 	cmd := []string{"sh", "-c", deployScript, "sh", callID,
 		req.AppName,
 		"--target", req.Container + ":" + strconv.Itoa(req.Port),
 		"--host", req.Host,
 		"--health-check-path", req.HealthPath,
-		"--deploy-timeout", d.DeployTimeout.String(),
+		"--deploy-timeout", deployTimeout.String(),
 		"--drain-timeout", d.DrainTimeout.String(),
 	}
 	created, err := d.cli.ExecCreate(ctx, d.container, client.ExecCreateOptions{Cmd: cmd})

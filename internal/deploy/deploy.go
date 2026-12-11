@@ -8,8 +8,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/gitref"
+)
+
+// 앱마다 정할 수 있는 시간의 기본값과 상한이다. 값을 정하지 않은 앱은 기본값(에이전트의 설정이 있으면 그 값)을 쓴다.
+const (
+	// DefaultDeployTimeout은 새 컨테이너가 헬스체크를 통과하기를 기다리는 기본 시간이다(kamal-proxy의 기본값).
+	DefaultDeployTimeout = 30 * time.Second
+	// DefaultStopTimeout은 이전 컨테이너에 종료 신호를 보낸 뒤 강제로 끝내기까지 기다리는 기본 시간이다(Docker의 기본값).
+	DefaultStopTimeout = 10 * time.Second
+	// MaxDeployTimeout은 헬스체크 대기의 상한이다. Railway의 헬스체크 기본 대기(300초)와 같다.
+	// 전환의 판정 기한(SwitchDeadline)과 에이전트의 전환 제한 시간이 이 값을 따라 늘어나므로 다른 제한과 부딪히지 않는다.
+	// 서버의 작업 차례 임대는 일하는 동안 갱신하고, 명령을 실행 중이라는 알림은 폴링마다 하므로 길이와 상관없다.
+	MaxDeployTimeout = 5 * time.Minute
+	// MaxStopTimeout은 종료 대기의 상한이다. AWS ECS Fargate의 stopTimeout 상한(120초)과 같다.
+	// 에이전트는 컨테이너를 지우는 호출에 이 대기를 더한 시간을 준다(agent의 removeTimeout).
+	MaxStopTimeout = 2 * time.Minute
 )
 
 // Stage는 배포의 단계다. 실패 기록과 끝낸 단계 기록에 쓴다.
@@ -77,7 +93,30 @@ type Runtime interface {
 	// Start는 컨테이너를 띄운다. 프로세스가 비정상 종료되면 같은 이미지로 다시 시작되어야 한다.
 	Start(ctx context.Context, spec ContainerSpec) error
 	// Remove는 컨테이너를 멈추고 지운다. 이미 없으면 성공이다.
-	Remove(ctx context.Context, name string) error
+	Remove(ctx context.Context, name string, opts ...RemoveOption) error
+}
+
+// RemoveOptions는 Runtime.Remove의 선택 값이다.
+type RemoveOptions struct {
+	// StopTimeout은 종료 신호를 보낸 뒤 강제로 끝내기까지 기다리는 시간이다. 0이면 구현의 기본값을 쓴다.
+	StopTimeout time.Duration
+}
+
+// RemoveOption은 Remove의 선택 값을 정한다.
+type RemoveOption func(*RemoveOptions)
+
+// WithStopTimeout은 종료 대기 시간을 정한다. 0 이하면 구현의 기본값을 쓴다.
+func WithStopTimeout(d time.Duration) RemoveOption {
+	return func(o *RemoveOptions) { o.StopTimeout = max(d, 0) }
+}
+
+// ResolveRemoveOptions는 opts를 적용한 값을 돌려준다. Runtime 구현이 쓴다.
+func ResolveRemoveOptions(opts []RemoveOption) RemoveOptions {
+	var o RemoveOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
 }
 
 // SwitchRequest는 한 앱의 트래픽을 새 대상으로 넘기는 요청이다.
@@ -88,6 +127,9 @@ type SwitchRequest struct {
 	Container    string // 새 대상 컨테이너
 	Port         int
 	HealthPath   string
+	// DeployTimeout은 새 대상의 헬스체크를 기다리는 시간이다. 0이면 프록시 구현의 기본값을 쓴다.
+	// 이 필드를 모르는 옛 에이전트는 무시하고 자기 설정을 쓴다.
+	DeployTimeout time.Duration
 }
 
 // Proxy는 새 대상이 헬스체크를 통과하면 그 앱의 트래픽만 새 대상으로 넘긴다.
@@ -108,6 +150,12 @@ type Job struct {
 	CommitSHA    string
 	Port         int
 	HealthPath   string
+	// DeployTimeout은 이 배포의 헬스체크 대기다. 0이면 에이전트의 설정을 쓴다.
+	DeployTimeout time.Duration
+	// StopTimeout은 이 배포가 만든 컨테이너의 종료 대기, PreviousStopTimeout은 이전 컨테이너의 종료 대기다. 컨테이너를 멈출 때는
+	// 그 컨테이너를 만든 배포가 시작할 때 정한 값을 쓴다(그래서 둘이 다를 수 있다). 0이면 에이전트의 설정을 쓴다.
+	StopTimeout         time.Duration
+	PreviousStopTimeout time.Duration
 	// Image가 있으면 빌드하지 않고 그 이미지를 쓴다(롤백).
 	Image string
 	// PreviousContainer는 지금 서비스 중인 컨테이너다. 첫 배포면 비어 있다.
@@ -175,17 +223,17 @@ func (f Flow) Run(ctx context.Context, job Job, rec Recorder) Result {
 		})
 		if job.CommitSHA == "" && (err == nil || built.CommitSHA != "") {
 			if !gitref.IsCommitSHA(built.CommitSHA) {
-				return f.stop(ctx, rec, res, StageBuild, Failf("build returned an invalid commit SHA for deploy latest"))
+				return f.stop(ctx, rec, job, res, StageBuild, Failf("build returned an invalid commit SHA for deploy latest"))
 			}
 			res.CommitSHA = built.CommitSHA
 		}
 		if err != nil {
-			return f.stop(ctx, rec, res, StageBuild, err)
+			return f.stop(ctx, rec, job, res, StageBuild, err)
 		}
 		res.Image = built.Image
 	}
 	if err := rec.StageCompleted(ctx, StageBuild, res); err != nil {
-		return f.stop(ctx, rec, res, StageBuild, err)
+		return f.stop(ctx, rec, job, res, StageBuild, err)
 	}
 
 	container := ContainerName(job.AppName, job.DeploymentID)
@@ -199,22 +247,23 @@ func (f Flow) Run(ctx context.Context, job Job, rec Recorder) Result {
 	// 실행이 실패했어도 컨테이너가 만들어졌을 수 있으므로 이름을 남겨 정리 대상에 넣는다.
 	res.Container = container
 	if err != nil {
-		return f.stop(ctx, rec, res, StageStart, err)
+		return f.stop(ctx, rec, job, res, StageStart, err)
 	}
 	if err := rec.StageCompleted(ctx, StageStart, res); err != nil {
-		return f.stop(ctx, rec, res, StageStart, err)
+		return f.stop(ctx, rec, job, res, StageStart, err)
 	}
 
 	err = f.Proxy.Switch(ctx, SwitchRequest{
-		DeploymentID: job.DeploymentID,
-		AppName:      job.AppName,
-		Host:         job.Host,
-		Container:    container,
-		Port:         job.Port,
-		HealthPath:   job.HealthPath,
+		DeploymentID:  job.DeploymentID,
+		AppName:       job.AppName,
+		Host:          job.Host,
+		Container:     container,
+		Port:          job.Port,
+		HealthPath:    job.HealthPath,
+		DeployTimeout: job.DeployTimeout,
 	})
 	if err != nil {
-		return f.stop(ctx, rec, res, StageSwitch, err)
+		return f.stop(ctx, rec, job, res, StageSwitch, err)
 	}
 
 	res.Outcome = Succeeded
@@ -225,13 +274,13 @@ func (f Flow) Run(ctx context.Context, job Job, rec Recorder) Result {
 	// 전환과 드레인이 끝났고 결과도 기록했으므로 이전 컨테이너를 지운다.
 	// 지우지 못해도 배포는 성공이다. 남은 컨테이너는 점검에서 정리한다.
 	if job.PreviousContainer != "" && job.PreviousContainer != container {
-		_ = f.Runtime.Remove(ctx, job.PreviousContainer)
+		_ = f.Runtime.Remove(ctx, job.PreviousContainer, WithStopTimeout(job.PreviousStopTimeout))
 	}
 	return res
 }
 
 // stop은 단계가 오류로 끝났을 때 결과를 정하고, 기록한 뒤 새 컨테이너를 정리한다.
-func (f Flow) stop(ctx context.Context, rec Recorder, res Result, stage Stage, err error) Result {
+func (f Flow) stop(ctx context.Context, rec Recorder, job Job, res Result, stage Stage, err error) Result {
 	res.Stage = stage
 	var failure *Failure
 	switch {
@@ -252,7 +301,7 @@ func (f Flow) stop(ctx context.Context, rec Recorder, res Result, stage Stage, e
 	}
 	// 실패하거나 취소된 배포의 새 컨테이너는 남기지 않는다.
 	if res.Container != "" && !res.KeepContainer {
-		_ = f.Runtime.Remove(ctx, res.Container)
+		_ = f.Runtime.Remove(ctx, res.Container, WithStopTimeout(job.StopTimeout))
 	}
 	return res
 }

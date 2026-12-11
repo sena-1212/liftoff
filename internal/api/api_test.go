@@ -434,6 +434,7 @@ var managementRoutes = []struct {
 }{
 	{"create app", http.MethodPost, "/apps", fmt.Sprintf(`{"name":"other","repo_url":%q,"branch":"main"}`, repoURL)},
 	{"get app", http.MethodGet, "/apps/blog", ""},
+	{"update app", http.MethodPatch, "/apps/blog", `{"deploy_timeout_seconds":60}`},
 	{"history", http.MethodGet, "/apps/blog/deployments", ""},
 	{"deploy latest", http.MethodPost, "/apps/blog/deployments", ""},
 	{"redeploy", http.MethodPost, "/apps/blog/deployments/1/redeploy", ""},
@@ -572,6 +573,7 @@ func dbSnapshot(t *testing.T, dsn string) string {
 // 자동 배포 1)를 고치는 SQL이다. 동작끼리 전제를 깨뜨릴 수 있어(롤백은 자동 배포를 멈춘다) 동작마다 서버를 따로 만든다.
 var actionSetup = map[string]string{
 	"create app":    "",
+	"update app":    "",
 	"deploy latest": "",
 	// 실패한 자동 배포 1은 다시 배포할 수 있다.
 	"redeploy": `UPDATE deployments SET status = 'failed', failure_stage = 'build', failure_reason = 'it failed', finished_at = now() WHERE id = 1`,
@@ -603,7 +605,7 @@ func execSQL(t *testing.T, dsn, stmt string) {
 // 토큰이면 2xx이고 DB가 바뀌는 것(b)을 함께 확인한다.
 func TestFailedOperatorAuthChangesNothing(t *testing.T) {
 	for _, route := range managementRoutes {
-		if route.method != http.MethodPost {
+		if route.method == http.MethodGet {
 			continue
 		}
 		t.Run(route.name, func(t *testing.T) {

@@ -46,6 +46,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /apps", s.requireOperator(s.handleCreateApp))
 	mux.HandleFunc("GET /apps/{name}", s.requireOperator(s.handleGetApp))
+	mux.HandleFunc("PATCH /apps/{name}", s.requireOperator(s.handleUpdateApp))
 	mux.HandleFunc("GET /apps/{name}/deployments", s.requireOperator(s.handleListDeployments))
 	mux.HandleFunc("POST /apps/{name}/deployments", s.requireOperator(s.handleDeployLatest))
 	mux.HandleFunc("POST /apps/{name}/rollbacks", s.requireOperator(s.handleRollback))

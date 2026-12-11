@@ -88,8 +88,10 @@ func (e *Executor) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 }
 
 // Remove는 에이전트에게 컨테이너를 지우게 한다.
-func (e *Executor) Remove(ctx context.Context, name string) error {
-	_, err := e.run(ctx, queue.CommandRemove, agent.RemovePayload{Container: name, AppName: e.job.AppName})
+// 종료 대기는 opts가 정한 값을 에이전트에 보낸다. 컨테이너는 그것을 만든 배포가 정한 값으로 멈추므로, 부르는 쪽이 그 값을 넘긴다.
+func (e *Executor) Remove(ctx context.Context, name string, opts ...deploy.RemoveOption) error {
+	stop := deploy.ResolveRemoveOptions(opts).StopTimeout
+	_, err := e.run(ctx, queue.CommandRemove, agent.RemovePayload{Container: name, AppName: e.job.AppName, StopTimeout: stop})
 	return err
 }
 
@@ -203,6 +205,7 @@ func (e *Executor) Sweep(ctx context.Context, plan queue.Sweep) (agent.SweepResu
 	var res agent.SweepResult
 	cmd, err := e.run(ctx, queue.CommandSweep, agent.SweepPayload{
 		AppID: e.job.AppID, AppName: e.job.AppName, Remove: plan.Remove, RemoveUnlessProxy: plan.RemoveUnlessProxy,
+		StopTimeouts: plan.StopTimeouts,
 	})
 	if err != nil {
 		return res, err

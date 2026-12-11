@@ -43,6 +43,30 @@ type fakeAgent struct {
 	starve starveMode
 	// starveOnSwitch가 있으면 첫 전환 명령을 끝내기 전에 starve로 바꾼다. 배포가 끝나는 때와 맞추려는 것이다.
 	starveOnSwitch starveMode
+	// seen은 가져간 명령을 가져간 순서대로 모은다.
+	seen []queue.Command
+}
+
+// commandsOf는 앱의 kind 명령 가운데 지금까지 가져간 것을 순서대로 돌려준다.
+func (a *fakeAgent) commandsOf(kind queue.CommandKind, appName string) []queue.Command {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []queue.Command
+	for _, cmd := range a.seen {
+		if cmd.Kind != kind {
+			continue
+		}
+		// 전환 명령의 내용(deploy.SwitchRequest)은 필드 이름 그대로, 나머지는 app_name이다.
+		var named struct {
+			AppName string
+			Snake   string `json:"app_name"`
+		}
+		_ = json.Unmarshal(cmd.Payload, &named)
+		if named.AppName == appName || named.Snake == appName {
+			out = append(out, cmd)
+		}
+	}
+	return out
 }
 
 type starveMode int
@@ -135,6 +159,9 @@ func (a *fakeAgent) starveNow(ctx context.Context, mode starveMode) error {
 }
 
 func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command) {
+	a.mu.Lock()
+	a.seen = append(a.seen, cmd)
+	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		delete(a.running, cmd.ID)

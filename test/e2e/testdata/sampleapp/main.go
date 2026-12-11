@@ -11,8 +11,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -25,6 +27,8 @@ type config struct {
 	// HealthFailAfterUnix가 0이 아니면 이 시각(유닉스 초) 뒤로는 헬스체크가 실패한다.
 	// 한 번 서비스한 이미지가 나중에 롤백 대상으로는 실패하게 만들 때 쓴다.
 	HealthFailAfterUnix int64 `json:"health_fail_after_unix"`
+	// ShutdownDelayMS가 0보다 크면 종료 신호(SIGTERM)를 받은 뒤 이 시간이 지나서야 끝난다. 종료 처리가 긴 앱이다.
+	ShutdownDelayMS int `json:"shutdown_delay_ms"`
 }
 
 func loadConfig(path string) (config, error) {
@@ -154,6 +158,17 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(info)
 	})
+
+	if cfg.ShutdownDelayMS > 0 {
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		go func() {
+			<-term
+			log.Printf("terminating in %dms", cfg.ShutdownDelayMS)
+			time.Sleep(time.Duration(cfg.ShutdownDelayMS) * time.Millisecond)
+			os.Exit(0)
+		}()
+	}
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	log.Printf("sampleapp listening on %s (health %s)", addr, cfg.HealthPath)

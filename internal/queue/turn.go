@@ -72,7 +72,11 @@ type Turn struct {
 	// ServingID와 ServingContainer는 차례를 잡았을 때 기록상 서비스 중인 기록과 그 컨테이너다. 없으면 0과 빈 값이다.
 	ServingID        int64
 	ServingContainer string
-	Purpose          Purpose
+	// ServingDeployTimeout은 프록시 복구 등록에 쓰는 서비스 중인 배포의 헬스체크 대기다.
+	ServingDeployTimeout time.Duration
+	// ServingStopTimeout은 서비스 중인 기록이 시작할 때 고정한 종료 대기다. 그 컨테이너를 멈출 때 쓴다. 0이면 정하지 않았다.
+	ServingStopTimeout time.Duration
+	Purpose            Purpose
 	// PruneDue는 차례를 잡을 때 이 앱의 이미지를 정리할 때였는지다(sqlPruneDue). 할 일이 없으면 정리한다.
 	PruneDue bool
 }
@@ -90,7 +94,7 @@ func (t Turn) Job() Job {
 	return Job{
 		AppID: t.AppID, MachineID: t.MachineID, Generation: t.Generation,
 		AppName: t.AppName, HealthPath: t.HealthPath, Port: t.Port,
-		PreviousContainer: t.ServingContainer,
+		PreviousContainer: t.ServingContainer, PreviousStopTimeout: t.ServingStopTimeout,
 	}
 }
 
@@ -115,9 +119,14 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 	if servingID != nil {
 		turn.ServingID = *servingID
 		var container *string
-		if err := tx.QueryRow(ctx, `SELECT container FROM deployments WHERE id = $1`, *servingID).Scan(&container); err != nil {
+		var deploySeconds, stopSeconds int
+		if err := tx.QueryRow(ctx, `
+			SELECT container, COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0)
+			FROM deployments WHERE id = $1`, *servingID).Scan(&container, &deploySeconds, &stopSeconds); err != nil {
 			return Turn{}, err
 		}
+		turn.ServingDeployTimeout = time.Duration(deploySeconds) * time.Second
+		turn.ServingStopTimeout = time.Duration(stopSeconds) * time.Second
 		if container != nil {
 			turn.ServingContainer = *container
 		}
@@ -142,15 +151,25 @@ func startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	tag, err := tx.Exec(ctx, `
-		UPDATE deployments SET status = 'running', started_at = now(), generation = $2, waiting_reason = NULL
-		WHERE id = $1 AND status = 'queued'`, job.DeploymentID, job.Generation)
+	// 시작하는 이 문장에서 앱의 헬스체크 대기와 종료 대기를 읽어 기록에 고정한다. 차례를 잡은 뒤 재등록 등으로 오래
+	// 걸렸더라도 그 사이에 성공한 수정이 이 배포에 반영되고, 시작한 뒤의 수정은 이 배포에 영향이 없다.
+	var deploySeconds, stopSeconds int
+	err = tx.QueryRow(ctx, `
+		UPDATE deployments d
+		SET status = 'running', started_at = now(), generation = $2, waiting_reason = NULL,
+		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
+		FROM apps a
+		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
+		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0)`,
+		job.DeploymentID, job.Generation).Scan(&deploySeconds, &stopSeconds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if tag.RowsAffected() != 1 {
-		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
-	}
+	job.DeployTimeout = time.Duration(deploySeconds) * time.Second
+	job.StopTimeout = time.Duration(stopSeconds) * time.Second
 	return &job, nil
 }
 
@@ -328,6 +347,9 @@ type Verifying struct {
 	CompletedStage deploy.Stage // 끝낸 마지막 단계. 없으면 빈 값
 	Reason         string       // 확인 중이 된 까닭
 	Image          string
+	// DeployTimeout과 StopTimeout은 그 기록을 시작할 때 고정한 헬스체크 대기와 종료 대기다. 0이면 정하지 않았다.
+	DeployTimeout time.Duration
+	StopTimeout   time.Duration
 }
 
 // Unsettled는 한 앱에서 확정해야 할 것이다.
@@ -366,15 +388,20 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 	}
 
 	var v Verifying
+	var deploySeconds, stopSeconds int
 	err = q.pool.QueryRow(ctx, `
-		SELECT id, kind, COALESCE(completed_stage, ''), COALESCE(waiting_reason, ''), COALESCE(image, '')
-		FROM deployments WHERE app_id = $1 AND status = 'verifying'`, turn.AppID).Scan(&v.ID, &v.Kind, &v.CompletedStage, &v.Reason, &v.Image)
+		SELECT id, kind, COALESCE(completed_stage, ''), COALESCE(waiting_reason, ''), COALESCE(image, ''),
+		       COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0)
+		FROM deployments WHERE app_id = $1 AND status = 'verifying'`, turn.AppID).Scan(
+		&v.ID, &v.Kind, &v.CompletedStage, &v.Reason, &v.Image, &deploySeconds, &stopSeconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, nil
 	}
 	if err != nil {
 		return u, err
 	}
+	v.DeployTimeout = time.Duration(deploySeconds) * time.Second
+	v.StopTimeout = time.Duration(stopSeconds) * time.Second
 	u.Deployment = &v
 	cmd, err := scanCommand(q.pool.QueryRow(ctx, `
 		SELECT `+commandColumns+` FROM commands
@@ -500,6 +527,9 @@ type Sweep struct {
 	// RemoveUnlessProxy는 프록시 인스턴스가 그 값이 아닐 때만 지울 컨테이너다(컨테이너 → 그 전환 호출이 돈 프록시 인스턴스).
 	// 시간 경과로 실패를 정한 전환은 그 프록시가 살아 있는 동안 늦게 넘어갈 수 있어서다.
 	RemoveUnlessProxy map[string]string
+	// StopTimeouts는 후보 컨테이너마다의 종료 대기다. 그 컨테이너를 만든 기록이 시작할 때 고정한 값이고, 0이면 정하지 않았다.
+	// 앱의 현재 값이나 나중에 시작한 배포의 값이 아니므로, 앱을 고쳐도 이미 만든 컨테이너를 멈추는 시간은 바뀌지 않는다.
+	StopTimeouts map[string]time.Duration
 	// ids는 후보 컨테이너의 기록 ID다.
 	ids map[string]int64
 	// startKnown은 그 후보 기록의 컨테이너 실행 결과가 확실한지다(sqlStartKnown). 확실하지 않으면 컨테이너가 나중에 생길 수 있다.
@@ -526,7 +556,8 @@ func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
 		SELECT d.id, `+sqlStartKnown+`, d.keep_container, CASE WHEN d.keep_container THEN COALESCE((
 			SELECT `+sqlCallProxy+` FROM commands c
 			WHERE c.deployment_id = d.id AND c.kind = 'switch' AND c.granted_at IS NOT NULL
-			ORDER BY c.created_at DESC LIMIT 1), '') ELSE '' END
+			ORDER BY c.created_at DESC LIMIT 1), '') ELSE '' END,
+		       COALESCE(d.stop_timeout_seconds, 0)
 		FROM deployments d JOIN apps a ON a.id = d.app_id
 		WHERE d.app_id = $1 AND d.status IN ('succeeded', 'failed', 'canceled') AND NOT d.container_removed
 		  AND d.id IS DISTINCT FROM a.serving_deployment_id
@@ -536,20 +567,22 @@ func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
 		return Sweep{}, err
 	}
 	defer rows.Close()
-	plan := Sweep{Remove: []string{}, RemoveUnlessProxy: map[string]string{}, ids: map[string]int64{}, startKnown: map[string]bool{}}
+	plan := Sweep{Remove: []string{}, RemoveUnlessProxy: map[string]string{}, StopTimeouts: map[string]time.Duration{}, ids: map[string]int64{}, startKnown: map[string]bool{}}
 	for rows.Next() {
 		var (
 			id         int64
 			startKnown bool
 			keep       bool
 			instance   string
+			stop       int
 		)
-		if err := rows.Scan(&id, &startKnown, &keep, &instance); err != nil {
+		if err := rows.Scan(&id, &startKnown, &keep, &instance, &stop); err != nil {
 			return Sweep{}, err
 		}
 		name := deploy.ContainerName(turn.AppName, id)
 		plan.ids[name] = id
 		plan.startKnown[name] = startKnown
+		plan.StopTimeouts[name] = time.Duration(stop) * time.Second
 		if keep {
 			plan.RemoveUnlessProxy[name] = instance
 		} else {
