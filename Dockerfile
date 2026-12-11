@@ -8,7 +8,7 @@
 
 # ---- 빌드 공통 ----
 # 빌드는 빌더의 기본 플랫폼에서 돌리고 GOOS/GOARCH로 대상 플랫폼용으로 교차 컴파일한다(에뮬레이션 없음).
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS deps
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS deps
 WORKDIR /src
 # 의존성 목록만 먼저 복사해, 소스가 바뀌어도 모듈 다운로드 레이어는 캐시에서 쓴다.
 # 모듈은 캐시 마운트가 아니라 레이어에 받는다. CI의 type=gha 캐시는 레이어만 보존하고 캐시 마운트 내용은 보존하지 않으므로,
