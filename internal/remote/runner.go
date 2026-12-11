@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -51,7 +52,7 @@ type Runner struct {
 	// Grace는 종료 신호를 받은 뒤 진행 중인 배포와 롤백이 끝나기를 기다리는 한도다.
 	// 넘기면 그 작업을 멈추고 확인 중으로 둔다.
 	Grace time.Duration
-	// MaxDeployments는 동시에 진행하는 배포·롤백·다시 배포 수의 상한이다. 0 이하면 DefaultMaxDeployments다.
+	// MaxDeployments는 동시에 진행하는 자동 배포·최신 배포·롤백·다시 배포 수의 상한이다. 0 이하면 DefaultMaxDeployments다.
 	MaxDeployments int
 	// MaxMaintenance는 동시에 하는 확정·점검·정리 수의 상한이다. 0 이하면 DefaultMaxMaintenance다.
 	// 배포와 따로 세므로, 배포가 상한을 다 써도 다른 앱의 확정·점검·정리는 계속된다.
@@ -400,7 +401,7 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 	exec := For(r.Queue, job)
 	res := deploy.Flow{Builder: exec, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(), exec)
 	if res.Outcome != deploy.Unknown {
-		log.Info("deployment finished", "outcome", res.Outcome, "stage", res.Stage, "reason", res.Reason)
+		log.Info("deployment finished", "commit", cmp.Or(res.CommitSHA, job.CommitSHA), "outcome", res.Outcome, "stage", res.Stage, "reason", res.Reason)
 		r.removeCanceled(ctx, log, job, exec)
 		return true
 	}
@@ -455,7 +456,12 @@ func (r *Runner) removeCanceled(ctx context.Context, log *slog.Logger, job queue
 	for _, id := range ids {
 		r.waitStartSettled(ctx, id)
 		name := deploy.ContainerName(job.AppName, id)
-		if err := exec.Remove(ctx, name); err != nil {
+		stop, err := r.Queue.StopTimeoutOf(ctx, id)
+		if err != nil {
+			log.Warn("could not read the stop timeout of a canceled deployment", "deployment", id, "error", err)
+			continue
+		}
+		if err := exec.Remove(ctx, name, deploy.WithStopTimeout(stop)); err != nil {
 			log.Warn("could not remove the container of a canceled deployment", "container", name, "error", err)
 		}
 	}
@@ -506,12 +512,13 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 		r.checkContainer(ctx, log, turn, exec, obs.Container, false)
 		log.Warn("the proxy has no target for the app; registering the serving version again", "container", turn.ServingContainer)
 		judgement, err := exec.Register(ctx, deploy.SwitchRequest{
-			DeploymentID: turn.ServingID,
-			AppName:      turn.AppName,
-			Host:         turn.AppName + ".localhost",
-			Container:    turn.ServingContainer,
-			Port:         turn.Port,
-			HealthPath:   turn.HealthPath,
+			DeploymentID:  turn.ServingID,
+			AppName:       turn.AppName,
+			Host:          turn.AppName + ".localhost",
+			Container:     turn.ServingContainer,
+			Port:          turn.Port,
+			HealthPath:    turn.HealthPath,
+			DeployTimeout: turn.ServingDeployTimeout,
 		})
 		var failure *deploy.Failure
 		switch {
@@ -737,6 +744,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	if dep == nil {
 		return true, 0
 	}
+
 	log = log.With("deployment", dep.ID)
 	container := deploy.ContainerName(turn.AppName, dep.ID)
 	outcome := deploy.Result{Image: dep.Image, Container: container}
@@ -796,13 +804,13 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 				log.Info("the previous container is left to drain; the next check removes it", "container", prev, "after", drainGrace)
 				return true, drainGrace
 			}
-			if err := exec.Remove(ctx, prev); err != nil && ctx.Err() == nil {
+			if err := exec.Remove(ctx, prev, deploy.WithStopTimeout(turn.ServingStopTimeout)); err != nil && ctx.Err() == nil {
 				log.Warn("could not remove the previous container", "container", prev, "error", err)
 			}
 		}
 	case !outcome.KeepContainer:
 		r.waitStartSettled(ctx, dep.ID)
-		if err := exec.Remove(ctx, container); err != nil && ctx.Err() == nil {
+		if err := exec.Remove(ctx, container, deploy.WithStopTimeout(dep.StopTimeout)); err != nil && ctx.Err() == nil {
 			log.Warn("could not remove the container of the failed deployment", "container", container, "error", err)
 		}
 	}

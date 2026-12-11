@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func testJob() Job {
@@ -37,6 +39,41 @@ func TestFlowDeploysAndRemovesPrevious(t *testing.T) {
 	}
 	if last, ok := rec.Last(); !ok || last.Outcome != Succeeded || rec.FinishedCount() != 1 {
 		t.Fatalf("recorded = %+v, %v", last, ok)
+	}
+}
+
+func TestFlowValidatesResolvedCommitSHA(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, resolved string
+		buildErr                  error
+		want                      Outcome
+		wantSHA                   string
+	}{
+		{"SHA-1", "", strings.Repeat("a", 40), nil, Succeeded, strings.Repeat("a", 40)},
+		{"SHA-256", "", strings.Repeat("a", 64), nil, Succeeded, strings.Repeat("a", 64)},
+		{"missing", "", "", nil, Failed, ""},
+		{"short", "", strings.Repeat("a", 39), nil, Failed, ""},
+		{"uppercase", "", strings.Repeat("A", 40), nil, Failed, ""},
+		{"non-hex", "", strings.Repeat("g", 40), nil, Failed, ""},
+		{"zero", "", strings.Repeat("0", 40), nil, Failed, ""},
+		{"valid SHA on failure", "", strings.Repeat("b", 40), Failf("build failed"), Failed, strings.Repeat("b", 40)},
+		{"invalid SHA on failure", "", "invalid", Failf("build failed"), Failed, ""},
+		{"pinned request ignores returned SHA", strings.Repeat("c", 40), "invalid", nil, Succeeded, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := testJob()
+			job.CommitSHA = tc.requested
+			builder := &FakeBuilder{ResolvedCommitSHA: tc.resolved, Err: tc.buildErr}
+			runtime := &FakeRuntime{}
+			rec := &MemoryRecorder{}
+			res := (Flow{builder, runtime, &FakeProxy{}}).Run(t.Context(), job, rec)
+			if res.Outcome != tc.want || res.CommitSHA != tc.wantSHA {
+				t.Fatalf("result = %+v, want %s with SHA %q", res, tc.want, tc.wantSHA)
+			}
+			if tc.want == Failed && (res.Stage != StageBuild || len(rec.Stages()) != 0 || len(runtime.Containers()) != 0) {
+				t.Fatalf("invalid build proceeded beyond build: %+v", res)
+			}
+		})
 	}
 }
 
@@ -177,8 +214,8 @@ func TestFlowCanceledBeforeSwitch(t *testing.T) {
 // 기준 25: 구현을 하나씩 바꿔도 같은 흐름이 돈다(이 파일의 흐름 코드는 그대로다).
 type upperBuilder struct{ FakeBuilder }
 
-func (b *upperBuilder) Build(ctx context.Context, req BuildRequest) (string, error) {
-	return "OTHER-BUILDER:" + req.CommitSHA, nil
+func (b *upperBuilder) Build(ctx context.Context, req BuildRequest) (BuildResult, error) {
+	return BuildResult{Image: "OTHER-BUILDER:" + req.CommitSHA, CommitSHA: req.CommitSHA}, nil
 }
 
 type countingRuntime struct {
@@ -222,4 +259,38 @@ func TestFlowAcceptsOtherImplementations(t *testing.T) {
 			t.Fatalf("result = %+v, hosts = %v", res, proxy.hosts)
 		}
 	})
+}
+
+// 헬스체크 대기는 전환 요청에 실린다. 컨테이너는 그것을 만든 배포가 정한 종료 대기로 멈춘다: 이전 컨테이너는 이전 배포의 값으로,
+// 실패한 새 컨테이너는 새 배포의 값으로 지운다.
+func TestFlowStopsEachContainerWithItsOwnTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		proxyErr error
+		wantGone string // 지워지는 컨테이너
+		wantStop time.Duration
+	}{
+		{"success removes the previous container with the previous deployment's value", nil, "liftoff-blog-6", 25 * time.Second},
+		{"failure removes the new container with the new deployment's value", Failf("target failed to become healthy"), "liftoff-blog-7", 4 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runtime, proxy := &FakeRuntime{}, &FakeProxy{Err: tt.proxyErr}
+			runtime.Start(context.Background(), ContainerSpec{Name: "liftoff-blog-6"})
+			job := testJob()
+			job.PreviousContainer = "liftoff-blog-6"
+			job.DeployTimeout, job.StopTimeout, job.PreviousStopTimeout = 90*time.Second, 4*time.Second, 25*time.Second
+
+			Flow{&FakeBuilder{}, runtime, proxy}.Run(context.Background(), job, &MemoryRecorder{})
+
+			if reqs := proxy.Requests(); len(reqs) != 1 || reqs[0].DeployTimeout != 90*time.Second {
+				t.Fatalf("switch requests = %+v, want DeployTimeout 90s", reqs)
+			}
+			if got := runtime.StopTimeouts(); !reflect.DeepEqual(got, []time.Duration{tt.wantStop}) {
+				t.Fatalf("stop timeouts = %v, want one removal of %s with %s", got, tt.wantGone, tt.wantStop)
+			}
+			if _, still := runtime.Containers()[tt.wantGone]; still {
+				t.Fatalf("%s was not removed", tt.wantGone)
+			}
+		})
+	}
 }

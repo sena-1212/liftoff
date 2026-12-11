@@ -216,7 +216,7 @@ func TestRollbackCancelsWorkBeforeSwitch(t *testing.T) {
 		t.Fatalf("queued deployment is %s, want skipped", got)
 	}
 	// 취소된 실행의 늦은 결과와 명령은 받아들이지 않는다.
-	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, "img", ""); !errors.Is(err, queue.ErrLost) {
+	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, deploy.Result{Image: "img"}); !errors.Is(err, queue.ErrLost) {
 		t.Fatalf("StageCompleted after cancel: %v, want ErrLost", err)
 	}
 	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); !errors.Is(err, queue.ErrLost) {
@@ -668,7 +668,11 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 				return
 			}
 			time.Sleep(time.Duration(r.IntN(6)) * time.Millisecond)
-			if err := q.StageCompleted(ctx, *job, deploy.StageBuild, "img", ""); !allowed(err, queue.ErrLost) {
+			built := deploy.Result{Image: "img"}
+			if job.Kind == store.KindDeployLatest {
+				built.CommitSHA = "d24f242ec0d613aa3280ba080e609e7941dba144"
+			}
+			if err := q.StageCompleted(ctx, *job, deploy.StageBuild, built); !allowed(err, queue.ErrLost) {
 				t.Errorf("stage: %v", err)
 			}
 			if r.IntN(2) == 0 {
@@ -706,10 +710,10 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 			}
 		})
 	}
-	// 사용자 요청: 롤백, 재개, 다시 배포.
+	// 사용자 요청: 롤백, 재개, 다시 배포, 최신 배포.
 	run(func(r *rand.Rand) {
 		time.Sleep(time.Duration(5+r.IntN(20)) * time.Millisecond)
-		switch r.IntN(3) {
+		switch r.IntN(4) {
 		case 0:
 			target := []int64{a.ID, b.ID}[r.IntN(2)]
 			_, err := f.q.RequestRollback(ctx, blog.ID, target)
@@ -723,13 +727,17 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 		case 2:
 			var source int64
 			err := pool.QueryRow(ctx, `
-				SELECT id FROM deployments WHERE app_id = $1 AND status = 'failed' AND kind <> 'rollback'
+				SELECT id FROM deployments WHERE app_id = $1 AND status = 'failed' AND kind <> 'rollback' AND commit_sha <> ''
 				ORDER BY id DESC LIMIT 1`, blog.ID).Scan(&source)
 			if err != nil {
 				return
 			}
 			if _, err := f.q.RequestRedeploy(ctx, blog.ID, source); !allowed(err, queue.ErrUnfinishedWork) {
 				t.Errorf("redeploy: %v", err)
+			}
+		case 3:
+			if _, _, err := f.q.RequestDeployLatest(ctx, blog.ID); !allowed(err, queue.ErrRollbackUnfinished) {
+				t.Errorf("deploy latest: %v", err)
 			}
 		}
 	})
@@ -749,21 +757,21 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 	})
 	// 불변 조건을 도는 내내 본다.
 	run(func(r *rand.Rand) {
-		var active, queuedAuto, rollbacks int
+		var active, queuedBranch, rollbacks int
 		var servingOK bool
 		err := pool.QueryRow(ctx, `
 			SELECT count(*) FILTER (WHERE status IN ('running', 'verifying')),
-			       count(*) FILTER (WHERE status = 'queued' AND kind = 'auto'),
+			       count(*) FILTER (WHERE status = 'queued' AND kind IN ('auto', 'deploy_latest')),
 			       count(*) FILTER (WHERE kind = 'rollback' AND status IN ('queued', 'running', 'verifying')),
 			       (SELECT status = 'succeeded' FROM deployments WHERE id = (SELECT serving_deployment_id FROM apps WHERE id = $1))
-			FROM deployments WHERE app_id = $1`, blog.ID).Scan(&active, &queuedAuto, &rollbacks, &servingOK)
+			FROM deployments WHERE app_id = $1`, blog.ID).Scan(&active, &queuedBranch, &rollbacks, &servingOK)
 		if err != nil {
 			t.Errorf("invariants: %v", err)
 			return
 		}
-		if active > 1 || queuedAuto > 1 || rollbacks > 1 || !servingOK {
-			t.Errorf("invariant broken: %d active, %d queued auto, %d unfinished rollbacks, serving record succeeded = %t",
-				active, queuedAuto, rollbacks, servingOK)
+		if active > 1 || queuedBranch > 1 || rollbacks > 1 || !servingOK {
+			t.Errorf("invariant broken: %d active, %d queued branch deployments, %d unfinished rollbacks, serving record succeeded = %t",
+				active, queuedBranch, rollbacks, servingOK)
 		}
 		time.Sleep(3 * time.Millisecond)
 	})
@@ -781,4 +789,177 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("%d deployments finished by workers; records: %s", len(finished), byStatus)
+}
+
+func TestDeployLatestSupersedesQueuedBranchDeployments(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	app := f.app("blog")
+	running := f.push(app)
+	if job := f.claim(); job == nil || job.DeploymentID != running.ID {
+		t.Fatalf("claim = %+v, want %d running", job, running.ID)
+	}
+	auto := f.push(app)
+
+	first, paused, err := f.q.RequestDeployLatest(ctx, app.ID)
+	if err != nil || paused || f.status(auto.ID) != store.StatusSkipped {
+		t.Fatalf("deploy latest = %d, %t, %v; previous auto = %s", first, paused, err, f.status(auto.ID))
+	}
+	last, _, err := f.q.RequestDeployLatest(ctx, app.ID)
+	if err != nil || f.status(first) != store.StatusSkipped || f.status(last) != store.StatusQueued {
+		t.Fatalf("deploy latest = %d, %v; previous = %s", last, err, f.status(first))
+	}
+	newest := f.push(app)
+	if f.status(last) != store.StatusSkipped || f.status(newest.ID) != store.StatusQueued || f.status(running.ID) != store.StatusRunning {
+		t.Fatalf("after push: %s", f.snapshot(app))
+	}
+}
+
+func TestResumeUsesHeldPushReceivedAfterQueuedDeployLatest(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	app := f.app("blog")
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET auto_deploy_paused = true WHERE id = $1`, app.ID); err != nil {
+		t.Fatal(err)
+	}
+	manual, paused, err := f.q.RequestDeployLatest(ctx, app.ID)
+	if err != nil || !paused {
+		t.Fatalf("deploy latest while paused = %d, %t, %v", manual, paused, err)
+	}
+	held := f.push(app)
+	if f.status(manual) != store.StatusQueued || held.Status != store.StatusSkipped {
+		t.Fatalf("push while paused: %s", f.snapshot(app))
+	}
+	resumed, err := f.q.ResumeAutoDeploy(ctx, app.ID, true)
+	if err != nil || resumed == nil {
+		t.Fatalf("resume = %v, %v", resumed, err)
+	}
+	if f.status(manual) != store.StatusSkipped || f.status(*resumed) != store.StatusQueued || f.paused(app) {
+		t.Fatalf("after resume: %s", f.snapshot(app))
+	}
+}
+
+func TestResumeAfterDeployLatestAndMissedPush(t *testing.T) {
+	const latestSHA = "d24f242ec0d613aa3280ba080e609e7941dba144"
+	for _, status := range []store.Status{
+		store.StatusQueued, store.StatusRunning, store.StatusVerifying, store.StatusSucceeded, store.StatusFailed,
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			f := newFixture(t)
+			ctx := t.Context()
+			app := f.app("blog")
+			previous := f.serve(app)
+			f.serve(app)
+			rollback, err := f.q.RequestRollback(ctx, app.ID, previous.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if job := f.claim(); job == nil || job.DeploymentID != rollback {
+				t.Fatalf("claim = %+v, want rollback %d", job, rollback)
+			} else {
+				f.finish(*job, deploy.Succeeded)
+			}
+
+			held := f.push(app)
+			if held.Status != store.StatusSkipped {
+				t.Fatalf("push while paused = %+v", held)
+			}
+			// B의 웹훅은 받지 못했다고 가정한다. 최신 배포의 빌드가 B의 SHA를 돌려준다.
+			manual, paused, err := f.q.RequestDeployLatest(ctx, app.ID)
+			if err != nil || !paused {
+				t.Fatalf("deploy latest = %d, %t, %v", manual, paused, err)
+			}
+			var deployJob *queue.Job
+			if status != store.StatusQueued {
+				job := f.claim()
+				deployJob = job
+				if job == nil || job.DeploymentID != manual {
+					t.Fatalf("claim = %+v, want latest deployment %d", job, manual)
+				}
+				switch status {
+				case store.StatusVerifying:
+					if err := f.q.MarkVerifying(ctx, *job, "outcome unknown"); err != nil {
+						t.Fatal(err)
+					}
+				case store.StatusSucceeded:
+					if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, deploy.Result{Image: image(manual), CommitSHA: latestSHA}); err != nil {
+						t.Fatal(err)
+					}
+					f.finish(*job, deploy.Succeeded)
+				case store.StatusFailed:
+					f.finish(*job, deploy.Failed)
+				}
+			}
+
+			resumed, err := f.q.ResumeAutoDeploy(ctx, app.ID, true)
+			if err != nil || f.paused(app) {
+				t.Fatalf("resume = %v, %v; state = %s", resumed, err, f.snapshot(app))
+			}
+			if status == store.StatusFailed {
+				if resumed == nil {
+					t.Fatal("resume did not enqueue the held push after latest deployment failed")
+				}
+				if rec := f.deployment(app, *resumed); rec.Status != store.StatusQueued || rec.CommitSHA != held.CommitSHA {
+					t.Fatalf("resume record = %+v, want held commit %s", rec, held.CommitSHA)
+				}
+				return
+			}
+			if resumed != nil || f.status(manual) != status {
+				t.Fatalf("resume superseded latest deployment: %s", f.snapshot(app))
+			}
+			if status == store.StatusRunning {
+				f.finish(*deployJob, deploy.Failed)
+				resumedAgain, err := f.q.ResumeAutoDeploy(ctx, app.ID, true)
+				if err != nil || resumedAgain != nil {
+					t.Fatalf("repeat resume revived an older push: %v, %v", resumedAgain, err)
+				}
+			}
+			if status == store.StatusSucceeded && (f.serving(app) != manual || f.deployment(app, manual).CommitSHA != latestSHA) {
+				t.Fatalf("latest commit stopped serving: %s", f.snapshot(app))
+			}
+		})
+	}
+}
+
+func TestRedeployFailedLatestRequiresResolvedCommit(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	app := f.app("blog")
+	for _, sha := range []string{"", "resolved-sha"} {
+		id, _, err := f.q.RequestDeployLatest(ctx, app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := f.claim()
+		if job == nil || job.DeploymentID != id {
+			t.Fatalf("claim = %+v, want %d", job, id)
+		}
+		failureStage := deploy.StageBuild
+		if sha != "" {
+			if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, deploy.Result{Image: image(id), CommitSHA: sha}); err != nil {
+				t.Fatal(err)
+			}
+			failureStage = deploy.StageStart
+		}
+		if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Failed, Stage: failureStage, Reason: "it failed"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.q.Release(ctx, *job); err != nil {
+			t.Fatal(err)
+		}
+
+		retry, err := f.q.RequestRedeploy(ctx, app.ID, id)
+		if sha == "" {
+			if !errors.Is(err, queue.ErrNotRedeployable) {
+				t.Fatalf("redeploy without a resolved commit: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.deployment(app, retry); rec.Kind != store.KindRedeploy || rec.CommitSHA != sha {
+			t.Fatalf("redeploy = %+v, want commit %s", rec, sha)
+		}
+	}
 }

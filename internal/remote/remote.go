@@ -65,16 +65,20 @@ func (e *Executor) run(ctx context.Context, kind queue.CommandKind, payload any)
 }
 
 // Build는 에이전트에게 이미지를 만들게 한다.
-func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (string, error) {
+func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	cmd, err := e.run(ctx, queue.CommandBuild, req)
-	if err != nil {
-		return "", err
-	}
 	var result agent.BuildResult
-	if err := json.Unmarshal(cmd.Result, &result); err != nil || result.Image == "" {
-		return "", fmt.Errorf("build command %s returned no image", cmd.ID)
+	decodeErr := json.Unmarshal(cmd.Result, &result)
+	if err != nil {
+		if decodeErr != nil {
+			return deploy.BuildResult{}, err
+		}
+		return result, err
 	}
-	return result.Image, nil
+	if decodeErr != nil || result.Image == "" {
+		return deploy.BuildResult{}, fmt.Errorf("build command %s returned no image", cmd.ID)
+	}
+	return result, nil
 }
 
 // Start는 에이전트에게 컨테이너를 띄우게 한다.
@@ -84,8 +88,10 @@ func (e *Executor) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 }
 
 // Remove는 에이전트에게 컨테이너를 지우게 한다.
-func (e *Executor) Remove(ctx context.Context, name string) error {
-	_, err := e.run(ctx, queue.CommandRemove, agent.RemovePayload{Container: name, AppName: e.job.AppName})
+// 종료 대기는 opts가 정한 값을 에이전트에 보낸다. 컨테이너는 그것을 만든 배포가 정한 값으로 멈추므로, 부르는 쪽이 그 값을 넘긴다.
+func (e *Executor) Remove(ctx context.Context, name string, opts ...deploy.RemoveOption) error {
+	stop := deploy.ResolveRemoveOptions(opts).StopTimeout
+	_, err := e.run(ctx, queue.CommandRemove, agent.RemovePayload{Container: name, AppName: e.job.AppName, StopTimeout: stop})
 	return err
 }
 
@@ -224,6 +230,7 @@ func (e *Executor) Sweep(ctx context.Context, plan queue.Sweep) (agent.SweepResu
 	var res agent.SweepResult
 	cmd, err := e.run(ctx, queue.CommandSweep, agent.SweepPayload{
 		AppID: e.job.AppID, AppName: e.job.AppName, Remove: plan.Remove, RemoveUnlessProxy: plan.RemoveUnlessProxy,
+		StopTimeouts: plan.StopTimeouts,
 	})
 	if err != nil {
 		return res, err
@@ -267,7 +274,7 @@ func (e *Executor) Abort(ctx context.Context, container string) (switched bool, 
 
 // StageCompleted는 끝낸 단계를 기록한다.
 func (e *Executor) StageCompleted(ctx context.Context, stage deploy.Stage, res deploy.Result) error {
-	return e.q.StageCompleted(ctx, e.job, stage, res.Image, res.Container)
+	return e.q.StageCompleted(ctx, e.job, stage, res)
 }
 
 // Finished는 결과를 기록한다.

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/sena-1212/liftoff/internal/gitref"
 )
 
 const (
@@ -91,24 +93,8 @@ func ParsePush(body []byte) (Push, error) {
 // 태그 push와 브랜치 삭제는 ok가 false다.
 func (p Push) Branch() (name string, ok bool) {
 	name, isBranch := strings.CutPrefix(p.Ref, branchRefPrefix)
-	if !isBranch || name == "" || p.Deleted || !isCommitSHA(p.After) {
+	if !isBranch || name == "" || p.Deleted || !gitref.IsCommitSHA(p.After) {
 		return "", false
 	}
 	return name, true
-}
-
-// isCommitSHA는 s가 git 커밋 ID(SHA-1은 40자, SHA-256은 64자의 소문자 16진수)인지 본다.
-// 모두 0인 값은 "커밋 없음"을 뜻하므로 커밋 ID가 아니다.
-func isCommitSHA(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	nonZero := false
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-		nonZero = nonZero || c != '0'
-	}
-	return nonZero
 }

@@ -68,35 +68,44 @@ func New(pool *pgxpool.Pool, owner string) *Queue {
 
 // Job은 가져간 배포 기록 한 건이다.
 type Job struct {
-	DeploymentID      int64
-	AppID             int64
-	MachineID         int64
-	Generation        int64
-	Kind              store.Kind
-	AppName           string
-	RepoURL           string
-	Branch            string
-	CommitSHA         string
-	HealthPath        string
-	Port              int
-	Image             string // 롤백이 쓸 이미지. 빌드하는 작업이면 빈 값
-	PreviousContainer string // 지금 서비스 중인 컨테이너. 첫 배포면 빈 값
+	DeploymentID int64
+	AppID        int64
+	MachineID    int64
+	Generation   int64
+	Kind         store.Kind
+	AppName      string
+	RepoURL      string
+	Branch       string
+	CommitSHA    string
+	HealthPath   string
+	Port         int
+	// DeployTimeout과 StopTimeout은 앱에 정한 헬스체크 대기와 종료 대기다. 0이면 정하지 않았다(에이전트의 설정을 쓴다).
+	// 배포를 시작할 때 그 기록에 고정한 값이라 그 뒤에 앱 설정을 바꿔도 이 작업에는 영향이 없다.
+	DeployTimeout time.Duration
+	StopTimeout   time.Duration
+	// PreviousStopTimeout은 PreviousContainer를 만든 배포가 시작할 때 고정한 종료 대기다. 컨테이너는 그것을 만든 배포의 값으로 멈춘다.
+	PreviousStopTimeout time.Duration
+	Image               string // 롤백이 쓸 이미지. 빌드하는 작업이면 빈 값
+	PreviousContainer   string // 지금 서비스 중인 컨테이너. 첫 배포면 빈 값
 }
 
 // DeployJob은 배포 흐름에 넘길 값으로 바꾼다.
 func (j Job) DeployJob() deploy.Job {
 	return deploy.Job{
-		DeploymentID:      j.DeploymentID,
-		AppID:             j.AppID,
-		AppName:           j.AppName,
-		Host:              j.AppName + ".localhost",
-		RepoURL:           j.RepoURL,
-		Branch:            j.Branch,
-		CommitSHA:         j.CommitSHA,
-		Port:              j.Port,
-		HealthPath:        j.HealthPath,
-		Image:             j.Image,
-		PreviousContainer: j.PreviousContainer,
+		DeploymentID:        j.DeploymentID,
+		AppID:               j.AppID,
+		AppName:             j.AppName,
+		Host:                j.AppName + ".localhost",
+		RepoURL:             j.RepoURL,
+		Branch:              j.Branch,
+		CommitSHA:           j.CommitSHA,
+		Port:                j.Port,
+		HealthPath:          j.HealthPath,
+		DeployTimeout:       j.DeployTimeout,
+		StopTimeout:         j.StopTimeout,
+		PreviousStopTimeout: j.PreviousStopTimeout,
+		Image:               j.Image,
+		PreviousContainer:   j.PreviousContainer,
 	}
 }
 
@@ -262,15 +271,16 @@ func lockApp(ctx context.Context, tx pgx.Tx, appID int64) (generation int64, err
 	return generation, err
 }
 
-// StageCompleted는 끝낸 단계와 그때까지 정해진 이미지·컨테이너를 기록한다.
-func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage, image, container string) error {
+// StageCompleted는 끝낸 단계와 그때까지 정해진 이미지·컨테이너·커밋을 기록한다.
+func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage, res deploy.Result) error {
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE deployments
 		SET completed_stage = $3,
 		    image = COALESCE(NULLIF($4, ''), image),
-		    container = COALESCE(NULLIF($5, ''), container)
+		    container = COALESCE(NULLIF($5, ''), container),
+		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(stage), image, container)
+		job.DeploymentID, job.Generation, string(stage), res.Image, res.Container, res.CommitSHA)
 	if err != nil {
 		return err
 	}
@@ -317,9 +327,10 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 		    image = COALESCE(NULLIF($6, ''), image),
 		    container = COALESCE(NULLIF($7, ''), container),
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
-		    keep_container = $8
+		    keep_container = $8,
+		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $9)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, res.Container, res.KeepContainer)
+		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, res.Container, res.KeepContainer, res.CommitSHA)
 	if err != nil {
 		return err
 	}

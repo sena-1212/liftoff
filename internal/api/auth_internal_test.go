@@ -52,6 +52,9 @@ func TestOperatorAuthRejectsBeforeValidation(t *testing.T) {
 	}{
 		{"unknown app", http.MethodGet, "/apps/nope", ""},
 		{"unknown app history", http.MethodGet, "/apps/nope/deployments", ""},
+		{"unknown app update", http.MethodPatch, "/apps/nope", `{"deploy_timeout_seconds":60}`},
+		{"invalid update", http.MethodPatch, "/apps/blog", `{"deploy_timeout_seconds":-1}`},
+		{"oversized update body", http.MethodPatch, "/apps/blog", `{"x":"` + strings.Repeat("a", 2<<20) + `"}`},
 		{"invalid JSON", http.MethodPost, "/apps", `{"name":`},
 		{"oversized body", http.MethodPost, "/apps", `{"name":"` + strings.Repeat("a", 2<<20) + `"}`},
 		{"oversized action body", http.MethodPost, "/apps/blog/auto-deploy/resume", `{"x":"` + strings.Repeat("a", 2<<20) + `"}`},
@@ -103,6 +106,8 @@ func TestOperatorAuthPassesValidToken(t *testing.T) {
 		{"invalid JSON", http.MethodPost, "/apps", `{"name":`, http.StatusBadRequest},
 		{"oversized body", http.MethodPost, "/apps", `{"name":"` + strings.Repeat("a", 2<<20) + `"}`, http.StatusRequestEntityTooLarge},
 		{"invalid limit", http.MethodGet, "/apps/blog/deployments?limit=0", "", http.StatusBadRequest},
+		{"invalid update", http.MethodPatch, "/apps/blog", `{"deploy_timeout_seconds":-1}`, http.StatusBadRequest},
+		{"empty update", http.MethodPatch, "/apps/blog", `{}`, http.StatusBadRequest},
 		{"non-numeric redeploy ID", http.MethodPost, "/apps/blog/deployments/abc/redeploy", "", http.StatusNotFound},
 		{"missing deployment_id", http.MethodPost, "/apps/blog/rollbacks", `{}`, http.StatusBadRequest},
 	} {

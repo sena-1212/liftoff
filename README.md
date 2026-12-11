@@ -15,4 +15,5 @@ Liftoff는 이 일을 대신해, 자기 웹 앱을 쉽고 즐겁게 배포할 �
 ## 문서
 - [설계 결정과 제약](docs/design.md)
 - [운영: 업그레이드 순서, 환경 변수, 머신 설정](docs/operations.md)
+- [웹훅을 놓쳤을 때 등록 브랜치 최신 버전 배포](docs/operations.md#등록-브랜치의-최신-버전-배포)
 - 작업별 의도, 명세, 계획: `intent/`, `spec/`, `plan/`

@@ -49,6 +49,30 @@ type fakeAgent struct {
 	targetUnknown bool
 	// restart가 있으면 restart 명령의 결과를 정한다(ok가 false면 실패로 답한다). 없으면 시작해 running이 된다.
 	restart func(container string) (result agent.RestartResult, ok bool)
+	// seen은 가져간 명령을 가져간 순서대로 모은다.
+	seen []queue.Command
+}
+
+// commandsOf는 앱의 kind 명령 가운데 지금까지 가져간 것을 순서대로 돌려준다.
+func (a *fakeAgent) commandsOf(kind queue.CommandKind, appName string) []queue.Command {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []queue.Command
+	for _, cmd := range a.seen {
+		if cmd.Kind != kind {
+			continue
+		}
+		// 전환 명령의 내용(deploy.SwitchRequest)은 필드 이름 그대로, 나머지는 app_name이다.
+		var named struct {
+			AppName string
+			Snake   string `json:"app_name"`
+		}
+		_ = json.Unmarshal(cmd.Payload, &named)
+		if named.AppName == appName || named.Snake == appName {
+			out = append(out, cmd)
+		}
+	}
+	return out
 }
 
 type starveMode int
@@ -60,6 +84,7 @@ const (
 )
 
 const fakeProxy = "proxy-1"
+const fakeBranchHead = "d24f242ec0d613aa3280ba080e609e7941dba144"
 
 func (a *fakeAgent) setCapacity(c *queue.Capacity, staleFree bool) {
 	a.mu.Lock()
@@ -140,6 +165,9 @@ func (a *fakeAgent) starveNow(ctx context.Context, mode starveMode) error {
 }
 
 func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command) {
+	a.mu.Lock()
+	a.seen = append(a.seen, cmd)
+	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		delete(a.running, cmd.ID)
@@ -153,6 +181,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		}
 	}
 	var result any = struct{}{}
+	outcome, reason := queue.OutcomeOK, ""
 	switch cmd.Kind {
 	case queue.CommandBuild:
 		var req deploy.BuildRequest
@@ -167,11 +196,19 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 				return
 			}
 		}
-		imageID := "sha256:" + cmd.ID
-		a.mu.Lock()
-		a.images[req.AppID] = append(a.images[req.AppID], imageID)
-		a.mu.Unlock()
-		result = agent.BuildResult{Image: imageID}
+		built := agent.BuildResult{}
+		if req.CommitSHA == "" && req.AppName != "legacy" {
+			built.CommitSHA = fakeBranchHead
+		}
+		if req.AppName == "unbuildable" {
+			outcome, reason = queue.OutcomeFailed, "docker build failed"
+		} else {
+			built.Image = "sha256:" + cmd.ID
+			a.mu.Lock()
+			a.images[req.AppID] = append(a.images[req.AppID], built.Image)
+			a.mu.Unlock()
+		}
+		result = built
 	case queue.CommandSwitch, queue.CommandRegister:
 		var req deploy.SwitchRequest
 		json.Unmarshal(cmd.Payload, &req)
@@ -243,7 +280,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		result = res
 	}
 	raw, _ := json.Marshal(result)
-	if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, "fake-agent", queue.OutcomeOK, "", raw); err != nil && ctx.Err() == nil {
+	if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, "fake-agent", outcome, reason, raw); err != nil && ctx.Err() == nil {
 		t.Errorf("finish %s: %v", cmd.Kind, err)
 	}
 }
@@ -339,6 +376,48 @@ func (f *runnerFixture) query(sql string, args ...any) bool {
 		f.t.Fatal(err)
 	}
 	return ok
+}
+
+func TestRunnerDeployLatestRecordsCommit(t *testing.T) {
+	f := startRunner(t, func(*Runner) {})
+	app := f.app("blog")
+	id, _, err := f.agent.q.RequestDeployLatest(t.Context(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.eventually("deploy latest to succeed", func() bool { return f.status(id) == "succeeded" })
+	if !f.query(`SELECT commit_sha = $2 AND image IS NOT NULL FROM deployments WHERE id = $1`, id, fakeBranchHead) {
+		t.Fatal("deploy latest did not record the built commit and image")
+	}
+}
+
+func TestRunnerDeployLatestRecordsCommitOnBuildFailure(t *testing.T) {
+	f := startRunner(t, func(*Runner) {})
+	app := f.app("unbuildable")
+	id, _, err := f.agent.q.RequestDeployLatest(t.Context(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.eventually("deploy latest to fail", func() bool { return f.status(id) == "failed" })
+	if !f.query(`SELECT failure_stage = 'build' AND commit_sha = $2 AND image IS NULL FROM deployments WHERE id = $1`, id, fakeBranchHead) {
+		t.Fatal("deploy latest did not record the resolved commit on build failure")
+	}
+}
+
+func TestRunnerDeployLatestRejectsBuildResultWithoutCommit(t *testing.T) {
+	f := startRunner(t, func(*Runner) {})
+	app := f.app("legacy")
+	id, _, err := f.agent.q.RequestDeployLatest(t.Context(), app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.eventually("deploy latest to fail", func() bool { return f.status(id) == "failed" })
+	if !f.query(`SELECT failure_stage = 'build' AND commit_sha = '' FROM deployments WHERE id = $1`, id) {
+		t.Fatal("deploy latest without a commit did not fail in the build stage")
+	}
+	if f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind IN ('start', 'switch'))`, id) {
+		t.Fatal("deploy latest started or switched a container without a commit")
+	}
 }
 
 func TestRunnerPrunesWhileDeploymentsKeepQueuing(t *testing.T) {

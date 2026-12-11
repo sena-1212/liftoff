@@ -116,6 +116,7 @@ func run(logger *slog.Logger) error {
 
 	apiLog := logger.With("component", "api")
 	apiServer := api.New(st, []byte(webhookSecret), opToken, apiLog)
+	apiServer.DeployLatestEnabled = os.Getenv("LIFTOFF_DEPLOY_LATEST_ENABLED") == "true"
 	apiServer.ClientIPHeader = ipHeader
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
 	errc := make(chan error, 1)

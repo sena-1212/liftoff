@@ -3,13 +3,14 @@ package queue
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// 사용자의 요청(롤백, 재개, 다시 배포)을 거절하는 까닭. 거절한 요청은 아무것도 바꾸지 않는다.
+// 사용자의 요청(롤백, 재개, 다시 배포, 최신 배포)을 거절하는 까닭. 거절한 요청은 아무것도 바꾸지 않는다.
 var (
 	ErrDeploymentNotFound = errors.New("queue: the app has no such deployment")
 	ErrNeverServed        = errors.New("queue: the deployment has never served traffic")
@@ -17,7 +18,7 @@ var (
 	ErrRollbackUnfinished = errors.New("queue: the app has a rollback that has not finished")
 	ErrSwitchSent         = errors.New("queue: the running deployment has already sent its switch command")
 	ErrVerifying          = errors.New("queue: the outcome of a deployment is being verified")
-	ErrNotRedeployable    = errors.New("queue: only a failed auto deployment or redeploy can be redeployed")
+	ErrNotRedeployable    = errors.New("queue: only a failed auto deployment, redeploy, or deploy latest with a known commit can be redeployed")
 	ErrUnfinishedWork     = errors.New("queue: the app has work that has not finished")
 	ErrImageNotRetained   = errors.New("queue: the image of the deployment is no longer kept for rollbacks")
 )
@@ -40,6 +41,38 @@ func hasUnfinishedRollback(ctx context.Context, tx pgx.Tx, appID int64) (bool, e
 		               WHERE app_id = $1 AND kind = 'rollback' AND status IN ('queued', 'running', 'verifying'))`,
 		appID).Scan(&exists)
 	return exists, err
+}
+
+// RequestDeployLatest는 등록한 브랜치의 최신 커밋을 배포하도록 접수한다. 커밋은 빌드에서 정한다.
+func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64) (int64, bool, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := lockAppRow(ctx, tx, appID); err != nil {
+		return 0, false, err
+	}
+	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
+		return 0, false, err
+	} else if unfinished {
+		return 0, false, ErrRollbackUnfinished
+	}
+	if err := store.SkipQueuedBranchDeployments(ctx, tx, appID); err != nil {
+		return 0, false, err
+	}
+	var id int64
+	var paused bool
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO deployments (app_id, commit_sha, kind, status)
+		VALUES ($1, '', 'deploy_latest', 'queued')
+		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID).Scan(&id, &paused); err != nil {
+		return 0, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, false, err
+	}
+	return id, paused, nil
 }
 
 // RequestRollback은 targetID 기록이 서비스했던 이미지로 되돌리는 롤백을 접수하고 그 롤백 기록의 ID를 돌려준다.
@@ -169,7 +202,8 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64) (int
 }
 
 // ResumeAutoDeploy는 멈춘 자동 배포를 재개한다. deployLatest면, 멈춰 있어서 건너뛰거나 취소한 자동 배포 가운데
-// push를 가장 나중에 받은 한 건의 커밋으로 새 자동 배포를 만들고 그 기록의 ID를 돌려준다(그런 기록이 없으면 nil).
+// 가장 나중에 받은 push의 커밋으로 새 자동 배포를 만든다. 더 나중에 접수된 최신 배포가 대기·진행·확인 중이거나
+// 성공했다면 새 배포 없이 재개한다. 새 배포를 만들었으면 그 기록의 ID를 돌려준다.
 // push 접수와 같은 앱 행 잠금을 쓰므로, 동시에 도착한 push는 건너뜀과 배포 중 하나로만 기록된다.
 func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool) (*int64, error) {
 	tx, err := q.pool.Begin(ctx)
@@ -193,14 +227,25 @@ func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest 
 			commitSHA string
 		)
 		err := tx.QueryRow(ctx, `
-			SELECT id, commit_sha FROM deployments
-			WHERE app_id = $1 AND kind = 'auto' AND held_by_pause
-			ORDER BY id DESC LIMIT 1`, appID).Scan(&heldID, &commitSHA)
+			SELECT held.id, held.commit_sha
+			FROM (
+				SELECT id, commit_sha FROM deployments
+				WHERE app_id = $1 AND kind = 'auto' AND held_by_pause
+				ORDER BY id DESC LIMIT 1
+			) held
+			WHERE NOT EXISTS (
+				SELECT 1 FROM deployments
+				WHERE app_id = $1 AND id > held.id AND kind = 'deploy_latest'
+				  AND status IN ('queued', 'running', 'verifying', 'succeeded')
+			)`, appID).Scan(&heldID, &commitSHA)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 		case err != nil:
 			return nil, err
 		default:
+			if err := store.SkipQueuedBranchDeployments(ctx, tx, appID); err != nil {
+				return nil, err
+			}
 			var id int64
 			if err := tx.QueryRow(ctx, `
 				INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id)
@@ -224,7 +269,7 @@ func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest 
 	return created, nil
 }
 
-// RequestRedeploy는 실패한 자동 배포나 다시 배포(sourceID)의 커밋으로 새 기록을 만들어 대기시키고 그 ID를 돌려준다.
+// RequestRedeploy는 실패한 기록(sourceID)의 알려진 커밋으로 새 기록을 만들어 대기시키고 그 ID를 돌려준다.
 // 자동 배포가 멈춰 있어도 만들며, 멈춤은 그대로다.
 func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, error) {
 	tx, err := q.pool.Begin(ctx)
@@ -248,7 +293,8 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int
 	if err != nil {
 		return 0, err
 	}
-	if status != store.StatusFailed || (kind != store.KindAuto && kind != store.KindRedeploy) {
+	if status != store.StatusFailed || commitSHA == "" ||
+		(kind != store.KindAuto && kind != store.KindRedeploy && kind != store.KindDeployLatest) {
 		return 0, ErrNotRedeployable
 	}
 	var unfinished bool
@@ -280,6 +326,13 @@ func (q *Queue) CanceledBy(ctx context.Context, job Job) ([]int64, error) {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// StopTimeoutOf는 그 기록이 시작할 때 고정한 종료 대기다. 시작한 적이 없거나 정하지 않았으면 0이다.
+func (q *Queue) StopTimeoutOf(ctx context.Context, deploymentID int64) (time.Duration, error) {
+	var seconds int
+	err := q.pool.QueryRow(ctx, `SELECT COALESCE(stop_timeout_seconds, 0) FROM deployments WHERE id = $1`, deploymentID).Scan(&seconds)
+	return time.Duration(seconds) * time.Second, err
 }
 
 // sqlStartOpen은 기록 d의 컨테이너 실행 명령 가운데 허락받고 아직 결과가 없는 것이 있는지다.

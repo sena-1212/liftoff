@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // 아래는 시험용 구현이다. 실제 Docker나 프록시 없이 흐름을 돌려 볼 때 쓴다.
@@ -12,19 +13,25 @@ import (
 type FakeBuilder struct {
 	// Err가 있으면 Build가 그 오류를 돌려준다.
 	Err error
+	// ResolvedCommitSHA가 있으면 요청의 SHA 대신 돌려준다. 실패할 때도 함께 돌려준다.
+	ResolvedCommitSHA string
 
 	mu     sync.Mutex
 	builds []BuildRequest
 }
 
-func (b *FakeBuilder) Build(ctx context.Context, req BuildRequest) (string, error) {
+func (b *FakeBuilder) Build(ctx context.Context, req BuildRequest) (BuildResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.builds = append(b.builds, req)
 	if b.Err != nil {
-		return "", b.Err
+		return BuildResult{CommitSHA: b.ResolvedCommitSHA}, b.Err
 	}
-	return fmt.Sprintf("fake-image:%s-%d", req.CommitSHA, req.DeploymentID), nil
+	commitSHA := b.ResolvedCommitSHA
+	if commitSHA == "" {
+		commitSHA = req.CommitSHA
+	}
+	return BuildResult{Image: fmt.Sprintf("fake-image:%s-%d", commitSHA, req.DeploymentID), CommitSHA: commitSHA}, nil
 }
 
 // Builds는 지금까지 받은 빌드 요청이다.
@@ -39,8 +46,16 @@ type FakeRuntime struct {
 	// StartErr가 있으면 Start가 컨테이너를 만든 뒤 그 오류를 돌려준다.
 	StartErr error
 
-	mu         sync.Mutex
-	containers map[string]ContainerSpec
+	mu           sync.Mutex
+	containers   map[string]ContainerSpec
+	stopTimeouts []time.Duration
+}
+
+// StopTimeouts는 Remove가 받은 종료 대기 시간을 부른 순서대로 돌려준다. 정하지 않았으면 0이다.
+func (r *FakeRuntime) StopTimeouts() []time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]time.Duration(nil), r.stopTimeouts...)
 }
 
 func (r *FakeRuntime) Start(ctx context.Context, spec ContainerSpec) error {
@@ -53,10 +68,11 @@ func (r *FakeRuntime) Start(ctx context.Context, spec ContainerSpec) error {
 	return r.StartErr
 }
 
-func (r *FakeRuntime) Remove(ctx context.Context, name string) error {
+func (r *FakeRuntime) Remove(ctx context.Context, name string, opts ...RemoveOption) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.containers, name)
+	r.stopTimeouts = append(r.stopTimeouts, ResolveRemoveOptions(opts).StopTimeout)
 	return nil
 }
 
@@ -89,13 +105,22 @@ type FakeProxy struct {
 	// Err가 있으면 Switch가 대상을 바꾸지 않고 그 오류를 돌려준다.
 	Err error
 
-	mu      sync.Mutex
-	targets map[string]string
+	mu       sync.Mutex
+	targets  map[string]string
+	requests []SwitchRequest
+}
+
+// Requests는 Switch가 받은 요청을 부른 순서대로 돌려준다.
+func (p *FakeProxy) Requests() []SwitchRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]SwitchRequest(nil), p.requests...)
 }
 
 func (p *FakeProxy) Switch(ctx context.Context, req SwitchRequest) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.requests = append(p.requests, req)
 	if p.Err != nil {
 		return p.Err
 	}

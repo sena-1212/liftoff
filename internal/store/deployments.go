@@ -11,9 +11,10 @@ import (
 type Kind string
 
 const (
-	KindAuto     Kind = "auto"
-	KindRollback Kind = "rollback"
-	KindRedeploy Kind = "redeploy"
+	KindAuto         Kind = "auto"
+	KindRollback     Kind = "rollback"
+	KindRedeploy     Kind = "redeploy"
+	KindDeployLatest Kind = "deploy_latest"
 )
 
 // Status는 배포 기록의 상태다.
@@ -65,8 +66,16 @@ type Push struct {
 	CommitSHA  string
 }
 
+// SkipQueuedBranchDeployments는 앱 행을 잠근 트랜잭션에서 이전 대기 배포를 건너뜀으로 바꾼다.
+func SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appID int64) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE deployments SET status = 'skipped', finished_at = now(), waiting_reason = NULL
+		WHERE app_id = $1 AND kind IN ('auto', 'deploy_latest') AND status = 'queued'`, appID)
+	return err
+}
+
 // CreateAutoDeployments는 push의 저장소와 브랜치를 등록한 앱마다 대기 상태의 자동 배포를 만든다.
-// 그 앱에 아직 시작하지 않은 자동 배포가 있으면 건너뜀으로 바꾼다(마지막 하나만 대기).
+// 그 앱에 아직 시작하지 않은 자동 배포나 최신 배포가 있으면 건너뜀으로 바꾼다(마지막 하나만 대기).
 // 자동 배포가 멈춘 앱에는 건너뜀 상태의 기록을 만든다.
 // 맞는 앱이 없으면 빈 목록을 돌려주고 전달 ID만 남긴다: 그 전달은 나중에 다시 와도 배포를 만들지 않는다.
 // 이미 받은 전달 ID면 ErrDuplicateDelivery를 돌려준다. 서버 여러 대가 같은 전달을 동시에 받아도
@@ -119,9 +128,7 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 				app.ID, push.CommitSHA, push.DeliveryID)
 		} else {
 			// 앱 행을 잠근 상태이므로 가져가기와 겹치지 않는다: 이미 진행 중이 된 기록은 건너뛰지 않는다.
-			if _, err := tx.Exec(ctx, `
-				UPDATE deployments SET status = 'skipped', finished_at = now(), waiting_reason = NULL
-				WHERE app_id = $1 AND kind = 'auto' AND status = 'queued'`, app.ID); err != nil {
+			if err := SkipQueuedBranchDeployments(ctx, tx, app.ID); err != nil {
 				return nil, err
 			}
 			row = tx.QueryRow(ctx, `

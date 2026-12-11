@@ -106,6 +106,9 @@ const (
 type RemovePayload struct {
 	Container string `json:"container"`
 	AppName   string `json:"app_name"`
+	// StopTimeout은 종료 신호를 보낸 뒤 강제로 끝내기까지 기다리는 시간이다. 0이면 에이전트의 기본값을 쓴다.
+	// 이 필드를 모르는 옛 에이전트는 무시하고 기본값(10초)을 쓴다.
+	StopTimeout time.Duration `json:"stop_timeout,omitempty"`
 }
 
 // ObservePayload는 observe 명령의 내용이다. CallID가 비어 있으면 프록시의 현재 대상만 조회한다.
@@ -156,6 +159,9 @@ type SweepPayload struct {
 	// RemoveUnlessProxy는 프록시 프로세스가 그 값이 아닐 때만 지울 컨테이너다(컨테이너 → 프록시 인스턴스).
 	// 끝났는지 확인하지 못한 전환이 그 프록시가 살아 있는 동안 그 컨테이너로 늦게 넘어갈 수 있어서다.
 	RemoveUnlessProxy map[string]string `json:"remove_unless_proxy,omitempty"`
+	// StopTimeouts는 지울 컨테이너마다의 종료 대기다(RemovePayload.StopTimeout과 같다). 없는 컨테이너는 에이전트의 기본값을 쓴다.
+	// 이 필드를 모르는 옛 에이전트는 무시하고 기본값(10초)을 쓴다.
+	StopTimeouts map[string]time.Duration `json:"stop_timeouts,omitempty"`
 }
 
 // SweepResult는 sweep 명령의 결과다. 처리하지 못한 후보(대상이었거나, 지우지 못했거나, 중간에 멈춰 보지 못한 것)는
@@ -195,9 +201,7 @@ type AbortResult struct {
 }
 
 // BuildResult는 build 명령의 결과다.
-type BuildResult struct {
-	Image string `json:"image"`
-}
+type BuildResult = deploy.BuildResult
 
 // SwitchGrantInfo는 전환을 허락받을 때 에이전트가 알려 주는 값이다. 서버가 전환 결과를 판정할 때 쓴다.
 type SwitchGrantInfo struct {

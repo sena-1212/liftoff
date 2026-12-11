@@ -34,6 +34,12 @@ const (
 	callTimeout = 2 * time.Minute
 )
 
+// removeTimeout은 컨테이너를 지우는 호출 하나를 기다리는 시간이다. 종료 대기(stopTimeout)가 끝나기 전에 끊지 않도록
+// callTimeout에 그 시간을 더한다. 종료 대기를 정하지 않았으면 callTimeout이다(기본 10초는 callTimeout 안에 든다).
+func removeTimeout(stopTimeout time.Duration) time.Duration {
+	return callTimeout + max(stopTimeout, 0)
+}
+
 // abortSettleDelay는 새 컨테이너를 일시 정지한 뒤 프록시의 대상을 다시 읽기 전에 기다리는 시간이다.
 // 정지 직전에 통과한 헬스체크가 대상 설치로 이어질 시간이다. 시험에서 줄일 수 있게 변수로 둔다.
 var abortSettleDelay = 2 * time.Second
@@ -57,7 +63,7 @@ type ProxyDriver interface {
 	Observe(ctx context.Context, callID, handle, appName string) (deploy.SwitchObservation, error)
 	// Target은 앱의 현재 대상 컨테이너를 돌려준다. 없으면 빈 값이다.
 	Target(ctx context.Context, appName string) (string, error)
-	// Timeouts는 헬스체크 대기 시간과 드레인 시간이다.
+	// Timeouts는 헬스체크 대기 시간과 드레인 시간이다. 헬스체크 대기는 전환 요청이 정하지 않았을 때 쓰는 기본값이다.
 	Timeouts() (deployTimeout, drainTimeout time.Duration)
 }
 
@@ -267,11 +273,11 @@ func (a *Agent) build(ctx context.Context, cmd CommandMessage) (result any, skip
 		// 서버는 허락한 명령을 시작한 것으로 보므로, 결과를 보내 유실 판정까지 기다리지 않게 한다.
 		return nil, false, deploy.Failf("not started: agent is stopping")
 	}
-	image, err := a.Builder.Build(ctx, req)
-	if err != nil {
+	built, err := a.Builder.Build(ctx, req)
+	if err != nil && (req.CommitSHA != "" || built.CommitSHA == "") {
 		return nil, false, err
 	}
-	return BuildResult{Image: image}, false, nil
+	return built, false, err
 }
 
 func (a *Agent) start(ctx context.Context, cmd CommandMessage) (skipped bool, err error) {
@@ -322,9 +328,9 @@ func (a *Agent) remove(ctx context.Context, cmd CommandMessage) (skipped bool, e
 	if elapsedSince(asked) > grantWindow {
 		return false, deploy.Failf("container not removed: more than %s passed since permission was requested", grantWindow)
 	}
-	removeCtx, cancelRemove := context.WithTimeout(ctx, callTimeout)
+	removeCtx, cancelRemove := context.WithTimeout(ctx, removeTimeout(payload.StopTimeout))
 	defer cancelRemove()
-	return false, a.Runtime.Remove(removeCtx, payload.Container)
+	return false, a.Runtime.Remove(removeCtx, payload.Container, deploy.WithStopTimeout(payload.StopTimeout))
 }
 
 // observe는 전환 상태와 대상을 조회한다. 정기 점검 요청에만 프록시 네트워크 연결을 복구한다.
@@ -492,8 +498,9 @@ func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skip
 			continue
 		}
 		// 제한 시간을 넘긴 후보는 지워졌는지 모르므로 어느 쪽에도 넣지 않는다.
-		removeCtx, cancelRemove := context.WithTimeout(ctx, callTimeout)
-		err := a.Runtime.Remove(removeCtx, name)
+		stop := payload.StopTimeouts[name]
+		removeCtx, cancelRemove := context.WithTimeout(ctx, removeTimeout(stop))
+		err := a.Runtime.Remove(removeCtx, name, deploy.WithStopTimeout(stop))
 		cancelRemove()
 		if err != nil {
 			a.Log.Warn("sweep could not remove a container", "container", name, "error", err)
@@ -624,7 +631,11 @@ func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result a
 	if err != nil {
 		return nil, false, deploy.Failf("proxy is not available: %v", err)
 	}
+	// 서버가 앱에 정한 헬스체크 대기가 있으면 그것을, 없으면 프록시 설정을 쓴다. 허락 정보에는 실제로 쓰는 값을 알린다.
 	deployTimeout, drainTimeout := a.Proxy.Timeouts()
+	if req.DeployTimeout > 0 {
+		deployTimeout = req.DeployTimeout
+	}
 	info, _ := json.Marshal(SwitchGrantInfo{ProxyInstance: instance, DeployTimeout: deployTimeout, DrainTimeout: drainTimeout})
 	if granted, err := a.grant(ctx, cmd.ID, handle, info, "granted"); err != nil || !granted {
 		return nil, !granted && err == nil, err
@@ -733,14 +744,13 @@ func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, 
 	req := ResultRequest{InstanceID: a.InstanceID, Outcome: OutcomeOK}
 	var failure *deploy.Failure
 	switch {
-	case execErr == nil:
-		if result != nil {
-			req.Result, _ = json.Marshal(result)
-		}
 	case errors.As(execErr, &failure):
 		req.Outcome, req.Reason = OutcomeFailed, failure.Reason
-	default:
+	case execErr != nil:
 		req.Outcome, req.Reason = OutcomeUnknown, execErr.Error()
+	}
+	if result != nil && req.Outcome != OutcomeUnknown {
+		req.Result, _ = json.Marshal(result)
 	}
 	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)
 

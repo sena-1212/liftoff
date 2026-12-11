@@ -133,7 +133,7 @@ func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
 		t.Fatalf("claimed %+v while both apps have a running deployment", job)
 	}
 
-	if err := f.q.StageCompleted(ctx, *job1, deploy.StageStart, "sha256:img1", "liftoff-blog-1"); err != nil {
+	if err := f.q.StageCompleted(ctx, *job1, deploy.StageStart, deploy.Result{Image: "sha256:img1", Container: "liftoff-blog-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.q.Finish(ctx, *job1, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:img1", Container: "liftoff-blog-1"}); err != nil {
@@ -268,7 +268,7 @@ func TestStaleRunCannotRecord(t *testing.T) {
 	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); !errors.Is(err, queue.ErrLost) {
 		t.Fatalf("Finish after verifying: %v, want ErrLost", err)
 	}
-	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, "img", ""); !errors.Is(err, queue.ErrLost) {
+	if err := f.q.StageCompleted(ctx, *job, deploy.StageBuild, deploy.Result{Image: "img"}); !errors.Is(err, queue.ErrLost) {
 		t.Fatalf("StageCompleted after verifying: %v, want ErrLost", err)
 	}
 	if _, err := f.q.CreateCommand(ctx, *job, queue.CommandSwitch, map[string]string{}); !errors.Is(err, queue.ErrLost) {

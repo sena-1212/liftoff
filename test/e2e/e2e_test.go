@@ -40,6 +40,8 @@ type sampleConfig struct {
 	HealthFail    bool   `json:"health_fail,omitempty"`
 	// HealthFailAfterUnix가 0이 아니면 이 시각 뒤로는 헬스체크가 실패한다.
 	HealthFailAfterUnix int64 `json:"health_fail_after_unix,omitempty"`
+	// ShutdownDelayMS가 0보다 크면 앱이 종료 신호를 받은 뒤 이 시간이 지나서야 끝난다.
+	ShutdownDelayMS int `json:"shutdown_delay_ms,omitempty"`
 }
 
 var (
