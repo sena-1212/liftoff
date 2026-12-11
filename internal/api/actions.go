@@ -10,7 +10,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/queue"
 )
 
-// 사용자가 앱의 서비스 버전을 바꾸는 요청: 롤백, 자동 배포 재개, 다시 배포.
+// 사용자가 앱의 서비스 버전을 바꾸는 요청: 롤백, 자동 배포 재개, 다시 배포, 최신 배포.
 // 접수하면 기록만 만들고 바로 답한다. 실행은 작업 차례에 따라 서버가 한다.
 
 type rollbackRequest struct {
@@ -72,7 +72,7 @@ func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, queue.ErrVerifying):
 		writeError(w, http.StatusConflict, "verifying", "the outcome of a deployment is being verified; try again when it is settled")
 	case errors.Is(err, queue.ErrNotRedeployable):
-		writeError(w, http.StatusConflict, "not_redeployable", "only a failed auto deployment or redeploy can be redeployed")
+		writeError(w, http.StatusConflict, "not_redeployable", "only a failed auto deployment, redeploy, or deploy latest with a known commit can be redeployed")
 	case errors.Is(err, queue.ErrUnfinishedWork):
 		writeError(w, http.StatusConflict, "unfinished_work", "the app has work that has not finished")
 	default:
@@ -123,7 +123,29 @@ func (s *Server) handleResumeAutoDeploy(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, actionResponse{DeploymentID: id, AutoDeployPaused: false})
 }
 
-// handleRedeploy는 실패한 자동 배포나 다시 배포의 커밋을 새 push 없이 다시 배포한다.
+// handleDeployLatest는 등록한 브랜치의 최신 커밋을 배포하도록 접수한다.
+func (s *Server) handleDeployLatest(w http.ResponseWriter, r *http.Request) {
+	if !s.DeployLatestEnabled {
+		writeError(w, http.StatusServiceUnavailable, "deploy_latest_disabled", "latest deployments are disabled")
+		return
+	}
+	if !decodeOptionalBody(w, r, &struct{}{}) {
+		return
+	}
+	app, ok := s.loadApp(w, r)
+	if !ok {
+		return
+	}
+	id, paused, err := s.queue.RequestDeployLatest(r.Context(), app.ID)
+	if err != nil {
+		s.writeActionError(w, r, err)
+		return
+	}
+	s.log.InfoContext(r.Context(), "deploy latest accepted", "app", app.Name, "deployment", id)
+	writeJSON(w, http.StatusAccepted, actionResponse{DeploymentID: &id, AutoDeployPaused: paused})
+}
+
+// handleRedeploy는 실패한 기록의 알려진 커밋을 새 push 없이 다시 배포한다.
 func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 	sourceID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || sourceID <= 0 {

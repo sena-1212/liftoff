@@ -60,6 +60,28 @@ func TestDeployDirectPushAndMerge(t *testing.T) {
 	}
 }
 
+func TestDeployLatestWithoutWebhook(t *testing.T) {
+	s := newSystem(t, systemOptions{})
+	repo := newRepo(t)
+	repo.commitApp(sampleConfig{})
+	app := s.registerApp(repo, appPort, appHealthPath)
+
+	latest := repo.commit("push missed while the server was down")
+	repo.git("checkout", "--quiet", "-b", "other")
+	repo.commit("a newer commit on a different branch")
+
+	status, body := s.api(http.MethodPost, "/apps/"+app+"/deployments", nil)
+	if status != http.StatusAccepted {
+		t.Fatalf("deploy latest: %d %v", status, body)
+	}
+	id := actionID(t, body)
+	rec := s.waitStatus(app, id, "succeeded", deployWait)
+	if !rec.Serving || rec.Kind != "deploy_latest" || rec.CommitSHA != latest {
+		t.Fatalf("deploy latest record = %+v, want serving commit %s", rec, latest)
+	}
+	wantAnswer(t, app, latest, id)
+}
+
 func splitFields(s string) []string {
 	var out []string
 	field := ""

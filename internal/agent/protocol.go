@@ -146,9 +146,7 @@ type AbortResult struct {
 }
 
 // BuildResult는 build 명령의 결과다.
-type BuildResult struct {
-	Image string `json:"image"`
-}
+type BuildResult = deploy.BuildResult
 
 // SwitchGrantInfo는 전환을 허락받을 때 에이전트가 알려 주는 값이다. 서버가 전환 결과를 판정할 때 쓴다.
 type SwitchGrantInfo struct {

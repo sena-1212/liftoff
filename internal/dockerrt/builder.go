@@ -39,22 +39,24 @@ const (
 // 시험에서 줄일 수 있게 변수로 둔다.
 var queryTimeout = 2 * time.Minute
 
-// Build는 req의 커밋을 받아 그 안의 Dockerfile로 이미지를 만들고 이미지 ID를 돌려준다.
-func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (string, error) {
+// Build는 커밋을 받아 그 안의 Dockerfile로 이미지를 만들고 이미지 ID와 커밋 SHA를 돌려준다.
+func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	dir, err := os.MkdirTemp(b.WorkDir, "liftoff-build-")
 	if err != nil {
-		return "", fmt.Errorf("create build directory: %w", err)
+		return deploy.BuildResult{}, fmt.Errorf("create build directory: %w", err)
 	}
 	defer os.RemoveAll(dir)
 	src := filepath.Join(dir, "src")
 
-	if err := b.fetchSource(ctx, req, src); err != nil {
-		return "", err
+	commitSHA, err := b.fetchSource(ctx, req, src)
+	if err != nil {
+		return deploy.BuildResult{}, err
 	}
+	result := deploy.BuildResult{CommitSHA: commitSHA}
 	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); errors.Is(err, os.ErrNotExist) {
-		return "", deploy.Failf("Dockerfile not found at commit %s", req.CommitSHA)
+		return result, deploy.Failf("Dockerfile not found at commit %s", commitSHA)
 	} else if err != nil {
-		return "", fmt.Errorf("stat Dockerfile: %w", err)
+		return result, fmt.Errorf("stat Dockerfile: %w", err)
 	}
 
 	// 같은 배포의 빌드가 둘 돌 수 있다(차례를 잃은 서버의 빌드가 에이전트에서 이어지는 동안 다시 시도한 빌드).
@@ -63,14 +65,14 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (string, e
 	// 이미지 ID도 태그로 조회하지 않고 이 빌드가 --iidfile로 적은 파일에서 읽는다.
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
-		return "", fmt.Errorf("generate image tag: %w", err)
+		return result, fmt.Errorf("generate image tag: %w", err)
 	}
 	tag := fmt.Sprintf("liftoff-%s:%d-%s", req.AppName, req.DeploymentID, hex.EncodeToString(suffix))
 	iidFile := filepath.Join(dir, "image-id")
 	args := []string{"build", "--quiet",
 		"--tag", tag,
 		"--iidfile", iidFile,
-		"--build-arg", "LIFTOFF_COMMIT_SHA=" + req.CommitSHA,
+		"--build-arg", "LIFTOFF_COMMIT_SHA=" + commitSHA,
 		"--build-arg", "LIFTOFF_DEPLOYMENT_ID=" + strconv.FormatInt(req.DeploymentID, 10),
 		"--label", LabelApp + "=" + req.AppName,
 		"--label", LabelDeploymentID + "=" + strconv.FormatInt(req.DeploymentID, 10),
@@ -80,17 +82,18 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (string, e
 		args = append(args, "--label", LabelAppID+"="+strconv.FormatInt(req.AppID, 10))
 	}
 	if err := b.run(ctx, b.buildTimeout(), "docker build", "", "docker", append(args, src)...); err != nil {
-		return "", err
+		return result, err
 	}
 	data, err := os.ReadFile(iidFile) // #nosec G304 -- 이 빌드가 만든 임시 폴더 안의 경로다.
 	if err != nil {
-		return "", fmt.Errorf("read built image ID: %w", err)
+		return result, fmt.Errorf("read built image ID: %w", err)
 	}
 	id := strings.TrimSpace(string(data))
 	if id == "" {
-		return "", fmt.Errorf("read built image ID: %s is empty", iidFile)
+		return result, fmt.Errorf("read built image ID: %s is empty", iidFile)
 	}
-	return id, nil
+	result.Image = id
+	return result, nil
 }
 
 // gitProtocols는 등록 때 허용한 전송 방식(http, https, file)만 쓰게 하는 git 설정이다.
@@ -101,30 +104,46 @@ var gitProtocols = []string{
 	"-c", "protocol.https.allow=always",
 }
 
-// fetchSource는 req의 브랜치를 src에 받고 req의 커밋으로 checkout한다.
-func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src string) error {
+// fetchSource는 req의 브랜치를 src에 받고, 지정한 커밋이나 받은 브랜치의 HEAD로 checkout한다.
+func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src string) (string, error) {
 	// 저장소 주소와 브랜치는 "--" 뒤의 독립 인자로 넘겨 옵션으로 읽히지 않게 한다.
 	if err := b.run(ctx, b.cloneTimeout(), "fetch repository", "",
 		"git", slices.Concat(gitProtocols, []string{
-			"clone", "--quiet", "--no-checkout", "--single-branch", "--branch", req.Branch,
+			"clone", "--quiet", "--no-checkout", "--single-branch", "--origin", "origin", "--branch", req.Branch,
 			"--", req.RepoURL, src})...); err != nil {
-		return err
+		return "", err
+	}
+	commitSHA := req.CommitSHA
+	if commitSHA == "" {
+		// --branch는 같은 이름의 태그도 받으므로, 받은 브랜치의 원격 추적 ref로 확인한다.
+		head, err := query(ctx, "git", "-C", src, "rev-parse", "--verify", "refs/remotes/origin/"+req.Branch+"^{commit}")
+		if err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				return "", deploy.Failf("branch %q not found on remote", req.Branch)
+			}
+			return "", fmt.Errorf("resolve HEAD of branch %s: %w", req.Branch, err)
+		}
+		commitSHA = strings.TrimSpace(string(head))
 	}
 	// 단일 브랜치 clone에는 지금 그 브랜치에서 닿는 커밋만 온다. 대기하는 동안 브랜치가 강제 푸시되면 배포할 커밋이
 	// 빠지므로 그 커밋을 SHA로 더 받는다. 원격이 주지 않으면 git의 오류와 함께 빌드 단계 실패가 된다.
-	if _, err := query(ctx, "git", "-C", src, "cat-file", "-e", req.CommitSHA+"^{commit}"); err != nil {
+	if _, err := query(ctx, "git", "-C", src, "cat-file", "-e", commitSHA+"^{commit}"); err != nil {
 		// 제한 시간을 넘겼거나 중단됐으면 커밋이 없다는 뜻이 아니다.
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return fmt.Errorf("check commit %s: %w", req.CommitSHA, err)
+			return "", fmt.Errorf("check commit %s: %w", commitSHA, err)
 		}
-		if err := b.run(ctx, b.cloneTimeout(), "fetch commit "+req.CommitSHA, src,
+		if err := b.run(ctx, b.cloneTimeout(), "fetch commit "+commitSHA, src,
 			"git", slices.Concat(gitProtocols, []string{
-				"fetch", "--quiet", "--no-tags", "--", "origin", req.CommitSHA})...); err != nil {
-			return err
+				"fetch", "--quiet", "--no-tags", "--", "origin", commitSHA})...); err != nil {
+			return "", err
 		}
 	}
-	return b.run(ctx, b.cloneTimeout(), "check out commit "+req.CommitSHA, src,
-		"git", "checkout", "--quiet", "--detach", req.CommitSHA, "--")
+	if err := b.run(ctx, b.cloneTimeout(), "check out commit "+commitSHA, src,
+		"git", "checkout", "--quiet", "--detach", commitSHA, "--"); err != nil {
+		return "", err
+	}
+	return commitSHA, nil
 }
 
 func (b *Builder) cloneTimeout() time.Duration {

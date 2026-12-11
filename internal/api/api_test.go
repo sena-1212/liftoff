@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sena-1212/liftoff/internal/api"
+	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 	"github.com/sena-1212/liftoff/internal/webhook"
 )
@@ -41,9 +42,26 @@ func newServerWithDSN(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
 	st, dsn := storetest.New(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, logger).Handler())
+	srv := newEnabledDeployLatestServer(st, logger)
 	t.Cleanup(srv.Close)
 	return srv, dsn
+}
+
+func newEnabledDeployLatestServer(st *store.Store, logger *slog.Logger) *httptest.Server {
+	server := api.New(st, []byte(testSecret), testOperatorToken, logger)
+	server.DeployLatestEnabled = true
+	return httptest.NewServer(server.Handler())
+}
+
+func TestDeployLatestDisabled(t *testing.T) {
+	st, _ := storetest.New(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	server := httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, logger).Handler())
+	defer server.Close()
+	status, body := postJSON(t, server.URL+"/apps/blog/deployments", "")
+	if status != http.StatusServiceUnavailable || errorCode(body) != "deploy_latest_disabled" {
+		t.Fatalf("disabled deploy latest = %d, %v", status, body)
+	}
 }
 
 func do(t *testing.T, req *http.Request) (int, map[string]any) {
@@ -410,16 +428,55 @@ func TestWebhookRequiresDeliveryID(t *testing.T) {
 	}
 }
 
-// managementRoutes는 운영자 토큰을 요구하는 관리 경로 6개다. 본문은 토큰이 맞으면 처리될 만한 값이다.
+// managementRoutes는 운영자 토큰을 요구하는 관리 경로 7개다. 본문은 토큰이 맞으면 처리될 만한 값이다.
 var managementRoutes = []struct {
 	name, method, path, body string
 }{
 	{"create app", http.MethodPost, "/apps", fmt.Sprintf(`{"name":"other","repo_url":%q,"branch":"main"}`, repoURL)},
 	{"get app", http.MethodGet, "/apps/blog", ""},
 	{"history", http.MethodGet, "/apps/blog/deployments", ""},
+	{"deploy latest", http.MethodPost, "/apps/blog/deployments", ""},
 	{"redeploy", http.MethodPost, "/apps/blog/deployments/1/redeploy", ""},
 	{"rollback", http.MethodPost, "/apps/blog/rollbacks", `{"deployment_id":1}`},
 	{"resume", http.MethodPost, "/apps/blog/auto-deploy/resume", `{"deploy_latest":true}`},
+}
+
+func TestDeployLatestAPIWhilePaused(t *testing.T) {
+	srv, dsn, _ := newAuthServer(t)
+	execSQL(t, dsn, `
+		UPDATE apps SET auto_deploy_paused = true;
+		UPDATE deployments SET kind = 'rollback'`)
+	path := "/apps/blog/deployments"
+	auth := "Bearer " + testOperatorToken
+
+	before := dbSnapshot(t, dsn)
+	status, _, raw := sendManagement(t, srv, http.MethodPost, path, "", auth)
+	var rejected map[string]any
+	if err := json.Unmarshal(raw, &rejected); err != nil || status != http.StatusConflict || errorCode(rejected) != "rollback_unfinished" {
+		t.Fatalf("deploy latest during rollback = %d %s", status, raw)
+	}
+	if after := dbSnapshot(t, dsn); after != before {
+		t.Fatalf("rejected deploy latest changed the database: %s", after)
+	}
+
+	execSQL(t, dsn, `UPDATE deployments SET status = 'succeeded', finished_at = now()`)
+	status, _, raw = sendManagement(t, srv, http.MethodPost, path, "", auth)
+	var accepted struct {
+		DeploymentID int64 `json:"deployment_id"`
+		Paused       bool  `json:"auto_deploy_paused"`
+	}
+	if err := json.Unmarshal(raw, &accepted); err != nil || status != http.StatusAccepted || accepted.DeploymentID <= 0 || !accepted.Paused {
+		t.Fatalf("deploy latest while paused = %d %s", status, raw)
+	}
+	items := history(t, srv, "blog")
+	if len(items) != 2 || items[0]["id"] != float64(accepted.DeploymentID) || items[0]["kind"] != "deploy_latest" ||
+		items[0]["status"] != "queued" || items[0]["commit_sha"] != "" {
+		t.Fatalf("deploy latest history = %v", items)
+	}
+	_, app := get(t, srv.URL+"/apps/blog")
+	if app["auto_deploy_paused"] != true {
+		t.Fatalf("deploy latest changed auto deploy pause: %v", app)
+	}
 }
 
 // sendManagement는 관리 경로에 auth를 Authorization 헤더로 보낸다(빈 값이면 헤더 없음). 응답 헤더도 돌려준다.
@@ -448,7 +505,7 @@ func newAuthServer(t *testing.T) (srv *httptest.Server, dsn, agentToken string) 
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv = httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, logger).Handler())
+	srv = newEnabledDeployLatestServer(st, logger)
 	t.Cleanup(srv.Close)
 	registerBlog(t, srv)
 	if status, body := sendHook(t, srv, hook{delivery: "d-auth", body: pushBody("refs/heads/main", sha1, repoURL, false)}); status != http.StatusAccepted {
@@ -457,7 +514,7 @@ func newAuthServer(t *testing.T) (srv *httptest.Server, dsn, agentToken string) 
 	return srv, dsn, agentToken
 }
 
-// 요구 2·3·4: 관리 경로 6개는 토큰이 없거나, Bearer 형식이 아니거나, 틀리거나, 에이전트 토큰이면 401과
+// 요구 2·3·4: 관리 경로 7개는 토큰이 없거나, Bearer 형식이 아니거나, 틀리거나, 에이전트 토큰이면 401과
 // WWW-Authenticate: Bearer, error.code=invalid_operator_token으로 답하고 앱 정보를 담지 않는다.
 func TestManagementRoutesRequireOperatorToken(t *testing.T) {
 	srv, _, agentToken := newAuthServer(t)
@@ -514,7 +571,8 @@ func dbSnapshot(t *testing.T, dsn string) string {
 // actionSetup은 쓰기 경로마다, 올바른 운영자 토큰이면 실제로 성공하고 DB를 바꾸도록 newAuthServer의 데이터(대기 중인
 // 자동 배포 1)를 고치는 SQL이다. 동작끼리 전제를 깨뜨릴 수 있어(롤백은 자동 배포를 멈춘다) 동작마다 서버를 따로 만든다.
 var actionSetup = map[string]string{
-	"create app": "",
+	"create app":    "",
+	"deploy latest": "",
 	// 실패한 자동 배포 1은 다시 배포할 수 있다.
 	"redeploy": `UPDATE deployments SET status = 'failed', failure_stage = 'build', failure_reason = 'it failed', finished_at = now() WHERE id = 1`,
 	// 배포 1은 서비스된 적이 있고(성공, 이미지 있음), 지금은 다른 이미지의 배포 2가 서비스 중이다.

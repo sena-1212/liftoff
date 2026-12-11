@@ -65,16 +65,20 @@ func (e *Executor) run(ctx context.Context, kind queue.CommandKind, payload any)
 }
 
 // Build는 에이전트에게 이미지를 만들게 한다.
-func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (string, error) {
+func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	cmd, err := e.run(ctx, queue.CommandBuild, req)
-	if err != nil {
-		return "", err
-	}
 	var result agent.BuildResult
-	if err := json.Unmarshal(cmd.Result, &result); err != nil || result.Image == "" {
-		return "", fmt.Errorf("build command %s returned no image", cmd.ID)
+	decodeErr := json.Unmarshal(cmd.Result, &result)
+	if err != nil {
+		if decodeErr != nil {
+			return deploy.BuildResult{}, err
+		}
+		return result, err
 	}
-	return result.Image, nil
+	if decodeErr != nil || result.Image == "" {
+		return deploy.BuildResult{}, fmt.Errorf("build command %s returned no image", cmd.ID)
+	}
+	return result, nil
 }
 
 // Start는 에이전트에게 컨테이너를 띄우게 한다.
@@ -242,7 +246,7 @@ func (e *Executor) Abort(ctx context.Context, container string) (switched bool, 
 
 // StageCompleted는 끝낸 단계를 기록한다.
 func (e *Executor) StageCompleted(ctx context.Context, stage deploy.Stage, res deploy.Result) error {
-	return e.q.StageCompleted(ctx, e.job, stage, res.Image, res.Container)
+	return e.q.StageCompleted(ctx, e.job, stage, res)
 }
 
 // Finished는 결과를 기록한다.

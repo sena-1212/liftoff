@@ -12,19 +12,25 @@ import (
 type FakeBuilder struct {
 	// Err가 있으면 Build가 그 오류를 돌려준다.
 	Err error
+	// ResolvedCommitSHA가 있으면 요청의 SHA 대신 돌려준다. 실패할 때도 함께 돌려준다.
+	ResolvedCommitSHA string
 
 	mu     sync.Mutex
 	builds []BuildRequest
 }
 
-func (b *FakeBuilder) Build(ctx context.Context, req BuildRequest) (string, error) {
+func (b *FakeBuilder) Build(ctx context.Context, req BuildRequest) (BuildResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.builds = append(b.builds, req)
 	if b.Err != nil {
-		return "", b.Err
+		return BuildResult{CommitSHA: b.ResolvedCommitSHA}, b.Err
 	}
-	return fmt.Sprintf("fake-image:%s-%d", req.CommitSHA, req.DeploymentID), nil
+	commitSHA := b.ResolvedCommitSHA
+	if commitSHA == "" {
+		commitSHA = req.CommitSHA
+	}
+	return BuildResult{Image: fmt.Sprintf("fake-image:%s-%d", commitSHA, req.DeploymentID), CommitSHA: commitSHA}, nil
 }
 
 // Builds는 지금까지 받은 빌드 요청이다.

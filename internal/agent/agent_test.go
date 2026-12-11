@@ -149,7 +149,7 @@ func TestAgentExecutesGrantedCommands(t *testing.T) {
 
 	var built BuildResult
 	json.Unmarshal(server.results["c-build"].Result, &built)
-	if server.results["c-build"].Outcome != OutcomeOK || built.Image != "fake-image:abc-2" {
+	if server.results["c-build"].Outcome != OutcomeOK || built.Image != "fake-image:abc-2" || built.CommitSHA != "abc" {
 		t.Fatalf("build result = %+v", server.results["c-build"])
 	}
 	if _, ok := runtime.Containers()["liftoff-blog-2"]; !ok || server.results["c-start"].Outcome != OutcomeOK {
@@ -248,6 +248,38 @@ func TestAgentReportsFailureKinds(t *testing.T) {
 	runAgent(t, server, &deploy.FakeRuntime{}, &fakeProxy{}, &deploy.FakeBuilder{Err: errors.New("docker daemon unreachable")}, 1)
 	if got := server.results["c-build"]; got.Outcome != OutcomeUnknown {
 		t.Fatalf("unknown error reported as %+v", got)
+	}
+}
+
+func TestAgentReportsCommitWithDefiniteLatestBuildFailure(t *testing.T) {
+	const sha = "d24f242ec0d613aa3280ba080e609e7941dba144"
+	for _, tc := range []struct {
+		name, requestedSHA, outcome, reportedSHA string
+		err                                      error
+	}{
+		{"latest definite failure", "", OutcomeFailed, sha, deploy.Failf("Dockerfile not found")},
+		{"latest unknown error", "", OutcomeUnknown, "", errors.New("docker daemon unreachable")},
+		{"pinned definite failure", sha, OutcomeFailed, "", deploy.Failf("Dockerfile not found")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newFakeServer(true, command(t, "c-build", KindBuild, deploy.BuildRequest{CommitSHA: tc.requestedSHA}))
+			builder := &deploy.FakeBuilder{Err: tc.err, ResolvedCommitSHA: sha}
+			runAgent(t, server, &deploy.FakeRuntime{}, &fakeProxy{}, builder, 1)
+			got := server.results["c-build"]
+			if got.Outcome != tc.outcome {
+				t.Fatalf("outcome = %q, want %q", got.Outcome, tc.outcome)
+			}
+			if tc.reportedSHA == "" {
+				if len(got.Result) != 0 {
+					t.Fatalf("unexpected build result: %s", got.Result)
+				}
+				return
+			}
+			var built BuildResult
+			if err := json.Unmarshal(got.Result, &built); err != nil || built.CommitSHA != tc.reportedSHA {
+				t.Fatalf("result = %s, want commit %s", got.Result, tc.reportedSHA)
+			}
+		})
 	}
 }
 

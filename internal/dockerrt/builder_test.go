@@ -35,7 +35,7 @@ func TestFetchSourceGetsCommitNoLongerOnBranch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			src := filepath.Join(t.TempDir(), "src")
 			req := deploy.BuildRequest{RepoURL: repoURL, Branch: "main", CommitSHA: wanted}
-			if err := (&Builder{}).fetchSource(context.Background(), req, src); err != nil {
+			if _, err := (&Builder{}).fetchSource(context.Background(), req, src); err != nil {
 				t.Fatalf("fetchSource: %v", err)
 			}
 			if head := git(t, src, "rev-parse", "HEAD"); head != wanted {
@@ -44,12 +44,47 @@ func TestFetchSourceGetsCommitNoLongerOnBranch(t *testing.T) {
 
 			missing := strings.Repeat("0", 39) + "1"
 			req.CommitSHA = missing
-			err := (&Builder{}).fetchSource(context.Background(), req, filepath.Join(t.TempDir(), "src"))
+			_, err := (&Builder{}).fetchSource(context.Background(), req, filepath.Join(t.TempDir(), "src"))
 			var failure *deploy.Failure
 			if !errors.As(err, &failure) || !strings.Contains(failure.Reason, "fetch commit "+missing) {
 				t.Fatalf("commit the remote does not have: err = %v, want a build failure from fetching the commit", err)
 			}
 		})
+	}
+}
+
+func TestFetchSourceLatestRequiresBranch(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "clone.defaultRemoteName")
+	t.Setenv("GIT_CONFIG_VALUE_0", "upstream")
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	git(t, "", "init", "--quiet", "--initial-branch=main", repo)
+	sha := commit(t, repo, "main")
+	git(t, repo, "tag", "deleted-branch")
+	git(t, repo, "checkout", "--quiet", "-b", "other")
+	commit(t, repo, "other")
+
+	builder := &Builder{}
+	req := deploy.BuildRequest{RepoURL: repo, Branch: "main"}
+	src := filepath.Join(dir, "src")
+	got, err := builder.fetchSource(t.Context(), req, src)
+	if err != nil || got != sha || git(t, src, "rev-parse", "HEAD") != sha {
+		t.Fatalf("fetch main = %q, %v; want %s checked out", got, err, sha)
+	}
+
+	var failure *deploy.Failure
+	built, err := builder.Build(t.Context(), req)
+	if !errors.As(err, &failure) || built.CommitSHA != sha || built.Image != "" {
+		t.Fatalf("build without Dockerfile = %+v, %v; want failure with commit %s", built, err, sha)
+	}
+
+	req.Branch = "deleted-branch"
+	_, err = builder.fetchSource(t.Context(), req, filepath.Join(dir, "tag"))
+	if !errors.As(err, &failure) || !strings.Contains(failure.Reason, `branch "deleted-branch" not found on remote`) {
+		t.Fatalf("fetch a tag without the branch = %v, want a build failure", err)
 	}
 }
 
@@ -140,7 +175,7 @@ esac
 			got, err := (&Builder{}).Build(t.Context(), deploy.BuildRequest{
 				RepoURL: work, Branch: "main", CommitSHA: sha, AppName: "blog", AppID: id, DeploymentID: 1,
 			})
-			if err != nil || got != "sha256:test" {
+			if err != nil || got.Image != "sha256:test" || got.CommitSHA != sha {
 				t.Fatalf("Build() = %q, %v", got, err)
 			}
 			data, err := os.ReadFile(argsPath)
@@ -209,7 +244,7 @@ esac
 				RepoURL: work, Branch: "main", CommitSHA: sha, AppName: "blog", DeploymentID: 1,
 			})
 			if tc.wantErr == "" {
-				if err != nil || got != tc.want {
+				if err != nil || got.Image != tc.want || got.CommitSHA != sha {
 					t.Fatalf("Build() = %q, %v; want %q", got, err, tc.want)
 				}
 				return
