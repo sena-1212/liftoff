@@ -605,7 +605,7 @@ func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn qu
 	res, err := exec.Restart(ctx, turn.ServingContainer)
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Warn("could not start the serving container; trying again later", "retry_interval", r.Queue.RestartRetry, "error", err)
+			log.Warn("could not confirm the serving container restart", "error", err)
 		}
 		return
 	}
@@ -615,7 +615,7 @@ func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn qu
 	if res.Started {
 		log.Info("the serving container was started again", "state", res.State)
 	} else {
-		log.Info("the serving container was not stopped any more; nothing started", "state", res.State)
+		log.Info("the agent did not restart the serving container", "state", res.State)
 	}
 }
 

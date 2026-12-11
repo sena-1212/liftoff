@@ -29,6 +29,8 @@ const (
 	), false)`
 	// 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록). 작업 차례가 비었는데 남아 있으면 그 호출을 시킨 실행이 멈춘 것이다.
 	sqlHasOpenCall = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind IN ('switch', 'register') AND c.status = 'started')`
+	// 허락된 Docker 시작은 서버가 차례를 잃은 뒤에도 계속될 수 있다. 확실한 결과가 올 때까지 다음 차례와 배포를 막는다.
+	sqlHasOpenRestart = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind = 'restart' AND c.status = 'started')`
 	// 확정할 것이 있다: 확인 중인 기록이나 끝났는지 모르는 프록시 호출.
 	sqlUnsettled = `(` + sqlHasVerifying + ` OR ` + sqlHasOpenCall + `)`
 	// 점검 기한이 됐다.
@@ -203,6 +205,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		  AND m.agent_seen_at > now() - make_interval(secs => $1)
 		  AND (m.free_commands IS NULL OR m.free_commands > 0)
 		  AND NOT `+sqlHasRunning+`
+		  AND NOT `+sqlHasOpenRestart+`
 		  AND (a.retry_after IS NULL OR a.retry_after <= now())
 		  AND ($3 OR NOT `+sqlUnsettled+`)
 		  AND (($3 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($4 AND `+sqlReadyWork+`))
@@ -222,7 +225,8 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	// work 차례의 배포 명령은 전달 기한이 없어 배포처럼 에이전트 자리가 날 때까지 기다린다.
 	var free, unsettled, readyWork, checkDue, pruneDue bool
 	if err := tx.QueryRow(ctx, `
-		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+` AND (a.retry_after IS NULL OR a.retry_after <= now()),
+		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+` AND NOT `+sqlHasOpenRestart+`
+		       AND (a.retry_after IS NULL OR a.retry_after <= now()),
 		       `+sqlUnsettled+`, `+sqlReadyWork+`, `+sqlCheckDue+`, `+sqlPruneDue+`
 		FROM apps a JOIN machines m ON m.id = a.machine_id
 		WHERE a.id = $1`, appID, q.PruneInterval.Seconds()).Scan(&free, &unsettled, &readyWork, &checkDue, &pruneDue); err != nil {
@@ -269,7 +273,7 @@ func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
 	// 점검 차례에서도 시작할 수 있으므로 빌드 자리를 다시 본다.
 	var ready bool
 	if err := tx.QueryRow(ctx, `
-		SELECT NOT `+sqlUnsettled+` AND `+sqlReadyWork+`
+		SELECT NOT `+sqlUnsettled+` AND NOT `+sqlHasOpenRestart+` AND `+sqlReadyWork+`
 		FROM apps a JOIN machines m ON m.id = a.machine_id WHERE a.id = $1`, turn.AppID).Scan(&ready); err != nil {
 		return nil, err
 	}

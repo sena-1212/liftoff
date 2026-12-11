@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeStates는 컨테이너 상태를 이름별로 기억한다. 시작하면 running이 된다.
@@ -98,7 +99,7 @@ func TestObserveReportsContainerState(t *testing.T) {
 // restart는 허락받은 뒤 다시 읽은 상태가 멈춤일 때만 시작한다. 이미 돌거나, Docker가 다시 시작하는 중이거나,
 // 일시 정지(abort가 건 것일 수 있다)거나, 없거나(점검 뒤 허락 직전에 지워진 순서), 지울 수만 있으면 건드리지 않고
 // 읽은 상태를 알린다. 시작한 뒤 다시 읽지 못하면 상태 없이 시작했다고만 알린다(running을 지어내지 않는다).
-// 허락받지 못하면 아무것도 하지 않고 결과도 보내지 않는다.
+// 허락받지 못하면 시작하지 않고 확실한 실패를 보고한다.
 func TestRestartStartsOnlyStoppedContainer(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -117,7 +118,7 @@ func TestRestartStartsOnlyStoppedContainer(t *testing.T) {
 		{"restarting", ContainerRestarting, true, nil, nil, OutcomeOK, RestartResult{State: ContainerRestarting}, false},
 		{"dead", ContainerDead, true, nil, nil, OutcomeOK, RestartResult{State: ContainerDead}, false},
 		{"removed before the grant", "", true, nil, nil, OutcomeOK, RestartResult{State: ContainerMissing}, false},
-		{"not granted", ContainerStopped, false, nil, nil, "", RestartResult{}, false},
+		{"not granted", ContainerStopped, false, nil, nil, OutcomeFailed, RestartResult{}, false},
 		{"start fails", ContainerStopped, true, errors.New("docker unreachable"), nil, OutcomeUnknown, RestartResult{}, true},
 	}
 	for _, tc := range cases {
@@ -190,5 +191,33 @@ func TestRestartRechecksProxyTarget(t *testing.T) {
 				t.Fatalf("restart = skipped %v, error %v, started %v", skipped, err, states.started)
 			}
 		})
+	}
+}
+
+type deadlineContainerStates struct {
+	ContainerStates
+	startDeadline time.Time
+}
+
+func (s *deadlineContainerStates) StartStopped(ctx context.Context, _ string) error {
+	s.startDeadline, _ = ctx.Deadline()
+	return nil
+}
+
+func TestRestartStartUsesGrantDeadline(t *testing.T) {
+	const container = "liftoff-blog-1"
+	states := &deadlineContainerStates{
+		ContainerStates: &fakeStates{states: map[string]string{container: ContainerStopped}},
+	}
+	a := quietAgent(newFakeServer(true), states)
+	cmd := command(t, "c", KindRestart, RestartPayload{AppName: "blog", Container: container})
+	before := time.Now()
+	_, skipped, err := a.restart(t.Context(), cmd)
+	after := time.Now()
+	if err != nil || skipped {
+		t.Fatalf("restart = skipped %v, error %v", skipped, err)
+	}
+	if states.startDeadline.Before(before.Add(grantWindow)) || states.startDeadline.After(after.Add(grantWindow)) {
+		t.Fatalf("start deadline %s must be inside the grant window", states.startDeadline)
 	}
 }

@@ -393,8 +393,14 @@ func (a *Agent) restart(ctx context.Context, cmd CommandMessage) (result any, sk
 		return nil, false, deploy.Failf("nothing changed: this agent cannot read container states")
 	}
 	asked := time.Now()
-	if granted, err := a.grant(ctx, cmd.ID, "", nil, "granted"); err != nil || !granted {
-		return nil, !granted && err == nil, err
+	granted, err := a.grant(ctx, cmd.ID, "", nil, "granted")
+	if err != nil {
+		return nil, false, err
+	}
+	if !granted {
+		// 첫 허락의 응답이 유실된 뒤 서버 차례가 바뀌면 재요청이 거절될 수 있다.
+		// Docker 호출을 시작하지 않았다는 결과로 서버에 남은 허락을 확정한다.
+		return nil, false, deploy.Failf("container restart was not granted")
 	}
 	readCtx, cancel := context.WithDeadline(ctx, asked.Add(grantWindow))
 	defer cancel()
@@ -413,12 +419,10 @@ func (a *Agent) restart(ctx context.Context, cmd CommandMessage) (result any, sk
 		return RestartResult{State: state}, false, nil
 	}
 	// 상태와 대상을 읽는 사이 허락 제한 시간이 지났으면 다른 서버가 차례를 넘겨받았을 수 있다.
-	if elapsedSince(asked) > grantWindow {
-		return nil, false, deploy.Failf("not started: more than %s passed since permission was requested", grantWindow)
+	if readCtx.Err() != nil || elapsedSince(asked) > grantWindow {
+		return nil, false, deploy.Failf("container restart permission expired before start")
 	}
-	startCtx, cancelStart := context.WithTimeout(ctx, callTimeout)
-	defer cancelStart()
-	if err := a.States.StartStopped(startCtx, payload.Container); err != nil {
+	if err := a.States.StartStopped(readCtx, payload.Container); err != nil {
 		return nil, false, err
 	}
 	res := RestartResult{Started: true}

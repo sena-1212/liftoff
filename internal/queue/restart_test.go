@@ -152,7 +152,8 @@ func TestRestartIntervalAcrossServers(t *testing.T) {
 	}
 	firstAt := f.grantedAt(first)
 
-	// server-2가 허락받은 직후 멈추고 server-1이 넘겨받는다. 간격 안에는 만들려 하지 않고, 만들어도 허락받지 못한다.
+	f.finishRestart(first, queue.OutcomeOK)
+	// server-2가 재시작 결과를 받은 뒤 멈추고 server-1이 넘겨받는다. 간격 안에는 다시 허락하지 않는다.
 	turn = f.handOver(app, f.q)
 	if f.restartDue(f.q, turn) {
 		t.Fatal("restart is due right after another server's restart was granted")
@@ -222,5 +223,71 @@ func TestRestartGrantTimeFollowsAppLock(t *testing.T) {
 	}
 	if got := f.grantedAt(id); got.Before(beforeUnlock) {
 		t.Fatalf("grant time %s precedes app lock release at %s", got, beforeUnlock)
+	}
+}
+
+func (f *fixture) finishRestart(id, outcome string) {
+	f.t.Helper()
+	ok, err := f.q.FinishCommand(f.t.Context(), f.machine(), id, "agent-1", outcome, "", nil)
+	if err != nil || !ok {
+		f.t.Fatalf("finish restart (%s) = %t, %v", outcome, ok, err)
+	}
+}
+
+func TestOpenRestartBlocksDeploymentAcrossTurns(t *testing.T) {
+	for _, handoff := range []string{"release", "lease expiration"} {
+		t.Run(handoff, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := t.Context()
+			app := f.servingApp("blog")
+			turn := *f.turn()
+			commandID := f.restartCommand(f.q, turn)
+			if !f.grantRestart(commandID) {
+				t.Fatal("restart was not granted")
+			}
+			next := f.push(app)
+			if job, err := f.q.StartNext(ctx, turn); err != nil || job != nil {
+				t.Fatalf("StartNext while restarting = %+v, %v", job, err)
+			}
+
+			peer := queue.New(f.st.Pool(), "server-2")
+			if handoff == "release" {
+				if err := f.q.ReleaseTurn(ctx, turn, 0, 0, ""); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := f.st.Pool().Exec(ctx, `
+					UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, app.ID); err != nil {
+					t.Fatal(err)
+				}
+				if took, err := peer.TakeOverExpired(ctx); !took || err != nil {
+					t.Fatalf("takeover = %t, %v", took, err)
+				}
+			}
+			assertBlocked := func() {
+				t.Helper()
+				if got, err := peer.ClaimTurn(ctx, everything); err != nil || got != nil {
+					t.Fatalf("peer claimed turn before confirmed restart result: %+v, %v", got, err)
+				}
+				if got, err := peer.ClaimNext(ctx); err != nil || got != nil {
+					t.Fatalf("peer claimed deployment before confirmed restart result: %+v, %v", got, err)
+				}
+			}
+			assertBlocked()
+			f.finishRestart(commandID, queue.OutcomeUnknown)
+			assertBlocked()
+			if err := peer.UpdateWaitingReasons(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !f.query(`SELECT waiting_reason = 'waiting for the container restart result'
+				FROM deployments WHERE id = $1`, next.ID) {
+				t.Fatal("waiting deployment does not explain the restart fence")
+			}
+			f.finishRestart(commandID, queue.OutcomeOK)
+			job, err := peer.ClaimNext(ctx)
+			if err != nil || job == nil || job.DeploymentID != next.ID {
+				t.Fatalf("peer could not claim queued deployment after restart result: %+v, %v", job, err)
+			}
+		})
 	}
 }

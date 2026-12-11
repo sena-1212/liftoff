@@ -132,6 +132,7 @@ func (q *Queue) ClaimNext(ctx context.Context) (*Job, error) {
 		  AND `+sqlHasQueued+`
 		  AND NOT `+sqlHasActive+`
 		  AND NOT `+sqlHasOpenCall+`
+		  AND NOT `+sqlHasOpenRestart+`
 		ORDER BY (SELECT min(d.id) FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued')
 		LIMIT 1
 		FOR NO KEY UPDATE OF a SKIP LOCKED`, AgentTimeout.Seconds()).Scan(&appID)
@@ -145,7 +146,8 @@ func (q *Queue) ClaimNext(ctx context.Context) (*Job, error) {
 	// 앱 행을 잠근 뒤 새 문장으로 다시 확인한다. 위의 조건은 잠금을 얻기 전의 모습일 수 있다.
 	var busy bool
 	if err := tx.QueryRow(ctx, `
-		SELECT a.turn_holder IS NOT NULL OR `+sqlHasActive+` OR `+sqlHasOpenCall+` FROM apps a WHERE a.id = $1`,
+		SELECT a.turn_holder IS NOT NULL OR `+sqlHasActive+` OR `+sqlHasOpenCall+` OR `+sqlHasOpenRestart+`
+		FROM apps a WHERE a.id = $1`,
 		appID).Scan(&busy); err != nil {
 		return nil, err
 	}
@@ -253,7 +255,8 @@ func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
 			SELECT d2.id,
 			       CASE WHEN m.agent_seen_at > now() - make_interval(secs => $1) THEN NULL
 			            ELSE 'the agent of machine ' || m.name || ' is not connected' END AS agent_reason,
-			       a.wait_reason
+			       CASE WHEN `+sqlHasOpenRestart+` THEN 'waiting for the container restart result'
+			            ELSE a.wait_reason END AS wait_reason
 			FROM deployments d2
 			JOIN apps a ON a.id = d2.app_id
 			JOIN machines m ON m.id = a.machine_id
@@ -809,12 +812,12 @@ func (q *Queue) markRestart(ctx context.Context, tx pgx.Tx, appID int64, grantTi
 // 무효가 된 명령이거나 다른 에이전트 인스턴스가 가져간 명령이면 false를 돌려준다.
 func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error) {
 	if outcome == OutcomeUnknown {
-		// 실행 시작을 허락받은 프록시 호출(전환, 재등록)을 에이전트가 끝까지 지켜보지 못했다. 호출은 프록시 안에서
-		// 계속될 수 있으므로 끝난 것으로 적지 않는다. 기다리던 서버는 결과를 알 수 없다고 보고, 확정 절차가 조회로 정한다.
+		// 허락받은 프록시 호출이나 Docker 재시작을 에이전트가 끝까지 지켜보지 못했다. 외부 호출이
+		// 계속될 수 있으므로 끝난 것으로 적지 않는다.
 		tag, err := q.pool.Exec(ctx, `
 			UPDATE commands SET outcome = 'unknown', reason = NULLIF($4, '')
 			WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3
-			  AND status = 'started' AND kind IN ('switch', 'register')`,
+			  AND status = 'started' AND kind IN ('switch', 'register', 'restart')`,
 			commandID, machineID, instanceID, reason)
 		if err != nil {
 			return false, err
