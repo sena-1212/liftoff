@@ -18,6 +18,7 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
           # PR의 checkout은 base와 합친 커밋이라, 첫 번째 부모와의 차이가 PR이 바꾸는 파일이다.
@@ -27,20 +28,19 @@ jobs:
           set -euo pipefail
           code=true
           # 머지 큐와 main에서는 항상 전부 검사한다.
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # 이름 바꾸기를 삭제와 추가로 보아, 코드 파일을 .md로 바꾼 PR도 검사한다.
-            files=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
-            printf '%s\n' "$files"
-            if [ -n "$files" ] && ! grep -qv '\.md$' <<<"$files"; then
-              code=false
-            fi
+          # *.md를 뺀 차이가 없을 때만 false다. git이 실패해도 true로 남아 검사한다.
+          # 이름 바꾸기는 삭제와 추가로 보아, 코드 파일을 .md로 바꾼 PR도 검사한다.
+          # 파일 이름은 로그에 찍지 않는다(이름이 ::로 시작하면 Actions 명령으로 해석된다).
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git diff --quiet --no-renames HEAD^1 HEAD -- . ':(exclude)*.md'; then
+            code=false
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
   lint:
     name: lint
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -56,7 +56,7 @@ jobs:
   typecheck:
     name: typecheck
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -71,7 +71,7 @@ jobs:
   compile:
     name: compile
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -89,7 +89,7 @@ jobs:
   unit-test:
     name: unit-test
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -126,7 +126,7 @@ jobs:
   hadolint:
     name: hadolint
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -160,7 +160,7 @@ jobs:
   sca:
     name: sca
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -190,7 +190,7 @@ jobs:
   sast:
     name: sast
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # 저장소 설정의 CodeQL 기본 설정(default setup)은 켜지 않는다. 켜면 이 고급 설정의 업로드가 거부된다.
