@@ -1,4 +1,5 @@
-# pr-ci와 main-ci가 함께 호출하는 검사 묶음. job끼리 의존이 없어 모두 병렬로 돈다.
+# pr-ci와 main-ci가 함께 호출하는 검사 묶음. changes job 뒤에 나머지 job이 모두 병렬로 돈다.
+# PR이 문서(*.md)만 바꾸면 code가 false가 되어 코드 검사를 건너뛴다. secret-scan과 dependency-review는 항상 돈다.
 # 호출하는 job이 contents: read, security-events: write, actions: read를 줘야 한다.
 name: checks
 
@@ -9,8 +10,37 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # PR의 checkout은 base와 합친 커밋이라, 첫 번째 부모와의 차이가 PR이 바꾸는 파일이다.
+          fetch-depth: 2
+      - id: diff
+        run: |
+          set -euo pipefail
+          code=true
+          # 머지 큐와 main에서는 항상 전부 검사한다.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # 이름 바꾸기를 삭제와 추가로 보아, 코드 파일을 .md로 바꾼 PR도 검사한다.
+            files=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
+            printf '%s\n' "$files"
+            if [ -n "$files" ] && ! grep -qv '\.md$' <<<"$files"; then
+              code=false
+            fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   lint:
     name: lint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -25,6 +55,8 @@ jobs:
 
   typecheck:
     name: typecheck
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -38,6 +70,8 @@ jobs:
 
   compile:
     name: compile
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -54,6 +88,8 @@ jobs:
 
   unit-test:
     name: unit-test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -89,6 +125,8 @@ jobs:
 
   hadolint:
     name: hadolint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -121,6 +159,8 @@ jobs:
 
   sca:
     name: sca
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -149,6 +189,8 @@ jobs:
 
   sast:
     name: sast
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # 저장소 설정의 CodeQL 기본 설정(default setup)은 켜지 않는다. 켜면 이 고급 설정의 업로드가 거부된다.
