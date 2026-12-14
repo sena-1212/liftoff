@@ -50,9 +50,10 @@ Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·�
    curl -s -o /dev/null -w '%{http_code}\n' -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
    curl -s -o /dev/null -w '%{http_code}\n' http://169.254.169.254/latest/meta-data/
    ```
-5. **배포 ID 대조.** 운영자 API의 배포 이력에서 A의 이번 배포 ID를 확인하고, `build.deployment`와 `/`의 `deployment`를 각각 그 값과 비교한다(두 값을 서로 비교하지 않는다. 이전 이미지가 계속 응답하면 두 값이 이전 ID로 같을 수 있다).
+5. **대상 대조.** `build.results`와 `runtime.results`의 `b` 결과에 적힌 `target`이 둘 다 1에서 응답을 확인한 B의 `IP:8080`과 같은지 본다. 다르면(오타, 다른 IP·포트) 그 `차단`은 B 격리를 뜻하지 않는다.
+6. **배포 ID 대조.** 운영자 API의 배포 이력에서 A의 이번 배포 ID를 확인하고, `build.deployment`와 `/`의 `deployment`를 각각 그 값과 비교한다(두 값을 서로 비교하지 않는다. 이전 이미지가 계속 응답하면 두 값이 이전 ID로 같을 수 있다).
 
-**통과 조건:** `build.results`와 `runtime.results`에 세 대상씩 결과 6개가 모두 있고 6개가 모두 `차단`이며, 1·3·4·5의 대조가 모두 맞아야 A의 격리 검증을 통과한다. `확인 불가`가 하나라도 있거나, 결과가 빠졌거나, 대조가 하나라도 실패하면 통과가 아니다.
+**통과 조건:** `build.results`와 `runtime.results`에 세 대상씩 결과 6개가 모두 있고 6개가 모두 `차단`이며, 1·3·4·5·6의 대조가 모두 맞아야 A의 격리 검증을 통과한다. `확인 불가`가 하나라도 있거나, 결과가 빠졌거나, 대조가 하나라도 실패하면 통과가 아니다.
 
 **빌드 캐시:** `Dockerfile`은 배포 ID(`LIFTOFF_DEPLOYMENT_ID` 빌드 인자)를 연결 시도 `RUN`의 입력으로 넣는다. 그래서 같은 VM에서 다른 앱이 같은 소스로 빌드했어도 배포마다 그 `RUN`이 다시 돈다. 새 결과인지는 `build.deployment`와 `build.ran_at`으로 확인한다.
 
