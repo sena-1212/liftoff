@@ -48,6 +48,30 @@ var (
 	}
 )
 
+// defaultMaxConns는 연결 문자열에 pool_max_conns가 없을 때 서버 인스턴스 하나가 여는 최대 연결 수다.
+// pgxpool의 기본값(4와 CPU 수 중 큰 값)은 작은 VM에서 4라서, 동시 배포·유지보수의 명령 대기 조회와 차례 임대 갱신,
+// 에이전트 폴링이 연결을 기다리다 임대 갱신이 밀릴 수 있다. 8은 가장 작은 Cloud SQL 등급(db-f1-micro, 최대 25)에서
+// 서버 두 대와 마이그레이션 연결, 관리용 접속을 더해도 한도 안에 든다. 더 큰 DB에서는 연결 문자열로 늘린다.
+const defaultMaxConns = 8
+
+// poolConfig는 연결 문자열로 풀 설정을 만든다. 연결 문자열(서비스 파일 포함)이 pool_max_conns를 정하지 않았으면
+// defaultMaxConns를 쓴다. 정했는지는 pgx가 해석한 결과로 본다. pgxpool.ParseConfig는 그 키를 해석한 뒤 지우므로
+// 같은 문자열을 pgx.ParseConfig로 한 번 더 해석해 확인한다.
+func poolConfig(databaseURL string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("store: parse database url: %w", err)
+	}
+	parsed, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("store: parse database url: %w", err)
+	}
+	if _, ok := parsed.RuntimeParams["pool_max_conns"]; !ok {
+		cfg.MaxConns = defaultMaxConns
+	}
+	return cfg, nil
+}
+
 // Store는 연결 풀을 감싼다. 여러 고루틴이 함께 써도 된다.
 type Store struct {
 	pool *pgxpool.Pool
@@ -57,9 +81,9 @@ type Store struct {
 
 // Open은 DB에 연결하고 연결을 확인한다.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	cfg, err := pgxpool.ParseConfig(databaseURL)
+	cfg, err := poolConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("store: parse database url: %w", err)
+		return nil, err
 	}
 	conn := cfg.ConnConfig.Copy()
 	cfg.AfterConnect = setUnsetTimeouts(serverParams)

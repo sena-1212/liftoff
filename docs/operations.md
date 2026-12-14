@@ -76,6 +76,12 @@
 | `LIFTOFF_IMAGE_RETAIN` | `5` | 앱마다 지금 서비스 중인 이미지 외에 롤백용으로 남기는, 그 전에 서비스한 서로 다른 이미지 수. 0 이상의 정수여야 하며 0이면 서비스 중인 것만 남긴다. |
 | `LIFTOFF_IMAGE_PRUNE_INTERVAL` | `1h` | 새로 끝난 배포 기록이 없을 때 앱의 이미지를 다시 정리하는 간격. Go 시간 표기(`30m`)이고 1초 이상이어야 한다. 배포가 끝나면 유지보수 자리가 있을 때 차례를 놓기 전에 정리한다. |
 
+서버 인스턴스 하나의 DB 연결 풀 상한은 기본 8이다. 바꾸려면 `LIFTOFF_DATABASE_URL`에 `pool_max_conns`를 붙인다(예: `...?sslmode=require&pool_max_conns=16`). 연결 예산은 다음을 맞춘다.
+- 서버 수 × 풀 상한 + 동시에 시작하는 서버 수(서버마다 시작할 때 마이그레이션 연결을 하나 더 연다. 다른 서버의 마이그레이션 잠금을 기다리는 동안에도 쥔다) + 관리용 접속
+- 이 합이 `max_connections`에서 `superuser_reserved_connections`(기본 3)를 뺀 값보다 작아야 한다.
+
+Cloud SQL의 `max_connections` 기본값은 등급의 메모리로 정해지고(`db-f1-micro`는 25), 플래그로 바꿀 수 있다. 실제 값은 `SHOW max_connections;`와 `SHOW superuser_reserved_connections;`로 확인한다.
+
 서버 상한은 인스턴스별이다. 머신 하나에서 동시에 실행되는 명령 수의 전체 상한은 서버 수와 상관없이 에이전트의 `LIFTOFF_MAX_COMMANDS`가 지킨다.
 
 ## 서비스 중인 컨테이너 점검
