@@ -98,12 +98,12 @@ type Job struct {
 }
 
 // DeployJob은 배포 흐름에 넘길 값으로 바꾼다.
-func (j Job) DeployJob() deploy.Job {
+func (j Job) DeployJob(appDomain string) deploy.Job {
 	return deploy.Job{
 		DeploymentID:        j.DeploymentID,
 		AppID:               j.AppID,
 		AppName:             j.AppName,
-		Host:                j.AppName + ".localhost",
+		Host:                deploy.AppHost(j.AppName, appDomain),
 		RepoURL:             j.RepoURL,
 		Branch:              j.Branch,
 		CommitSHA:           j.CommitSHA,

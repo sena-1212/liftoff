@@ -156,6 +156,32 @@ func history(t *testing.T, srv *httptest.Server, app string) []map[string]any {
 	return out
 }
 
+func TestGetAppHost(t *testing.T) {
+	st, _ := storetest.New(t)
+	_, err := st.CreateApp(t.Context(), store.NewApp{
+		Name: "blog", RepoURL: repoURL, RepoKey: webhook.RepoKey(repoURL), Branch: "main", HealthPath: "/up", Port: 80,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, c := range []struct{ domain, want string }{
+		{"", "blog.localhost"},
+		{"mainship.site", "blog.mainship.site"},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			server := api.New(st, []byte(testSecret), testOperatorToken, logger)
+			server.AppDomain = c.domain
+			srv := httptest.NewServer(server.Handler())
+			defer srv.Close()
+			status, body := get(t, srv.URL+"/apps/blog")
+			if status != http.StatusOK || body["host"] != c.want {
+				t.Fatalf("get app = %d %v, want 200 with host %q", status, body, c.want)
+			}
+		})
+	}
+}
+
 func TestCreateApp(t *testing.T) {
 	srv := newServer(t)
 

@@ -166,7 +166,7 @@ func TestRollbackTargetRules(t *testing.T) {
 		job.PreviousContainer != deploy.ContainerName("blog", b.ID) {
 		t.Fatalf("rollback job = %+v", job)
 	}
-	if got := job.DeployJob().Image; got != image(a.ID) {
+	if got := job.DeployJob("").Image; got != image(a.ID) {
 		t.Fatalf("deploy job image = %q, want the image of the target", got)
 	}
 	f.finish(*job, deploy.Succeeded)

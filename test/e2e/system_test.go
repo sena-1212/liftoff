@@ -173,6 +173,7 @@ type systemOptions struct {
 	checkInterval string // 프록시 점검 주기. 비우면 서버 기본값
 	silence       string // 에이전트가 명령을 실행 중이라고 알리지 않아도 기다리는 시간. 비우면 서버 기본값
 	grace         string // 종료 신호 뒤 진행 중인 작업을 기다리는 한도. 비우면 서버 기본값
+	appDomain     string // 앱 주소의 도메인. 비우면 localhost
 
 	// 아래는 에이전트의 한도 환경 변수다. 비우면 에이전트 기본값을 쓴다.
 	maxCommands string // LIFTOFF_MAX_COMMANDS
@@ -239,6 +240,14 @@ func (s *system) proxyBase() string {
 		return s.opts.proxy.url
 	}
 	return proxyURL
+}
+
+func (s *system) appHost(app string) string {
+	domain := s.opts.appDomain
+	if domain == "" {
+		domain = "localhost"
+	}
+	return app + "." + domain
 }
 
 // restartProxy는 이 시스템의 시험 전용 프록시를 재시작한다. 공용 프록시는 재시작하지 않는다.
@@ -548,6 +557,7 @@ func (s *system) startServerAt(name, addr string) *process {
 		"LIFTOFF_OPERATOR_TOKEN=" + s.operatorToken,
 		"LIFTOFF_LISTEN_ADDR=" + addr,
 		"LIFTOFF_SERVER_ID=" + name,
+		"LIFTOFF_APP_DOMAIN=" + s.opts.appDomain,
 	}
 	for key, value := range map[string]string{
 		"LIFTOFF_LEASE":                s.opts.lease,
@@ -637,7 +647,7 @@ func (s *system) paused(app string) bool {
 // 거절한 요청이 아무것도 바꾸지 않았는지 볼 때 쓴다.
 func (s *system) state(app string) string {
 	s.t.Helper()
-	got := requestAppAt(s.t, s.proxyBase(), app+".localhost", "/")
+	got := requestAppAt(s.t, s.proxyBase(), s.appHost(app), "/")
 	out := fmt.Sprintf("answer=%d/%s/%s paused=%t", got.Status, got.SHA, got.Deployment, s.paused(app))
 	for _, r := range s.history(app) {
 		out += fmt.Sprintf(" %d:%s:%s:%t", r.ID, r.Kind, r.Status, r.Serving)

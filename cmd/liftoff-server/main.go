@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -93,6 +94,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	domain, err := appDomain(os.Getenv)
+	if err != nil {
+		return err
+	}
 	listenAddr := os.Getenv("LIFTOFF_LISTEN_ADDR")
 	if listenAddr == "" {
 		listenAddr = "127.0.0.1:8080"
@@ -118,6 +123,7 @@ func run(logger *slog.Logger) error {
 	apiServer := api.New(st, []byte(webhookSecret), opToken, apiLog)
 	apiServer.DeployLatestEnabled = os.Getenv("LIFTOFF_DEPLOY_LATEST_ENABLED") == "true"
 	apiServer.ClientIPHeader = ipHeader
+	apiServer.AppDomain = domain
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
@@ -143,6 +149,7 @@ func run(logger *slog.Logger) error {
 	q.PruneInterval = limits.pruneInterval
 	runner := &remote.Runner{
 		Queue: q, Log: logger.With("component", "runner"),
+		AppDomain:      domain,
 		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",
 		MaxDeployments: limits.maxDeployments, MaxMaintenance: limits.maxMaintenance, ImageRetain: limits.imageRetain,
 	}
@@ -228,6 +235,28 @@ func isTokenChar(c byte) bool {
 		return true
 	}
 	return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// appDomain은 앱 호스트에 붙일 도메인(LIFTOFF_APP_DOMAIN)을 읽는다. 비어 있으면 기본값을 쓴다.
+func appDomain(getenv func(string) string) (string, error) {
+	v := getenv("LIFTOFF_APP_DOMAIN")
+	if v == "" {
+		return "", nil
+	}
+	const maxDomainLen = 253 - api.MaxAppNameLen - 1
+	if len(v) > maxDomainLen {
+		return "", fmt.Errorf("LIFTOFF_APP_DOMAIN %q must be at most %d characters", v, maxDomainLen)
+	}
+	labels := strings.Split(v, ".")
+	for i, label := range labels {
+		if len(label) > 63 || !dnsLabel.MatchString(label) ||
+			(i == len(labels)-1 && strings.Trim(label, "0123456789") == "") {
+			return "", fmt.Errorf("LIFTOFF_APP_DOMAIN %q must be a lowercase DNS name without a trailing dot", v)
+		}
+	}
+	return v, nil
 }
 
 // limits는 동시 작업 상한과 이미지 보관 설정이다.

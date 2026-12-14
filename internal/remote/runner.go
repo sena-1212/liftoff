@@ -49,6 +49,8 @@ const (
 type Runner struct {
 	Queue *queue.Queue
 	Log   *slog.Logger
+	// AppDomain은 전환과 재등록에 쓰는 앱 도메인이다. 비어 있으면 localhost를 쓴다.
+	AppDomain string
 	// Interval은 손볼 것이 없을 때 다시 찾기까지 기다리는 시간이다.
 	Interval time.Duration
 	// CheckInterval은 할 일이 없는 앱의 프록시를 점검하는 주기다.
@@ -409,7 +411,7 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 	log.Info("deployment started", "commit", job.CommitSHA, "kind", job.Kind)
 
 	exec := For(r.Queue, job)
-	res := deploy.Flow{Builder: exec, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(), exec)
+	res := deploy.Flow{Builder: exec, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
 	if res.Outcome != deploy.Unknown {
 		log.Info("deployment finished", "commit", cmp.Or(res.CommitSHA, job.CommitSHA), "outcome", res.Outcome, "stage", res.Stage, "reason", res.Reason)
 		r.removeCanceled(ctx, log, job, exec)
@@ -527,7 +529,7 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 		judgement, err := exec.Register(ctx, deploy.SwitchRequest{
 			DeploymentID:  turn.ServingID,
 			AppName:       turn.AppName,
-			Host:          turn.AppName + ".localhost",
+			Host:          deploy.AppHost(turn.AppName, r.AppDomain),
 			Container:     turn.ServingContainer,
 			Port:          turn.Port,
 			HealthPath:    turn.HealthPath,

@@ -20,7 +20,7 @@ func (s *system) loseApp(app string) {
 	s.t.Helper()
 	docker(s.t, "exec", s.proxyName(), "kamal-proxy", "remove", app)
 	restartProxyContainer(s.t, s.proxyName())
-	if got := requestAppAt(s.t, s.proxyBase(), app+".localhost", "/"); got.Status != http.StatusNotFound {
+	if got := requestAppAt(s.t, s.proxyBase(), s.appHost(app), "/"); got.Status != http.StatusNotFound {
 		s.t.Fatalf("app answered %+v after the proxy lost it, want 404", got)
 	}
 }
@@ -28,27 +28,34 @@ func (s *system) loseApp(app string) {
 // eventuallyAnswers는 앱 주소가 그 버전으로 응답할 때까지 기다린다.
 func (s *system) eventuallyAnswers(app, sha string, builtBy int64) {
 	s.t.Helper()
-	eventuallyAnswersAt(s.t, s.proxyBase(), app, sha, builtBy)
+	eventuallyAnswersAt(s.t, s.proxyBase(), s.appHost(app), sha, builtBy)
 }
 
 // wantAnswer는 앱 주소가 그 커밋과 빌드 표식으로 응답하는지 본다.
 func (s *system) wantAnswer(app, sha string, builtBy int64) {
 	s.t.Helper()
-	wantAnswerAt(s.t, s.proxyBase(), app, sha, builtBy)
+	got := requestAppAt(s.t, s.proxyBase(), s.appHost(app), "/")
+	if !matchesAppAnswer(got, sha, builtBy) {
+		s.t.Fatalf("app answered %+v, want sha %s built by deployment %d", got, sha, builtBy)
+	}
 }
 
 // eventuallyAnswers는 공용 프록시의 앱 주소가 그 버전으로 응답할 때까지 기다린다.
 func eventuallyAnswers(t *testing.T, app, sha string, builtBy int64) {
 	t.Helper()
-	eventuallyAnswersAt(t, proxyURL, app, sha, builtBy)
+	eventuallyAnswersAt(t, proxyURL, app+".localhost", sha, builtBy)
 }
 
-func eventuallyAnswersAt(t *testing.T, base, app, sha string, builtBy int64) {
+func eventuallyAnswersAt(t *testing.T, base, host, sha string, builtBy int64) {
 	t.Helper()
 	eventually(t, 40*time.Second, "the app to answer with "+sha, func() bool {
-		got, err := fetchApp(base, app+".localhost", "/")
-		return err == nil && got.Status == http.StatusOK && got.SHA == sha && got.Deployment == strconv.FormatInt(builtBy, 10)
+		got, err := fetchApp(base, host, "/")
+		return err == nil && matchesAppAnswer(got, sha, builtBy)
 	})
+}
+
+func matchesAppAnswer(got appResponse, sha string, builtBy int64) bool {
+	return got.Status == http.StatusOK && got.SHA == sha && got.Deployment == strconv.FormatInt(builtBy, 10)
 }
 
 // 기준 21: 진행 중이거나 확인 중인 작업이 없는 앱에서 프록시의 상태를 지우고 프록시를 다시 시작하면
@@ -95,6 +102,29 @@ func TestProxyRepairRegistersServingVersion(t *testing.T) {
 	}
 	if n := s.appCommands(app, "register"); n != 1 || s.proxyMismatch(app) {
 		t.Fatalf("%d register commands and mismatch %t after the proxy came back with its state; want 1 and false", n, s.proxyMismatch(app))
+	}
+}
+
+func TestProxyRepairWithAppDomain(t *testing.T) {
+	const domain = "apps.example.test"
+	s := newSystem(t, systemOptions{appDomain: domain, checkInterval: "5s", proxy: newOwnProxy(t)})
+	repo := newRepo(t)
+	sha := repo.commitApp(sampleConfig{})
+	app := s.registerApp(repo, appPort, appHealthPath)
+	id := s.deployed(app, repo, sha)
+
+	host := app + "." + domain
+	status, body := s.api(http.MethodGet, "/apps/"+app, nil)
+	if status != http.StatusOK || body["host"] != host {
+		t.Fatalf("get app = %d %v, want 200 with host %q", status, body, host)
+	}
+	s.wantAnswer(app, sha, id)
+	before := s.state(app)
+
+	s.loseApp(app)
+	s.eventuallyAnswers(app, sha, id)
+	if after := s.state(app); after != before {
+		t.Fatalf("repair changed the app's records:\n before %s\n after  %s", before, after)
 	}
 }
 
@@ -229,7 +259,7 @@ func TestProxyMismatchIsShownNotFixed(t *testing.T) {
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
-	host := app + ".localhost"
+	host := s.appHost(app)
 	a := s.deployed(app, repo, v1)
 	v2 := repo.commit("second")
 	b := s.deployed(app, repo, v2)
