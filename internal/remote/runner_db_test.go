@@ -397,6 +397,42 @@ func (f *runnerFixture) query(sql string, args ...any) bool {
 	return ok
 }
 
+func TestRunnerSwitchAndRegisterUseAppDomain(t *testing.T) {
+	for _, c := range []struct{ domain, want string }{
+		{"", "blog.localhost"},
+		{"mainship.site", "blog.mainship.site"},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			f := startRunner(t, func(r *Runner) { r.AppDomain = c.domain })
+			app := f.app("blog")
+			id := f.push(app)
+			f.eventually("the deployment to succeed", func() bool { return f.status(id) == "succeeded" })
+
+			// 프록시에서 앱의 대상만 잃게 해 주기 점검이 재등록하도록 한다.
+			f.agent.mu.Lock()
+			delete(f.agent.targets, app.Name)
+			f.agent.mu.Unlock()
+			f.eventually("the serving version to be registered again", func() bool {
+				return len(f.agent.commandsOf(queue.CommandRegister, app.Name)) > 0
+			})
+
+			for _, kind := range []queue.CommandKind{queue.CommandSwitch, queue.CommandRegister} {
+				cmds := f.agent.commandsOf(kind, app.Name)
+				if len(cmds) != 1 {
+					t.Fatalf("%s commands = %d, want 1", kind, len(cmds))
+				}
+				var req deploy.SwitchRequest
+				if err := json.Unmarshal(cmds[0].Payload, &req); err != nil {
+					t.Fatal(err)
+				}
+				if req.Host != c.want {
+					t.Errorf("%s host = %q, want %q", kind, req.Host, c.want)
+				}
+			}
+		})
+	}
+}
+
 func TestRunnerDeployLatestRecordsCommit(t *testing.T) {
 	f := startRunner(t, func(*Runner) {})
 	app := f.app("blog")

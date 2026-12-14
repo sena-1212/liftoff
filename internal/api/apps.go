@@ -19,9 +19,10 @@ import (
 const (
 	defaultHealthPath = "/up"
 	defaultPort       = 80
-	// 앱 이름은 호스트 이름(<이름>.localhost)과 컨테이너 이름(liftoff-<이름>-<기록 ID>)에 쓴다.
+	// MaxAppNameLen은 앱 이름의 길이 상한이다. 앱 이름은 호스트 이름(<이름>.<앱 도메인>,
+	// 기본 <이름>.localhost)과 컨테이너 이름(liftoff-<이름>-<기록 ID>)에 쓴다.
 	// 컨테이너 이름이 DNS 라벨 한도 63자를 넘으면 프록시가 찾지 못하므로 이름 길이를 제한한다.
-	maxAppNameLen  = 32
+	MaxAppNameLen  = 32
 	maxRequestBody = 1 << 20
 	// 저장할 수 있는 길이다(바이트). apps의 (repo_key, branch) 인덱스 항목 하나는 PostgreSQL B-tree의 한도
 	// (약 2700바이트)를 넘을 수 없으므로 둘의 합이 그 안에 들게 한다.
@@ -91,7 +92,7 @@ type containerResponse struct {
 	RestartAttemptedAt *time.Time `json:"restart_attempted_at,omitempty"`
 }
 
-func toAppResponse(a store.App) appResponse {
+func (s *Server) toAppResponse(a store.App) appResponse {
 	var container *containerResponse
 	if c := a.Container; c != nil {
 		container = &containerResponse{Name: c.Name, State: c.State, CheckedAt: c.CheckedAt, RestartAttemptedAt: c.RestartAt}
@@ -102,7 +103,7 @@ func toAppResponse(a store.App) appResponse {
 		Branch:           a.Branch,
 		HealthPath:       a.HealthPath,
 		Port:             a.Port,
-		Host:             a.Name + ".localhost",
+		Host:             deploy.AppHost(a.Name, s.AppDomain),
 		AutoDeployPaused: a.AutoDeployPaused,
 		CreatedAt:        a.CreatedAt,
 		Container:        container,
@@ -125,8 +126,8 @@ func timeoutRangeMessage(field string, limit time.Duration) string {
 // validate는 요청을 검증하고 기본값을 채운 등록 값을 돌려준다.
 func (r createAppRequest) validate() (store.NewApp, error) {
 	name := r.Name
-	if len(name) == 0 || len(name) > maxAppNameLen || !appNamePattern.MatchString(name) {
-		return store.NewApp{}, fmt.Errorf("name must be 1-%d characters of a-z, 0-9 and '-', and must not start or end with '-'", maxAppNameLen)
+	if len(name) == 0 || len(name) > MaxAppNameLen || !appNamePattern.MatchString(name) {
+		return store.NewApp{}, fmt.Errorf("name must be 1-%d characters of a-z, 0-9 and '-', and must not start or end with '-'", MaxAppNameLen)
 	}
 	repo, err := webhook.ParseRepo(r.RepoURL)
 	if err != nil {
@@ -206,7 +207,7 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toAppResponse(app))
+	writeJSON(w, http.StatusCreated, s.toAppResponse(app))
 }
 
 func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +215,7 @@ func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, toAppResponse(app))
+	writeJSON(w, http.StatusOK, s.toAppResponse(app))
 }
 
 // validate는 요청을 검증하고 저장할 값을 돌려준다.
@@ -251,7 +252,7 @@ func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAppResponse(app))
+	writeJSON(w, http.StatusOK, s.toAppResponse(app))
 }
 
 // loadApp은 경로의 이름으로 앱을 찾는다. 없으면 404를 쓰고 false를 돌려준다.

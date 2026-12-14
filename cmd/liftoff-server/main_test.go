@@ -149,6 +149,38 @@ func TestClientIPHeader(t *testing.T) {
 	}
 }
 
+func TestAppDomain(t *testing.T) {
+	longLabel := strings.Repeat("a", 63)
+	longDomain := strings.Repeat(longLabel+".", 3) + strings.Repeat("a", 28)
+	for _, ok := range []string{"", "app-1.mainship.site", "localhost", longDomain} {
+		t.Setenv("LIFTOFF_APP_DOMAIN", ok)
+		if got, err := appDomain(os.Getenv); err != nil || got != ok {
+			t.Errorf("appDomain(%q) = %q, %v, want the value as given", ok, got, err)
+		}
+	}
+}
+
+// 잘못된 앱 도메인은 DB에 연결하기 전에 값이 담긴 오류로 시작을 막는다.
+func TestRunRejectsBadAppDomain(t *testing.T) {
+	longLabel := strings.Repeat("a", 63)
+	for _, bad := range []string{
+		"Mainship.site", "mainship.site.", strings.Repeat("a", 64),
+		strings.Repeat(longLabel+".", 3) + strings.Repeat("a", 29),
+		"mainship..site", "-mainship.site", "mainship-.site", "main_ship.site",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
+			t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
+			t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
+			t.Setenv("LIFTOFF_CLIENT_IP_HEADER", "")
+			t.Setenv("LIFTOFF_APP_DOMAIN", bad)
+			if err := run(discardLogger()); err == nil || !strings.Contains(err.Error(), "LIFTOFF_APP_DOMAIN "+strconv.Quote(bad)) {
+				t.Fatalf("run() = %v, want an LIFTOFF_APP_DOMAIN error with %q", err, bad)
+			}
+		})
+	}
+}
+
 func TestOperatorToken(t *testing.T) {
 	env := map[string]string{"LIFTOFF_OPERATOR_TOKEN": secretToken}
 	got, err := operatorToken(func(key string) string { return env[key] })

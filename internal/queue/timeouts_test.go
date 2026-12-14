@@ -10,6 +10,18 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
+func TestDeployJobHost(t *testing.T) {
+	job := queue.Job{AppName: "blog"}
+	for _, c := range []struct{ domain, want string }{
+		{"", "blog.localhost"},
+		{"mainship.site", "blog.mainship.site"},
+	} {
+		if got := job.DeployJob(c.domain).Host; got != c.want {
+			t.Errorf("DeployJob(%q).Host = %q, want %q", c.domain, got, c.want)
+		}
+	}
+}
+
 // 작업 차례를 잡을 때 앱에 정한 헬스체크 대기와 종료 대기를 읽는다. 정하지 않았으면 0이다. 진행 중인 작업은 잡을 때 읽은
 // 값으로 끝까지 가고, 그 뒤에 바꾼 값은 다음 작업 차례부터 쓴다.
 func TestJobCarriesAppTimeouts(t *testing.T) {
@@ -36,7 +48,7 @@ func TestJobCarriesAppTimeouts(t *testing.T) {
 	if job == nil || job.AppName != "blog" || job.DeployTimeout != 45*time.Second || job.StopTimeout != 20*time.Second {
 		t.Fatalf("blog job = %+v, want 45s and 20s", job)
 	}
-	if dj := job.DeployJob(); dj.DeployTimeout != 45*time.Second || dj.StopTimeout != 20*time.Second {
+	if dj := job.DeployJob(""); dj.DeployTimeout != 45*time.Second || dj.StopTimeout != 20*time.Second {
 		t.Fatalf("deploy job timeouts = %s and %s, want 45s and 20s", dj.DeployTimeout, dj.StopTimeout)
 	}
 	// 진행 중에 바꿔도 이 작업은 그대로이고, 다음 작업 차례가 바뀐 값을 읽는다.

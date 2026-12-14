@@ -18,14 +18,14 @@
   - `liftoff-infra/README.md` — 3단위 절차(AWS 가입·플랜 확인부터 VM 교체 시 앱 다시 올리기까지)
 
 ## 작업 순서
-- [ ] 1. **앱 주소 도메인 설정** (요구 4)
+- [x] 1. **앱 주소 도메인 설정** (요구 4)
   - `internal/deploy`에 `AppHost(app, domain string) string`을 두고 도메인이 비면 `localhost`를 쓴다. 지금 `.localhost`를 붙이는 세 곳(`internal/api/apps.go:105`, `internal/queue/queue.go:106`, `internal/remote/runner.go:530`)을 모두 이 함수로 바꾼다. 도메인 값은 `api.Server.AppDomain`, `remote.Runner.AppDomain`이 들고, `queue.Job.DeployJob`은 도메인을 인자로 받는다(러너가 넘김).
-  - `cmd/liftoff-server`: `LIFTOFF_APP_DOMAIN`이 비면 끔(`localhost`). 값은 소문자 DNS 이름(라벨 1~63자, `a-z0-9-`, 하이픈으로 시작·끝 안 됨, 끝 점 없음)이고, 가장 긴 앱 이름(32자)을 붙여도 253자 안이어야 한다. 아니면 DB 연결 전에 값을 담은 오류로 시작하지 않는다. 같은 값을 api와 러너에 넘긴다.
+  - `cmd/liftoff-server`: `LIFTOFF_APP_DOMAIN`이 비면 지금처럼 `<앱>.localhost`를 쓴다. 값은 소문자 DNS 이름(라벨 1~63자, `a-z0-9-`, 하이픈으로 시작·끝 안 됨, 끝 점 없음)이고, 가장 긴 앱 이름(32자)을 붙여도 253자 안이어야 한다. 아니면 DB 연결 전에 값을 담은 오류로 시작하지 않는다. 같은 값을 api와 러너에 넘긴다.
   - `docs/operations.md`: 서버 표에 `LIFTOFF_APP_DOMAIN`을 넣고, 에이전트가 처음 붙기 전에 모든 서버에 같은 값을 넣으며 운영 중에 바꾸면 앱마다 다시 배포해야 새 주소로 등록된다고 적는다. "머신 설정 전제" 절에 설정 위치(`liftoff-infra/aws/cloud-init.yaml`)를 적는다.
   - e2e: `systemOptions`에 앱 도메인을 두고 `loseApp`·응답 확인이 도메인을 따른다. 새 시험은 도메인을 설정해 앱을 배포하고, 조회 응답의 `host`가 `<앱>.<도메인>`이며 그 호스트로 응답하고, 프록시에서 앱을 지운 뒤 재배포 없이 같은 호스트가 같은 커밋으로 돌아오는지 본다.
   - 파일: `internal/deploy/host.go`, `internal/deploy/host_test.go`, `internal/api/api.go`, `internal/api/apps.go`, `internal/api/api_test.go`, `internal/queue/queue.go`, `internal/queue/timeouts_test.go`, `internal/queue/requests_test.go`, `internal/remote/runner.go`, `internal/remote/`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`, `test/e2e/system_test.go`, `test/e2e/proxycheck_test.go`, `docs/operations.md`
   - 테스트: `make test PKG='./internal/deploy/ ./internal/api/ ./internal/queue/ ./internal/remote/ ./cmd/liftoff-server/'`, `make lint`, `make e2e RUN='TestProxyRepair'`(새 시험 이름도 `TestProxyRepair`로 시작)
-- [ ] 2. **검증 앱** (완료 기준 2~5의 관측 수단)
+- [x] 2. **검증 앱** (완료 기준 2~5의 관측 수단)
   - 기존 `test/e2e/testdata/sampleapp/`의 동작(커밋 SHA 응답, 설정한 헬스체크 지연, 연결 시도 `probe`)을 바탕으로, 저장소에 그대로 넣어 쓸 수 있는 다단계 Dockerfile 앱을 만든다. 추가: 받은 요청 헤더(`X-Forwarded-Proto` 등) 응답, 빌드 단계 `RUN`에서 `probe.json`에 적은 대상(B의 내부 주소·포트, IMDS의 토큰 요청과 토큰 없는 요청)으로 연결을 시도해 결과를 이미지에 남기고 응답으로 보여 줌, 실행 중 같은 대상 시도. 연결이 되거나 HTTP 응답을 받으면 "연결됨", 시도 자체가 실행되지 않으면 결과 없음으로 보인다.
   - README에 두 계정 저장소에 넣는 법, 헬스체크를 늦게 통과하는 커밋 만드는 법, `probe.json`을 바꿔 빌드 캐시를 무효화하는 법을 적는다. 두 계정 저장소 생성·push는 사용자가 한다.
   - 파일: `test/cloudverify/`
@@ -67,3 +67,4 @@
 - 에이전트 이미지는 AWS 안의 ECR에 두고 인스턴스 역할로 받는다(장기 자격 증명 없음). 6단위의 자동 게시가 같은 저장소를 쓴다.
 - 앱 호스트 규칙은 `internal/deploy`에 하나만 둔다. 여러 VM 라우팅은 그 작업에서 배포 대상 구현으로 추가한다.
 - 검증 앱 두 계정 저장소는 사용자가 만든다. 소스는 `test/cloudverify/`에서 복사한다.
+- 검증 앱은 다른 저장소 루트에 그대로 복사해 빌드하도록 `test/cloudverify/`에 별도 `go.mod`를 둔다. 그래서 루트 `make lint`·`go vet ./...` 대상에서 빠지므로, 같은 golangci-lint 설정으로 그 폴더에서 따로 돌린다.

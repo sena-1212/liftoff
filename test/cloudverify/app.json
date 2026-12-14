@@ -1,0 +1,6 @@
+{
+  "name": "cloudverify",
+  "port": 8080,
+  "health_path": "/up",
+  "health_delay_ms": 0
+}
