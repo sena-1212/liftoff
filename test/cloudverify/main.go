@@ -64,10 +64,6 @@ func loadAppConfig(path string) (appConfig, error) {
 	case "/", "/headers", "/probe": // 이 앱의 다른 경로와 겹친다
 		return cfg, fmt.Errorf("%s: health_path %q는 쓸 수 없다", path, cfg.HealthPath)
 	}
-	// ServeMux 패턴 문법(와일드카드 {…}, 메서드·호스트 구분 공백)이 들어가면 다른 경로와 겹쳐 시작 중에 패닉한다.
-	if strings.ContainsAny(cfg.HealthPath, "{} \t") {
-		return cfg, fmt.Errorf("%s: health_path %q는 리터럴 경로여야 한다", path, cfg.HealthPath)
-	}
 	if cfg.Port < 1 || cfg.Port > 65535 || !strings.HasPrefix(cfg.HealthPath, "/") || cfg.HealthDelayMS < 0 {
 		return cfg, fmt.Errorf("%s: port, health_path, health_delay_ms 값이 올바르지 않다", path)
 	}
@@ -290,16 +286,31 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	started := time.Now()
 	info := map[string]string{
 		"app":        cfg.Name,
 		"sha":        os.Getenv("LIFTOFF_COMMIT_SHA"),
 		"deployment": os.Getenv("LIFTOFF_DEPLOYMENT_ID"),
 	}
 
+	mux := newMux(cfg, info, time.Now())
+
+	addr := fmt.Sprintf(":%d", cfg.Port)
+	log.Printf("cloudverify %q listening on %s (health %s, delay %dms)", cfg.Name, addr, cfg.HealthPath, cfg.HealthDelayMS)
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	log.Fatal(srv.ListenAndServe())
+}
+
+// newMux는 앱의 경로를 등록한다. started는 헬스체크 지연의 기준 시각이다.
+func newMux(cfg appConfig, info map[string]string, started time.Time) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/{$}", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, info) })
-	mux.HandleFunc(cfg.HealthPath, func(w http.ResponseWriter, _ *http.Request) {
+	// 헬스 경로는 운영자가 쓴 값이라 ServeMux 패턴으로 등록하지 않는다(패턴 문법·인코딩된 경로가 다른 경로와
+	// 겹쳐 시작 중에 패닉할 수 있다). 다른 경로에 맞지 않은 요청에서 경로 문자열을 그대로 비교한다.
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != cfg.HealthPath {
+			http.NotFound(w, r)
+			return
+		}
 		if time.Since(started) < time.Duration(cfg.HealthDelayMS)*time.Millisecond {
 			http.Error(w, "not ready", http.StatusServiceUnavailable)
 			return
@@ -327,9 +338,5 @@ func main() {
 		out["runtime"] = runtimeProbe.measure(probeConfigPath)
 		writeJSON(w, out)
 	})
-
-	addr := fmt.Sprintf(":%d", cfg.Port)
-	log.Printf("cloudverify %q listening on %s (health %s, delay %dms)", cfg.Name, addr, cfg.HealthPath, cfg.HealthDelayMS)
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	log.Fatal(srv.ListenAndServe())
+	return mux
 }

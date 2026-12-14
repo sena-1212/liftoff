@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestAttempt(t *testing.T) {
@@ -85,22 +86,22 @@ func TestRuntimeProbeSharesMeasurement(t *testing.T) {
 	}
 }
 
-func TestLoadAppConfigRejectsPatternHealthPath(t *testing.T) {
-	for _, health := range []string{"/{$}", "/up/{x}", "GET /up", "/"} {
-		path := filepath.Join(t.TempDir(), "app.json")
-		data := fmt.Sprintf(`{"name":"a","port":8080,"health_path":%q}`, health)
-		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := loadAppConfig(path); err == nil {
-			t.Errorf("health_path %q accepted, want error", health)
-		}
-	}
-	path := filepath.Join(t.TempDir(), "app.json")
-	if err := os.WriteFile(path, []byte(`{"name":"a","port":8080,"health_path":"/ready"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadAppConfig(path); err != nil {
-		t.Errorf("health_path /ready rejected: %v", err)
+func TestHealthPathIsLiteral(t *testing.T) {
+	for _, health := range []string{"/up", "/{$}", "/%70robe", "/up/{x}", "/up x"} {
+		t.Run(health, func(t *testing.T) {
+			mux := newMux(appConfig{Name: "a", Port: 8080, HealthPath: health}, map[string]string{}, time.Now())
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.URL.Path = health
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Errorf("GET %q = %d, want 200", health, rec.Code)
+			}
+			rec = httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/other", nil))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("GET /other = %d, want 404", rec.Code)
+			}
+		})
 	}
 }

@@ -20,7 +20,7 @@ Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·�
 - `연결됨`은 TCP 연결이 성립했거나 HTTP 응답을 받은 경우다. IMDSv2를 요구하는 VM에 토큰 없이 요청해 `HTTP 401 Unauthorized`를 받아도 메타데이터에 닿은 것이다.
 - `차단`은 실제 연결 시도가 거부되거나 시간 제한(대상당 3초)을 넘긴 경우다. 사유는 `detail`에서 확인한다.
 - `확인 불가`는 잘못된 설정·URL, 요청 생성 실패, DNS 해석 실패 등으로 연결 시도 결과를 확인할 수 없는 경우다. 빌드 결과가 없거나 `build.error`가 있는 경우도 여기에 해당한다. 빌드와 실행 중 측정 모두에서 모든 대상이 `차단`이어야 격리 검증을 통과한다.
-- `build.ran_at`은 그 `RUN`이 실제로 돈 시각(UTC), `build.deployment`는 그 `RUN`을 실행한 배포 ID다. `build.deployment`가 `/`의 `deployment`와 다르면 이번 배포의 결과가 아니므로 검증에 쓰지 않는다.
+- `build.ran_at`은 그 `RUN`이 실제로 돈 시각(UTC), `build.deployment`는 그 `RUN`을 실행한 배포 ID다. `build.deployment`와 `/`의 `deployment`가 둘 다 검증하려는 배포의 ID(Liftoff 배포 이력)와 같아야 이번 배포의 결과다. 이전 이미지가 계속 응답하면 두 값이 이전 ID로 서로 같을 수 있으니 이력의 ID와 비교한다.
 
 ## 헬스체크를 늦게 통과하는 커밋 만들기
 `app.json`의 `health_delay_ms`를 `15000`(15초)으로 고쳐 push한다. 새 컨테이너가 시작하고 15초 동안 `/up`이 503이므로, Liftoff가 헬스체크를 기다리는 동안 기존 커밋이 계속 응답해야 한다. 전환 뒤에는 `/`의 `sha`가 새 커밋이다. 기본 배포 대기는 30초다. 더 긴 지연을 시험하려면 먼저 `PATCH /apps/{name}`에서 `deploy_timeout_seconds`를 지연보다 여유 있게 늘린다. 헬스체크 지연을 되돌릴 때는 `0`으로 고친다.
