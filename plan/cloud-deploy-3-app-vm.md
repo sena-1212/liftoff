@@ -31,7 +31,7 @@
   - README에 두 계정 저장소에 넣는 법, 헬스체크를 늦게 통과하는 커밋 만드는 법, `probe.json`을 바꿔 빌드 캐시를 무효화하는 법을 적는다. 두 계정 저장소 생성·push는 사용자가 한다.
   - 파일: `test/cloudverify/`
   - 테스트: 로컬에서 `docker build`·`docker run`으로 SHA·헤더·지연·probe 응답 확인, `make lint`
-- [ ] 3. **GCP 서버에 앱 도메인 전달** (요구 4)
+- [x] 3. **GCP 서버에 앱 도메인 전달** (요구 4)
   - 저장소 루트의 GCP 루트를 `control-plane/gcp/`로 옮긴다(state는 백엔드 prefix로 정해져 그대로다). 옮긴 루트 변수 `app_domain`(기본 빈 값)을 서버 유닛 환경 `LIFTOFF_APP_DOMAIN`으로 넘긴다. 운영 값은 `mainship.site`. 지금 서버는 이미지 다이제스트를 고정하므로, 1번이 들어간 서버 이미지를 2단위 절차로 올리고 새 다이제스트와 `app_domain`을 모든 서버에 함께 적용한 뒤에 앱 VM 에이전트를 연결한다(README 순서).
   - 파일: `liftoff-infra/control-plane/gcp/`, `liftoff-infra/README.md`
   - 테스트: 옮긴 직후(변수 변경 전) `terraform init` 뒤 `terraform plan`이 No changes, 변경 뒤 `terraform fmt -check`, `terraform validate`, `terraform plan`이 VM 메타데이터(다이제스트·환경 변수) 변경만 보이는지
