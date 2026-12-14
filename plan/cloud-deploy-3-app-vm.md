@@ -1,6 +1,6 @@
 # cloud-deploy-3-app-vm
 
-`spec/cloud-deploy-3-app-vm.md`를 구현한다. 사용자 앱을 AWS 서울의 Liftoff 관리 VM 한 대에 올리고, 서로 다른 GitHub 계정의 검증 앱 두 개가 각자 `https://<앱>.mainship.site`로 응답하게 한다. `liftoff`에는 앱 주소 도메인 설정과 검증 앱 소스만 더하고(PR 하나), 인프라는 `sena-1212/liftoff-infra`를 역할별로 나눠 기존 GCP 서버 루트를 `control-plane/gcp/`로 옮겨 서버 환경 변수만 고치고, 사용자 앱이 도는 곳의 AWS 루트를 `app-runtime/aws/`에 새로 둔다(그 저장소의 PR 하나). 3단위 다음은 5단위(빌드 서비스)다.
+`spec/cloud-deploy-3-app-vm.md`를 구현한다. 사용자 앱을 AWS 시드니의 Liftoff 관리 VM 한 대에 올리고, 서로 다른 GitHub 계정의 검증 앱 두 개가 각자 `https://<앱>.mainship.site`로 응답하게 한다. `liftoff`에는 앱 주소 도메인 설정과 검증 앱 소스만 더하고(PR 하나), 인프라는 `sena-1212/liftoff-infra`를 역할별로 나눠 기존 GCP 서버 루트를 `control-plane/gcp/`로 옮겨 서버 환경 변수만 고치고, 사용자 앱이 도는 곳의 AWS 루트를 `app-runtime/aws/`에 새로 둔다(그 저장소의 PR 하나). 3단위 다음은 5단위(빌드 서비스)다.
 
 ## 바뀌는 파일
 - `internal/deploy/host.go`, `internal/deploy/host_test.go` — 앱 이름과 앱 도메인으로 공개 호스트를 만드는 규칙 하나(`AppHost`)
@@ -60,7 +60,7 @@
 - 운영: 5번의 spec 검증 방법.
 
 ## 결정·메모
-- 인스턴스: `m7i-flex.large`(2 vCPU, 8 GiB). 무료 플랜 대상 목록에 있다. 하루 10시간이면 월 약 $40(컴퓨팅 약 $35, 꺼져 있어도 나가는 디스크 약 $2.4, 공인 IPv4 $0.005/시간, 서울 $0.11771/시간 기준 추정)이고 계속 켜면 월 약 $93. 기본 크레딧은 $100(추가 $100은 활동 조건부)이라 약 2.5개월에 끝날 수 있으므로, 첫 apply 전에 실제 잔액·만료일로 예상 소진일보다 앞에 재검토일을 잡는다.
+- 인스턴스: `m7i-flex.large`(2 vCPU, 8 GiB). 무료 플랜 대상 목록에 있다. 시드니 단가($0.1197/시간)로 하루 10시간이면 월 약 $41(디스크 약 $2.9는 꺼져 있어도 나감, 공인 IPv4 $0.005/시간), 계속 켜면 월 약 $94. 크레딧 $200·플랜 만료일 2027-06-14 기준으로 재검토일을 2027-04-12로 잡았다(liftoff-infra README 4부 2).
 - 메타데이터 차단은 홉 제한 1에 `DOCKER-USER` 규칙을 더한다. 홉 제한만으로는 연결 자체가 남아 spec 기준에 못 미친다. 2단위에서 같은 주소가 DNS여서 막혔던 문제는 AWS에서는 DNS 주소가 달라 생기지 않는다.
 - kamal-proxy는 systemd가 매번 새로 만들지 않고 Docker 재시작 정책으로 같은 컨테이너를 살린다. 앱 네트워크 연결은 컨테이너에 붙어 있어, 새로 만들면 등록이 남아도 앱에 닿지 않는다.
 - `liftoff-infra`는 역할(`control-plane/` Liftoff 서비스, `app-runtime/` 사용자 앱이 도는 곳) 아래에 클라우드로 나눈다. Liftoff 서버도 다른 클라우드에 올릴 수 있게 되면 클라우드 이름만으로는 어느 쪽 코드인지 구분되지 않기 때문이다. 나중에 Liftoff가 CSP API로 VM을 직접 만들면 `app-runtime/<클라우드>/`에는 VM이 빠지고 네트워크·역할·권한·레지스트리·도메인 같은 바탕만 남는다.
@@ -73,3 +73,4 @@
 - 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 켠다. VM 교체 뒤 앱을 다시 올리는 절차가 최신 배포 API를 쓰고, 새 서버 이미지와 새 에이전트 이미지를 함께 올려 운영 문서의 켜는 조건을 만족한다.
 - 서버에 `LIFTOFF_CONTAINER_RESTART_ENABLED=true`도 켠다. 앱 컨테이너는 `unless-stopped`라 Docker 데몬이 비정상 종료되면 멈춘 채 남으므로, 요구 1의 재배포 없는 복구를 위해 Liftoff의 컨테이너 다시 시작 기능을 쓴다(Docker `live-restore`는 쓰지 않는다).
 - 앱 VM은 꺼 둔 상태에서도 재적용이 VM을 바꾸지 않게 공인 IP 할당 여부를 `ignore_changes`에 넣고, 실수 삭제를 막는 종료 보호를 켠다. 비밀이 아닌 운영 값(`enable_vm`, 에이전트 이미지 다이제스트, Tunnel 토큰 회전 번호)은 커밋되는 `ops.auto.tfvars`에 두어 운영자·PC가 달라도 같은 값으로 plan한다.
+- 리전은 시드니(`ap-southeast-2`)다. AWS 계정이 Google 로그인 간편 가입(프로젝트 계정)이라 AWS가 관리하는 정책으로 허용 리전이 시드니·`us-east-1`·`us-west-2`뿐이고 IAM Identity Center를 쓸 수 없다. 무료 크레딧은 한 사람에게 한 번이라 새 계정으로 옮기지 않는다. CLI 인증은 `aws login`이다. 서울이 필요해지면(늦어도 무료 플랜이 끝날 때) 유료 전환과 고급 기능 활성화 뒤 리전 변수를 바꿔 VM을 다시 만든다. 한국 사용자는 Cloudflare 서울 엣지를 거쳐 들어오고 엣지와 VM 사이 왕복만 늘어난다.
