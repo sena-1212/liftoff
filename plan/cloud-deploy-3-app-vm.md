@@ -13,7 +13,7 @@
 - `docs/operations.md` — 서버 환경 변수 표에 `LIFTOFF_APP_DOMAIN`과 적용 순서, 머신 설정 전제가 어디서 설정되는지
 - `units/cloud-deploy.md` — 끝나면 3단위 상태를 `완료`로
 - 다른 저장소 `sena-1212/liftoff-infra`:
-  - `liftoff-infra/control-plane/gcp/` — 저장소 루트의 기존 GCP 서버 루트를 옮긴 곳. 그중 `cloud-init.yaml`, `server.tf`, `variables.tf`, `terraform.tfvars.example`을 고쳐 `LIFTOFF_APP_DOMAIN`과 `LIFTOFF_DEPLOY_LATEST_ENABLED=true` 전달
+  - `liftoff-infra/control-plane/gcp/` — 저장소 루트의 기존 GCP 서버 루트를 옮긴 곳. 그중 `cloud-init.yaml`, `server.tf`, `variables.tf`, `terraform.tfvars.example`을 고쳐 `LIFTOFF_APP_DOMAIN`, `LIFTOFF_DEPLOY_LATEST_ENABLED=true`, `LIFTOFF_CONTAINER_RESTART_ENABLED=true` 전달
   - `liftoff-infra/app-runtime/aws/` — AWS·`mainship.site`용 새 Terraform 루트(`versions.tf`, `providers.tf`, `variables.tf`, `outputs.tf`, `network.tf`, `iam.tf`, `registry.tf`, `secrets.tf`, `vm.tf`, `cloud-init.yaml`, `cloudflare.tf`, `budget.tf`, `terraform.tfvars.example`, `.terraform.lock.hcl`)
   - `liftoff-infra/README.md` — 저장소 구성(역할 → 클라우드), 바뀐 경로, 3단위 절차(AWS 가입·플랜 확인부터 VM 교체 시 앱 다시 올리기까지)
   - `liftoff-infra/.github/` — CI의 validate·tflint와 Dependabot이 두 루트를 모두 보게
@@ -71,3 +71,5 @@
 - 검증 앱 두 계정 저장소는 사용자가 만든다. 소스는 `test/cloudverify/`에서 복사한다.
 - 검증 앱은 다른 저장소 루트에 그대로 복사해 빌드하도록 `test/cloudverify/`에 별도 `go.mod`를 둔다. 그래서 루트 `make lint`·`go vet ./...` 대상에서 빠지므로, 같은 golangci-lint 설정으로 그 폴더에서 따로 돌린다.
 - 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 켠다. VM 교체 뒤 앱을 다시 올리는 절차가 최신 배포 API를 쓰고, 새 서버 이미지와 새 에이전트 이미지를 함께 올려 운영 문서의 켜는 조건을 만족한다.
+- 서버에 `LIFTOFF_CONTAINER_RESTART_ENABLED=true`도 켠다. 앱 컨테이너는 `unless-stopped`라 Docker 데몬이 비정상 종료되면 멈춘 채 남으므로, 요구 1의 재배포 없는 복구를 위해 Liftoff의 컨테이너 다시 시작 기능을 쓴다(Docker `live-restore`는 쓰지 않는다).
+- 앱 VM은 꺼 둔 상태에서도 재적용이 VM을 바꾸지 않게 공인 IP 할당 여부를 `ignore_changes`에 넣고, 실수 삭제를 막는 종료 보호를 켠다. 비밀이 아닌 운영 값(`enable_vm`, 에이전트 이미지 다이제스트, Tunnel 토큰 회전 번호)은 커밋되는 `ops.auto.tfvars`에 두어 운영자·PC가 달라도 같은 값으로 plan한다.
