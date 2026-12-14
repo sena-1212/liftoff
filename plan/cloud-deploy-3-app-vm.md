@@ -1,6 +1,6 @@
 # cloud-deploy-3-app-vm
 
-`spec/cloud-deploy-3-app-vm.md`를 구현한다. 사용자 앱을 AWS 서울의 Liftoff 관리 VM 한 대에 올리고, 서로 다른 GitHub 계정의 검증 앱 두 개가 각자 `https://<앱>.mainship.site`로 응답하게 한다. `liftoff`에는 앱 주소 도메인 설정과 검증 앱 소스만 더하고(PR 하나), 인프라는 `sena-1212/liftoff-infra`에 AWS용 Terraform 루트를 새로 두고 GCP 루트는 서버 환경 변수만 고친다(그 저장소의 PR 하나). 3단위 다음은 5단위(빌드 서비스)다.
+`spec/cloud-deploy-3-app-vm.md`를 구현한다. 사용자 앱을 AWS 서울의 Liftoff 관리 VM 한 대에 올리고, 서로 다른 GitHub 계정의 검증 앱 두 개가 각자 `https://<앱>.mainship.site`로 응답하게 한다. `liftoff`에는 앱 주소 도메인 설정과 검증 앱 소스만 더하고(PR 하나), 인프라는 `sena-1212/liftoff-infra`를 역할별로 나눠 기존 GCP 서버 루트를 `control-plane/gcp/`로 옮겨 서버 환경 변수만 고치고, 사용자 앱이 도는 곳의 AWS 루트를 `app-runtime/aws/`에 새로 둔다(그 저장소의 PR 하나). 3단위 다음은 5단위(빌드 서비스)다.
 
 ## 바뀌는 파일
 - `internal/deploy/host.go`, `internal/deploy/host_test.go` — 앱 이름과 앱 도메인으로 공개 호스트를 만드는 규칙 하나(`AppHost`)
@@ -13,15 +13,15 @@
 - `docs/operations.md` — 서버 환경 변수 표에 `LIFTOFF_APP_DOMAIN`과 적용 순서, 머신 설정 전제가 어디서 설정되는지
 - `units/cloud-deploy.md` — 끝나면 3단위 상태를 `완료`로
 - 다른 저장소 `sena-1212/liftoff-infra`:
-  - `liftoff-infra/cloud-init.yaml`, `liftoff-infra/server.tf`, `liftoff-infra/variables.tf`, `liftoff-infra/terraform.tfvars.example` — GCP 서버에 `LIFTOFF_APP_DOMAIN` 전달
-  - `liftoff-infra/aws/` — AWS·`mainship.site`용 새 Terraform 루트(`versions.tf`, `providers.tf`, `variables.tf`, `outputs.tf`, `network.tf`, `iam.tf`, `registry.tf`, `secrets.tf`, `vm.tf`, `cloud-init.yaml`, `cloudflare.tf`, `budget.tf`, `terraform.tfvars.example`, `.terraform.lock.hcl`)
-  - `liftoff-infra/README.md` — 3단위 절차(AWS 가입·플랜 확인부터 VM 교체 시 앱 다시 올리기까지)
+  - `liftoff-infra/control-plane/gcp/` — 저장소 루트의 기존 GCP 서버 루트를 옮긴 곳. 그중 `cloud-init.yaml`, `server.tf`, `variables.tf`, `terraform.tfvars.example`을 고쳐 `LIFTOFF_APP_DOMAIN` 전달
+  - `liftoff-infra/app-runtime/aws/` — AWS·`mainship.site`용 새 Terraform 루트(`versions.tf`, `providers.tf`, `variables.tf`, `outputs.tf`, `network.tf`, `iam.tf`, `registry.tf`, `secrets.tf`, `vm.tf`, `cloud-init.yaml`, `cloudflare.tf`, `budget.tf`, `terraform.tfvars.example`, `.terraform.lock.hcl`)
+  - `liftoff-infra/README.md` — 저장소 구성(역할 → 클라우드), 바뀐 경로, 3단위 절차(AWS 가입·플랜 확인부터 VM 교체 시 앱 다시 올리기까지)
 
 ## 작업 순서
 - [x] 1. **앱 주소 도메인 설정** (요구 4)
   - `internal/deploy`에 `AppHost(app, domain string) string`을 두고 도메인이 비면 `localhost`를 쓴다. 지금 `.localhost`를 붙이는 세 곳(`internal/api/apps.go:105`, `internal/queue/queue.go:106`, `internal/remote/runner.go:530`)을 모두 이 함수로 바꾼다. 도메인 값은 `api.Server.AppDomain`, `remote.Runner.AppDomain`이 들고, `queue.Job.DeployJob`은 도메인을 인자로 받는다(러너가 넘김).
   - `cmd/liftoff-server`: `LIFTOFF_APP_DOMAIN`이 비면 지금처럼 `<앱>.localhost`를 쓴다. 값은 소문자 DNS 이름(라벨 1~63자, `a-z0-9-`, 하이픈으로 시작·끝 안 됨, 끝 점 없음)이고, 가장 긴 앱 이름(32자)을 붙여도 253자 안이어야 한다. 아니면 DB 연결 전에 값을 담은 오류로 시작하지 않는다. 같은 값을 api와 러너에 넘긴다.
-  - `docs/operations.md`: 서버 표에 `LIFTOFF_APP_DOMAIN`을 넣고, 에이전트가 처음 붙기 전에 모든 서버에 같은 값을 넣으며 운영 중에 바꾸면 앱마다 다시 배포해야 새 주소로 등록된다고 적는다. "머신 설정 전제" 절에 설정 위치(`liftoff-infra/aws/cloud-init.yaml`)를 적는다.
+  - `docs/operations.md`: 서버 표에 `LIFTOFF_APP_DOMAIN`을 넣고, 에이전트가 처음 붙기 전에 모든 서버에 같은 값을 넣으며 운영 중에 바꾸면 앱마다 다시 배포해야 새 주소로 등록된다고 적는다. "머신 설정 전제" 절에 설정 위치(`liftoff-infra/app-runtime/aws/cloud-init.yaml`)를 적는다.
   - e2e: `systemOptions`에 앱 도메인을 두고 `loseApp`·응답 확인이 도메인을 따른다. 새 시험은 도메인을 설정해 앱을 배포하고, 조회 응답의 `host`가 `<앱>.<도메인>`이며 그 호스트로 응답하고, 프록시에서 앱을 지운 뒤 재배포 없이 같은 호스트가 같은 커밋으로 돌아오는지 본다.
   - 파일: `internal/deploy/host.go`, `internal/deploy/host_test.go`, `internal/api/api.go`, `internal/api/apps.go`, `internal/api/api_test.go`, `internal/queue/queue.go`, `internal/queue/timeouts_test.go`, `internal/queue/requests_test.go`, `internal/remote/runner.go`, `internal/remote/`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`, `test/e2e/system_test.go`, `test/e2e/proxycheck_test.go`, `docs/operations.md`
   - 테스트: `make test PKG='./internal/deploy/ ./internal/api/ ./internal/queue/ ./internal/remote/ ./cmd/liftoff-server/'`, `make lint`, `make e2e RUN='TestProxyRepair'`(새 시험 이름도 `TestProxyRepair`로 시작)
@@ -31,11 +31,11 @@
   - 파일: `test/cloudverify/`
   - 테스트: 로컬에서 `docker build`·`docker run`으로 SHA·헤더·지연·probe 응답 확인, `make lint`
 - [ ] 3. **GCP 서버에 앱 도메인 전달** (요구 4)
-  - GCP 루트 변수 `app_domain`(기본 빈 값)을 서버 유닛 환경 `LIFTOFF_APP_DOMAIN`으로 넘긴다. 운영 값은 `mainship.site`. 지금 서버는 이미지 다이제스트를 고정하므로, 1번이 들어간 서버 이미지를 2단위 절차로 올리고 새 다이제스트와 `app_domain`을 모든 서버에 함께 적용한 뒤에 앱 VM 에이전트를 연결한다(README 순서).
-  - 파일: `liftoff-infra/cloud-init.yaml`, `liftoff-infra/server.tf`, `liftoff-infra/variables.tf`, `liftoff-infra/terraform.tfvars.example`, `liftoff-infra/README.md`
-  - 테스트: `terraform fmt -check`, `terraform validate`, `terraform plan`이 VM 메타데이터(다이제스트·환경 변수) 변경만 보이는지
+  - 저장소 루트의 GCP 루트를 `control-plane/gcp/`로 옮긴다(state는 백엔드 prefix로 정해져 그대로다). 옮긴 루트 변수 `app_domain`(기본 빈 값)을 서버 유닛 환경 `LIFTOFF_APP_DOMAIN`으로 넘긴다. 운영 값은 `mainship.site`. 지금 서버는 이미지 다이제스트를 고정하므로, 1번이 들어간 서버 이미지를 2단위 절차로 올리고 새 다이제스트와 `app_domain`을 모든 서버에 함께 적용한 뒤에 앱 VM 에이전트를 연결한다(README 순서).
+  - 파일: `liftoff-infra/control-plane/gcp/`, `liftoff-infra/README.md`
+  - 테스트: 옮긴 직후(변수 변경 전) `terraform init` 뒤 `terraform plan`이 No changes, 변경 뒤 `terraform fmt -check`, `terraform validate`, `terraform plan`이 VM 메타데이터(다이제스트·환경 변수) 변경만 보이는지
 - [ ] 4. **AWS 루트와 `mainship.site`** (요구 1, 2, 3, 5~11)
-  - 새 루트 `liftoff-infra/aws/`(state는 기존 GCS 버킷의 다른 prefix). 전용 VPC·퍼블릭 서브넷·IGW(NAT 없음), 인바운드 없는 보안 그룹. EC2 `m7i-flex.large`, Amazon Linux 2023, 공인 IPv4 자동 할당, IMDSv2 필수·응답 홉 제한 1·IPv6 엔드포인트 끔, 인스턴스 역할(Session Manager는 AWS 관리 정책 `AmazonSSMManagedInstanceCore`, 세 SSM 파라미터(토큰 둘, 에이전트 이미지 다이제스트) 복호화, ECR 인증 토큰 발급과 `liftoff-agent` 저장소 pull). `user_data`와 AMI는 `ignore_changes`로 두어 재적용이 VM을 멈추거나 바꾸지 않게 하고, 부팅 구성을 바꿀 때는 README의 교체 절차를 쓴다.
+  - 새 루트 `liftoff-infra/app-runtime/aws/`(state는 기존 GCS 버킷의 다른 prefix). 전용 VPC·퍼블릭 서브넷·IGW(NAT 없음), 인바운드 없는 보안 그룹. EC2 `m7i-flex.large`, Amazon Linux 2023, 공인 IPv4 자동 할당, IMDSv2 필수·응답 홉 제한 1·IPv6 엔드포인트 끔, 인스턴스 역할(Session Manager는 AWS 관리 정책 `AmazonSSMManagedInstanceCore`, 세 SSM 파라미터(토큰 둘, 에이전트 이미지 다이제스트) 복호화, ECR 인증 토큰 발급과 `liftoff-agent` 저장소 pull). `user_data`와 AMI는 `ignore_changes`로 두어 재적용이 VM을 멈추거나 바꾸지 않게 하고, 부팅 구성을 바꿀 때는 README의 교체 절차를 쓴다.
   - cloud-init: Docker Engine 설치, `daemon.json`(`default-address-pools`, 로그 `max-size`·`max-file`), `liftoff` 네트워크, `cloudflared`·에이전트 systemd 유닛(`Restart=always`; 에이전트는 부팅마다 SSM에서 토큰과 이미지 다이제스트를 읽고 ECR에 로그인해 받음, `LIFTOFF_SERVER_URL=https://api.mainship.cloud`, `LIFTOFF_MAX_BUILDS=1`), Docker 빌드 캐시 정리 타이머(하루 한 번, `Persistent=true`로 꺼져 있던 동안 놓친 실행을 켤 때 보충).
   - kamal-proxy는 한 번 만든 컨테이너를 Docker 재시작 정책(`always`)으로 다시 시작해, 에이전트가 붙여 둔 앱 네트워크 연결을 장애·재부팅 뒤에도 유지한다(상태 볼륨 유지, 포트 공개 없음). 프록시 컨테이너를 새로 만들 때는 README 절차로 앱 네트워크를 다시 연결한다.
   - 메타데이터: 홉 제한 1은 IMDSv2 토큰 응답만 막으므로, 호스트 방화벽(Docker 문서의 `DOCKER-USER` 체인)에서 Docker 네트워크발 `169.254.169.254` 패킷도 막는다. AWS의 DNS는 다른 주소(`169.254.169.253`, VPC+2)라 2단위의 DNS 예외가 필요 없다. 호스트의 SSM·ECR 자격 증명 요청은 이 체인을 지나지 않는다. Docker 재시작 뒤에도 규칙이 다시 걸리게 유닛으로 둔다.
@@ -44,7 +44,7 @@
   - Cloudflare(`mainship.site` 영역): 앱용 원격 관리 Tunnel과 ingress(`*.mainship.site` → `http://kamal-proxy:80`, 나머지 404), `*` CNAME(프록시 켬) → Tunnel, Always Use HTTPS·최소 TLS 1.2.
   - 예산: 크레딧 제외 실제 비용 기준, 50·90·100% 메일 알림, 금액·메일은 변수.
   - README 3단위 절: AWS 가입과 무료 플랜에서 `m7i-flex.large`·쓰는 서비스 확인(`describe-instance-types` free-tier 필터), 크레딧·만료일·예상 비용과 재검토일, AWS CLI 인증, `mainship.site` 네임서버 위임(DNSSEC 확인)과 영역 ID, Cloudflare API 토큰에 `mainship.site` 권한 추가, GCP 서버 다시 띄우기와 새 서버 이미지·`app_domain` 적용, `default`에 배치된 앱 정리(운영 DB에서 한 번), ECR 생성 → `agent` 타깃 이미지 빌드·push와 다이제스트 등록 → `liftoff-server machine add default`로 토큰 최초 발급과 SSM 등록(교체할 때만 다시) → VM 생성과 에이전트 첫 연결, 에이전트 이미지 갱신, 프록시 컨테이너를 새로 만들 때 앱 네트워크 재연결, VM 교체 뒤 앱 다시 올리기(최신 배포 API).
-  - 파일: `liftoff-infra/aws/`, `liftoff-infra/README.md`
+  - 파일: `liftoff-infra/app-runtime/aws/`, `liftoff-infra/README.md`
   - 테스트: `terraform fmt -check`, `terraform validate`, `terraform plan` 검토, apply 전 Astra 리뷰(정적 검증까지. 부팅·복구 동작은 5번에서 확인)
 - [ ] 5. **운영 적용과 검증** (spec 완료 기준 전부)
   - GCP 서버를 다시 띄우기 전에 사용자에게 묻는다. README 순서대로 적용한다. 두 계정 저장소의 생성·push는 사용자가 하고, 등록·관측은 운영자 API와 스크립트로 한다.
@@ -62,6 +62,7 @@
 - 인스턴스: `m7i-flex.large`(2 vCPU, 8 GiB). 무료 플랜 대상 목록에 있다. 하루 10시간이면 월 약 $39(컴퓨팅 약 $35, 꺼져 있어도 나가는 디스크 약 $2.4, 서울 $0.11771/시간 기준 추정)이고 계속 켜면 월 약 $92. 기본 크레딧은 $100(추가 $100은 활동 조건부)이라 약 2.5개월에 끝날 수 있으므로, 첫 apply 전에 실제 잔액·만료일로 예상 소진일보다 앞에 재검토일을 잡는다.
 - 메타데이터 차단은 홉 제한 1에 `DOCKER-USER` 규칙을 더한다. 홉 제한만으로는 연결 자체가 남아 spec 기준에 못 미친다. 2단위에서 같은 주소가 DNS여서 막혔던 문제는 AWS에서는 DNS 주소가 달라 생기지 않는다.
 - kamal-proxy는 systemd가 매번 새로 만들지 않고 Docker 재시작 정책으로 같은 컨테이너를 살린다. 앱 네트워크 연결은 컨테이너에 붙어 있어, 새로 만들면 등록이 남아도 앱에 닿지 않는다.
+- `liftoff-infra`는 역할(`control-plane/` Liftoff 서비스, `app-runtime/` 사용자 앱이 도는 곳) 아래에 클라우드로 나눈다. Liftoff 서버도 다른 클라우드에 올릴 수 있게 되면 클라우드 이름만으로는 어느 쪽 코드인지 구분되지 않기 때문이다. 나중에 Liftoff가 CSP API로 VM을 직접 만들면 `app-runtime/<클라우드>/`에는 VM이 빠지고 네트워크·역할·권한·레지스트리·도메인 같은 바탕만 남는다.
 - AWS 루트를 GCP 루트와 나눠 앱 VM 변경이 GCP 서버 plan·apply와 섞이지 않게 한다. state는 운영자만 읽는 기존 GCS 버킷을 다른 prefix로 쓴다.
 - 재적용이 VM을 멈추지 않게 `user_data`·AMI 변경을 무시하고, 바꿀 때는 VM 교체 절차를 쓴다. 교체하면 로컬 이미지가 사라지므로 README에 앱 다시 올리기를 둔다(5단위에서 레지스트리로 해소).
 - 에이전트 이미지는 AWS 안의 ECR에 두고 인스턴스 역할로 받는다(장기 자격 증명 없음). 6단위의 자동 게시가 같은 저장소를 쓴다.

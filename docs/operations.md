@@ -115,7 +115,7 @@ Cloud SQL의 `max_connections` 기본값은 등급의 메모리로 정해지고(
 - 인스턴스 조회는 되고 앱의 대상 조회만 실패하면 컨테이너 상태와 `checked_at`은 새로 적지만, 그 컨테이너가 트래픽을 받는지 모르므로 다시 시작하지 않는다.
 
 ## 머신 설정 전제
-Liftoff는 앱마다 Docker 네트워크를 하나씩 만든다. 아래 항목은 `liftoff-infra/aws/cloud-init.yaml`에서 설정한다.
+Liftoff는 앱마다 Docker 네트워크를 하나씩 만든다. 아래 항목은 `liftoff-infra/app-runtime/aws/cloud-init.yaml`에서 설정한다.
 - 앱 네트워크가 많아지면 Docker의 기본 주소 대역이 모자라 새 앱을 띄우지 못한다(배포가 실행 단계에서 실패한다). 앱 수에 맞춰 `/etc/docker/daemon.json`의 `default-address-pools`를 넓힌다.
 - 컨테이너 로그는 Docker가 회전하지 않으면 디스크를 계속 쓴다. 로그 드라이버의 `max-size`와 `max-file`을 정한다.
 - 빌드 캐시는 에이전트가 정리하지 않는다. 주기적으로 `docker builder prune`을 돌린다.
