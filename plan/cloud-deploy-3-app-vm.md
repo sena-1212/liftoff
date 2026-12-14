@@ -10,6 +10,7 @@
 - `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go` — `LIFTOFF_APP_DOMAIN` 읽기·검사·전달
 - `test/e2e/system_test.go`, `test/e2e/proxycheck_test.go` — 앱 도메인 옵션, 도메인을 설정한 재등록 e2e
 - `test/cloudverify/` — 검증 앱 소스(Go 앱, Dockerfile, 사용법 README)
+- `.github/workflows/checks.yml` — 별도 모듈인 검증 앱의 시험을 CI에서 돌림
 - `docs/operations.md` — 서버 환경 변수 표에 `LIFTOFF_APP_DOMAIN`과 적용 순서, 머신 설정 전제가 어디서 설정되는지
 - `units/cloud-deploy.md` — 끝나면 3단위 상태를 `완료`로
 - 다른 저장소 `sena-1212/liftoff-infra`:
@@ -27,8 +28,8 @@
   - 파일: `internal/deploy/host.go`, `internal/deploy/host_test.go`, `internal/api/api.go`, `internal/api/apps.go`, `internal/api/api_test.go`, `internal/queue/queue.go`, `internal/queue/timeouts_test.go`, `internal/queue/requests_test.go`, `internal/remote/runner.go`, `internal/remote/`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`, `test/e2e/system_test.go`, `test/e2e/proxycheck_test.go`, `docs/operations.md`
   - 테스트: `make test PKG='./internal/deploy/ ./internal/api/ ./internal/queue/ ./internal/remote/ ./cmd/liftoff-server/'`, `make lint`, `make e2e RUN='TestProxyRepair'`(새 시험 이름도 `TestProxyRepair`로 시작)
 - [x] 2. **검증 앱** (완료 기준 2~5의 관측 수단)
-  - 기존 `test/e2e/testdata/sampleapp/`의 동작(커밋 SHA 응답, 설정한 헬스체크 지연, 연결 시도 `probe`)을 바탕으로, 저장소에 그대로 넣어 쓸 수 있는 다단계 Dockerfile 앱을 만든다. 추가: 확인에 쓰는 요청 헤더(`Host`, `X-Forwarded-Proto`, `X-Forwarded-For`만) 응답, 빌드 단계 `RUN`에서 `probe.json`에 적은 대상(B의 내부 주소·포트, IMDS의 토큰 요청과 토큰 없는 요청)으로 연결을 시도해 결과를 이미지에 남기고 응답으로 보여 줌, 실행 중 같은 대상 시도. 연결이 되거나 HTTP 응답을 받으면 "연결됨", 실제 연결 시도가 거부·시간 초과되면 "차단", 설정·요청 생성·DNS 실패처럼 시도 전에 끝나면 "확인 불가"(검증 실패)로 보인다. 실행 중 시도는 동시에 한 번만 돌고 10초 동안 결과를 재사용한다.
-  - README에 두 계정 저장소에 넣는 법, 헬스체크를 늦게 통과하는 커밋 만드는 법, `probe.json`을 바꿔 빌드 캐시를 무효화하는 법을 적는다. 두 계정 저장소 생성·push는 사용자가 한다.
+  - 기존 `test/e2e/testdata/sampleapp/`의 동작(커밋 SHA 응답, 설정한 헬스체크 지연, 연결 시도 `probe`)을 바탕으로, 저장소에 그대로 넣어 쓸 수 있는 다단계 Dockerfile 앱을 만든다. 추가: 확인에 쓰는 요청 헤더(`Host`, `X-Forwarded-Proto`, `X-Forwarded-For`만) 응답, 빌드 단계 `RUN`에서 `probe.json`에 적은 대상(B의 내부 주소·포트, IMDS의 토큰 요청과 토큰 없는 요청)으로 연결을 시도해 결과를 이미지에 남기고 응답으로 보여 줌, 실행 중 같은 대상 시도. 연결이 되거나 HTTP 응답을 받으면 "연결됨", 실제 연결 시도가 거부·시간 초과되면 "차단", 설정·요청 생성·DNS 실패처럼 시도 전에 끝나면 "확인 불가"(검증 실패)로 보인다. 실행 중 시도는 동시에 한 번만 돌고 10초 동안 결과를 재사용한다. 빌드 단계 시도는 배포 ID를 입력으로 넣어 배포마다 다시 돈다(같은 VM의 다른 앱이 남긴 빌드 캐시를 쓰지 않게).
+  - README에 두 계정 저장소에 넣는 법, 헬스체크를 늦게 통과하는 커밋 만드는 법, 빌드 결과가 이번 배포의 것인지 확인하는 법을 적는다. 두 계정 저장소 생성·push는 사용자가 한다.
   - 파일: `test/cloudverify/`
   - 테스트: 로컬에서 `docker build`·`docker run`으로 SHA·헤더·지연·probe 응답 확인, `make lint`
 - [x] 3. **GCP 서버에 앱 도메인 전달** (요구 4)

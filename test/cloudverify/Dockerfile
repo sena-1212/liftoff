@@ -5,10 +5,11 @@ WORKDIR /src
 COPY go.mod main.go ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/cloudverify .
 
-# 빌드 단계 probe. probe.json을 이 줄 바로 앞에서 복사하므로 probe.json이 바뀔 때만 이 RUN이 캐시 없이 다시 돈다
-# (앞 단계의 main.go·go.mod가 바뀌어도 다시 돈다). 연결 결과와 상관없이 빌드는 성공한다.
+# 빌드 단계 probe. 같은 VM의 다른 앱도 같은 빌드 캐시를 쓰므로 배포 ID를 이 RUN의 입력으로 넣어
+# 배포마다 다시 돌게 한다(다른 배포가 남긴 결과를 재사용하지 않는다). 연결 결과와 상관없이 빌드는 성공한다.
 COPY probe.json /src/probe.json
-RUN /out/cloudverify buildprobe /src/probe.json /out/build-probe.json
+ARG LIFTOFF_DEPLOYMENT_ID=unknown
+RUN LIFTOFF_DEPLOYMENT_ID="$LIFTOFF_DEPLOYMENT_ID" /out/cloudverify buildprobe /src/probe.json /out/build-probe.json
 
 FROM scratch
 ARG LIFTOFF_COMMIT_SHA=unknown

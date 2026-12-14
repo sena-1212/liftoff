@@ -116,6 +116,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go
       - run: go test -race -coverprofile=coverage.out ./...
+      # 검증 앱은 다른 저장소 루트에 복사해 쓰는 별도 모듈이라 위 명령에 들어가지 않는다.
+      - run: go test -race ./...
+        working-directory: test/cloudverify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage

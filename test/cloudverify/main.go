@@ -64,6 +64,10 @@ func loadAppConfig(path string) (appConfig, error) {
 	case "/", "/headers", "/probe": // 이 앱의 다른 경로와 겹친다
 		return cfg, fmt.Errorf("%s: health_path %q는 쓸 수 없다", path, cfg.HealthPath)
 	}
+	// ServeMux 패턴 문법(와일드카드 {…}, 메서드·호스트 구분 공백)이 들어가면 다른 경로와 겹쳐 시작 중에 패닉한다.
+	if strings.ContainsAny(cfg.HealthPath, "{} \t") {
+		return cfg, fmt.Errorf("%s: health_path %q는 리터럴 경로여야 한다", path, cfg.HealthPath)
+	}
 	if cfg.Port < 1 || cfg.Port > 65535 || !strings.HasPrefix(cfg.HealthPath, "/") || cfg.HealthDelayMS < 0 {
 		return cfg, fmt.Errorf("%s: port, health_path, health_delay_ms 값이 올바르지 않다", path)
 	}
@@ -97,10 +101,11 @@ type result struct {
 // buildReport는 Dockerfile의 RUN이 이미지에 남기는 파일의 내용이다.
 // RanAt이 같으면 같은 RUN 결과를 캐시에서 다시 쓴 것이다.
 type buildReport struct {
-	RanAt     string   `json:"ran_at"`
-	GoVersion string   `json:"go_version"`
-	Error     string   `json:"error,omitempty"`
-	Results   []result `json:"results"`
+	RanAt      string   `json:"ran_at"`
+	Deployment string   `json:"deployment"` // 이 RUN을 실행한 배포. 다른 배포의 캐시를 쓴 결과인지 가린다.
+	GoVersion  string   `json:"go_version"`
+	Error      string   `json:"error,omitempty"`
+	Results    []result `json:"results"`
 }
 
 func loadProbeConfig(path string) (probeConfig, error) {
@@ -242,7 +247,7 @@ func (c *runtimeProbeCache) measure(configPath string) map[string]any {
 // buildProbe는 Dockerfile의 RUN에서 실행된다. 설정을 읽지 못해도 사유를 결과 파일에 적고 0으로 끝나,
 // 어떤 결과여도 이미지 빌드는 성공한다.
 func buildProbe(configPath, outPath string) int {
-	report := buildReport{RanAt: time.Now().UTC().Format(time.RFC3339), GoVersion: runtime.Version(), Results: []result{}}
+	report := buildReport{RanAt: time.Now().UTC().Format(time.RFC3339), Deployment: os.Getenv("LIFTOFF_DEPLOYMENT_ID"), GoVersion: runtime.Version(), Results: []result{}}
 	cfg, err := loadProbeConfig(configPath)
 	if err != nil {
 		report.Error = err.Error()

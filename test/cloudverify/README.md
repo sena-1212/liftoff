@@ -20,7 +20,7 @@ Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·�
 - `연결됨`은 TCP 연결이 성립했거나 HTTP 응답을 받은 경우다. IMDSv2를 요구하는 VM에 토큰 없이 요청해 `HTTP 401 Unauthorized`를 받아도 메타데이터에 닿은 것이다.
 - `차단`은 실제 연결 시도가 거부되거나 시간 제한(대상당 3초)을 넘긴 경우다. 사유는 `detail`에서 확인한다.
 - `확인 불가`는 잘못된 설정·URL, 요청 생성 실패, DNS 해석 실패 등으로 연결 시도 결과를 확인할 수 없는 경우다. 빌드 결과가 없거나 `build.error`가 있는 경우도 여기에 해당한다. 빌드와 실행 중 측정 모두에서 모든 대상이 `차단`이어야 격리 검증을 통과한다.
-- `build.ran_at`은 그 `RUN`이 실제로 돈 시각(UTC)이다. 다음 빌드에서도 같은 값이면 캐시를 다시 쓴 것이다.
+- `build.ran_at`은 그 `RUN`이 실제로 돈 시각(UTC), `build.deployment`는 그 `RUN`을 실행한 배포 ID다. `build.deployment`가 `/`의 `deployment`와 다르면 이번 배포의 결과가 아니므로 검증에 쓰지 않는다.
 
 ## 헬스체크를 늦게 통과하는 커밋 만들기
 `app.json`의 `health_delay_ms`를 `15000`(15초)으로 고쳐 push한다. 새 컨테이너가 시작하고 15초 동안 `/up`이 503이므로, Liftoff가 헬스체크를 기다리는 동안 기존 커밋이 계속 응답해야 한다. 전환 뒤에는 `/`의 `sha`가 새 커밋이다. 기본 배포 대기는 30초다. 더 긴 지연을 시험하려면 먼저 `PATCH /apps/{name}`에서 `deploy_timeout_seconds`를 지연보다 여유 있게 늘린다. 헬스체크 지연을 되돌릴 때는 `0`으로 고친다.
@@ -35,7 +35,7 @@ Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·�
 ```
 `kind`는 `tcp`(`addr`로 연결만)나 `http`(`method` 기본 `GET`, `url`, 선택 `headers`)이다.
 
-**빌드 캐시:** `Dockerfile`은 `probe.json`을 연결 시도 `RUN` 바로 앞에서 복사한다. 그래서 `probe.json`의 내용이 바뀌어야 그 `RUN`이 다시 돈다(`main.go`나 `go.mod`가 바뀌어도 돈다). 같은 대상을 다시 시도하고 싶으면 `probe.json`에 공백 한 칸이나 `"run": 2` 같은 필드를 바꿔 push한다. 새 결과인지는 `build.ran_at`으로 확인한다.
+**빌드 캐시:** `Dockerfile`은 배포 ID(`LIFTOFF_DEPLOYMENT_ID` 빌드 인자)를 연결 시도 `RUN`의 입력으로 넣는다. 그래서 같은 VM에서 다른 앱이 같은 소스로 빌드했어도 배포마다 그 `RUN`이 다시 돈다. 새 결과인지는 `build.deployment`와 `build.ran_at`으로 확인한다.
 
 ## 로컬에서 확인
 ```sh

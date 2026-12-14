@@ -84,3 +84,23 @@ func TestRuntimeProbeSharesMeasurement(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadAppConfigRejectsPatternHealthPath(t *testing.T) {
+	for _, health := range []string{"/{$}", "/up/{x}", "GET /up", "/"} {
+		path := filepath.Join(t.TempDir(), "app.json")
+		data := fmt.Sprintf(`{"name":"a","port":8080,"health_path":%q}`, health)
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadAppConfig(path); err == nil {
+			t.Errorf("health_path %q accepted, want error", health)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "app.json")
+	if err := os.WriteFile(path, []byte(`{"name":"a","port":8080,"health_path":"/ready"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadAppConfig(path); err != nil {
+		t.Errorf("health_path /ready rejected: %v", err)
+	}
+}
