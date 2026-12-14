@@ -26,3 +26,6 @@ func SetTimeouts(t *testing.T, server, migration map[string]string) {
 		migrationParams = maps.Clone(migration)
 	}
 }
+
+// PoolConfig는 Open이 쓰는 풀 설정을 DB 연결 없이 만든다.
+var PoolConfig = poolConfig
