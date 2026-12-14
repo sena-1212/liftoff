@@ -13,9 +13,10 @@
 - `docs/operations.md` — 서버 환경 변수 표에 `LIFTOFF_APP_DOMAIN`과 적용 순서, 머신 설정 전제가 어디서 설정되는지
 - `units/cloud-deploy.md` — 끝나면 3단위 상태를 `완료`로
 - 다른 저장소 `sena-1212/liftoff-infra`:
-  - `liftoff-infra/control-plane/gcp/` — 저장소 루트의 기존 GCP 서버 루트를 옮긴 곳. 그중 `cloud-init.yaml`, `server.tf`, `variables.tf`, `terraform.tfvars.example`을 고쳐 `LIFTOFF_APP_DOMAIN` 전달
+  - `liftoff-infra/control-plane/gcp/` — 저장소 루트의 기존 GCP 서버 루트를 옮긴 곳. 그중 `cloud-init.yaml`, `server.tf`, `variables.tf`, `terraform.tfvars.example`을 고쳐 `LIFTOFF_APP_DOMAIN`과 `LIFTOFF_DEPLOY_LATEST_ENABLED=true` 전달
   - `liftoff-infra/app-runtime/aws/` — AWS·`mainship.site`용 새 Terraform 루트(`versions.tf`, `providers.tf`, `variables.tf`, `outputs.tf`, `network.tf`, `iam.tf`, `registry.tf`, `secrets.tf`, `vm.tf`, `cloud-init.yaml`, `cloudflare.tf`, `budget.tf`, `terraform.tfvars.example`, `.terraform.lock.hcl`)
   - `liftoff-infra/README.md` — 저장소 구성(역할 → 클라우드), 바뀐 경로, 3단위 절차(AWS 가입·플랜 확인부터 VM 교체 시 앱 다시 올리기까지)
+  - `liftoff-infra/.github/` — CI의 validate·tflint와 Dependabot이 두 루트를 모두 보게
 
 ## 작업 순서
 - [x] 1. **앱 주소 도메인 설정** (요구 4)
@@ -35,12 +36,12 @@
   - 파일: `liftoff-infra/control-plane/gcp/`, `liftoff-infra/README.md`
   - 테스트: 옮긴 직후(변수 변경 전) `terraform init` 뒤 `terraform plan`이 No changes, 변경 뒤 `terraform fmt -check`, `terraform validate`, `terraform plan`이 VM 메타데이터(다이제스트·환경 변수) 변경만 보이는지
 - [ ] 4. **AWS 루트와 `mainship.site`** (요구 1, 2, 3, 5~11)
-  - 새 루트 `liftoff-infra/app-runtime/aws/`(state는 기존 GCS 버킷의 다른 prefix). 전용 VPC·퍼블릭 서브넷·IGW(NAT 없음), 인바운드 없는 보안 그룹. EC2 `m7i-flex.large`, Amazon Linux 2023, 공인 IPv4 자동 할당, IMDSv2 필수·응답 홉 제한 1·IPv6 엔드포인트 끔, 인스턴스 역할(Session Manager는 AWS 관리 정책 `AmazonSSMManagedInstanceCore`, 세 SSM 파라미터(토큰 둘, 에이전트 이미지 다이제스트) 복호화, ECR 인증 토큰 발급과 `liftoff-agent` 저장소 pull). `user_data`와 AMI는 `ignore_changes`로 두어 재적용이 VM을 멈추거나 바꾸지 않게 하고, 부팅 구성을 바꿀 때는 README의 교체 절차를 쓴다.
+  - 새 루트 `liftoff-infra/app-runtime/aws/`(state는 기존 GCS 버킷의 다른 prefix). 전용 VPC·퍼블릭 서브넷·IGW(NAT 없음), 인바운드 없는 보안 그룹. EC2 `m7i-flex.large`, Amazon Linux 2023, 공인 IPv4 자동 할당, IMDSv2 필수·응답 홉 제한 1·IPv6 엔드포인트 끔, 인스턴스 역할(Session Manager는 AWS 관리 정책 `AmazonSSMManagedInstanceCore`, 세 SSM 파라미터(토큰 둘, 에이전트 이미지 다이제스트) 읽기(기본 `aws/ssm` 키라 KMS 권한은 따로 주지 않음), ECR 인증 토큰 발급과 `liftoff-agent` 저장소 pull). `user_data`와 AMI는 `ignore_changes`로 두어 재적용이 VM을 멈추거나 바꾸지 않게 하고, 부팅 구성을 바꿀 때는 README의 교체 절차를 쓴다.
   - cloud-init: Docker Engine 설치, `daemon.json`(`default-address-pools`, 로그 `max-size`·`max-file`), `liftoff` 네트워크, `cloudflared`·에이전트 systemd 유닛(`Restart=always`; 에이전트는 부팅마다 SSM에서 토큰과 이미지 다이제스트를 읽고 ECR에 로그인해 받음, `LIFTOFF_SERVER_URL=https://api.mainship.cloud`, `LIFTOFF_MAX_BUILDS=1`), Docker 빌드 캐시 정리 타이머(하루 한 번, `Persistent=true`로 꺼져 있던 동안 놓친 실행을 켤 때 보충).
   - kamal-proxy는 한 번 만든 컨테이너를 Docker 재시작 정책(`always`)으로 다시 시작해, 에이전트가 붙여 둔 앱 네트워크 연결을 장애·재부팅 뒤에도 유지한다(상태 볼륨 유지, 포트 공개 없음). 프록시 컨테이너를 새로 만들 때는 README 절차로 앱 네트워크를 다시 연결한다.
   - 메타데이터: 홉 제한 1은 IMDSv2 토큰 응답만 막으므로, 호스트 방화벽(Docker 문서의 `DOCKER-USER` 체인)에서 Docker 네트워크발 `169.254.169.254` 패킷도 막는다. AWS의 DNS는 다른 주소(`169.254.169.253`, VPC+2)라 2단위의 DNS 예외가 필요 없다. 호스트의 SSM·ECR 자격 증명 요청은 이 체인을 지나지 않는다. Docker 재시작 뒤에도 규칙이 다시 걸리게 유닛으로 둔다.
-  - ECR `liftoff-agent`: 지금 쓰는 다이제스트에 운영 태그를 두고, 수명 주기 규칙은 태그 없는 이미지와 후보 태그만 정리한다. 에이전트 이미지 다이제스트는 SSM 파라미터(String)로 두어, 바꿀 때 VM을 재시작하지 않고 파라미터 갱신 뒤 에이전트 유닛만 다시 시작한다. 새 이미지로 poll을 확인한 뒤 이전 운영 태그를 옮긴다.
-  - SSM SecureString 두 개: Tunnel 토큰은 Terraform이 넣고(provider가 지원하면 write-only, 아니면 state에 남되 버킷 권한으로 보호), 에이전트 토큰은 Terraform이 자리만 만들고 값은 운영자가 `put-parameter`로 넣는다(값 변경은 `ignore_changes`).
+  - ECR `liftoff-agent`: 지금 쓰는 다이제스트에 운영 태그를 두고, 수명 주기 규칙은 태그 없는 이미지와 후보 태그만 정리한다. 에이전트 이미지 다이제스트는 변수로 Terraform이 관리하는 SSM 파라미터(String)로 두어, 바꿀 때 VM을 재시작하지 않고 apply로 파라미터만 갱신한 뒤 에이전트 유닛만 다시 시작한다. 프록시 컨테이너는 에이전트 유닛 시작 전에 없을 때만 만든다. 새 이미지로 poll을 확인한 뒤 이전 운영 태그를 옮긴다.
+  - SSM SecureString 두 개: 둘 다 write-only 인수로 써서 SSM 파라미터 쪽 state에 값이 남지 않게 한다. Tunnel 토큰은 Terraform이 넣고(읽어 오는 Cloudflare data source 값은 2단위처럼 state에 남아 버킷 권한으로 보호), 에이전트 토큰은 Terraform이 자리 값만 한 번 쓰고 실제 값은 운영자가 `put-parameter`로 넣는다.
   - Cloudflare(`mainship.site` 영역): 앱용 원격 관리 Tunnel과 ingress(`*.mainship.site` → `http://kamal-proxy:80`, 나머지 404), `*` CNAME(프록시 켬) → Tunnel, Always Use HTTPS·최소 TLS 1.2.
   - 예산: 크레딧 제외 실제 비용 기준, 50·90·100% 메일 알림, 금액·메일은 변수.
   - README 3단위 절: AWS 가입과 무료 플랜에서 `m7i-flex.large`·쓰는 서비스 확인(`describe-instance-types` free-tier 필터), 크레딧·만료일·예상 비용과 재검토일, AWS CLI 인증, `mainship.site` 네임서버 위임(DNSSEC 확인)과 영역 ID, Cloudflare API 토큰에 `mainship.site` 권한 추가, GCP 서버 다시 띄우기와 새 서버 이미지·`app_domain` 적용, `default`에 배치된 앱 정리(운영 DB에서 한 번), ECR 생성 → `agent` 타깃 이미지 빌드·push와 다이제스트 등록 → `liftoff-server machine add default`로 토큰 최초 발급과 SSM 등록(교체할 때만 다시) → VM 생성과 에이전트 첫 연결, 에이전트 이미지 갱신, 프록시 컨테이너를 새로 만들 때 앱 네트워크 재연결, VM 교체 뒤 앱 다시 올리기(최신 배포 API).
@@ -59,7 +60,7 @@
 - 운영: 5번의 spec 검증 방법.
 
 ## 결정·메모
-- 인스턴스: `m7i-flex.large`(2 vCPU, 8 GiB). 무료 플랜 대상 목록에 있다. 하루 10시간이면 월 약 $39(컴퓨팅 약 $35, 꺼져 있어도 나가는 디스크 약 $2.4, 서울 $0.11771/시간 기준 추정)이고 계속 켜면 월 약 $92. 기본 크레딧은 $100(추가 $100은 활동 조건부)이라 약 2.5개월에 끝날 수 있으므로, 첫 apply 전에 실제 잔액·만료일로 예상 소진일보다 앞에 재검토일을 잡는다.
+- 인스턴스: `m7i-flex.large`(2 vCPU, 8 GiB). 무료 플랜 대상 목록에 있다. 하루 10시간이면 월 약 $40(컴퓨팅 약 $35, 꺼져 있어도 나가는 디스크 약 $2.4, 공인 IPv4 $0.005/시간, 서울 $0.11771/시간 기준 추정)이고 계속 켜면 월 약 $93. 기본 크레딧은 $100(추가 $100은 활동 조건부)이라 약 2.5개월에 끝날 수 있으므로, 첫 apply 전에 실제 잔액·만료일로 예상 소진일보다 앞에 재검토일을 잡는다.
 - 메타데이터 차단은 홉 제한 1에 `DOCKER-USER` 규칙을 더한다. 홉 제한만으로는 연결 자체가 남아 spec 기준에 못 미친다. 2단위에서 같은 주소가 DNS여서 막혔던 문제는 AWS에서는 DNS 주소가 달라 생기지 않는다.
 - kamal-proxy는 systemd가 매번 새로 만들지 않고 Docker 재시작 정책으로 같은 컨테이너를 살린다. 앱 네트워크 연결은 컨테이너에 붙어 있어, 새로 만들면 등록이 남아도 앱에 닿지 않는다.
 - `liftoff-infra`는 역할(`control-plane/` Liftoff 서비스, `app-runtime/` 사용자 앱이 도는 곳) 아래에 클라우드로 나눈다. Liftoff 서버도 다른 클라우드에 올릴 수 있게 되면 클라우드 이름만으로는 어느 쪽 코드인지 구분되지 않기 때문이다. 나중에 Liftoff가 CSP API로 VM을 직접 만들면 `app-runtime/<클라우드>/`에는 VM이 빠지고 네트워크·역할·권한·레지스트리·도메인 같은 바탕만 남는다.
@@ -69,3 +70,4 @@
 - 앱 호스트 규칙은 `internal/deploy`에 하나만 둔다. 여러 VM 라우팅은 그 작업에서 배포 대상 구현으로 추가한다.
 - 검증 앱 두 계정 저장소는 사용자가 만든다. 소스는 `test/cloudverify/`에서 복사한다.
 - 검증 앱은 다른 저장소 루트에 그대로 복사해 빌드하도록 `test/cloudverify/`에 별도 `go.mod`를 둔다. 그래서 루트 `make lint`·`go vet ./...` 대상에서 빠지므로, 같은 golangci-lint 설정으로 그 폴더에서 따로 돌린다.
+- 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 켠다. VM 교체 뒤 앱을 다시 올리는 절차가 최신 배포 API를 쓰고, 새 서버 이미지와 새 에이전트 이미지를 함께 올려 운영 문서의 켜는 조건을 만족한다.
