@@ -28,10 +28,11 @@
   - 파일: `internal/deploy/host.go`, `internal/deploy/host_test.go`, `internal/api/api.go`, `internal/api/apps.go`, `internal/api/api_test.go`, `internal/queue/queue.go`, `internal/queue/timeouts_test.go`, `internal/queue/requests_test.go`, `internal/remote/runner.go`, `internal/remote/`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`, `test/e2e/system_test.go`, `test/e2e/proxycheck_test.go`, `docs/operations.md`
   - 테스트: `make test PKG='./internal/deploy/ ./internal/api/ ./internal/queue/ ./internal/remote/ ./cmd/liftoff-server/'`, `make lint`, `make e2e RUN='TestProxyRepair'`(새 시험 이름도 `TestProxyRepair`로 시작)
 - [x] 2. **검증 앱** (완료 기준 2~5의 관측 수단)
-  - 기존 `test/e2e/testdata/sampleapp/`의 동작(커밋 SHA 응답, 설정한 헬스체크 지연, 연결 시도 `probe`)을 바탕으로, 저장소에 그대로 넣어 쓸 수 있는 다단계 Dockerfile 앱을 만든다. 추가: 확인에 쓰는 요청 헤더(`Host`, `X-Forwarded-Proto`, `X-Forwarded-For`만) 응답, 빌드 단계 `RUN`에서 `probe.json`에 적은 대상(B의 내부 주소·포트, IMDS의 토큰 요청과 토큰 없는 요청)으로 연결을 시도해 결과를 이미지에 남기고 응답으로 보여 줌, 실행 중 같은 대상 시도. 연결이 되거나 HTTP 응답을 받으면 "연결됨", 실제 연결 시도가 거부·시간 초과되면 "차단", 설정·요청 생성·DNS 실패처럼 시도 전에 끝나면 "확인 불가"(검증 실패)로 보인다. 실행 중 시도는 동시에 한 번만 돌고 10초 동안 결과를 재사용한다. 빌드 단계 시도는 배포 ID를 입력으로 넣어 배포마다 다시 돈다(같은 VM의 다른 앱이 남긴 빌드 캐시를 쓰지 않게).
-  - README에 두 계정 저장소에 넣는 법, 헬스체크를 늦게 통과하는 커밋 만드는 법, 빌드 결과가 이번 배포의 것인지 확인하는 법을 적는다. 두 계정 저장소 생성·push는 사용자가 한다.
+  - 기존 `test/e2e/testdata/sampleapp/`의 동작(커밋 SHA 응답, 헬스체크 지연, 연결 시도 `probe`)을 바탕으로, 저장소에 그대로 넣어 쓸 수 있는 다단계 Dockerfile 앱을 만든다. 경로는 고정이다: `GET /`(앱 이름·SHA·배포 ID), `GET /up`(헬스체크, 지연 전 503·뒤 200), `GET /headers`(`Host`, `X-Forwarded-Proto`, `X-Forwarded-For`만), `GET /probe`. 운영자가 쓴 경로를 라우트로 등록하지 않는다. `app.json`은 `name`·`health_delay_ms`·`port`(기본 8080)만 받고 모르는 필드는 설정 오류로 시작하지 않는다. `probe.json`은 B의 내부 `IP:포트` 하나(`{"b": "..."}`, IP 리터럴만)다.
+  - probe 대상은 항상 셋이다: B로 TCP 연결, 코드에 고정한 IMDS 토큰 요청(`PUT /latest/api/token`)과 토큰 없는 요청(`GET /latest/meta-data/`). 연결이 되거나 HTTP 응답을 받으면 "연결됨", 실제 연결 시도가 거부·시간 초과되면 "차단", B 미설정·설정 오류·요청 생성 실패처럼 시도 전에 끝나면 "확인 불가"(검증 실패)다. 빌드 단계 `RUN`은 배포 ID를 입력으로 넣어 배포마다 다시 돌고(같은 VM의 다른 앱이 남긴 빌드 캐시를 쓰지 않게) 결과에 배포 ID·실행 시각을 남긴다. 실행 중 시도는 동시에 한 번만 돌고 10초 동안 결과를 재사용한다.
+  - README에 두 계정 저장소에 넣는 법(두 앱 모두 `port: 8080`, 헬스 경로 기본 `/up`), 헬스체크를 늦게 통과하는 커밋 만드는 법, B 양성 대조·IMDS 대조·배포 ID 대조와 통과 조건(빌드·실행 중 결과 6개가 모두 "차단")을 적는다. 두 계정 저장소 생성·push는 사용자가 한다.
   - 파일: `test/cloudverify/`
-  - 테스트: 로컬에서 `docker build`·`docker run`으로 SHA·헤더·지연·probe 응답 확인, `make lint`
+  - 테스트: 로컬에서 `docker build`·`docker run`으로 SHA·헤더·지연·probe 응답 확인, `test/cloudverify`에서 `go test -race ./...`(CI에서도 돈다)·`go vet ./...`·루트 golangci 설정 린트
 - [x] 3. **GCP 서버에 앱 도메인 전달** (요구 4)
   - 저장소 루트의 GCP 루트를 `control-plane/gcp/`로 옮긴다(state는 백엔드 prefix로 정해져 그대로다). 옮긴 루트 변수 `app_domain`(기본 빈 값)을 서버 유닛 환경 `LIFTOFF_APP_DOMAIN`으로 넘긴다. 운영 값은 `mainship.site`. 지금 서버는 이미지 다이제스트를 고정하므로, 1번이 들어간 서버 이미지를 2단위 절차로 올리고 새 다이제스트와 `app_domain`을 모든 서버에 함께 적용한 뒤에 앱 VM 에이전트를 연결한다(README 순서).
   - 파일: `liftoff-infra/control-plane/gcp/`, `liftoff-infra/README.md`
@@ -71,6 +72,7 @@
 - 앱 호스트 규칙은 `internal/deploy`에 하나만 둔다. 여러 VM 라우팅은 그 작업에서 배포 대상 구현으로 추가한다.
 - 검증 앱 두 계정 저장소는 사용자가 만든다. 소스는 `test/cloudverify/`에서 복사한다.
 - 검증 앱은 다른 저장소 루트에 그대로 복사해 빌드하도록 `test/cloudverify/`에 별도 `go.mod`를 둔다. 그래서 루트 `make lint`·`go vet ./...` 대상에서 빠지므로, 같은 golangci-lint 설정으로 그 폴더에서 따로 돌린다.
+- 검증 앱은 경로를 고정하고 운영자 입력을 이름·지연·포트·B 주소로 줄였다. 헬스 경로 설정이 리뷰 지적 반복의 원인이었고 Liftoff 기본 `/up`으로 충분하다. 격리 판정은 B 양성 대조와 빌드·실행 중 결과 6개로 한다.
 - 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 켠다. VM 교체 뒤 앱을 다시 올리는 절차가 최신 배포 API를 쓰고, 새 서버 이미지와 새 에이전트 이미지를 함께 올려 운영 문서의 켜는 조건을 만족한다.
 - 서버에 `LIFTOFF_CONTAINER_RESTART_ENABLED=true`도 켠다. 앱 컨테이너는 `unless-stopped`라 Docker 데몬이 비정상 종료되면 멈춘 채 남으므로, 요구 1의 재배포 없는 복구를 위해 Liftoff의 컨테이너 다시 시작 기능을 쓴다(Docker `live-restore`는 쓰지 않는다).
 - 앱 VM은 꺼 둔 상태에서도 재적용이 VM을 바꾸지 않게 공인 IP 할당 여부를 `ignore_changes`에 넣고, 실수 삭제를 막는 종료 보호를 켠다. 비밀이 아닌 운영 값(`enable_vm`, 에이전트 이미지 다이제스트, Tunnel 토큰 회전 번호)은 커밋되는 `ops.auto.tfvars`에 두어 운영자·PC가 달라도 같은 값으로 plan한다.
