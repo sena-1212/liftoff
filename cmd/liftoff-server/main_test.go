@@ -167,6 +167,7 @@ func TestRunRejectsBadAppDomain(t *testing.T) {
 		"Mainship.site", "mainship.site.", strings.Repeat("a", 64),
 		strings.Repeat(longLabel+".", 3) + strings.Repeat("a", 29),
 		"mainship..site", "-mainship.site", "mainship-.site", "main_ship.site",
+		"127.0.0.1", "::1", "mainship.123",
 	} {
 		t.Run(bad, func(t *testing.T) {
 			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)

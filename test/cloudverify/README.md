@@ -13,22 +13,22 @@ Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·�
 | --- | --- |
 | `/` | `app`(앱 이름), `sha`(커밋 SHA), `deployment`(배포 ID). 새 커밋이 전환됐는지 `sha`로 본다. |
 | `/up` | 헬스체크. 시작 후 `health_delay_ms`가 지나야 200, 그 전에는 503. |
-| `/headers` | 앱이 받은 요청 헤더. `x_forwarded_proto`가 `https`인지 본다. |
-| `/probe` | `build`는 이미지 빌드 중 `RUN`이 남긴 연결 시도 결과, `runtime`은 이 요청을 받은 컨테이너가 지금 같은 대상에 시도한 결과다. |
+| `/headers` | 앱이 받은 `host`, `x_forwarded_proto`, `x_forwarded_for`만 돌려준다. `x_forwarded_proto`가 `https`인지 본다. |
+| `/probe` | `build`는 이미지 빌드 중 `RUN`이 남긴 연결 시도 결과다. `runtime`은 실행 중인 컨테이너의 최근 측정 결과다. 동시에 요청하면 같은 측정을 기다리며, 측정이 끝난 뒤 10초 동안 결과와 `ran_at`(UTC)을 재사용한다. |
 
 `/probe`의 `results` 항목마다 `result`가 나온다.
-- `연결됨`: TCP 연결이 되었거나 HTTP 응답을 받았다. `detail`에 상태 줄이 있다(예: IMDSv2를 요구하는 VM에서 토큰 없는 요청은 `HTTP 401 Unauthorized`로도 "연결됨"이다. 메타데이터에 닿은 것이다).
-- `차단`: 연결에 실패했다(시간 초과 3초, 거부, 이름 없음 등). 사유는 `detail`에 있다.
-- `결과 없음`: `build`에 이 값이 있으면 빌드 단계 시도가 이미지에 남지 않은 것이다. 격리 검증에서는 `차단`이 아니라 "확인 불가"로 보고 실패로 센다. `build.error`가 있으면 `probe.json`을 읽지 못한 것이다(빌드는 성공한다).
+- `연결됨`은 TCP 연결이 성립했거나 HTTP 응답을 받은 경우다. IMDSv2를 요구하는 VM에 토큰 없이 요청해 `HTTP 401 Unauthorized`를 받아도 메타데이터에 닿은 것이다.
+- `차단`은 실제 연결 시도가 거부되거나 시간 제한(대상당 3초)을 넘긴 경우다. 사유는 `detail`에서 확인한다.
+- `확인 불가`는 잘못된 설정·URL, 요청 생성 실패, DNS 해석 실패 등으로 연결 시도 결과를 확인할 수 없는 경우다. 빌드 결과가 없거나 `build.error`가 있는 경우도 여기에 해당한다. 빌드와 실행 중 측정 모두에서 모든 대상이 `차단`이어야 격리 검증을 통과한다.
 - `build.ran_at`은 그 `RUN`이 실제로 돈 시각(UTC)이다. 다음 빌드에서도 같은 값이면 캐시를 다시 쓴 것이다.
 
 ## 헬스체크를 늦게 통과하는 커밋 만들기
-`app.json`의 `health_delay_ms`를 예를 들어 `60000`(60초)으로 고쳐 push한다. 새 컨테이너가 시작하고 60초 동안 `/up`이 503이므로, Liftoff가 헬스체크를 기다리는 동안 기존 커밋이 계속 응답해야 한다. 전환 뒤에는 `/`의 `sha`가 새 커밋이다. 되돌릴 때는 `0`으로 고친다.
+`app.json`의 `health_delay_ms`를 `15000`(15초)으로 고쳐 push한다. 새 컨테이너가 시작하고 15초 동안 `/up`이 503이므로, Liftoff가 헬스체크를 기다리는 동안 기존 커밋이 계속 응답해야 한다. 전환 뒤에는 `/`의 `sha`가 새 커밋이다. 기본 배포 대기는 30초다. 더 긴 지연을 시험하려면 먼저 `PATCH /apps/{name}`에서 `deploy_timeout_seconds`를 지연보다 여유 있게 늘린다. 헬스체크 지연을 되돌릴 때는 `0`으로 고친다.
 
 ## 연결 시도 대상(`probe.json`)
 기본값은 인스턴스 메타데이터(IMDS) 두 건이다. 하나는 토큰 요청(`PUT /latest/api/token`), 하나는 토큰 없는 `GET`이다.
 
-다른 앱 컨테이너를 대상으로 하려면 A 저장소의 `probe.json`의 `targets`에 B 컨테이너의 내부 주소와 포트를 더한다. 주소는 VM에서 `docker inspect`로 알아낸 컨테이너 IP이거나 컨테이너 이름이다.
+다른 앱 컨테이너를 대상으로 하려면 VM에서 `docker inspect --format '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' <B-컨테이너>`로 B의 현재 컨테이너 IP를 확인한다. 그 IP와 B가 실제로 응답하는 컨테이너 포트를 A 저장소 `probe.json`의 `targets`에 넣는다. B가 교체되면 IP와 포트를 다시 확인한다.
 ```json
 {"name": "other-app", "kind": "tcp", "addr": "172.18.0.3:8080"},
 {"name": "other-app-http", "kind": "http", "url": "http://172.18.0.3:8080/"}
@@ -41,5 +41,7 @@ Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·�
 ```sh
 docker build --build-arg LIFTOFF_COMMIT_SHA=abc123 --build-arg LIFTOFF_DEPLOYMENT_ID=1 -t cloudverify .
 docker run --rm -p 8080:8080 cloudverify
-curl localhost:8080/ ; curl localhost:8080/probe
+curl localhost:8080/
+curl localhost:8080/probe
+curl -H 'X-Forwarded-Proto: https' localhost:8080/headers
 ```

@@ -249,8 +249,10 @@ func appDomain(getenv func(string) string) (string, error) {
 	if len(v) > maxDomainLen {
 		return "", fmt.Errorf("LIFTOFF_APP_DOMAIN %q must be at most %d characters", v, maxDomainLen)
 	}
-	for _, label := range strings.Split(v, ".") {
-		if len(label) > 63 || !dnsLabel.MatchString(label) {
+	labels := strings.Split(v, ".")
+	for i, label := range labels {
+		if len(label) > 63 || !dnsLabel.MatchString(label) ||
+			(i == len(labels)-1 && strings.Trim(label, "0123456789") == "") {
 			return "", fmt.Errorf("LIFTOFF_APP_DOMAIN %q must be a lowercase DNS name without a trailing dot", v)
 		}
 	}
