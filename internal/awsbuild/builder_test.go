@@ -106,6 +106,25 @@ func requireFailure(t *testing.T, err error, reason string) {
 	}
 }
 
+func TestStartWarnsWhileLimitPersists(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := testBuilder(fakeBuilds{start: func(context.Context, *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
+			return nil, &cb.AccountLimitExceededException{}
+		}}, fakeImages{})
+		var log strings.Builder
+		b.log = slog.New(slog.NewTextHandler(&log, nil))
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Minute)
+		defer cancel()
+		if _, err := b.start(ctx, &codebuild.StartBuildInput{}, 19); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("start error = %v, want the wait to end with the context", err)
+		}
+		// 첫 거절과 그 뒤 10분마다, 25분 동안 세 번이다.
+		if n := strings.Count(log.String(), "CodeBuild limit reached"); n != 3 {
+			t.Fatalf("%d limit warnings in 25 minutes, want 3:\n%s", n, log.String())
+		}
+	})
+}
+
 func TestBuildRetriesQueueAndPublishesDigest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var inputs []*codebuild.StartBuildInput

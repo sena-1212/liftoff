@@ -16,6 +16,7 @@
 - `cmd/liftoff-agent/main.go` — `LIFTOFF_REGISTRY_CONFIG`
 - `test/e2e/registry_test.go` — 로컬 레지스트리로 받기·정리 시험
 - `test/e2e/late_test.go` — main에서도 실패하던 시험 수정(직전 배포의 이미지 정리 명령이 먼저 붙잡혔다)
+- `test/e2e/isolation_test.go` — main에서도 실패하던 시험 수정(WSL2에서 컨테이너가 시험 서버에 닿지 못했다)
 - `test/cloudverify/` — 빌드 단계 격리 시험 대상 추가
 - `docs/design.md`, `docs/operations.md` — 빌드 방식 결정, 환경 변수, 적용 순서와 되돌리기
 - `plan/cloud-deploy-5-build-service.md` — 이 plan
@@ -39,7 +40,7 @@
   - `PrunePlan`은 keep과 함께 정리 대상(`retired_images` 중 keep이 아닌 것)을 돌려준다.
   - 파일: `internal/remote/runner.go`, `internal/remote/`, `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/`, `internal/store/migrations/0010_external_build.sql`, `internal/store/migrate_upgrade_test.go`
   - 테스트: `make test PKG='./internal/queue/ ./internal/remote/ ./internal/store/...'`. 대역 빌더로 빌드 자리 0인 머신에서 배포, 여러 앱 동시 배포, 최신 버전 배포와 실패의 커밋 기록, 다시 배포, 빌드 중 롤백 때 ctx 취소, 늦게 끝난 빌드로 전환하지 않음, 재빌드 없는 롤백을 본다. 대역 `Images`로 에이전트 정리 뒤 keep·정리 대상이 맞게 넘어가는지, 정리 명령이 전달되지 않으면 부르지 않는지, 실패하면 다음 주기에 다시 부르는지도 본다.
-- [ ] 3. **CodeBuild 빌더와 ECR 정리** (요구 1, 2, 5~9)
+- [x] 3. **CodeBuild 빌더와 ECR 정리** (요구 1, 2, 5~9)
   - **시작**: 앱 저장소 `<레지스트리>/<앱 ID>-<앱 이름>`이 없으면 태그 변경 불가로 만든다. `StartBuild`에 코드에 든 buildspec을 `buildspecOverride`로, 저장소 주소·브랜치·커밋·태그·라벨 값을 환경 변수로 넘긴다. 소스는 `NO_SOURCE`라 사용자 저장소의 `buildspec.yml`은 읽히지 않는다. 태그는 `<배포 ID>-<임의 8자>`다.
   - **대기**: 계정 한도(`AccountLimitExceededException`)와 호출 제한은 간격을 늘려 가며 다시 시작한다. CodeBuild 대기열 시간은 최대(8시간)로 두고, 대기열에서 시간 초과로 끝난 빌드는 다시 시작한다. 5초마다 `BatchGetBuilds`로 보고, 잠깐의 조회 실패는 넘긴다. 10분 넘게 조회하지 못하면 중지를 요청하고 빌드 단계 실패로 끝낸다.
   - **취소**: ctx가 끝나면 `StopBuild`를 요청한다. `StartBuild`는 취소와 분리한 ctx로 부르고, 시작 시도마다 태그와 `idempotencyToken`을 고정한다. 응답을 잃으면 5분 안에 같은 요청을 다시 보내 같은 빌드의 ID를 얻고, 그 사이 취소됐으면 바로 중지한다. 새 토큰은 한도 초과로 거절됐거나 대기열 시간 초과가 확정된 뒤에만 쓴다. 빌드 ID는 배포 ID와 함께 로그에 남긴다.
@@ -104,7 +105,7 @@
 - 서버를 정상 종료할 때 빌드 중지 요청까지 끝나도록 서버 유닛은 강제 종료까지 180초를 기다린다.
 - 빌드 실패 이유에서는 레지스트리 호스트, 계정 번호, AWS 키 ID만 가린다.
 - 앱 VM의 ECR 로그인은 `docker login` 대신 `aws ecr get-authorization-token`의 값으로 `config.json`을 직접 쓴다. 에이전트 이미지 다이제스트(`ops.auto.tfvars`)는 6번에서 바꾼다.
-- 한도를 기다리는 배포도 서버의 `LIFTOFF_MAX_DEPLOYMENTS` 자리를 쓴다. 자리가 모두 차면 다른 앱의 배포·롤백은 대기한다.
+- 한도를 기다리는 배포도 서버의 `LIFTOFF_MAX_DEPLOYMENTS` 자리를 쓴다. 자리가 모두 차면 다른 앱의 배포·롤백은 대기한다(`docs/operations.md`에 적었다). 한도 거절이 이어지면 10분마다 경고 로그를 남긴다.
 - Docker Hub 개인 계정의 로그인 한도는 6시간당 200회이고 모든 빌드가 나눠 쓴다. 사용자가 늘면 유료 요금제나 캐시를 검토한다.
 - 서버마다 설정이 잠깐 달라도 배포는 된다. 그동안 설정이 없는 서버가 잡은 배포만 에이전트가 빌드하므로, 모든 서버에 적용한 뒤부터 VM에서 빌드하지 않는다.
 - 되돌리기: 모든 서버에서 `LIFTOFF_BUILDER`를 비우면 에이전트 빌드로 돌아가고, 새 에이전트는 이미 올린 이미지로도 롤백할 수 있다. 그동안 ECR 정리는 멈춘다. 옛 에이전트로 되돌리면 레지스트리 이미지로의 롤백은 실행 단계에서 실패한다.
@@ -114,5 +115,5 @@
   - 로그와 실패 이유에 Docker Hub 토큰이 없다. 역할 시뮬레이션도 정한 범위와 같다.
   - 같은 `idempotencyToken`은 빌드 하나가 된다. 동시 한도 15개를 채우면 다음 빌드는 대기한다. 대기열에서 만료되면 전체 상태는 `FAILED`이고 `QUEUED` 단계만 `TIMED_OUT`이라, 단계로 판정하게 고쳤다.
   - ECR 정리는 keep을 남기고 정리 대상만 지운다.
-- `TestIsolationAppNetworks`는 개발 PC의 Docker Desktop에서 컨테이너가 호스트의 시험 서버에 닿지 못해 main에서도 실패한다. 이 시험의 앱 사이 격리 확인까지는 통과한다.
+- `TestIsolationAppNetworks`는 main에서도 실패하던 시험이다. 시험 서버가 IPv6 겸용 소켓을 열면 WSL2가 그 포트를 Windows의 `::1`로만 중계해 컨테이너가 닿지 못했다. IPv4로 열고, 중계가 시작될 때까지 기다리게 고쳤다.
 - 구현은 1~3번을 나눠 에이전트에게 맡기고, 빌드 격리·IAM·큐 변경은 핵심 변경으로 교차 리뷰한다.

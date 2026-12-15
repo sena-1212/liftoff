@@ -31,6 +31,8 @@ var buildScript string
 const (
 	pollInterval = 5 * time.Second
 	pollDeadline = 10 * time.Minute
+	// limitWarnInterval은 CodeBuild 한도로 시작하지 못하는 동안 경고를 남기는 간격이다.
+	limitWarnInterval = 10 * time.Minute
 	// 첫 요청이 도착한 시각을 모르므로 토큰 유효 기간(5분)보다 먼저 보낸다.
 	startDeadline = 5*time.Minute - 5*time.Second
 )
@@ -142,10 +144,16 @@ func plainEnv(name, value string) cb.EnvironmentVariable {
 
 func (b *Builder) start(ctx context.Context, input *codebuild.StartBuildInput, deploymentID int64) (string, error) {
 	delay := time.Second
+	var warned time.Time
 	for ctx.Err() == nil {
 		id, limited, err := b.startAttempt(ctx, input, deploymentID)
 		if !limited {
 			return id, err
+		}
+		// 한도가 풀리지 않으면 배포가 끝없이 기다리므로 이유를 로그에 남긴다.
+		if time.Since(warned) >= limitWarnInterval {
+			b.log.Warn("CodeBuild limit reached; waiting to start", "deployment_id", deploymentID, "error", err)
+			warned = time.Now()
 		}
 		if err := pause(ctx, delay); err != nil {
 			return "", err
