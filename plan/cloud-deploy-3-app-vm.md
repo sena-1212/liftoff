@@ -80,4 +80,14 @@
 - 리전은 시드니(`ap-southeast-2`)다. AWS 계정이 Google 로그인 간편 가입(프로젝트 계정)이라 AWS가 관리하는 정책으로 허용 리전이 시드니·`us-east-1`·`us-west-2`뿐이고 IAM Identity Center를 쓸 수 없다. 무료 크레딧은 한 사람에게 한 번이라 새 계정으로 옮기지 않는다. CLI 인증은 `aws login`이다. 서울이 필요해지면(늦어도 무료 플랜이 끝날 때) 유료 전환과 고급 기능 활성화 뒤 리전 변수를 바꿔 VM을 다시 만든다. 한국 사용자는 Cloudflare 서울 엣지를 거쳐 들어오고 엣지와 VM 사이 왕복만 늘어난다.
 - 운영자 접속은 Session Manager 하나다(인바운드 0건). 비상용 EC2 Instance Connect Endpoint를 잠시 두었다가 spec대로 지웠다. Session Manager의 `EOF`는 터미널 없는 실행 때문이었고, Run Command `AccessDenied`는 조직 정책(SCP)으로 추정되며 운영 절차에서 쓰지 않는다.
 - 커밋된 `enable_vm = true`가 운영 값이다. VM이 state에 없을 때(처음 구축)만 8~10의 plan·apply에 `-var enable_vm=false`를 붙인다(liftoff-infra README 4부 8).
-- 운영 검증(2026-12-15): 무중단 1초 관측 82회 모두 200, 격리 결과 6개 모두 차단(B `172.16.3.2:8080` 양성 대조·배포 ID 5 일치), 프록시 등록 삭제 뒤 7초 복구, kamal-proxy·cloudflared·에이전트·dockerd `kill -9`와 VM 재부팅 뒤 26초 안 복구(토큰 v2 유지), 재적용 중 28회 모두 200. 빌드 캐시 정리는 직접 실행으로 성공을 확인했고, 타이머(`daily`, `Persistent=true`) 실행 기록은 VM을 다음에 켤 때 `systemctl list-timers`로 본다.
+- 운영 검증(2026-12-15, 근거는 실행 명령 출력):
+  - 배치·주소: VM 1대(시드니, IMDS 토큰 필수·홉 1·IPv6 끔), 서비스 5개 active. 에이전트 연결 전 `default`의 앱 0개·열린 명령 0개(기존 검증 앱은 `parked`로 옮김), 그 뒤 배치 지정 없이 등록한 두 앱과 에이전트 머신 모두 `default`. 웹훅 전달 202, 배포 SHA가 두 저장소 HEAD와 같다. 앱 조회 `host`, kamal-proxy 등록 호스트, 실제 응답 주소가 같고 인증서 검증 통과, `http://`는 301로 같은 경로의 https, `X-Forwarded-Proto: https`.
+  - 무중단: A에 헬스체크 15초 지연 커밋을 push하고 1초 관측 82회 모두 200. A는 배포 3(기존 커밋)에서 배포 5(새 커밋)로 넘어갔고 B는 배포 4·같은 커밋, 컨테이너 ID(`be08ce3d…`)가 앞뒤로 같다.
+  - 격리: B `172.16.3.2:8080` 양성 대조(호스트에서 `app-b` 응답), IMDS 대조(토큰 200·토큰 없음 401) 뒤 A의 빌드·실행 결과 6개 모두 차단, 대상과 배포 ID 5 일치. VM 재부팅 뒤 다시 측정해도 차단.
+  - 복구: 프록시 등록 삭제 뒤 7초 복구(B 계속 200). kamal-proxy·cloudflared·에이전트·dockerd `kill -9`와 VM 재부팅 뒤 각각 26초 안에 두 앱이 사고 전 커밋으로 200, 토큰 v2 유지, 에이전트 poll 계속.
+  - 재적용: liftoff-infra README 4부 15대로 plan·apply No changes, 그동안 28회 모두 200, 인스턴스 ID·시작 시각·토큰 버전 불변.
+  - 원본 보호: 보안 그룹 인바운드 `[]`, 공인 IP의 22·80·443·8080 연결 시도 모두 차단, Session Manager 셸·sudo 접속.
+  - Docker: 주소 대역 `172.16.0.0/12`(/24), `liftoff` 네트워크 `172.16.1.0/24`, 새 앱 네트워크도 이 풀에서 받음(B 컨테이너 `172.16.3.2`), 앱 컨테이너 포함 로그 `json-file` 10m×3.
+  - 비밀값: 토큰 둘 다 SecureString, 실제 값이 두 저장소 파일·git 이력·user data에 0건, gitleaks 두 저장소 통과, state 버킷은 프로젝트 소유자만(균일 접근·공개 차단).
+  - 예산: `liftoff` 100 USD, 크레딧 제외(`IncludeCredit=false`), 50·90·100% 메일 수신자.
+  - 빌드 캐시 정리: `systemctl start liftoff-builder-prune.service` 직접 실행이 성공했다(`Result=success`, 종료 코드 0). 사용자 결정으로 이를 근거로 5번을 체크하고 3단위를 완료로 둔다. VM을 계속 켜 두지 않으므로 타이머(`daily`, `Persistent=true`) 실행 기록은 VM을 다음에 켤 때 `systemctl list-timers`의 LAST와 `journalctl -u liftoff-builder-prune.service`의 성공 기록으로 확인한다.
