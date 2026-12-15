@@ -53,7 +53,7 @@
   - **설정**: `LIFTOFF_BUILDER`가 비면 에이전트 빌드, `aws`면 `AWS_REGION`, `LIFTOFF_AWS_BUILD_PROJECT`, `LIFTOFF_AWS_APP_REGISTRY`가 필수다. 값이 없거나 모르는 방식이면 시작하지 않는다. `LIFTOFF_BUILD_TIMEOUT`은 선택이고 `docker build` 제한 시간(기본 20분)을 바꾼다. 자격 증명은 SDK 표준 변수(`AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE`)로 받고, SDK가 갱신할 때마다 토큰 파일을 다시 읽는다. 시작할 때 AWS를 부르지 않는다.
   - 파일: `internal/awsbuild/`, `go.mod`, `go.sum`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`, `docs/design.md`, `docs/operations.md`
   - 테스트: `make test PKG='./internal/awsbuild/ ./cmd/liftoff-server/'`, `make lint`, 전체 `make test`와 `make e2e`(빌드 방식 미설정)
-- [ ] 4. **AWS·GCP 인프라** (요구 2, 4, 6, 7, 10)
+- [x] 4. **AWS·GCP 인프라** (요구 2, 4, 6, 7, 10)
   - **CodeBuild**: 리눅스 x86_64 `general1.medium`, privileged, 관리형 이미지, 프로젝트 동시 실행 한도 없음(두면 대기열 없이 거절된다), 로그 보관 14일. 프로젝트 자체 buildspec은 실패만 하는 자리 값이다.
   - **빌드 역할**: `liftoff-apps/*` push, ECR 로그인 토큰 발급, Docker Hub 파라미터 읽기, 자기 로그 쓰기만. 이미지 삭제와 `liftoff-agent` 저장소 권한은 없다.
   - **서버 역할**: `accounts.google.com` 연동. 서비스 계정 숫자 ID(`sub`, `aud`)와 정한 대상(`oaud`)을 모두 고정한다. 권한은 이 프로젝트의 `StartBuild`·`BatchGetBuilds`·`StopBuild`와 `liftoff-apps/*`의 저장소 생성·이미지 조회·삭제만이다.
@@ -63,7 +63,7 @@
   - README: 첫 apply 전에 예상 빌드 시간·저장 용량과 기존 자원을 합한 월 비용을 예산 100달러와 남은 크레딧·만료일에 대조해 적는다. VM 교체 절차는 이렇게 고친다: 교체 전에 앱별 서비스 중 커밋과 등록 브랜치의 최신 커밋이 같은지 확인하고(다르면 최신 버전을 먼저 배포해 확인한다), 교체 뒤 앱마다 최신 버전을 배포한다. 다시 배포는 실패한 배포만 받으므로 쓰지 못한다. 이전 버전 롤백은 ECR에 올린 배포부터 된다. 첫 교체 전의 이미지는 ECR에 없어 다시 빌드해야 한다.
   - 파일: `liftoff-infra/app-runtime/aws/`, `liftoff-infra/control-plane/gcp/`, `liftoff-infra/README.md`
   - 테스트: 두 루트의 `terraform fmt -check`·`validate`·`plan` 검토, apply 전 Astra 리뷰
-- [ ] 5. **시험 빌드로 CodeBuild 동작 확인** (문서로 확인되지 않은 것)
+- [x] 5. **시험 빌드로 CodeBuild 동작 확인** (문서로 확인되지 않은 것)
   - 사용자 승인 뒤 빌드 자원만 먼저 apply하고, 3번과 같은 buildspec으로 운영 앱과 무관한 시험 저장소를 빌드한다. 3번의 PR을 머지하기 전에 한다.
   - 확인: 내보내기 변수의 반환과 길이, iptables 차단, 빌드 단계에서 자격 증명 주소·메타데이터·Docker API에 닿지 않음, `RUN --network=host` 거절, 자체 `buildspec.yml` 무시, Docker Hub 로그인. `test/cloudverify/`의 빌드 단계와 실행 중 시험에 이 주소들과 자격 증명 파일·환경 변수가 보이는지를 더한다. 값은 출력하지 않고, 결과가 빠지면 실패다.
   - 빌드 로그와 실패 이유에 Docker Hub 토큰이 없는지 값을 출력하지 않고 대조한다. 실제 역할로 IAM 정책 시뮬레이션을 한다(빌드 역할의 `liftoff-agent` 변경·삭제, 서버 역할의 범위 밖 호출 거부).
@@ -102,11 +102,17 @@
 - 자격 증명 주소 차단은 git 받기와 `docker build` 동안 빌드 컨테이너의 바깥(`OUTPUT`)에도 건다. BuildKit의 원격 소스 요청은 바깥에서 나가기 때문이다. SSM·ECR을 부를 때만 푼다.
 - `StartBuild`의 응답을 잃은 뒤에는 앞 요청이 받아들여졌는지 알 수 없어, 약 5분 동안 같은 토큰으로만 다시 보낸다. 그동안 한도 초과가 이어지면 대기하지 않고 실패한다. 새 토큰으로 시작하면 빌드가 둘이 될 수 있다.
 - 서버를 정상 종료할 때 빌드 중지 요청까지 끝나도록 서버 유닛은 강제 종료까지 180초를 기다린다.
-- 배포 실패 이유에서는 레지스트리 호스트, 계정 번호, AWS 키 ID만 가린다.
+- 빌드 실패 이유에서는 레지스트리 호스트, 계정 번호, AWS 키 ID만 가린다.
 - 앱 VM의 ECR 로그인은 `docker login` 대신 `aws ecr get-authorization-token`의 값으로 `config.json`을 직접 쓴다. 에이전트 이미지 다이제스트(`ops.auto.tfvars`)는 6번에서 바꾼다.
 - 한도를 기다리는 배포도 서버의 `LIFTOFF_MAX_DEPLOYMENTS` 자리를 쓴다. 자리가 모두 차면 다른 앱의 배포·롤백은 대기한다.
 - Docker Hub 개인 계정의 로그인 한도는 6시간당 200회이고 모든 빌드가 나눠 쓴다. 사용자가 늘면 유료 요금제나 캐시를 검토한다.
 - 서버마다 설정이 잠깐 달라도 배포는 된다. 그동안 설정이 없는 서버가 잡은 배포만 에이전트가 빌드하므로, 모든 서버에 적용한 뒤부터 VM에서 빌드하지 않는다.
 - 되돌리기: 모든 서버에서 `LIFTOFF_BUILDER`를 비우면 에이전트 빌드로 돌아가고, 새 에이전트는 이미 올린 이미지로도 롤백할 수 있다. 그동안 ECR 정리는 멈춘다. 옛 에이전트로 되돌리면 레지스트리 이미지로의 롤백은 실행 단계에서 실패한다.
-- 이 계정에서 CodeBuild 조회가 되고 동시 빌드 한도가 Small·Medium·Large 각 15인 것은 확인했다. 실제 빌드가 되는지는 5번에서 처음 확인한다.
+- 시험 빌드 결과(2026-12-16, 실제 CodeBuild·ECR):
+  - 정상 빌드·최신 버전·패키지 내려받기·이미지 안의 `git describe --tags` 성공. 없는 브랜치·없는 커밋·빌드 실패·시간 초과는 이유와 커밋이 돌아오고, 취소하면 빌드가 `STOPPED`가 된다.
+  - 차단 규칙이 없으면 `RUN`에서 `169.254.170.2`에 닿는다. 규칙을 걸면 빌드 단계의 모든 주소가 차단되고 자격 증명 파일·환경 변수가 없다. `ADD`와 다른 프런트엔드는 시간 초과로, `--network=host`와 `--security=insecure`는 허용되지 않아 실패한다. 저장소의 `buildspec.yml`은 실행되지 않았다.
+  - 로그와 실패 이유에 Docker Hub 토큰이 없다. 역할 시뮬레이션도 정한 범위와 같다.
+  - 같은 `idempotencyToken`은 빌드 하나가 된다. 동시 한도 15개를 채우면 다음 빌드는 대기한다. 대기열에서 만료되면 전체 상태는 `FAILED`이고 `QUEUED` 단계만 `TIMED_OUT`이라, 단계로 판정하게 고쳤다.
+  - ECR 정리는 keep을 남기고 정리 대상만 지운다.
+- `TestIsolationAppNetworks`는 개발 PC의 Docker Desktop에서 컨테이너가 호스트의 시험 서버에 닿지 못해 main에서도 실패한다. 이 시험의 앱 사이 격리 확인까지는 통과한다.
 - 구현은 1~3번을 나눠 에이전트에게 맡기고, 빌드 격리·IAM·큐 변경은 핵심 변경으로 교차 리뷰한다.

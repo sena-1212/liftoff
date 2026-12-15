@@ -73,6 +73,11 @@ func TestBuildScript(t *testing.T) {
 		{"build failure with socket stderr", "main", "", "socket-fail", current, "docker build failed:", []string{"ssm", "hub-login", "build"}},
 		{"socket stderr", "main", "", "socket", current, "", success},
 		{"build timeout", "main", "", "timeout", current, "docker build timed out after 200ms", []string{"ssm", "hub-login", "build"}},
+		{"build timeout ignoring TERM", "main", "", "timeout-kill", current, "docker build timed out after 200ms", []string{"ssm", "hub-login", "build"}},
+		{"build killed early", "main", "", "killed", current, "docker build failed: build output\nout of memory", []string{"ssm", "hub-login", "build"}},
+		{"build failure without output", "main", "", "silent", current, "docker build failed: (no output)", []string{"ssm", "hub-login", "build"}},
+		{"build failure with untruncated output", "main", "", "full", current,
+			"docker build failed: build output\n" + strings.Repeat("0", 1986), []string{"ssm", "hub-login", "build"}},
 		{"login failure", "main", "", "login", current, "Docker Hub 인증 실패: 로그인", []string{"ssm", "hub-login", "sleep-2", "ssm", "hub-login", "sleep-5", "ssm", "hub-login"}},
 		{"login recovers", "main", "", "login-once", current, "", slices.Concat([]string{"ssm", "hub-login", "sleep-2"}, success)},
 		{"token unavailable", "main", "", "ssm", current, "Docker Hub 인증 실패: SSM", []string{"ssm", "sleep-2", "ssm", "sleep-5", "ssm"}},
@@ -166,13 +171,26 @@ case "$1" in
         [[ "$(tail -n 1 "$dir/rules")" == '-w 5 -I OUTPUT -d 169.254.170.2 -j DROP' ]]
         [[ ! -e "$DOCKER_CONFIG/../ecr/auth" && -d "${!#}/.git" ]]
         cp -a "${!#}" "$dir/context"
+        if [[ "$mode" == silent ]]; then
+            printf ' \n\n' >&2
+            exit 1
+        fi
         echo "build output" >&2
         printf '%s\n' "$@" > "$dir/build-args"
         if [[ "$mode" == *fail ]]; then
             printf '%02010d\nlast line\n' 0 >&2
             exit 1
         fi
-        if [[ "$mode" == timeout ]]; then exec tail -f /dev/null; fi ;;
+        if [[ "$mode" == full ]]; then
+            printf '%01986d\n' 0 >&2 # 앞의 출력과 합해 2000바이트다
+            exit 1
+        fi
+        if [[ "$mode" == killed ]]; then
+            echo "out of memory" >&2
+            kill -KILL $$
+        fi
+        if [[ "$mode" == timeout-kill ]]; then trap '' TERM; fi
+        if [[ "$mode" == timeout* ]]; then exec tail -f /dev/null; fi ;;
     push)
         echo push >> "$dir/calls"
         [[ "$DOCKER_CONFIG" == */ecr && "$(cat "$DOCKER_CONFIG/auth")" == ecr ]]
@@ -191,7 +209,7 @@ esac
 bash -c 'printf "\nRESULT:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_COMMIT:-}" "${LIFTOFF_FAILURE:-}"'
 `)
 			buildSeconds, buildDuration := "1200s", "20m0s"
-			if tc.mode == "timeout" {
+			if strings.HasPrefix(tc.mode, "timeout") {
 				buildSeconds, buildDuration = "0.2s", "200ms"
 			}
 			cmd.Env = append(os.Environ(), "PATH="+stubDir+":"+os.Getenv("PATH"),
@@ -222,8 +240,11 @@ bash -c 'printf "\nRESULT:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_COMMIT:-}
 				strings.Contains(string(raw), "dummy-ssm-error") {
 				t.Fatalf("status = %q, reason = %q (%v)\n%s", fields, reason, err, raw)
 			}
-			// 로그의 끝 2000바이트에서 마지막 줄바꿈만 빠진다.
-			if strings.HasSuffix(tc.mode, "fail") && string(reason) != "docker build failed: "+strings.Repeat("0", 1989)+"\nlast line" {
+			if len(reason) > 2200 {
+				t.Fatalf("reason is %d bytes; the server accepts 2200", len(reason))
+			}
+			// 로그의 끝 2000바이트에서 마지막 줄바꿈이 빠지고 잘렸다는 표시가 붙는다.
+			if strings.HasSuffix(tc.mode, "fail") && string(reason) != "docker build failed: ..."+strings.Repeat("0", 1989)+"\nlast line" {
 				t.Fatalf("failure tail length = %d, reason = %q", len(reason), reason)
 			}
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))

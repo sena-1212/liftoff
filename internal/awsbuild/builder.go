@@ -47,7 +47,7 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (result de
 
 	repo, err := b.registry.repository(req.AppID, req.AppName)
 	if err != nil {
-		return result, b.failure(req, "invalid ECR repository", err)
+		return result, b.failure(ctx, req, "invalid ECR repository", err)
 	}
 	// 로컬 저장소는 에이전트 개발용이다. 원격 빌드가 호스트의 경로를 열 수 없다.
 	if !strings.HasPrefix(req.RepoURL, "https://") && !strings.HasPrefix(req.RepoURL, "http://") {
@@ -57,22 +57,22 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (result de
 		return result, deploy.Failf("invalid commit SHA")
 	}
 	if err := b.ensureRepository(ctx, repo); err != nil {
-		return result, b.failure(req, "could not prepare ECR repository", err)
+		return result, b.failure(ctx, req, "could not prepare ECR repository", err)
 	}
 	image := b.registry.host + "/" + repo
 	for ctx.Err() == nil {
 		input, tag, err := b.startInput(req, image)
 		if err != nil {
-			return result, b.failure(req, "could not prepare CodeBuild request", err)
+			return result, b.failure(ctx, req, "could not prepare CodeBuild request", err)
 		}
 		id, err := b.start(ctx, input, req.DeploymentID)
 		if err != nil {
-			return result, b.failure(req, "could not start CodeBuild", err)
+			return result, b.failure(ctx, req, "could not start CodeBuild", err)
 		}
 		b.log.Info("CodeBuild started", "deployment_id", req.DeploymentID, "build_id", id)
 		build, err := b.wait(ctx, id)
 		if err != nil {
-			return result, b.failure(req, "could not read CodeBuild status for 10 minutes", err)
+			return result, b.failure(ctx, req, "could not read CodeBuild status for 10 minutes", err)
 		}
 		if queueExpired(build) {
 			b.log.Info("CodeBuild queue timed out; starting again", "deployment_id", req.DeploymentID, "build_id", id)
@@ -84,7 +84,7 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (result de
 		}
 		digest, err := b.imageDigest(ctx, repo, tag)
 		if err != nil {
-			return result, b.failure(req, "could not read ECR image digest", err)
+			return result, b.failure(ctx, req, "could not read ECR image digest", err)
 		}
 		result.Image = image + "@" + digest
 		return result, nil
@@ -92,7 +92,10 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (result de
 	return result, ctx.Err()
 }
 
-func (b *Builder) failure(req deploy.BuildRequest, reason string, err error) error {
+func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason string, err error) error {
+	if ctx.Err() != nil {
+		return err // 취소로 멈춘 것은 실패가 아니다.
+	}
 	b.log.Warn(reason, "deployment_id", req.DeploymentID, "error", err)
 	return deploy.Failf("%s", reason)
 }
@@ -257,16 +260,11 @@ func pause(ctx context.Context, delay time.Duration) error {
 	}
 }
 
+// queueExpired는 시작하지 못하고 대기열에서 만료됐는지다. 이때 CodeBuild는 빌드 전체 상태를 FAILED로 알리므로 단계로 판정한다.
 func queueExpired(build cb.Build) bool {
-	if build.BuildStatus != cb.StatusTypeTimedOut {
-		return false
-	}
-	for _, phase := range build.Phases {
-		if phase.PhaseType == cb.BuildPhaseTypeQueued && phase.PhaseStatus == cb.StatusTypeTimedOut {
-			return true
-		}
-	}
-	return aws.ToString(build.CurrentPhase) == string(cb.BuildPhaseTypeQueued)
+	return slices.ContainsFunc(build.Phases, func(p cb.BuildPhase) bool {
+		return p.PhaseType == cb.BuildPhaseTypeQueued && p.PhaseStatus == cb.StatusTypeTimedOut
+	})
 }
 
 // 사용자가 빌드 실패의 원인을 알 수 있게 레지스트리 호스트, 계정 번호, AWS 키 ID만 가린다.

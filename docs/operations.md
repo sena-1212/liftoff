@@ -40,7 +40,7 @@ CodeBuild 프로젝트는 `aws/codebuild/amazonlinux-x86_64-standard:6.0`을 pri
 
 - 서버 역할은 지정한 GCP 서비스 계정의 `sts:AssumeRoleWithWebIdentity`를 신뢰한다. 지정 프로젝트·빌드에 `codebuild:StartBuild`, `codebuild:BatchGetBuilds`, `codebuild:StopBuild`를, 앱 저장소 접두사에 `ecr:DescribeRepositories`, `ecr:CreateRepository`, `ecr:DescribeImages`, `ecr:BatchDeleteImage`를 허용한다.
 - 빌드 역할은 `ecr:GetAuthorizationToken`과 앱 저장소 접두사의 `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage`, `ecr:BatchGetImage`를 허용한다. 기본 SSM 관리 키로 암호화한 지정 파라미터에는 `ssm:GetParameter`를 허용한다. 자기 로그 그룹에 `logs:CreateLogStream`, `logs:PutLogEvents`를 허용한다. 로그 그룹은 인프라에서 만든다.
-- 앱 VM 역할은 `ecr:GetAuthorizationToken`과 앱 저장소 접두사의 `ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`를 허용한다.
+- 앱 VM 역할은 `ecr:GetAuthorizationToken`과 앱 저장소 접두사의 `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`를 허용한다.
 
 전환 전의 이미지는 원래 머신에 남아 있는 동안 롤백할 수 있다. ECR에는 새 방식으로 배포한 이미지부터 저장된다. 앱 저장소에는 ECR 수명 주기 정책을 설정하지 않는다. Liftoff가 보관할 다이제스트를 제외하고 정리 대상과 게시한 지 1시간이 지난 이미지를 정리한다.
 

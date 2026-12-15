@@ -129,8 +129,10 @@ func TestBuildRetriesQueueAndPublishesDigest(t *testing.T) {
 			poll: func(_ context.Context, id string) (cb.Build, error) {
 				polls++
 				if id == "queued" {
-					return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeTimedOut, CurrentPhase: aws.String("COMPLETED"),
-						Phases: []cb.BuildPhase{{PhaseType: cb.BuildPhaseTypeQueued, PhaseStatus: cb.StatusTypeTimedOut}}}, nil
+					// CodeBuild는 대기열에서 만료된 빌드의 전체 상태를 FAILED로 알린다(2026-12-16 실제 응답).
+					return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeFailed, CurrentPhase: aws.String("COMPLETED"),
+						Phases: []cb.BuildPhase{{PhaseType: cb.BuildPhaseTypeSubmitted, PhaseStatus: cb.StatusTypeSucceeded},
+							{PhaseType: cb.BuildPhaseTypeQueued, PhaseStatus: cb.StatusTypeTimedOut}, {PhaseType: cb.BuildPhaseTypeCompleted}}}, nil
 				}
 				if polls == 2 {
 					return cb.Build{}, io.ErrUnexpectedEOF

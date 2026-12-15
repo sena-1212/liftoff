@@ -12,19 +12,43 @@ fail() {
     export LIFTOFF_RESULT LIFTOFF_FAILURE
 }
 
+# 실패 이유에 남길 출력이다. 앞이 잘렸으면 ...를 붙인다. run이 2001바이트까지 남겨 잘렸는지 알 수 있다.
+# 잘린 자리의 깨진 UTF-8은 서버가 지운다.
+failure_output() {
+    local text
+    text=$(tail -c 2000 "$work/output")
+    text="${text#"${text%%[![:space:]]*}"}"
+    text="${text%"${text##*[![:space:]]}"}"
+    if [[ -z "$text" ]]; then
+        printf '(no output)'
+    elif (( $(wc -c < "$work/output") > 2000 )); then
+        printf '...%s' "$text"
+    else
+        printf '%s' "$text"
+    fi
+}
+
 # 표준 오류가 소켓이면 /dev/stderr를 다시 열 수 없으므로 이미 열린 설명자에 쓴다.
 run() {
-    local limit="$1" duration="$2" what="$3" status
+    local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
     shift 3
-    if timeout --kill-after=5s "$limit" "$@" 2>&1 | tee >(cat >&2) | tail -c 2000 > "$work/output"; then
+    if timeout --kill-after=5s "$limit" "$@" 2>&1 | tee >(cat >&2) | tail -c 2001 > "$work/output"; then
         return 0
     else
         status=$?
     fi
-    if [[ "$status" == 124 || "$status" == 137 ]]; then
+    elapsed=$((${EPOCHREALTIME/./} - start))
+    # "0.2s" 같은 제한 시간을 마이크로초로 바꾼다.
+    limit_us="${limit%s}"
+    [[ "$limit_us" == *.* ]] || limit_us+=.
+    limit_us="${limit_us}000000"
+    local fraction="${limit_us#*.}"
+    limit_us=$((10#${limit_us%%.*}${fraction:0:6}))
+    # 137은 timeout의 강제 종료일 수도, 메모리 부족 등으로 먼저 죽은 것일 수도 있어 지난 시간으로 가린다.
+    if [[ "$status" == 124 ]] || { [[ "$status" == 137 ]] && (( elapsed >= limit_us )); }; then
         fail "$what timed out after $duration"
     else
-        fail "$what failed: $(cat "$work/output")"
+        fail "$what failed: $(failure_output)"
     fi
     return 1
 }
