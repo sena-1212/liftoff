@@ -33,6 +33,7 @@ type Runtime struct {
 	proxyContainer string
 	limits         Limits
 	log            *slog.Logger
+	RegistryConfig string
 }
 
 // Limits는 개별 앱 컨테이너에 적용할 자원 한도다.
@@ -196,7 +197,10 @@ func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName strin
 	}
 	var candidates []image.Summary
 	for _, img := range images.Items {
-		if img.Labels[LabelAppID] == id && img.Labels[LabelApp] == appName && !slices.Contains(keep, img.ID) {
+		kept := slices.Contains(keep, img.ID) || slices.ContainsFunc(img.RepoDigests, func(ref string) bool {
+			return slices.Contains(keep, ref)
+		})
+		if img.Labels[LabelAppID] == id && img.Labels[LabelApp] == appName && !kept {
 			candidates = append(candidates, img)
 		}
 	}
@@ -246,6 +250,10 @@ func isLiftoffTag(appName, ref string) bool {
 // hasForeignTag는 운영자가 붙인 것처럼 Liftoff가 만들지 않은 태그가 있는지다. 그런 이미지는 지우지 않는다.
 func hasForeignTag(appName string, img image.Summary) bool {
 	for _, ref := range img.RepoTags {
+		// containerd 이미지 저장소는 다이제스트 참조도 RepoTags에 넣는다.
+		if slices.Contains(img.RepoDigests, ref) {
+			continue
+		}
 		if ref != "<none>:<none>" && !isLiftoffTag(appName, ref) {
 			return true
 		}
@@ -253,15 +261,16 @@ func hasForeignTag(appName string, img image.Summary) bool {
 	return false
 }
 
-// removeImage는 Liftoff 태그만 있거나 태그가 없는 이미지를 강제하지 않고 지운다. 먼저 Liftoff 태그를 이름으로 떼고,
-// 남아 있으면 ID로 지운다. Liftoff 태그는 빌드마다 새로 만들어 다른 이미지로 옮겨 가지 않으므로 이름으로 떼도 된다.
-// 같은 배포를 다시 빌드해 캐시로 같은 이미지가 나오면 Liftoff 태그가 둘 붙는데, ID로만 지우면 Docker가 거절해 남는다.
-// 멈춘 컨테이너가 쓰면 ID 삭제가 충돌로 거절돼 남는다.
+// removeImage는 여러 참조가 붙은 이미지도 지울 수 있게 Liftoff 태그와 다이제스트를 먼저 뗀다.
 func (r *Runtime) removeImage(ctx context.Context, appName string, img image.Summary) (bool, error) {
-	for _, ref := range append(slices.Clone(img.RepoTags), img.ID) {
-		if ref != img.ID && !isLiftoffTag(appName, ref) {
-			continue
+	var refs []string
+	for _, tag := range img.RepoTags {
+		if isLiftoffTag(appName, tag) {
+			refs = append(refs, tag)
 		}
+	}
+	refs = append(refs, img.RepoDigests...)
+	for _, ref := range append(refs, img.ID) {
 		if pruneExpired(ctx) {
 			if err := ctx.Err(); err != nil {
 				return false, err
@@ -279,7 +288,7 @@ func (r *Runtime) removeImage(ctx context.Context, appName string, img image.Sum
 		if err != nil {
 			return false, err
 		}
-		// 마지막 태그를 떼는 요청에서 Docker가 이미지 자체를 지울 수도 있다.
+		// 마지막 참조를 떼는 요청에서 Docker가 이미지 자체를 지울 수도 있다.
 		for _, item := range deleted.Items {
 			if item.Deleted == img.ID {
 				return true, nil

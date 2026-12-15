@@ -66,6 +66,9 @@ type Queue struct {
 	// RestartRetry는 앱마다 restart 명령의 실행을 허락하는 최소 간격이다(마지막으로 허락한 때부터). 허락(Grant)과
 	// 명령을 만들기 전의 확인(RestartDue)이 함께 쓴다.
 	RestartRetry time.Duration
+	// ExternalBuilds는 이 서버가 시작하는 배포를 에이전트가 아닌 외부에서 빌드하는지다. 참이면 머신의 빌드 자리를
+	// 보지도 예약하지도 않는다. Runner가 시작할 때 정한다.
+	ExternalBuilds bool
 }
 
 // New는 Queue를 만든다. owner는 이 서버 프로세스를 구별하는 값이며, 앱의 작업 차례를 잡을 때 적는다.
@@ -166,7 +169,7 @@ func (q *Queue) ClaimNext(ctx context.Context) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	job, err := startNext(ctx, tx, turn)
+	job, err := q.startNext(ctx, tx, turn)
 	if err != nil || job == nil {
 		return nil, err
 	}
@@ -647,7 +650,8 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 	// recordFree는 넘긴 뒤의 남은 자리를 적는다. 남은 자리를 알리지 않는 옛 에이전트면 모른다(NULL).
 	// 빌드 자리에서는 시작했지만 빌드 명령을 아직 넘기지 않은 배포(StartNext가 예약한 자리)도 뺀다. 에이전트가 알린
 	// 값에는 아직 없으므로, 빼지 않으면 그 예약이 사라져 자리보다 많은 빌드가 시작된다. 배포가 끝나거나 빌드 명령을
-	// 넘기면 빠진다. 이 트랜잭션은 처음에 machines 행을 잠그므로, StartNext의 예약과 이 계산은 한쪽이 끝난 뒤에 돈다.
+	// 넘기면 빠진다. 외부에서 빌드하는 배포는 빼지 않는다. 폴링을 받는 서버와 배포를 시작한 서버가 다를 수 있으므로
+	// 기록의 agent_build로만 가린다. 이 트랜잭션은 처음에 machines 행을 잠그므로, StartNext의 예약과 이 계산은 한쪽이 끝난 뒤에 돈다.
 	recordFree := func(delivered int, deliveredBuilds int) error {
 		var free, freeBuilds *int
 		if capacity != nil {
@@ -662,7 +666,7 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			    free_builds = CASE WHEN $3::integer IS NULL THEN NULL ELSE GREATEST($3::integer - (
 			        SELECT count(*) FROM deployments d JOIN apps a ON a.id = d.app_id
 			        WHERE a.machine_id = $1 AND d.status = 'running'
-			          AND `+sqlNeedsBuild+`
+			          AND d.agent_build AND `+sqlNeedsBuild+`
 			          AND NOT EXISTS (SELECT 1 FROM commands c
 			                          WHERE c.deployment_id = d.id AND c.kind = 'build' AND c.status <> 'pending')
 			    ), 0) END

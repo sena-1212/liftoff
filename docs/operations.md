@@ -21,6 +21,33 @@
 
 이 변경 전에 떠 있던 컨테이너는 공용 네트워크에 붙은 채 한도 없이 서비스를 이어 가고, 그 앱의 다음 배포 때 앱 네트워크의 새 컨테이너로 바뀐다. 에이전트가 쓰던 `LIFTOFF_DOCKER_NETWORK`는 더 읽지 않으므로 지워도 된다.
 
+## CodeBuild와 ECR 적용
+
+1. 새 에이전트를 먼저 적용하고, 각 머신에서 받아 오기에 쓸 Docker 인증 설정을 준비한다. 호스트가 갱신하는 `config.json`의 **폴더**를 에이전트에 읽기 전용으로 붙이고 `LIFTOFF_REGISTRY_CONFIG`에 컨테이너 안의 파일 경로를 준다. 폴더를 붙여야 호스트가 파일을 원자적으로 교체했을 때 새 파일이 보인다.
+2. 모든 서버를 새 이미지로 올린다. 이때 `LIFTOFF_BUILDER`는 비워 둔다. 호스트가 갱신하는 웹 ID 토큰 폴더를 서버에 읽기 전용으로 붙이고, 컨테이너 안의 파일 경로와 역할 ARN을 설정한다.
+3. 에이전트 연결과 서버 역할 인수를 확인한 뒤 모든 서버에 `LIFTOFF_BUILDER=aws`와 아래 설정을 적용한다. 검증 앱을 배포해 이력에 `저장소@sha256:…`가 기록되고 그 이미지로 서비스하는지 확인한다.
+
+| 서버 환경 변수 | 값 |
+|---|---|
+| `LIFTOFF_BUILDER` | 기본은 빈 값(에이전트 빌드). AWS 배치에서는 `aws`. |
+| `AWS_REGION` | CodeBuild 프로젝트와 ECR 레지스트리의 리전. |
+| `LIFTOFF_AWS_BUILD_PROJECT` | CodeBuild 프로젝트 이름. |
+| `LIFTOFF_AWS_APP_REGISTRY` | `<계정>.dkr.ecr.<리전>.amazonaws.com/<접두사>`. 앱 저장소는 `<접두사>/<앱 ID>-<앱 이름>`이다. |
+| `LIFTOFF_BUILD_TIMEOUT` | `docker build` 제한 시간. 기본 `20m`, 범위 `1s`~`2140m`(Go 시간 표기). |
+| `AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE` | 서버 역할 ARN과 호스트가 갱신하는 웹 ID 토큰 파일의 컨테이너 경로. SDK가 자격 증명을 갱신할 때 파일을 다시 읽는다. |
+
+CodeBuild 프로젝트는 `aws/codebuild/amazonlinux-x86_64-standard:6.0`을 privileged 환경으로 실행한다. 서버가 buildspec을 덮어쓰고 소스는 `NO_SOURCE`로 지정한다. 프로젝트는 `LIFTOFF_DOCKERHUB_USERNAME`과 `LIFTOFF_DOCKERHUB_TOKEN_PARAMETER`(SSM SecureString 이름)를 제공한다. 빌드 스크립트가 로그인 직전에 공개 저장소 읽기 전용 토큰을 SSM에서 읽는다. `AWS_REGION`은 CodeBuild가 제공한다.
+
+- 서버 역할은 지정한 GCP 서비스 계정의 `sts:AssumeRoleWithWebIdentity`를 신뢰한다. 지정 프로젝트·빌드에 `codebuild:StartBuild`, `codebuild:BatchGetBuilds`, `codebuild:StopBuild`를, 앱 저장소 접두사에 `ecr:DescribeRepositories`, `ecr:CreateRepository`, `ecr:DescribeImages`, `ecr:BatchDeleteImage`를 허용한다.
+- 빌드 역할은 `ecr:GetAuthorizationToken`과 앱 저장소 접두사의 `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage`, `ecr:BatchGetImage`를 허용한다. 기본 SSM 관리 키로 암호화한 지정 파라미터에는 `ssm:GetParameter`를 허용한다. 자기 로그 그룹에 `logs:CreateLogStream`, `logs:PutLogEvents`를 허용한다. 로그 그룹은 인프라에서 만든다.
+- 앱 VM 역할은 `ecr:GetAuthorizationToken`과 앱 저장소 접두사의 `ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`를 허용한다.
+
+전환 전의 이미지는 원래 머신에 남아 있는 동안 롤백할 수 있다. ECR에는 새 방식으로 배포한 이미지부터 저장된다. 앱 저장소에는 ECR 수명 주기 정책을 설정하지 않는다. Liftoff가 보관할 다이제스트를 제외하고 정리 대상과 게시한 지 1시간이 지난 이미지를 정리한다.
+
+서버를 멈출 때는 강제 종료까지 `LIFTOFF_SHUTDOWN_GRACE`(기본 2분)보다 1분 이상 길게 기다린다(`docker stop -t 180`). 서버는 그 한도까지 진행 중인 배포를 기다린 뒤 남은 CodeBuild 빌드의 중지를 요청한다. 먼저 강제 종료되면 빌드가 제한 시간까지 돌며 비용이 나간다.
+
+되돌릴 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이전트 빌드로 전환한다. 이때 ECR 정리는 멈춘다. 이미 게시한 이미지로도 롤백할 수 있도록 새 에이전트와 레지스트리 인증 파일 갱신을 유지한다.
+
 ## 등록 브랜치의 최신 버전 배포
 
 웹훅 전달을 놓쳤다면 운영자 토큰으로 `POST /apps/{name}/deployments`를 호출한다. 본문 없이 앱 이름만 경로에 넣는다. 응답은 `202 Accepted`이며 `deployment_id`와 `auto_deploy_paused`를 담는다.

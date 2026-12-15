@@ -218,7 +218,7 @@ func TestPruneDue(t *testing.T) {
 	if check == nil || check.AppName != "blog" || check.Purpose != queue.PurposeCheck || !check.PruneDue {
 		t.Fatalf("turn = %+v, want a prune of blog", check)
 	}
-	keep, err := f.q.PrunePlan(ctx, *check, 5)
+	keep, _, err := f.q.PrunePlan(ctx, *check, 5)
 	if err != nil || len(keep) != 0 {
 		t.Fatalf("PrunePlan = %v, %v; want nothing kept", keep, err)
 	}
@@ -290,7 +290,7 @@ func TestPrunePlanKeepsServingRecentAndPending(t *testing.T) {
 	}
 
 	turn := f.pruneTurn(blog)
-	keep, err := f.q.PrunePlan(ctx, turn, 5)
+	keep, retired, err := f.q.PrunePlan(ctx, turn, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,17 +300,27 @@ func TestPrunePlanKeepsServingRecentAndPending(t *testing.T) {
 		t.Fatalf("keep = %v, want %v", keep, want)
 	}
 	wantRetired := sorted(image(served[0].ID), image(served[3].ID))
-	if got := f.retired(blog); !slices.Equal(got, wantRetired) {
-		t.Fatalf("retired = %v, want %v", got, wantRetired)
+	if got := f.retired(blog); !slices.Equal(got, wantRetired) || !slices.Equal(retired, wantRetired) {
+		t.Fatalf("retired = %v, returned %v, want %v", got, retired, wantRetired)
 	}
 
 	// 보관 개수를 늘려도 이미 적은 이미지는 남길 것이 되지 않는다.
-	keep, err = f.q.PrunePlan(ctx, turn, 10)
+	keep, retired, err = f.q.PrunePlan(ctx, turn, 10)
 	if err != nil || !slices.Equal(keep, want) {
 		t.Fatalf("keep with a larger retain = %v, %v; want %v", keep, err, want)
 	}
-	if got := f.retired(blog); !slices.Equal(got, wantRetired) {
-		t.Fatalf("retired with a larger retain = %v, want %v", got, wantRetired)
+	if got := f.retired(blog); !slices.Equal(got, wantRetired) || !slices.Equal(retired, wantRetired) {
+		t.Fatalf("retired with a larger retain = %v, returned %v, want %v", got, retired, wantRetired)
+	}
+
+	// 적혀 있어도 서비스 중이거나 대기 중인 기록의 이미지는 정리 대상으로 돌려주지 않는다.
+	if _, err := f.st.Pool().Exec(ctx, `INSERT INTO retired_images (app_id, image) VALUES ($1, $2), ($1, $3)`,
+		blog.ID, image(latest.ID), image(served[1].ID)); err != nil {
+		t.Fatal(err)
+	}
+	keep, retired, err = f.q.PrunePlan(ctx, turn, 5)
+	if err != nil || !slices.Equal(keep, want) || !slices.Equal(retired, wantRetired) {
+		t.Fatalf("plan with kept images marked retired = %v, %v, %v; want %v, %v", keep, retired, err, want, wantRetired)
 	}
 }
 
@@ -323,7 +333,7 @@ func TestRollbackToRetiredImageRejected(t *testing.T) {
 	second := f.serve(blog)
 	f.serve(blog)
 	turn := f.pruneTurn(blog)
-	if _, err := f.q.PrunePlan(ctx, turn, 1); err != nil {
+	if _, _, err := f.q.PrunePlan(ctx, turn, 1); err != nil {
 		t.Fatal(err)
 	}
 	f.releaseTurn(turn, time.Hour)
@@ -349,7 +359,7 @@ func TestServingImageAgainAllowsRollback(t *testing.T) {
 			first := f.serve(blog)
 			f.serve(blog)
 			turn := f.pruneTurn(blog)
-			if _, err := f.q.PrunePlan(ctx, turn, 0); err != nil {
+			if _, _, err := f.q.PrunePlan(ctx, turn, 0); err != nil {
 				t.Fatal(err)
 			}
 			f.releaseTurn(turn, time.Hour)
@@ -475,7 +485,7 @@ func TestRollbackAndPrunePlanAreSerialized(t *testing.T) {
 		f.waitBlocked(holder, 1)
 		planned := make(chan planResult, 1)
 		go func() {
-			keep, err := f.q.PrunePlan(ctx, turn, 5)
+			keep, _, err := f.q.PrunePlan(ctx, turn, 5)
 			planned <- planResult{keep, err}
 		}()
 		f.waitBlocked(holder, 2)
@@ -498,7 +508,7 @@ func TestRollbackAndPrunePlanAreSerialized(t *testing.T) {
 		holder, release := f.lockApp(blog)
 		planned := make(chan planResult, 1)
 		go func() {
-			keep, err := f.q.PrunePlan(ctx, turn, 5)
+			keep, _, err := f.q.PrunePlan(ctx, turn, 5)
 			planned <- planResult{keep, err}
 		}()
 		f.waitBlocked(holder, 1)
@@ -546,7 +556,7 @@ func TestPruneCommandOfLostTurnIsRefused(t *testing.T) {
 	if granted, err := f.q.Grant(ctx, f.machine(), id, "agent-1", "", nil); err != nil || granted {
 		t.Fatalf("grant of the prune command after the turn was lost = %v, %v; want refused", granted, err)
 	}
-	if _, err := f.q.PrunePlan(ctx, turn, 5); !errors.Is(err, queue.ErrLost) {
+	if _, _, err := f.q.PrunePlan(ctx, turn, 5); !errors.Is(err, queue.ErrLost) {
 		t.Fatalf("PrunePlan after the turn was lost: %v, want ErrLost", err)
 	}
 	if err := f.q.MarkPruned(ctx, turn); !errors.Is(err, queue.ErrLost) {

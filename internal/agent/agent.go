@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,7 @@ const (
 	// callTimeout은 따로 제한이 없는 Docker·프록시 호출 한 번을 기다리는 시간이다(kubelet runtimeRequestTimeout의 기본값).
 	// 응답하지 않는 호출을 실행 중으로 계속 알리면 서버가 에이전트 유실을 알아채지 못해 그 앱의 작업 차례가 풀리지 않는다.
 	callTimeout = 2 * time.Minute
+	pullTimeout = 10 * time.Minute
 )
 
 // removeTimeout은 컨테이너를 지우는 호출 하나를 기다리는 시간이다. 종료 대기(stopTimeout)가 끝나기 전에 끊지 않도록
@@ -97,6 +99,11 @@ type ImagePruner interface {
 	PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (PruneResult, error), error)
 }
 
+type ImagePuller interface {
+	// EnsureImage는 이미지가 없으면 한 번 받는다. 오류는 자격 증명 없이 보고할 수 있어야 한다.
+	EnsureImage(ctx context.Context, ref string) error
+}
+
 // Agent는 명령을 가져와 실행한다.
 type Agent struct {
 	Server  Server
@@ -111,6 +118,7 @@ type Agent struct {
 	Proxy         ProxyDriver
 	ProxyNetworks ProxyNetworks
 	ImagePruner   ImagePruner
+	ImagePuller   ImagePuller
 	MaxCommands   int
 	MaxBuilds     int
 	InstanceID    string
@@ -285,6 +293,12 @@ func (a *Agent) start(ctx context.Context, cmd CommandMessage) (skipped bool, er
 	if err := json.Unmarshal(cmd.Payload, &spec); err != nil {
 		return false, deploy.Failf("invalid start payload: %v", err)
 	}
+	if a.ImagePuller != nil && strings.Contains(spec.Image, "@sha256:") {
+		// 받는 사이 배포가 취소되면 실행 허락을 받지 못한다.
+		if err := a.pullImage(ctx, spec.Image); err != nil {
+			return false, err
+		}
+	}
 	if granted, err := a.grant(ctx, cmd.ID, "", nil, "granted"); err != nil || !granted {
 		return !granted && err == nil, err
 	}
@@ -296,6 +310,31 @@ func (a *Agent) start(ctx context.Context, cmd CommandMessage) (skipped bool, er
 	}
 	a.hold(ctx, "started")
 	return false, nil
+}
+
+func (a *Agent) pullImage(ctx context.Context, ref string) error {
+	ctx, cancel := context.WithTimeout(ctx, pullTimeout)
+	defer cancel()
+	var err error
+	for _, delay := range [...]time.Duration{0, 2 * time.Second, 5 * time.Second} {
+		if delay > 0 {
+			sleep(ctx, delay)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		err = a.ImagePuller.EnsureImage(ctx, ref)
+		if err == nil {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return deploy.Failf("pull image %s: %v", ref, err)
+	}
+	return nil
 }
 
 func (a *Agent) remove(ctx context.Context, cmd CommandMessage) (skipped bool, err error) {

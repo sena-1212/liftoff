@@ -1,0 +1,368 @@
+package awsbuild
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/codebuild"
+	cb "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	et "github.com/aws/aws-sdk-go-v2/service/ecr/types"
+	"github.com/aws/smithy-go"
+	"github.com/sena-1212/liftoff/internal/deploy"
+)
+
+var (
+	testRegistry = registry{host: "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com", account: "123456789012", prefix: "liftoff-apps"}
+	testRequest  = deploy.BuildRequest{AppID: 42, AppName: "7--app", DeploymentID: 19, RepoURL: "https://example.com/$(literal)", Branch: "main"}
+	testSHA      = strings.Repeat("a", 40)
+	testDigest   = "sha256:" + strings.Repeat("b", 64)
+)
+
+type fakeBuilds struct {
+	start func(context.Context, *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error)
+	poll  func(context.Context, string) (cb.Build, error)
+	stop  func(context.Context, string)
+}
+
+func (f fakeBuilds) StartBuild(ctx context.Context, in *codebuild.StartBuildInput, _ ...func(*codebuild.Options)) (*codebuild.StartBuildOutput, error) {
+	return f.start(ctx, in)
+}
+
+func (f fakeBuilds) BatchGetBuilds(ctx context.Context, in *codebuild.BatchGetBuildsInput, _ ...func(*codebuild.Options)) (*codebuild.BatchGetBuildsOutput, error) {
+	build, err := f.poll(ctx, in.Ids[0])
+	if err != nil {
+		return nil, err
+	}
+	build.Id = aws.String(in.Ids[0])
+	return &codebuild.BatchGetBuildsOutput{Builds: []cb.Build{build}}, nil
+}
+
+func (f fakeBuilds) StopBuild(ctx context.Context, in *codebuild.StopBuildInput, _ ...func(*codebuild.Options)) (*codebuild.StopBuildOutput, error) {
+	f.stop(ctx, aws.ToString(in.Id))
+	return &codebuild.StopBuildOutput{}, nil
+}
+
+type fakeImages struct {
+	describe func(*ecr.DescribeRepositoriesInput) (*ecr.DescribeRepositoriesOutput, error)
+	create   func(*ecr.CreateRepositoryInput) (*ecr.CreateRepositoryOutput, error)
+	list     func(*ecr.DescribeImagesInput) (*ecr.DescribeImagesOutput, error)
+	delete   func(*ecr.BatchDeleteImageInput) (*ecr.BatchDeleteImageOutput, error)
+}
+
+func (f fakeImages) DescribeRepositories(_ context.Context, in *ecr.DescribeRepositoriesInput, _ ...func(*ecr.Options)) (*ecr.DescribeRepositoriesOutput, error) {
+	if f.describe != nil {
+		return f.describe(in)
+	}
+	return &ecr.DescribeRepositoriesOutput{Repositories: []et.Repository{{ImageTagMutability: et.ImageTagMutabilityImmutable}}}, nil
+}
+
+func (f fakeImages) CreateRepository(_ context.Context, in *ecr.CreateRepositoryInput, _ ...func(*ecr.Options)) (*ecr.CreateRepositoryOutput, error) {
+	return f.create(in)
+}
+
+func (f fakeImages) DescribeImages(_ context.Context, in *ecr.DescribeImagesInput, _ ...func(*ecr.Options)) (*ecr.DescribeImagesOutput, error) {
+	return f.list(in)
+}
+
+func (f fakeImages) BatchDeleteImage(_ context.Context, in *ecr.BatchDeleteImageInput, _ ...func(*ecr.Options)) (*ecr.BatchDeleteImageOutput, error) {
+	return f.delete(in)
+}
+
+func testBuilder(builds buildAPI, images imageAPI) *Builder {
+	return &Builder{
+		builds: builds, images: images, registry: testRegistry, timeout: DefaultBuildTimeout,
+		project: "liftoff", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+}
+
+func accepted(id string) *codebuild.StartBuildOutput {
+	return &codebuild.StartBuildOutput{Build: &cb.Build{Id: aws.String(id)}}
+}
+
+func completed() cb.Build {
+	return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
+		{Name: aws.String("LIFTOFF_COMMIT"), Value: aws.String(testSHA)},
+		{Name: aws.String("LIFTOFF_RESULT"), Value: aws.String("succeeded")},
+	}}
+}
+
+func requireFailure(t *testing.T, err error, reason string) {
+	t.Helper()
+	var failure *deploy.Failure
+	if !errors.As(err, &failure) || !strings.Contains(failure.Reason, reason) {
+		t.Fatalf("error = %v, want build failure containing %q", err, reason)
+	}
+}
+
+func TestBuildRetriesQueueAndPublishesDigest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var inputs []*codebuild.StartBuildInput
+		var starts []time.Time
+		var polls int
+		builds := fakeBuilds{
+			start: func(_ context.Context, input *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
+				inputs = append(inputs, input)
+				starts = append(starts, time.Now())
+				switch len(inputs) {
+				case 1:
+					return nil, &cb.AccountLimitExceededException{}
+				case 2:
+					return nil, &smithy.GenericAPIError{Code: "ThrottlingException", Fault: smithy.FaultClient}
+				case 3:
+					return accepted("queued"), nil
+				default:
+					return accepted("built"), nil
+				}
+			},
+			poll: func(_ context.Context, id string) (cb.Build, error) {
+				polls++
+				if id == "queued" {
+					return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeTimedOut, CurrentPhase: aws.String("COMPLETED"),
+						Phases: []cb.BuildPhase{{PhaseType: cb.BuildPhaseTypeQueued, PhaseStatus: cb.StatusTypeTimedOut}}}, nil
+				}
+				if polls == 2 {
+					return cb.Build{}, io.ErrUnexpectedEOF
+				}
+				return completed(), nil
+			},
+		}
+		var created bool
+		img := fakeImages{
+			describe: func(*ecr.DescribeRepositoriesInput) (*ecr.DescribeRepositoriesOutput, error) {
+				return nil, &et.RepositoryNotFoundException{}
+			},
+			create: func(in *ecr.CreateRepositoryInput) (*ecr.CreateRepositoryOutput, error) {
+				created = true
+				if aws.ToString(in.RepositoryName) != "liftoff-apps/42-7--app" || aws.ToString(in.RegistryId) != testRegistry.account ||
+					in.ImageTagMutability != et.ImageTagMutabilityImmutable {
+					t.Fatalf("CreateRepository = %+v", in)
+				}
+				return &ecr.CreateRepositoryOutput{}, nil
+			},
+			list: func(in *ecr.DescribeImagesInput) (*ecr.DescribeImagesOutput, error) {
+				wantTag := "19-" + aws.ToString(inputs[3].IdempotencyToken)[:8]
+				if len(in.ImageIds) != 1 || aws.ToString(in.ImageIds[0].ImageTag) != wantTag {
+					t.Fatalf("DescribeImages = %+v, want tag %s", in, wantTag)
+				}
+				return &ecr.DescribeImagesOutput{ImageDetails: []et.ImageDetail{{ImageDigest: aws.String(testDigest)}}}, nil
+			},
+		}
+		b := testBuilder(builds, img)
+		got, err := b.Build(t.Context(), testRequest)
+		wantImage := b.registry.host + "/liftoff-apps/42-7--app@" + testDigest
+		if err != nil || got.Image != wantImage || got.CommitSHA != testSHA || !created {
+			t.Fatalf("Build = %+v, %v; created = %t", got, err, created)
+		}
+		if len(inputs) != 4 || inputs[0] != inputs[1] || inputs[1] != inputs[2] || aws.ToString(inputs[2].IdempotencyToken) == aws.ToString(inputs[3].IdempotencyToken) {
+			t.Fatalf("start inputs = %+v", inputs)
+		}
+		if starts[1].Sub(starts[0]) != time.Second || starts[2].Sub(starts[1]) != 2*time.Second || polls != 3 {
+			t.Fatalf("starts = %v, polls = %d", starts, polls)
+		}
+		in := inputs[3]
+		var spec struct {
+			Env struct {
+				Shell   string
+				Exports []string `json:"exported-variables"`
+			}
+			Phases map[string]struct{ Commands []string }
+		}
+		if err := json.Unmarshal([]byte(aws.ToString(in.BuildspecOverride)), &spec); err != nil {
+			t.Fatal(err)
+		}
+		if in.SourceTypeOverride != cb.SourceTypeNoSource || aws.ToInt32(in.QueuedTimeoutInMinutesOverride) != 480 ||
+			aws.ToInt32(in.TimeoutInMinutesOverride) != 40 || spec.Env.Shell != "bash" ||
+			!slices.Equal(spec.Env.Exports, []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_RESULT"}) ||
+			!slices.Equal(spec.Phases["build"].Commands, []string{buildScript}) ||
+			aws.ToString(in.EnvironmentVariablesOverride[0].Value) != testRequest.RepoURL {
+			t.Fatalf("unexpected build configuration: %+v", in.EnvironmentVariablesOverride)
+		}
+	})
+}
+
+func TestBuildStopsOnLostResponseAndCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var first *codebuild.StartBuildInput
+		var stopped string
+		builds := fakeBuilds{
+			start: func(ctx context.Context, in *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
+				if ctx.Err() != nil {
+					t.Fatalf("StartBuild context = %v", ctx.Err())
+				}
+				if first == nil {
+					first = in
+					cancel()
+					return nil, io.ErrUnexpectedEOF
+				}
+				if in != first {
+					t.Fatal("start was retried with a different request")
+				}
+				return accepted("accepted-before-cancel"), nil
+			},
+			stop: func(ctx context.Context, id string) {
+				if ctx.Err() != nil {
+					t.Fatalf("StopBuild context = %v", ctx.Err())
+				}
+				stopped = id
+			},
+		}
+		_, err := testBuilder(builds, fakeImages{}).Build(ctx, testRequest)
+		if !errors.Is(err, context.Canceled) || stopped != "accepted-before-cancel" {
+			t.Fatalf("Build = %v; stopped %q", err, stopped)
+		}
+	})
+}
+
+func TestBuildStopsWhilePolling(t *testing.T) {
+	for _, tc := range []struct{ cancel, success bool }{{}, {cancel: true}, {cancel: true, success: true}} {
+		t.Run(fmt.Sprintf("%+v", tc), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var stopCount int
+				start := time.Now()
+				builds := fakeBuilds{
+					start: func(context.Context, *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
+						return accepted("build"), nil
+					},
+					poll: func(_ context.Context, _ string) (cb.Build, error) {
+						if tc.cancel {
+							cancel()
+						}
+						if tc.success {
+							return completed(), nil
+						}
+						return cb.Build{}, io.ErrUnexpectedEOF
+					},
+					stop: func(_ context.Context, id string) {
+						if id != "build" {
+							t.Fatal(id)
+						}
+						stopCount++
+					},
+				}
+				got, err := testBuilder(builds, fakeImages{}).Build(ctx, testRequest)
+				if tc.cancel {
+					if !errors.Is(err, context.Canceled) || got.Image != "" {
+						t.Fatalf("Build = %+v, %v, want context cancellation", got, err)
+					}
+				} else {
+					requireFailure(t, err, "could not read CodeBuild status for 10 minutes")
+					if elapsed := time.Since(start); elapsed != pollDeadline {
+						t.Fatalf("elapsed = %s", elapsed)
+					}
+				}
+				if stopCount != 1 {
+					t.Fatalf("stop count = %d", stopCount)
+				}
+			})
+		})
+	}
+}
+
+func TestFailedBuildResults(t *testing.T) {
+	const (
+		kept = "docker build failed: npm ERR! 404 https://registry.npmjs.org/missing http://example.com/a?b=1 " +
+			"210987654321 arn:aws:s3:::public-bucket/file "
+		wantOutput = kept + "https://[registry]/v2/ arn:aws:iam::[redacted]:role/build [redacted] [redacted]"
+	)
+	scriptOutput := kept + "https://" + testRegistry.host + "/v2/ arn:aws:iam::" + testRegistry.account + ":role/build " +
+		"AKIA" + strings.Repeat("A", 16) + " ASIA" + strings.Repeat("B", 16)
+	for _, tc := range []struct {
+		name      string
+		build     cb.Build
+		want, sha string
+	}{
+		{"script", cb.Build{BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
+			{Name: aws.String("LIFTOFF_COMMIT"), Value: aws.String(testSHA)},
+			{Name: aws.String("LIFTOFF_RESULT"), Value: aws.String("failed")},
+			{Name: aws.String("LIFTOFF_FAILURE"), Value: aws.String(base64.StdEncoding.EncodeToString([]byte(scriptOutput)))},
+		}}, wantOutput, testSHA},
+		{"timeout", cb.Build{BuildStatus: cb.StatusTypeTimedOut, CurrentPhase: aws.String("COMPLETED"),
+			Phases: []cb.BuildPhase{{PhaseType: cb.BuildPhaseTypeBuild, PhaseStatus: cb.StatusTypeTimedOut}}}, "CodeBuild BUILD: TIMED_OUT", ""},
+		{"missing exports", cb.Build{BuildStatus: cb.StatusTypeFailed, CurrentPhase: aws.String("INSTALL")}, "CodeBuild INSTALL: FAILED", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := testBuilder(nil, nil).readResult(tc.build, testRequest)
+			requireFailure(t, err, tc.want)
+			if got.CommitSHA != tc.sha || got.Image != "" {
+				t.Fatalf("result = %+v", got)
+			}
+		})
+	}
+}
+
+func TestBuildRetriesDigestLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		fails   int // 이 횟수만큼 실패한 뒤 성공한다. 0이면 계속 실패한다.
+		cancel  bool
+		elapsed time.Duration
+	}{
+		{name: "recovers", err: io.ErrUnexpectedEOF, fails: 2, elapsed: 3 * time.Second},
+		{name: "keeps failing", err: errors.New(testRegistry.host), elapsed: digestDeadline},
+		{name: "access denied", err: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: testRegistry.host, Fault: smithy.FaultClient}},
+		{name: "canceled", err: io.ErrUnexpectedEOF, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				builds := fakeBuilds{
+					start: func(context.Context, *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
+						return accepted("done"), nil
+					},
+					poll: func(context.Context, string) (cb.Build, error) { return completed(), nil },
+				}
+				calls := 0
+				images := fakeImages{
+					list: func(*ecr.DescribeImagesInput) (*ecr.DescribeImagesOutput, error) {
+						calls++
+						if tc.cancel {
+							cancel()
+						}
+						if tc.fails > 0 && calls > tc.fails {
+							return &ecr.DescribeImagesOutput{ImageDetails: []et.ImageDetail{{ImageDigest: aws.String(testDigest)}}}, nil
+						}
+						return nil, tc.err
+					},
+				}
+				start := time.Now()
+				got, err := testBuilder(builds, images).Build(ctx, testRequest)
+				if elapsed := time.Since(start) - pollInterval; elapsed != tc.elapsed {
+					t.Fatalf("digest lookup took %s, want %s", elapsed, tc.elapsed)
+				}
+				switch {
+				case tc.fails > 0:
+					if err != nil || !strings.HasSuffix(got.Image, "@"+testDigest) {
+						t.Fatalf("Build = %+v, %v", got, err)
+					}
+				case tc.cancel:
+					if !errors.Is(err, context.Canceled) || got.Image != "" {
+						t.Fatalf("Build = %+v, %v, want context cancellation", got, err)
+					}
+				default:
+					requireFailure(t, err, "could not read ECR image digest")
+					if got.CommitSHA != testSHA || strings.Contains(err.Error(), testRegistry.account) {
+						t.Fatalf("result = %+v, %v", got, err)
+					}
+				}
+			})
+		})
+	}
+}

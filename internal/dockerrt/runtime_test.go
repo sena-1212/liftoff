@@ -171,10 +171,12 @@ func TestPruneImages(t *testing.T) {
 			}
 			fmt.Fprint(w, `[
 				{"Id":"sha256:keep","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
-				{"Id":"sha256:in-use","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
+				{"Id":"sha256:keep-digest","RepoDigests":["reg/blog@sha256:alias","reg/blog@sha256:keep"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
+				{"Id":"sha256:in-use","RepoDigests":["reg/blog@sha256:in-use"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:multi","RepoTags":["blog:old","blog:alias"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
-				{"Id":"sha256:last-tag","RepoTags":["blog:last"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
+				{"Id":"sha256:last-tag","RepoTags":["reg/blog@sha256:last-tag","blog:last"],"RepoDigests":["reg/blog@sha256:last-tag"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:untagged","RepoTags":["<none>:<none>"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
+				{"Id":"sha256:retired","RepoTags":["reg/blog@sha256:retired"],"RepoDigests":["reg/blog@sha256:retired","reg/blog@sha256:retired-alias"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:conflict","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:absent","Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
 				{"Id":"sha256:rebuilt","RepoTags":["liftoff-blog:7-aaaa0001","liftoff-blog:7-bbbb0002"],"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}},
@@ -202,8 +204,10 @@ func TestPruneImages(t *testing.T) {
 			}
 			deletes = append(deletes, ref)
 			switch ref {
-			case "sha256:untagged":
+			case "sha256:untagged", "sha256:retired":
 				fmt.Fprintf(w, `[{"Deleted":%q}]`, ref)
+			case "reg/blog@sha256:retired", "reg/blog@sha256:retired-alias":
+				fmt.Fprintf(w, `[{"Untagged":%q}]`, ref)
 			case "liftoff-blog:7-aaaa0001":
 				fmt.Fprintf(w, `[{"Untagged":%q}]`, ref)
 			case "liftoff-blog:7-bbbb0002":
@@ -222,16 +226,16 @@ func TestPruneImages(t *testing.T) {
 		}
 	})
 	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	remove, err := r.PlanImagePrune(t.Context(), 42, "blog", []string{"sha256:keep"})
+	remove, err := r.PlanImagePrune(t.Context(), 42, "blog", []string{"sha256:keep", "reg/blog@sha256:keep"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := remove(t.Context())
-	if err != nil || !slices.Equal(got.Removed, []string{"sha256:untagged", "sha256:rebuilt", "sha256:old-format"}) ||
+	if err != nil || !slices.Equal(got.Removed, []string{"sha256:untagged", "sha256:retired", "sha256:rebuilt", "sha256:old-format"}) ||
 		!slices.Equal(got.InUse, []string{"sha256:in-use", "sha256:multi", "sha256:last-tag", "sha256:conflict", "sha256:aliased"}) {
 		t.Fatalf("PruneImages() = %+v, %v", got, err)
 	}
-	want := []string{"sha256:untagged", "sha256:conflict", "sha256:absent",
+	want := []string{"sha256:untagged", "reg/blog@sha256:retired", "reg/blog@sha256:retired-alias", "sha256:retired", "sha256:conflict", "sha256:absent",
 		"liftoff-blog:7-aaaa0001", "liftoff-blog:7-bbbb0002", "liftoff-blog:5"}
 	if !slices.Equal(deletes, want) {
 		t.Errorf("deletions = %v, want %v", deletes, want)

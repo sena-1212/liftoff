@@ -1,0 +1,195 @@
+set -e
+set -o pipefail
+export LC_ALL=C
+unset LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+fail() {
+    LIFTOFF_RESULT=failed
+    LIFTOFF_FAILURE=$(printf '%s' "$1" | base64 -w 0)
+    export LIFTOFF_RESULT LIFTOFF_FAILURE
+}
+
+# 표준 오류가 소켓이면 /dev/stderr를 다시 열 수 없으므로 이미 열린 설명자에 쓴다.
+run() {
+    local limit="$1" duration="$2" what="$3" status
+    shift 3
+    if timeout --kill-after=5s "$limit" "$@" 2>&1 | tee >(cat >&2) | tail -c 2000 > "$work/output"; then
+        return 0
+    else
+        status=$?
+    fi
+    if [[ "$status" == 124 || "$status" == 137 ]]; then
+        fail "$what timed out after $duration"
+    else
+        fail "$what failed: $(cat "$work/output")"
+    fi
+    return 1
+}
+
+# Git 설정과 작업 트리를 분리해 저장소의 필터·훅을 바깥에서 쓰지 않는다.
+fetch_source() {
+    local remaining head deadline=$((SECONDS + 300))
+    local -a isolated_git=(env -i "PATH=$PATH" "HOME=$work/home" LC_ALL=C GIT_TERMINAL_PROMPT=0
+        GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+        git -c protocol.allow=never -c protocol.file.allow=always -c protocol.http.allow=always
+        -c protocol.https.allow=always -c core.hooksPath=/dev/null)
+    local -a git_tree=("${isolated_git[@]}" --git-dir="$work/git" --work-tree="$work/src")
+    mkdir "$work/home" || exit 1
+    if ! run 300s 5m0s "fetch repository" "${isolated_git[@]}" clone --quiet --no-checkout \
+        --no-local --single-branch --no-recurse-submodules --origin origin --template= \
+        --separate-git-dir "$work/git" --branch "$LIFTOFF_BRANCH" -- "$LIFTOFF_REPO_URL" "$work/src"; then
+        if grep -Fq -- "Remote branch $LIFTOFF_BRANCH not found" "$work/output"; then
+            fail "branch \"$LIFTOFF_BRANCH\" not found on remote"
+        fi
+        return 1
+    fi
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+        fail "fetch repository timed out after 5m0s"
+        return 1
+    fi
+    # --branch가 같은 이름의 태그를 받았더라도 브랜치가 있어야 한다.
+    if head=$(timeout "${remaining}s" "${git_tree[@]}" rev-parse --verify "refs/remotes/origin/$LIFTOFF_BRANCH^{commit}" 2>/dev/null); then
+        :
+    elif [[ "$?" == 124 ]]; then
+        fail "fetch repository timed out after 5m0s"
+        return 1
+    else
+        fail "branch \"$LIFTOFF_BRANCH\" not found on remote"
+        return 1
+    fi
+    local commit="${LIFTOFF_REQUEST_COMMIT:-$head}"
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+        fail "fetch repository timed out after 5m0s"
+        return 1
+    fi
+    if ! timeout "${remaining}s" "${git_tree[@]}" cat-file -e "$commit^{commit}" 2>/dev/null; then
+        remaining=$((deadline - SECONDS))
+        if (( remaining <= 0 )); then
+            fail "fetch commit $commit timed out after 5m0s"
+            return 1
+        fi
+        run "${remaining}s" 5m0s "fetch commit $commit" "${git_tree[@]}" fetch --quiet --no-tags \
+            --no-recurse-submodules -- origin "$commit" || return 1
+    fi
+    export LIFTOFF_COMMIT="$commit"
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+        fail "check out commit $commit timed out after 5m0s"
+        return 1
+    fi
+    run "${remaining}s" 5m0s "check out commit $commit" "${git_tree[@]}" checkout --quiet --detach "$commit" -- || return 1
+    # Dockerfile이 .git을 복사해 버전을 계산할 수 있게, 바깥에서 git을 다 쓴 뒤 제자리로 옮긴다.
+    rm -- "$work/src/.git" && mv -- "$work/git" "$work/src/.git" || exit 1
+}
+
+# 저장소 안의 파일을 가리키는 링크만 허용한다. Docker는 대상이 없거나 밖에 있는 .dockerignore 링크를
+# 오류 없이 무시해, 제외하려던 파일이 이미지에 들어간다.
+check_link() {
+    local path="$1" root target
+    [[ -L "$work/src/$path" ]] || return 0
+    root=$(realpath -e -- "$work/src") || exit 1
+    if ! target=$(realpath -e -- "$work/src/$path" 2>/dev/null); then
+        fail "$path is a symbolic link to a missing file at commit $LIFTOFF_COMMIT"
+        return 1
+    fi
+    if [[ "$target" != "$root"/* ]]; then
+        fail "$path must not be a symbolic link to a file outside the repository at commit $LIFTOFF_COMMIT"
+        return 1
+    fi
+}
+
+# Git과 BuildKit의 원격 소스 요청도 자격 증명 주소에 닿지 않게 한다.
+credential_access() {
+    if ! iptables -w 5 "$1" OUTPUT -d 169.254.170.2 -j DROP; then
+        fail "could not change CodeBuild credential access"
+        return 1
+    fi
+}
+
+# 순간 오류를 넘기도록 세 번까지 시도한다.
+retry_login() {
+    local delay
+    for delay in 2 5 ""; do
+        if "$1"; then return 0; fi
+        [[ -z "$delay" ]] || sleep "$delay"
+    done
+    return 1
+}
+
+hub_login() {
+    local hub_token
+    if ! hub_token=$(aws ssm get-parameter --name "$LIFTOFF_DOCKERHUB_TOKEN_PARAMETER" --with-decryption \
+        --query Parameter.Value --output text 2>/dev/null) || [[ -z "$hub_token" ]]; then
+        hub_error="Docker Hub 인증 실패: SSM에서 토큰을 읽지 못했습니다"
+        return 1
+    fi
+    if ! printf '%s\n' "$hub_token" |
+        "${docker_hub[@]}" login --username="$LIFTOFF_DOCKERHUB_USERNAME" --password-stdin >/dev/null 2>&1; then
+        hub_error="Docker Hub 인증 실패: 로그인하지 못했습니다"
+        return 1
+    fi
+}
+
+ecr_login() {
+    aws ecr get-login-password --region "$AWS_REGION" 2>/dev/null |
+        "${docker_ecr[@]}" login --username AWS --password-stdin "$LIFTOFF_REGISTRY_HOST" >/dev/null 2>&1
+}
+
+main() {
+    # DOCKER-USER를 실제로 거칠 때만 내부 빌드를 허용한다.
+    if ! iptables -w 5 -C FORWARD -j DOCKER-USER ||
+       ! iptables -w 5 -I DOCKER-USER -d 169.254.169.254 -j DROP ||
+       ! iptables -w 5 -I DOCKER-USER -d 169.254.170.2 -j DROP ||
+       ! iptables -w 5 -I INPUT -i docker0 -m conntrack --ctstate NEW -j DROP ||
+       ! iptables -w 5 -I OUTPUT -d 169.254.169.254 -j DROP ||
+       ! iptables -w 5 -I OUTPUT -p tcp --dport 2375 -m addrtype --dst-type LOCAL -j DROP; then
+        fail "build network isolation failed"
+        return
+    fi
+
+    credential_access -I || return 0
+    fetch_source || return 0
+    for path in Dockerfile .dockerignore Dockerfile.dockerignore; do
+        check_link "$path" || return 0
+    done
+    if [[ ! -f "$work/src/Dockerfile" ]]; then
+        fail "Dockerfile not found at commit $LIFTOFF_COMMIT"
+        return
+    fi
+
+    credential_access -D || return 0
+    mkdir "$work/hub" "$work/ecr"
+    # buildx가 빌드 밖에서 사용자 저장소에 git을 실행하지 않게 한다.
+    local -a docker_hub=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/hub" DOCKER_BUILDKIT=1
+        BUILDX_GIT_INFO=false docker)
+    local -a docker_ecr=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/ecr" docker)
+    local hub_error
+    if ! retry_login hub_login; then
+        fail "$hub_error"
+        return
+    fi
+
+    credential_access -I || return 0
+    run "$LIFTOFF_BUILD_SECONDS" "$LIFTOFF_BUILD_DURATION" "docker build" \
+        "${docker_hub[@]}" build --provenance=false --tag "$LIFTOFF_IMAGE" \
+        --build-arg "LIFTOFF_COMMIT_SHA=$LIFTOFF_COMMIT" \
+        --build-arg "LIFTOFF_DEPLOYMENT_ID=$LIFTOFF_DEPLOYMENT_ID" \
+        --label "dev.liftoff.app=$LIFTOFF_APP_NAME" \
+        --label "dev.liftoff.app-id=$LIFTOFF_APP_ID" \
+        --label "dev.liftoff.deployment-id=$LIFTOFF_DEPLOYMENT_ID" \
+        "$work/src" || return 0
+
+    credential_access -D || return 0
+    if ! retry_login ecr_login; then
+        fail "ECR authentication failed"
+        return
+    fi
+    run 600s 10m0s "docker push" "${docker_ecr[@]}" push "$LIFTOFF_IMAGE" || return 0
+    export LIFTOFF_RESULT=succeeded
+}
+main
