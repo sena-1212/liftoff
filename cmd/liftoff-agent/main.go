@@ -89,6 +89,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	runtime := dockerrt.NewRuntime(cli, proxyContainer, limits, logger.With("component", "docker"))
+	runtime.RegistryConfig = os.Getenv("LIFTOFF_REGISTRY_CONFIG")
 	a := &agent.Agent{
 		Server:        agent.NewHTTPServer(serverURL, os.Getenv("LIFTOFF_AGENT_TOKEN")),
 		Builder:       builder,
@@ -99,6 +100,7 @@ func run(logger *slog.Logger) error {
 		Proxy:         proxy,
 		ProxyNetworks: runtime,
 		ImagePruner:   runtime,
+		ImagePuller:   runtime,
 		MaxCommands:   maxCommands,
 		MaxBuilds:     maxBuilds,
 		InstanceID:    hex.EncodeToString(instance),

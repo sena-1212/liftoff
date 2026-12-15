@@ -285,3 +285,41 @@ func TestSlowWebhookBodyIsCutOff(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestAWSBuilderConfiguration(t *testing.T) {
+	const registry = "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/liftoff-apps"
+	for _, tc := range []struct {
+		name, setting, region, project, registry, timeout, wantErr string
+	}{
+		{name: "default", timeout: "ignored"},
+		{name: "unknown", setting: "other", wantErr: "LIFTOFF_BUILDER"},
+		{name: "missing region", setting: "aws", wantErr: "AWS_REGION"},
+		{name: "missing project", setting: "aws", region: "ap-southeast-2", wantErr: "LIFTOFF_AWS_BUILD_PROJECT"},
+		{name: "missing registry", setting: "aws", region: "ap-southeast-2", project: "liftoff", wantErr: "LIFTOFF_AWS_APP_REGISTRY"},
+		{name: "bad timeout", setting: "aws", region: "ap-southeast-2", project: "liftoff", registry: registry, timeout: "36h", wantErr: "LIFTOFF_BUILD_TIMEOUT"},
+		{name: "valid without token yet", setting: "aws", region: "ap-southeast-2", project: "liftoff", registry: registry, timeout: "30m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LIFTOFF_BUILDER", tc.setting)
+			t.Setenv("AWS_REGION", tc.region)
+			t.Setenv("LIFTOFF_AWS_BUILD_PROJECT", tc.project)
+			t.Setenv("LIFTOFF_AWS_APP_REGISTRY", tc.registry)
+			t.Setenv("LIFTOFF_BUILD_TIMEOUT", tc.timeout)
+			t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/test")
+			dir := t.TempDir()
+			t.Setenv("AWS_CONFIG_FILE", dir+"/aws-config")
+			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", dir+"/aws-credentials")
+			t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", dir+"/not-written-yet")
+			builder, err := awsBuilder(t.Context(), discardLogger())
+			if tc.wantErr != "" {
+				if builder != nil || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("builder present = %t, error = %v; want %s", builder != nil, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || (builder != nil) != (tc.setting == "aws") {
+				t.Fatalf("builder present = %t, error = %v", builder != nil, err)
+			}
+		})
+	}
+}

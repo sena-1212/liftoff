@@ -158,7 +158,8 @@ func TestIsolationAppNetworks(t *testing.T) {
 	wantAnswer(t, appB, vB, b)
 
 	// 완료 기준 2: 앱 네트워크에 붙인 임시 컨테이너에서 네트워크 밖으로 나간다. 시험 서버는 호스트에서 연다.
-	l, err := net.Listen("tcp", "0.0.0.0:0")
+	// "tcp"면 Go가 IPv6 겸용 소켓을 열고, WSL2는 그 포트를 Windows의 ::1로만 중계해 컨테이너가 닿지 못한다.
+	l, err := net.Listen("tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,9 +169,10 @@ func TestIsolationAppNetworks(t *testing.T) {
 	outside := fmt.Sprintf("http://host.docker.internal:%d/", l.Addr().(*net.TCPAddr).Port)
 	hostArgs := []string{"--add-host", "host.docker.internal:host-gateway"}
 	// 대조: 기본 네트워크에서도 닿지 않으면 이 환경에서는 호스트로 나가는 시험을 할 수 없다.
-	if !probeFrom(t, img, append([]string{"--network", "bridge"}, hostArgs...), "http", outside) {
-		t.Fatalf("the test server on the host is not reachable even from the default network (%s)", outside)
-	}
+	// WSL2의 Docker Desktop은 새로 연 포트를 1~2초 뒤에야 중계하므로 닿을 때까지 기다린다.
+	eventually(t, 30*time.Second, "the test server on the host to be reachable from the default network ("+outside+")", func() bool {
+		return probeFrom(t, img, append([]string{"--network", "bridge"}, hostArgs...), "http", outside)
+	})
 	if !probeFrom(t, img, append([]string{"--network", netA}, hostArgs...), "http", outside) {
 		t.Fatalf("a container on app network %s cannot reach %s", netA, outside)
 	}

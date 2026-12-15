@@ -3,10 +3,12 @@ package store_test
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pressly/goose/v3"
 
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
@@ -152,5 +154,57 @@ func TestMigrateOverQueuedAutosAfterStepThree(t *testing.T) {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
 		t.Fatalf("a second queued auto deployment of the same app: err %v, want a unique violation (23505)", err)
+	}
+}
+
+// 0010을 적용해도 있던 기록과, 새 열을 모르는 옛 서버가 만드는 기록은 에이전트가 빌드하는 것으로 남는다. 되돌리면 열이 없어진다.
+func TestMigrateExternalBuild(t *testing.T) {
+	_, dsn := storetest.NewEmpty(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.MigrateTo(ctx, 9); err != nil {
+		t.Fatal(err)
+	}
+	var appID int64
+	if err := st.Pool().QueryRow(ctx, `
+		INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id)
+		VALUES ('blog', '/repos/blog', '/repos/blog', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default'))
+		RETURNING id`).Scan(&appID); err != nil {
+		t.Fatal(err)
+	}
+	const insert = `INSERT INTO deployments (app_id, commit_sha, kind, status) VALUES ($1, 'a', 'redeploy', 'queued')`
+	if _, err := st.Pool().Exec(ctx, insert, appID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MigrateTo(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, insert, appID); err != nil {
+		t.Fatal(err)
+	}
+	var agentBuilds int
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM deployments WHERE agent_build`).Scan(&agentBuilds); err != nil || agentBuilds != 2 {
+		t.Fatalf("%d deployments are built by the agent (%v), want 2", agentBuilds, err)
+	}
+
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 9); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	var columns, deployments int
+	if err := st.Pool().QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'deployments' AND column_name = 'agent_build'),
+		       (SELECT count(*) FROM deployments)`).Scan(&columns, &deployments); err != nil || columns != 0 || deployments != 2 {
+		t.Fatalf("after migrating down: %d agent_build columns, %d deployments (%v); want 0 and 2", columns, deployments, err)
 	}
 }

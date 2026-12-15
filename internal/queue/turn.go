@@ -20,10 +20,10 @@ const (
 	sqlHasVerifying = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'verifying')`
 	sqlHasActive    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status IN ('running', 'verifying'))`
 	// 기록 d가 빌드해야 하는지. 이미지가 있는 롤백만 빌드하지 않는다. 시작(startNext), 빌드 자리 예약(StartNext),
-	// 차례 후보(sqlReadyWork), 폴링의 빌드 자리 계산(Poll)이 같은 기준을 쓰도록 이 조각을 함께 쓴다.
+	// 차례 후보(readyWork), 폴링의 빌드 자리 계산(Poll)이 같은 기준을 쓰도록 이 조각을 함께 쓴다.
 	sqlNeedsBuild = `NOT (d.kind = 'rollback' AND COALESCE(d.image, '') <> '')`
 	// startNext와 같은 순서로 첫 기록만 본다. 빌드하지 않는 기록은 빌드 자리가 없어도 시작할 수 있다.
-	sqlReadyWork = `COALESCE((
+	sqlReadyAgentWork = `COALESCE((
 		SELECT m.free_builds IS NULL OR m.free_builds > 0 OR NOT ` + sqlNeedsBuild + `
 		FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' ORDER BY d.id LIMIT 1
 	), false)`
@@ -51,6 +51,14 @@ const (
 	                              OR a.pruned_at < now() - make_interval(secs => $2)))
 	                AND ` + sqlNextCheckDue + `)`
 )
+
+// readyWork는 앱 a(머신 m)에 지금 시작할 수 있는 기록이 있는지 묻는 조건이다. 외부에서 빌드하면 빌드 자리와 상관없다.
+func (q *Queue) readyWork() string {
+	if q.ExternalBuilds {
+		return sqlHasQueued
+	}
+	return sqlReadyAgentWork
+}
 
 // DefaultPruneInterval은 새로 끝난 기록이 없어도 앱의 이미지를 다시 정리하는 주기다.
 const DefaultPruneInterval = time.Hour
@@ -141,7 +149,7 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 }
 
 // startNext는 차례를 잡은 앱에서 가장 오래 기다린 기록을 진행 중으로 바꾼다. 대기 중인 기록이 없으면 nil이다.
-func startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
+func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
 	job := turn.Job()
 	// 롤백은 대상 기록이 서비스했던 이미지를 갖고 있다. 다른 종류는 대기 중일 때 이미지가 없다.
 	err := tx.QueryRow(ctx, `
@@ -163,11 +171,12 @@ func startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments d
 		SET status = 'running', started_at = now(), generation = $2, waiting_reason = NULL,
+		    agent_build = $3,
 		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
 		FROM apps a
 		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
 		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0)`,
-		job.DeploymentID, job.Generation).Scan(&deploySeconds, &stopSeconds)
+		job.DeploymentID, job.Generation, !q.ExternalBuilds).Scan(&deploySeconds, &stopSeconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
 	}
@@ -186,7 +195,7 @@ func startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
 // 확정할 것이 남은 앱에서는 다른 일을 시작하지 않는다.
 // 에이전트가 연결되지 않은 머신의 앱과, 에이전트가 마지막 폴링에서 남은 자리가 없다고 알린 머신의 앱은 고르지 않는다.
 // 명령을 보내도 가져가지 않으므로 차례가 이 서버의 자리만 쥐게 된다. 자리를 알리지 않는 옛 에이전트의 머신은 지금처럼 고른다.
-// 빌드 자리가 없으면 첫 대기 기록이 빌드하는 앱은 work로 잡지 않는다. 점검과 기존 이미지로의 롤백은 할 수 있다.
+// 빌드 자리가 없으면 첫 대기 기록을 에이전트가 빌드하는 앱은 work로 잡지 않는다. 점검과 기존 이미지로의 롤백은 할 수 있다.
 // 목적이 work면 배포 자리를, settle·check면 확정·점검·정리 자리를 쓴다.
 func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error) {
 	if !filter.Work && !filter.Maintenance {
@@ -198,6 +207,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	}
 	defer tx.Rollback(ctx)
 
+	readyWork := q.readyWork()
 	// 후보 조건은 잠근 뒤 목적을 정하는 아래 switch와 같아야 한다. 다르면 고른 앱을 그냥 놓거나 자리 밖의 일을 잡는다.
 	// $3은 확정·점검·정리 자리, $4는 배포 자리가 있는지다.
 	var appID int64
@@ -211,8 +221,8 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		  AND NOT `+sqlHasRunning+`
 		  AND (a.retry_after IS NULL OR a.retry_after <= now())
 		  AND ($3 OR NOT `+sqlUnsettled+`)
-		  AND (($3 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($4 AND `+sqlReadyWork+`))
-		ORDER BY `+sqlUnsettled+` DESC, ($4 AND `+sqlReadyWork+`) DESC, a.next_check_at NULLS FIRST, a.id
+		  AND (($3 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($4 AND `+readyWork+`))
+		ORDER BY `+sqlUnsettled+` DESC, ($4 AND `+readyWork+`) DESC, a.next_check_at NULLS FIRST, a.id
 		LIMIT 1
 		FOR NO KEY UPDATE OF a SKIP LOCKED`,
 		AgentTimeout.Seconds(), q.PruneInterval.Seconds(), filter.Maintenance, filter.Work).Scan(&appID)
@@ -226,13 +236,13 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	// 앱 행을 잠근 뒤 새 문장으로 다시 본다. 위의 조건은 잠금을 얻기 전의 모습일 수 있다.
 	// free_commands와 agent_seen_at은 후보를 좁히는 참고값이다. 사이에 전체 자리가 차면 유지보수 명령은 전달 기한으로 차례를 놓지만,
 	// work 차례의 배포 명령은 전달 기한이 없어 배포처럼 에이전트 자리가 날 때까지 기다린다.
-	var free, unsettled, readyWork, checkDue, pruneDue bool
+	var free, unsettled, ready, checkDue, pruneDue bool
 	if err := tx.QueryRow(ctx, `
 		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+`
 		       AND (a.retry_after IS NULL OR a.retry_after <= now()),
-		       `+sqlUnsettled+`, `+sqlReadyWork+`, `+sqlCheckDue+`, `+sqlPruneDue+`
+		       `+sqlUnsettled+`, `+readyWork+`, `+sqlCheckDue+`, `+sqlPruneDue+`
 		FROM apps a JOIN machines m ON m.id = a.machine_id
-		WHERE a.id = $1`, appID, q.PruneInterval.Seconds()).Scan(&free, &unsettled, &readyWork, &checkDue, &pruneDue); err != nil {
+		WHERE a.id = $1`, appID, q.PruneInterval.Seconds()).Scan(&free, &unsettled, &ready, &checkDue, &pruneDue); err != nil {
 		return nil, err
 	}
 	var purpose Purpose
@@ -243,7 +253,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		purpose = PurposeSettle
 	case unsettled:
 		return nil, nil
-	case readyWork && filter.Work:
+	case ready && filter.Work:
 		purpose = PurposeWork
 	case (checkDue || pruneDue) && filter.Maintenance:
 		purpose = PurposeCheck
@@ -276,19 +286,19 @@ func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
 	// 점검 차례에서도 시작할 수 있으므로 빌드 자리를 다시 본다.
 	var ready bool
 	if err := tx.QueryRow(ctx, `
-		SELECT NOT `+sqlUnsettled+` AND `+sqlReadyWork+`
+		SELECT NOT `+sqlUnsettled+` AND `+q.readyWork()+`
 		FROM apps a JOIN machines m ON m.id = a.machine_id WHERE a.id = $1`, turn.AppID).Scan(&ready); err != nil {
 		return nil, err
 	}
 	if !ready {
 		return nil, nil
 	}
-	job, err := startNext(ctx, tx, turn)
+	job, err := q.startNext(ctx, tx, turn)
 	if err != nil || job == nil {
 		return nil, err
 	}
 	// startNext는 sqlNeedsBuild로 이미지를 정하므로, 이미지가 비었으면 빌드하는 기록이다.
-	if job.Image == "" {
+	if job.Image == "" && !q.ExternalBuilds {
 		// 다른 앱도 같은 머신에서 시작할 수 있으므로 빌드 자리 하나를 원자적으로 예약한다. 빌드 명령을 넘기기 전의
 		// 폴링도 이 배포를 빼고 자리를 적으므로(Poll), 예약은 빌드 명령이 에이전트에게 넘어갈 때까지 이어진다.
 		tag, err := tx.Exec(ctx, `
@@ -715,15 +725,16 @@ func (q *Queue) MarkContainersRemoved(ctx context.Context, turn Turn, plan Sweep
 // 롤백 접수(RequestRollback)와 같은 앱 행 잠금을 쓰므로, 먼저 접수된 롤백의 이미지는 대기 중인 기록의 이미지로 남고,
 // 여기서 적은 이미지로의 롤백은 그 뒤에 거절된다. 다시 서비스한 이미지만 정리 대상 기록을 푼다.
 // 서비스 중이거나 대기 중인 기록의 이미지는 정리 대상으로 적혀 있어도 남긴다.
+// retired는 이렇게 적힌 이미지 가운데 남기지 않는 것 전부다(앞선 정리가 적은 것도 들어 있다).
 // 차례를 잃었으면 ErrLost다.
-func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) ([]string, error) {
+func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) (keep, retired []string, err error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
 	if err := q.lockTurn(ctx, tx, turn); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows, err := tx.Query(ctx, `
 		WITH serving AS (
@@ -744,11 +755,11 @@ func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) ([]string,
 		SELECT image FROM serving UNION SELECT image FROM previous UNION SELECT image FROM pending
 		ORDER BY image`, turn.AppID, max(retain, 0))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	keep, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keep, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if keep == nil {
 		keep = []string{}
@@ -758,12 +769,20 @@ func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) ([]string,
 		SELECT DISTINCT $1::bigint, d.image FROM deployments d
 		WHERE d.app_id = $1 AND d.status = 'succeeded' AND d.image IS NOT NULL AND d.image <> ALL($2::text[])
 		ON CONFLICT DO NOTHING`, turn.AppID, keep); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	rows, err = tx.Query(ctx, `
+		SELECT image FROM retired_images WHERE app_id = $1 AND image <> ALL($2::text[]) ORDER BY image`, turn.AppID, keep)
+	if err != nil {
+		return nil, nil, err
+	}
+	if retired, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return keep, nil
+	return keep, retired, nil
 }
 
 // MarkPruned는 이미지를 정리했다고 적는다. 정리 명령이 실패했거나 에이전트가 모르는 명령이었어도 부른다.

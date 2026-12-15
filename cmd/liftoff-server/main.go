@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"github.com/sena-1212/liftoff/internal/api"
+	"github.com/sena-1212/liftoff/internal/awsbuild"
 	"github.com/sena-1212/liftoff/internal/logging"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/remote"
@@ -109,6 +110,10 @@ func run(logger *slog.Logger) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	builder, err := awsBuilder(ctx, logger.With("component", "awsbuild"))
+	if err != nil {
+		return err
+	}
 
 	st, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -153,6 +158,10 @@ func run(logger *slog.Logger) error {
 		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",
 		MaxDeployments: limits.maxDeployments, MaxMaintenance: limits.maxMaintenance, ImageRetain: limits.imageRetain,
 	}
+	if builder != nil {
+		runner.Builder = builder
+		runner.Images = builder
+	}
 	if runner.CheckInterval, err = envDuration("LIFTOFF_PROXY_CHECK_INTERVAL", remote.DefaultCheckInterval, time.Second); err != nil {
 		return err
 	}
@@ -179,6 +188,22 @@ func run(logger *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error) {
+	switch os.Getenv("LIFTOFF_BUILDER") {
+	case "":
+		return nil, nil
+	case "aws":
+		timeout, err := envDuration("LIFTOFF_BUILD_TIMEOUT", awsbuild.DefaultBuildTimeout, time.Second)
+		if err != nil {
+			return nil, err
+		}
+		return awsbuild.New(ctx, os.Getenv("AWS_REGION"), os.Getenv("LIFTOFF_AWS_BUILD_PROJECT"),
+			os.Getenv("LIFTOFF_AWS_APP_REGISTRY"), timeout, log)
+	default:
+		return nil, errors.New("LIFTOFF_BUILDER must be empty or aws")
+	}
 }
 
 // 요청을 읽는 시간 상한이다. readTimeout은 헤더와 본문을 합친 값이며, 웹훅이 서명 검사 전에 본문을 최대 25 MiB까지

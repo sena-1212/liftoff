@@ -27,6 +27,8 @@ const (
 	// postDeployPruneDeliverWithin은 배포 뒤 정리 명령의 전달 한도다. 방금 자리를 확인했으므로 그 안에 안 가져가면 포기한다.
 	// 덤인 정리 때문에 같은 앱의 다음 대기 배포가 maintenanceDeliverWithin만큼 밀리지 않게 한다.
 	postDeployPruneDeliverWithin = 3 * time.Second
+	// imagesPruneWithin은 레지스트리 정리 한 번의 한도다. 그동안 앱의 차례를 쥐고 있어 같은 앱의 다음 배포와 롤백이 기다린다.
+	imagesPruneWithin = 30 * time.Second
 	// undeliveredRetry는 명령이 전달되지 않아 놓은 앱을 다시 손보기까지 쉬는 시간이다.
 	undeliveredRetry = 30 * time.Second
 	// openRestartRecheck는 결과가 오지 않은 restart의 확정 기한을 기다리는 동안 그 앱을 다시 보는 최대 간격이다.
@@ -67,6 +69,10 @@ type Runner struct {
 	ImageRetain int
 	// RestartEnabled는 호환 버전의 서버와 에이전트를 배치한 뒤 자동 재시작 명령을 발행한다.
 	RestartEnabled bool
+	// Builder는 배포할 이미지를 만든다. nil이면 앱이 배치된 머신의 에이전트가 빌드한다.
+	Builder deploy.Builder
+	// Images는 에이전트 정리 뒤에 함께 정리할 레지스트리다. nil이면 정리하지 않는다.
+	Images ImageStore
 
 	deploys     slots
 	maintenance slots
@@ -76,6 +82,15 @@ type Runner struct {
 	deliverWithin time.Duration
 	// restartRecheck는 확정 기한 전의 restart를 다시 보는 최대 간격이다. 0이면 openRestartRecheck다(시험이 줄인다).
 	restartRecheck time.Duration
+	// pruneImagesWithin은 레지스트리 정리의 한도다. 0이면 imagesPruneWithin이다(시험이 줄인다).
+	pruneImagesWithin time.Duration
+}
+
+// ImageStore는 앱 이미지를 보관하는 레지스트리다.
+type ImageStore interface {
+	// Prune은 그 앱의 쓰지 않는 이미지를 지우고 지운 것을 돌려준다. keep은 지우지 않는다. retired는 롤백할 수 없게 정한
+	// 이미지 전부라, 이미 지웠거나 레지스트리에 올린 적이 없는 이미지도 들어 있다.
+	Prune(ctx context.Context, appID int64, appName string, keep, retired []string) (removed []string, err error)
 }
 
 // slots는 한 종류의 일에 쓰는 자리다. 서버 인스턴스 안에서만 센다(전체 머신의 상한은 에이전트가 지킨다).
@@ -205,6 +220,10 @@ func (r *Runner) Run(ctx context.Context) {
 	if r.restartRecheck <= 0 {
 		r.restartRecheck = openRestartRecheck
 	}
+	if r.pruneImagesWithin <= 0 {
+		r.pruneImagesWithin = imagesPruneWithin
+	}
+	r.Queue.ExternalBuilds = r.Builder != nil
 	r.deploys = newSlots(r.MaxDeployments)
 	r.maintenance = newSlots(r.MaxMaintenance)
 	// work는 종료 신호 뒤에도 한도까지 이어 가는 배포와 롤백의 ctx다.
@@ -411,7 +430,11 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 	log.Info("deployment started", "commit", job.CommitSHA, "kind", job.Kind)
 
 	exec := For(r.Queue, job)
-	res := deploy.Flow{Builder: exec, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
+	var builder deploy.Builder = exec
+	if r.Builder != nil {
+		builder = r.Builder
+	}
+	res := deploy.Flow{Builder: builder, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
 	if res.Outcome != deploy.Unknown {
 		log.Info("deployment finished", "commit", cmp.Or(res.CommitSHA, job.CommitSHA), "outcome", res.Outcome, "stage", res.Stage, "reason", res.Reason)
 		r.removeCanceled(ctx, log, job, exec)
@@ -687,11 +710,11 @@ func (r *Runner) sweep(ctx context.Context, log *slog.Logger, turn queue.Turn, e
 	}
 }
 
-// prune은 그 앱의 이미지 가운데 남길 것을 정하고(롤백할 수 없게 될 이미지를 함께 적는다) 나머지를 에이전트에게 지우게 한다.
-// 정리 명령이 실패하거나 에이전트가 모르는 명령이어도 정리한 것으로 적어 정리 주기 뒤에 다시 한다.
+// prune은 그 앱의 이미지 가운데 남길 것을 정하고(롤백할 수 없게 될 이미지를 함께 적는다) 나머지를 에이전트에게 지우게 한 뒤
+// 레지스트리에서도 지운다. 둘 가운데 하나가 실패하거나 에이전트가 모르는 명령이어도 정리한 것으로 적어 정리 주기 뒤에 다시 한다.
 // 지우지 못한 이미지는 다음 정리 때 다시 해 본다. 종료 신호나 차례를 잃어 멈추면 적지 않는다.
 func (r *Runner) prune(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) {
-	keep, err := r.Queue.PrunePlan(ctx, turn, r.ImageRetain)
+	keep, retired, err := r.Queue.PrunePlan(ctx, turn, r.ImageRetain)
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
 			log.Warn("could not plan the image prune", "error", err)
@@ -709,9 +732,37 @@ func (r *Runner) prune(ctx context.Context, log *slog.Logger, turn queue.Turn, e
 	case len(res.Removed) > 0 || len(res.InUse) > 0:
 		log.Info("pruned images", "removed", res.Removed, "in_use", res.InUse)
 	}
+	if r.Images != nil && !r.pruneImages(ctx, log, turn, keep, retired) {
+		return
+	}
 	if err := r.Queue.MarkPruned(ctx, turn); err != nil && ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
 		log.Warn("could not record the image prune", "error", err)
 	}
+}
+
+// pruneImages는 레지스트리에서 그 앱의 쓰지 않는 이미지를 지운다. 실패는 로그로만 남긴다.
+// 차례를 잃었거나 종료 신호로 멈췄으면 false다.
+func (r *Runner) pruneImages(ctx context.Context, log *slog.Logger, turn queue.Turn, keep, retired []string) bool {
+	// 에이전트 명령과 달리 레지스트리는 차례를 확인하지 않는다. 차례를 잃은 뒤의 keep은 낡았을 수 있으므로 부르기 전에 확인한다.
+	if err := r.Queue.Renew(ctx, turn.Job()); err != nil {
+		if ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
+			log.Warn("could not confirm the app turn before the registry prune", "error", err)
+		}
+		return false
+	}
+	limited, cancel := context.WithTimeout(ctx, r.pruneImagesWithin)
+	defer cancel()
+	removed, err := r.Images.Prune(limited, turn.AppID, turn.AppName, keep, retired)
+	if ctx.Err() != nil {
+		return false
+	}
+	if err != nil {
+		log.Warn("registry image prune failed; trying again after the prune interval", "error", err)
+	}
+	if len(removed) > 0 {
+		log.Info("pruned registry images", "removed", removed)
+	}
+	return true
 }
 
 // settle은 중단된 작업의 결과를 확정한다(요구 15). 다시 실행하지 않고, 에이전트가 조회한 프록시의 상태로

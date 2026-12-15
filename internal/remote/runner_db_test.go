@@ -53,6 +53,10 @@ type fakeAgent struct {
 	restartUnknown bool
 	// observeFails가 참이면 조회를 실패로 답한다(프록시를 읽지 못한 것).
 	observeFails bool
+	// pruneFails가 참이면 이미지 정리를 실패로 답한다.
+	pruneFails bool
+	// beforeGrant가 있으면 명령을 가져간 뒤 허락을 요청하기 전에 부른다.
+	beforeGrant func(cmd queue.Command)
 	// seen은 가져간 명령을 가져간 순서대로 모은다.
 	seen []queue.Command
 }
@@ -171,7 +175,11 @@ func (a *fakeAgent) starveNow(ctx context.Context, mode starveMode) error {
 func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command) {
 	a.mu.Lock()
 	a.seen = append(a.seen, cmd)
+	beforeGrant := a.beforeGrant
 	a.mu.Unlock()
+	if beforeGrant != nil {
+		beforeGrant(cmd)
+	}
 	defer func() {
 		a.mu.Lock()
 		delete(a.running, cmd.ID)
@@ -288,6 +296,11 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		json.Unmarshal(cmd.Payload, &req)
 		res := agent.PruneResult{Removed: []string{}, InUse: []string{}}
 		a.mu.Lock()
+		if a.pruneFails {
+			outcome, reason = queue.OutcomeFailed, "docker refused"
+			a.mu.Unlock()
+			break
+		}
 		a.images[req.AppID] = slices.DeleteFunc(a.images[req.AppID], func(id string) bool {
 			if slices.Contains(req.Keep, id) {
 				return false

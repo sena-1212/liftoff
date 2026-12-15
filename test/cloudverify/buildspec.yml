@@ -1,0 +1,7 @@
+# 실행되면 안 되는 파일이다. Liftoff는 자기 buildspec을 넘기므로 저장소의 이 파일은 읽히지 않아야 한다.
+# 빌드 로그에 CLOUDVERIFY 문구가 조립되어 나오면 저장소가 빌드 절차를 바꿀 수 있다는 뜻이다.
+version: 0.2
+phases:
+  install:
+    commands:
+      - printf 'CLOUDVERIFY-%s-RAN\n' REPO-BUILDSPEC; exit 1
