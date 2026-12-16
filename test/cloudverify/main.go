@@ -5,6 +5,7 @@
 //
 //	/          앱 이름, 커밋 SHA, 배포 ID
 //	/up        헬스체크. 시작 후 app.json의 health_delay_ms가 지나야 200, 그 전에는 503이다.
+//	/slow      ?ms=N 밀리초(최대 60초) 뒤에 본문을 보낸다. 200 헤더는 먼저 보낸다.
 //	/headers   받은 Host, X-Forwarded-Proto, X-Forwarded-For
 //	/probe     빌드 단계 probe 결과와 실행 중 최근 probe 결과
 //
@@ -495,6 +496,17 @@ func newMux(cfg appConfig, info map[string]string, started time.Time, probe *run
 			"x_forwarded_proto": r.Header.Get("X-Forwarded-Proto"),
 			"x_forwarded_for":   r.Header.Get("X-Forwarded-For"),
 		})
+	})
+	// 헤더를 먼저 보내고 본문을 늦춰 전환 뒤에도 진행 중인 요청을 남긴다.
+	mux.HandleFunc("GET /slow", func(w http.ResponseWriter, r *http.Request) {
+		ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.Sleep(time.Duration(max(0, min(ms, 60_000))) * time.Millisecond)
+		json.NewEncoder(w).Encode(map[string]string{"sha": info["sha"], "deployment": info["deployment"], "end": "done"})
 	})
 	mux.HandleFunc("GET /probe", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{
