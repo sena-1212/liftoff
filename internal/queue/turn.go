@@ -40,16 +40,17 @@ const (
 	// 점검 기한이 됐다.
 	sqlNextCheckDue = `(a.next_check_at IS NULL OR a.next_check_at <= now())`
 	// 점검할 것이 있는 앱: 서비스 중인 버전이 있거나, 서비스한 적이 없어도 컨테이너를 만든 기록이 있다(남은 컨테이너 정리).
-	sqlCheckDue = `((a.serving_deployment_id IS NOT NULL
-	                  OR EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.container IS NOT NULL))
-	                 AND ` + sqlNextCheckDue + `)`
+	// 점검 기한을 먼저 본다. 기한이 안 된 앱에서 배포 이력을 읽지 않게 한다(sqlPruneDue도 같다).
+	sqlCheckDue = `(` + sqlNextCheckDue + `
+	                AND (a.serving_deployment_id IS NOT NULL
+	                     OR EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.container IS NOT NULL)))`
 	// 이미지를 정리할 때가 된 앱: 끝난 기록이 있고, 마지막 정리 뒤에 끝난 기록이 있거나 정리한 지 정리 주기($2초)가 지났다.
 	// 컨테이너를 만들기 전에 실패한 첫 배포처럼 점검할 것이 없는 앱도 빌드한 이미지는 남으므로 고른다.
 	// 점검 기한도 함께 보므로, 정리를 끝내지 못하고 차례를 놓은 앱은 다음 점검 때까지 다시 고르지 않는다.
-	sqlPruneDue = `(EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.finished_at IS NOT NULL
-	                         AND (a.pruned_at IS NULL OR d.finished_at > a.pruned_at
-	                              OR a.pruned_at < now() - make_interval(secs => $2)))
-	                AND ` + sqlNextCheckDue + `)`
+	sqlPruneDue = `(` + sqlNextCheckDue + `
+	                AND EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.finished_at IS NOT NULL
+	                            AND (a.pruned_at IS NULL OR d.finished_at > a.pruned_at
+	                                 OR a.pruned_at < now() - make_interval(secs => $2))))`
 )
 
 // readyWork는 앱 a(머신 m)에 지금 시작할 수 있는 기록이 있는지 묻는 조건이다. 외부에서 빌드하면 빌드 자리와 상관없다.
