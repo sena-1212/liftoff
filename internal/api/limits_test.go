@@ -32,11 +32,13 @@ func TestAgentPollPassesCapacity(t *testing.T) {
 		SELECT m.id, a.id, a.generation, k.kind, '{}', now() + k.n * interval '1 second'
 		FROM machines m, apps a, (VALUES ('build', 0), ('observe', 1)) AS k (kind, n)
 		WHERE m.name = 'edge' AND a.name = 'blog'`)
+	var observe string // 받은 조회 명령의 ID
 	poll := func(body string) []string {
 		t.Helper()
 		status, _, raw := sendManagement(t, srv, http.MethodPost, "/agent/v1/poll", body, "Bearer "+agentToken)
 		var resp struct {
 			Commands []struct {
+				ID   string `json:"id"`
 				Kind string `json:"kind"`
 			} `json:"commands"`
 		}
@@ -46,13 +48,17 @@ func TestAgentPollPassesCapacity(t *testing.T) {
 		var kinds []string
 		for _, c := range resp.Commands {
 			kinds = append(kinds, c.Kind)
+			if c.Kind == "observe" {
+				observe = c.ID
+			}
 		}
 		return kinds
 	}
 	if got := poll(`{"instance_id":"i-1","capacity":{"commands":2,"builds":0}}`); len(got) != 1 || got[0] != "observe" {
 		t.Fatalf("poll without a build slot = %v, want only the observe command", got)
 	}
-	if got := poll(`{"instance_id":"i-1"}`); len(got) != 1 || got[0] != "build" {
+	// 받은 명령을 실행 중이라고 알리지 않으면 응답이 유실된 것으로 보고 다시 넘기므로, 에이전트처럼 알린다.
+	if got := poll(`{"instance_id":"i-1","running":["` + observe + `"]}`); len(got) != 1 || got[0] != "build" {
 		t.Fatalf("poll without capacity = %v, want the build", got)
 	}
 }
