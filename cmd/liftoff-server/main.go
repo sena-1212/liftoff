@@ -147,6 +147,7 @@ func run(logger *slog.Logger) error {
 		serverID = hex.EncodeToString(random)
 	}
 	q := queue.New(st.Pool(), serverID)
+	q.Log = logger.With("component", "queue")
 	if q.Lease, err = envDuration("LIFTOFF_LEASE", q.Lease, time.Second); err != nil {
 		return err
 	}

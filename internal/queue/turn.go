@@ -201,6 +201,8 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	if !filter.Work && !filter.Maintenance {
 		return nil, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -275,6 +277,8 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 // StartNext는 잡고 있는 차례로 가장 오래 기다린 기록을 진행 중으로 바꿔 돌려준다. 대기 중인 기록이 없거나
 // 그 앱에 확정할 것이 남아 있거나 필요한 빌드 자리가 없으면 nil이다. 차례를 잃었으면 ErrLost를 돌려준다.
 func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err

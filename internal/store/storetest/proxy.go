@@ -1,0 +1,136 @@
+package storetest
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/url"
+	"sync"
+	"testing"
+
+	"github.com/sena-1212/liftoff/internal/store"
+)
+
+// Proxy는 Store와 DB 사이의 TCP 프록시다. 이 Store의 연결만 끊거나 멈추게 한다.
+type Proxy struct {
+	upstream string
+
+	mu    sync.Mutex
+	state proxyState
+	conns map[net.Conn]struct{}
+}
+
+type proxyState int
+
+const (
+	proxyForward proxyState = iota
+	proxyCut
+	proxyStalled
+)
+
+// OpenProxied는 dsn의 DB에 프록시를 거쳐 연결한 Store를 연다. 스키마는 New가 만든 것을 쓴다.
+func OpenProxied(t *testing.T, dsn string) (*store.Store, *Proxy) {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	p := &Proxy{upstream: u.Host, conns: map[net.Conn]struct{}{}}
+	go p.serve(ln)
+	u.Host = ln.Addr().String()
+	s, err := store.Open(context.Background(), u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 멈춘 연결이 남아 있으면 풀을 닫는 데 오래 걸리므로 먼저 끊는다.
+	t.Cleanup(func() { p.Cut(); s.Close() })
+	return s, p
+}
+
+// Cut은 열린 연결을 끊고 새 연결도 받자마자 끊는다.
+func (p *Proxy) Cut() { p.set(proxyCut, true) }
+
+// Stall은 연결을 열어 둔 채 아무것도 전달하지 않는다. 새 연결도 같다.
+func (p *Proxy) Stall() { p.set(proxyStalled, false) }
+
+// Restore는 새 연결을 다시 전달한다. 멈췄던 연결은 내용을 잃었으므로 끊는다.
+func (p *Proxy) Restore() { p.set(proxyForward, true) }
+
+func (p *Proxy) set(state proxyState, closeOpen bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.state = state
+	if closeOpen {
+		for c := range p.conns {
+			_ = c.Close()
+		}
+		clear(p.conns)
+	}
+}
+
+func (p *Proxy) serve(ln net.Listener) {
+	for {
+		down, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go p.handle(down)
+	}
+}
+
+func (p *Proxy) handle(down net.Conn) {
+	defer down.Close()
+	up, err := net.Dial("tcp", p.upstream)
+	if err != nil {
+		return
+	}
+	defer up.Close()
+	if !p.add(down, up) {
+		return
+	}
+	done := make(chan struct{}, 2)
+	for _, pair := range [][2]net.Conn{{up, down}, {down, up}} {
+		go func() {
+			_, _ = io.Copy(stallWriter{p, pair[0]}, pair[1])
+			done <- struct{}{}
+		}()
+	}
+	<-done // 한쪽이 끝나면 둘 다 닫는다
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.conns, down)
+	delete(p.conns, up)
+}
+
+func (p *Proxy) add(conns ...net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.state == proxyCut {
+		return false
+	}
+	for _, c := range conns {
+		p.conns[c] = struct{}{}
+	}
+	return true
+}
+
+// stallWriter는 프록시가 멈춘 동안 받은 것을 버린다.
+type stallWriter struct {
+	p   *Proxy
+	dst net.Conn
+}
+
+func (w stallWriter) Write(b []byte) (int, error) {
+	w.p.mu.Lock()
+	stalled := w.p.state == proxyStalled
+	w.p.mu.Unlock()
+	if stalled {
+		return len(b), nil
+	}
+	return w.dst.Write(b)
+}
