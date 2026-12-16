@@ -38,7 +38,7 @@
   - push 뒤 config 다이제스트가 파일의 것과 같은지 확인하고, 다르면 실패한다.
   - 파일: `.github/scripts/publish-image.sh`
   - 확인: 로컬 `registry` 컨테이너에 처음 게시, 같은 태그에 다른 이미지로 재실행(다이제스트 그대로), 닿지 않는 레지스트리(실패), `shellcheck`
-- [ ] 2. **main-ci에 게시를 더한다.**
+- [x] 2. **main-ci에 게시를 더한다.**
   - 이미지 action이 스캔 통과 뒤 `docker save`하고, 이미지 job이 아티팩트로 올린다(보관 7일. 실패한 게시 job만 다시 돌릴 때 쓴다).
   - `publish` job: `needs: [checks, image]`, `id-token: write`는 이 job에만. 조건은 취소되지 않았고, `needs.checks`·`needs.image` 결과가 모두 `success`이고, ref가 `refs/heads/main`일 때다. `checks` 안에는 main에서 늘 건너뛰는 job(`dependency-review`)이 있어, 기본 조건에 맡기지 않고 결과를 직접 본다. `server`·`agent` matrix에 `fail-fast: false`로, 서로의 실패에 멈추지 않는다. 각 job은 자기 클라우드에만 로그인한다.
   - 같은 커밋·이미지의 게시는 `concurrency`로 하나씩만 돈다(취소하지 않음).
@@ -52,7 +52,7 @@
   - spec에 연속 머지 예외 한 문장을 같은 커밋에서 더한다(`## 결정·메모` 참고).
   - 파일: `.github/workflows/main-ci-after-merge.yml`, `spec/cloud-deploy-6-image-release.md`
   - 확인: `actionlint`, 7번에서 실제 자동 머지로 확인
-- [ ] 4. **인프라: 게시 권한과 보관 규칙.** plan을 검토하고 사용자 확인을 받아 루트마다 apply한다.
+- [x] 4. **인프라: 게시 권한과 보관 규칙.** plan을 검토하고 사용자 확인을 받아 루트마다 apply한다.
   - 신뢰 조건은 두 클라우드 모두 `sub`가 이 저장소의 main과 정확히 같을 때다: `repo:sena-1212@363141440/liftoff@1488191188:ref:refs/heads/main`.
   - GCP: 서비스 계정 `liftoff-image-publisher`에 저장소 `liftoff`의 `roles/artifactregistry.writer`만 준다(삭제 권한 없음을 확인했다).
   - AWS: 역할 `liftoff-image-publish`에 로그인 토큰 발급과 `liftoff-agent`의 push·매니페스트 조회만 준다.
@@ -61,7 +61,7 @@
   - `terraform output -raw server_image`에서 `@` 뒤의 `sha256:…`만 `ops.auto.tfvars`의 `server_image_digest`로 옮기고 `terraform.tfvars`에서는 지운다.
   - 파일: `liftoff-infra/control-plane/gcp/publish.tf`, `liftoff-infra/control-plane/gcp/project.tf`, `liftoff-infra/control-plane/gcp/registry.tf`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/control-plane/gcp/terraform.tfvars.example`, `liftoff-infra/control-plane/gcp/outputs.tf`, `liftoff-infra/app-runtime/aws/publish.tf`, `liftoff-infra/app-runtime/aws/registry.tf`, `liftoff-infra/app-runtime/aws/outputs.tf`
   - 확인: `terraform fmt -check`, `terraform validate`, `tflint`, plan에 VM 변경이 없음, apply 뒤 `terraform plan`이 "No changes"
-- [ ] 5. **문서.** 로컬 빌드·push 절차를 "main-ci 실행 요약에서 다이제스트 고르기"로 바꾼다.
+- [x] 5. **문서.** 로컬 빌드·push 절차를 "main-ci 실행 요약에서 다이제스트 고르기"로 바꾼다.
   - 갱신: VM에 새 이미지 받기 → 다이제스트 커밋·plan·apply → 서버는 재부팅, 에이전트는 유닛 재시작 → 실행 중인 이미지와 동작 확인 → `previous`를 이전 이미지로, `production`을 새 이미지로 옮김. 확인 전에 실패하면 태그는 그대로이고 이전 다이제스트로 되돌린다.
   - 되돌리기: DB 호환 확인, 구버전이 모르는 기능 끄기(예: `enable_aws_build`), 같은 절차로 적용하고 확인한 뒤 두 태그를 맞바꿈.
   - Actions 비밀 등록 단계를 더한다. 빈 환경을 처음 만들 때는 2부에서 main-ci를 실행해 서버 이미지가 게시되면 진행하고(에이전트 게시는 저장소가 없어 실패한다), 4부 8 뒤에 다시 실행해 에이전트를 채운다.
@@ -105,3 +105,13 @@
 - 두 레지스트리 모두 없는 태그에 `MANIFEST_UNKNOWN`을 돌려주는 것을 실제로 확인했다(아직 이미지가 없는 Artifact Registry도 같다).
 - apply·머지·VM 켜기는 매번 사용자 확인을 받는다.
 - 구현을 시작하면 이 plan을 `plan/cloud-deploy-6-image-release.md`로 저장하고 그 파일만 먼저 커밋한다.
+
+### 운영 검증 결과(2026-12-16)
+- **게시:** 첫 게시는 커밋 e968d8e다. 두 저장소의 이미지가 스캔한 파일과 같았고, 같은 실행을 다시 돌려도 다이제스트가 그대로였다.
+- **실패와 권한:** 시험 브랜치에서 에이전트 스캔이 실패하자 두 게시가 모두 건너뛰어졌다. 스캔이 통과해도 main이 아닌 브랜치는 GCP와 AWS가 모두 로그인을 거절했다. 권한 조회에서 AWS 역할은 이미지 삭제와 `liftoff-apps/*` push가 거부됐고, GCP 서비스 계정에는 프로젝트 역할이 없었다.
+- **전환:** 갱신 → 되돌리기 → 다시 갱신하는 동안 1초마다 호출한 `app-a`·`app-b`는 각각 481번 모두 200이었다. 서버는 재부팅마다 1분 안에 돌아왔다. 마지막 갱신 뒤 `app-a` 최신 버전 배포가 성공했다.
+- **순서:** 이번에는 에이전트를 먼저 바꿨다. spec의 기본 순서(서버 먼저)와 다르지만 두 이미지의 서버·에이전트 코드가 같아 영향은 없었다. 기본 순서가 운영 문서에 빠져 있어 더했다.
+- **ECR 보관:** 보관 수를 1로 낮춘 미리보기에서 삭제 예정은 두 태그가 없는 이미지 하나뿐이었다.
+- **스캔 예외:** 에이전트 이미지의 `docker-buildx`에 고친 버전이 없는 취약점 5종이 있어 2027-01-31까지 제외했다(PR #22).
+- **Artifact Registry 보관:** 하루를 기다려 dry run 목록을 보는 대신, 옛 이미지 세 개를 직접 지우고 최근 10개 보관으로 바로 켰다(사용자 결정). 남은 이미지 인덱스가 가리키는 매니페스트는 저장소가 삭제를 거절하는 것을 확인했다. 지금은 모두 보관 범위 안이라 자동 삭제는 아직 일어나지 않았다.
+- **남은 확인:** 자동 머지 뒤 게시, 한쪽만 게시된 커밋 채우기.
