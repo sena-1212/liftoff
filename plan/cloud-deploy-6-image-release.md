@@ -15,6 +15,7 @@
 - `.github/actions/image/action.yml` — 스캔을 통과한 이미지를 `docker save`로 파일에 남김
 - `.github/scripts/publish-image.sh` — 이미지 파일 하나를 태그 하나로 게시. 이미 있으면 건너뜀
 - `.github/workflows/main-ci-after-merge.yml` — 새 파일. 자동 머지 뒤 main-ci 실행
+- `.github/pr-review/config.json` — 게시 스크립트를 바꾸는 PR은 자동 머지하지 않음(`sensitive_paths`)
 - `.github/workflows/pr-ci.yml` — `main-ci-ok`와 같다는 주석만 고침
 - `docs/operations.md` — 게시된 이미지를 고르는 방법, 되돌릴 때 먼저 끌 기능
 - `spec/cloud-deploy-6-image-release.md` — 요구 2와 자동 머지 완료 기준에 "몇 초 사이에 이어서 머지되면 마지막 커밋 하나로 게시될 수 있다"를 더함
