@@ -46,7 +46,7 @@
 - [x] 5. 전체 시험과 리뷰. `make test`, `make lint`, 복구와 관련된 e2e 시험 3개(`TestInterruptedWorkIsSettledNotRerun`, `TestShutdownFinishesOrHandsOver`, `TestServersDownAppKeepsServing`)를 돌리고 새 컨텍스트에서 리뷰받아 반영한다.
   - 파일: `internal/remote/external_build_recovery_db_test.go`, `internal/remote/runner_db_test.go`, `test/cloudverify/main.go`
   - 확인: `make test`, `make lint`, `make e2e RUN='^(TestInterruptedWorkIsSettledNotRerun|TestShutdownFinishesOrHandsOver|TestServersDownAppKeepsServing)$'`
-- [ ] 6. 운영 확인(아래 `## 테스트`의 운영 절차). 결과를 이 plan에 적고 4단위를 `완료`로 바꾼 뒤 PR을 올린다.
+- [x] 6. 운영 확인(아래 `## 테스트`의 운영 절차). 결과를 이 plan에 적고 4단위를 `완료`로 바꾼 뒤 PR을 올린다.
   - 파일: `plan/cloud-deploy-4-recovery.md`, `units/cloud-deploy.md`
   - 확인: 운영 절차 표의 모든 행, `check-spec`
 
@@ -70,6 +70,21 @@
 | 배포가 없을 때 서버를 1분 동안 내림(`systemctl stop` 뒤 `start`) | 서버 | 앱 계속 응답, 다시 켠 뒤 새 배포 성공 |
 
 모든 행에서 1초 호출이 전부 200이고, 확정된 뒤 이력의 서비스 중 배포 ID가 응답과 같아야 한다. 드레인을 늘리려고 건 `/slow` 요청은 이 판정에서 뺀다. 끝나면 앱 VM → NAT 순서로 끈다.
+
+**운영 결과**(2026-12-16, 시각은 UTC). 제품 코드가 바뀌지 않아 5단위 때 올린 이미지로 확인했다.
+
+| 시점 | 멈춘 것 | 배포 | 멈춘 시각 → 확정 시각 | 결과 |
+|---|---|---|---|---|
+| CodeBuild 빌드 중 | 서버 | 26 | 07:28:11 → 07:28:26 | 실패(`build`). 빌드는 07:28:33에 성공했지만 기존 25가 계속 응답 |
+| 헬스체크 대기 중 | 서버 | 27 | 07:30:28 → 07:30:44 | 프록시가 전환을 마쳐 성공, 27 응답 |
+| 헬스체크 대기 중 | 에이전트 | 28 | 07:32:27 → 07:32:37 | 프록시가 전환을 마쳐 성공, 28 응답 |
+| 전환 직후, 이력은 `running` | 서버 | 29 | 07:34:11 → 07:34:27 | 성공, 29 응답 |
+| 전환 직후, 이력은 `running` | 에이전트 | 30 | 07:36:43 → 07:36:51 | 성공, 30 응답 |
+| 배포가 없을 때 1분 | 서버 | 31 | 07:37:27 ~ 07:38:27 내림 | 앱 계속 응답, 켠 뒤 새 배포 성공 |
+
+- 07:24:01~07:40:12 동안 두 앱을 1초마다 712번씩 호출했고 모두 200이었다. 가장 느린 응답은 0.98초다. 확정 뒤마다 서비스 중 배포 ID가 응답과 같았다.
+- 운영의 헬스체크 대기 행은 두 번 다 전환이 끝난 경우다. 전환되지 않아 실패로 확정하는 경우는 e2e `TestInterruptedWorkIsSettledNotRerun`이 본다.
+- NAT와 앱 VM은 중지했다 켠 뒤 손대지 않아도 복구됐다. `liftoff-builder-prune.timer`는 켜져 있지만 서비스가 돈 기록은 아직 없다(이 단위의 완료 조건이 아니다).
 
 ## 결정·메모
 - 제품 코드에 시험용 훅, 새 설정, 추가 오류 처리를 넣지 않는다. 시험은 기존 대역과 함수를 쓰고 범용 다중 서버 도구를 만들지 않는다. 두 시험이 함께 쓰는 확인은 작은 함수 하나까지만 둔다.
