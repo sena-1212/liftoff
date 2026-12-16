@@ -78,8 +78,8 @@ func SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appID int64) er
 // 그 앱에 아직 시작하지 않은 자동 배포나 최신 배포가 있으면 건너뜀으로 바꾼다(마지막 하나만 대기).
 // 자동 배포가 멈춘 앱에는 건너뜀 상태의 기록을 만든다.
 // 맞는 앱이 없으면 빈 목록을 돌려주고 전달 ID만 남긴다: 그 전달은 나중에 다시 와도 배포를 만들지 않는다.
-// 이미 받은 전달 ID면 ErrDuplicateDelivery를 돌려준다. 서버 여러 대가 같은 전달을 동시에 받아도
-// 전달 ID의 유일 제약 때문에 한 대만 배포를 만든다.
+// 이미 받은 전달 ID면 ErrDuplicateDelivery를 돌려준다. 전달 ID는 DeliveryRetention 동안 보관한다.
+// 서버 여러 대가 같은 전달을 동시에 받아도 전달 ID의 유일 제약 때문에 한 대만 배포를 만든다.
 func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deployment, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
