@@ -124,6 +124,8 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
+	go pruneDeliveries(ctx, logger.With("component", "deliveries"), st.PruneDeliveries)
+
 	apiLog := logger.With("component", "api")
 	apiServer := api.New(st, []byte(webhookSecret), opToken, apiLog)
 	apiServer.DeployLatestEnabled = os.Getenv("LIFTOFF_DEPLOY_LATEST_ENABLED") == "true"
