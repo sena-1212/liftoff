@@ -17,6 +17,7 @@
 - `.github/workflows/main-ci-after-merge.yml` — 새 파일. 자동 머지 뒤 main-ci 실행
 - `.github/pr-review/config.json` — 게시 스크립트를 바꾸는 PR은 자동 머지하지 않음(`sensitive_paths`)
 - `.github/workflows/pr-ci.yml` — `main-ci-ok`와 같다는 주석만 고침
+- `Dockerfile`, `.trivyignore.yaml` — 에이전트 베이스 이미지의 docker CLI를 29.10.2로 올리고 buildx 취약점을 기한부로 제외(PR #22)
 - `docs/operations.md` — 게시된 이미지를 고르는 방법, 되돌릴 때 먼저 끌 기능
 - `spec/cloud-deploy-6-image-release.md` — 요구 2와 자동 머지 완료 기준에 "몇 초 사이에 이어서 머지되면 마지막 커밋 하나로 게시될 수 있다"를 더함
 - `plan/cloud-deploy-6-image-release.md`, `units/cloud-deploy.md`
@@ -48,7 +49,7 @@
   - 새 액션은 기존처럼 커밋 SHA로 고정한다.
   - 파일: `.github/workflows/main-ci.yml`, `.github/actions/image/action.yml`
   - 확인: `actionlint`, 시험 브랜치에서 `workflow_dispatch`로 게시가 건너뛰어지고 main-ci가 통과, 러너가 만든 이미지 파일을 `skopeo`가 읽음
-- [ ] 3. **자동 머지 뒤 main-ci를 실행한다.** PR Review가 끝나면(`workflow_run`) main의 최신 커밋에 main-ci 실행이 있는지 보고, 없으면 `gh workflow run main-ci.yml --ref main`을 부른다. 코드를 checkout하지 않고 `actions: write`만 쓴다.
+- [x] 3. **자동 머지 뒤 main-ci를 실행한다.** PR Review가 끝나면(`workflow_run`) main의 최신 커밋에 main-ci 실행이 있는지 보고, 없으면 `gh workflow run main-ci.yml --ref main`을 부른다. 코드를 checkout하지 않고 `actions: write`만 쓴다.
   - spec에 연속 머지 예외 한 문장을 같은 커밋에서 더한다(`## 결정·메모` 참고).
   - 파일: `.github/workflows/main-ci-after-merge.yml`, `spec/cloud-deploy-6-image-release.md`
   - 확인: `actionlint`, 7번에서 실제 자동 머지로 확인
@@ -68,10 +69,10 @@
   - `server_image_digest`를 `terraform.tfvars`에서 바꾸라는 네 곳(1부 7, 2부 2, 4부 6, 5부 4)을 `ops.auto.tfvars`로 고친다. 5부 6의 "서버를 되돌릴 때 `enable_aws_build`를 먼저 끈다"는 구버전이 그 기능을 모를 때로 한정한다.
   - 파일: `liftoff-infra/README.md`, `docs/operations.md`
   - 확인: 7번에서 README만 보고 절차를 실행
-- [ ] 6. **리뷰, 머지, 게시 확인.** 두 PR을 새 컨텍스트에서 리뷰받는다. 순서는 인프라 apply·머지 → Actions 비밀 등록 → 시험 브랜치에서 스캔 실패와 로그인 거절 확인 → `liftoff` 머지 → 게시 확인이다.
+- [x] 6. **리뷰, 머지, 게시 확인.** 두 PR을 새 컨텍스트에서 리뷰받는다. 순서는 인프라 apply·머지 → Actions 비밀 등록 → 시험 브랜치에서 스캔 실패와 로그인 거절 확인 → `liftoff` 머지 → 게시 확인이다.
   - 파일: `.github/workflows/main-ci.yml`, `.github/workflows/main-ci-after-merge.yml`
   - 확인: `## 테스트`의 게시 표
-- [ ] 7. **운영 갱신과 되돌리기.** 사용자 확인을 받고 Cloud SQL·서버 VM이 켜져 있는지 본 뒤 NAT → 앱 VM 순서로 켠다. 게시된 이미지로 갱신 → 이전 이미지로 되돌리기 → 다시 갱신한다. 끝나면 검증하려고 켠 인스턴스를 앱 VM → NAT 순서로 끈다. 결과를 적은 PR을 올려 자동 머지로 게시되는지 확인하고, `check-spec`이 통과하면 6단위를 `완료`로 바꾸는 PR을 따로 올린다.
+- [x] 7. **운영 갱신과 되돌리기.** 사용자 확인을 받고 Cloud SQL·서버 VM이 켜져 있는지 본 뒤 NAT → 앱 VM 순서로 켠다. 게시된 이미지로 갱신 → 이전 이미지로 되돌리기 → 다시 갱신한다. 끝나면 검증하려고 켠 인스턴스를 앱 VM → NAT 순서로 끈다. 결과를 적은 PR을 올려 자동 머지로 게시되는지 확인하고, `check-spec`이 통과하면 6단위를 `완료`로 바꾸는 PR을 따로 올린다.
   - 파일: `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `plan/cloud-deploy-6-image-release.md`, `units/cloud-deploy.md`
   - 확인: `## 테스트`의 운영 표, `check-spec`
 
@@ -87,7 +88,7 @@
 | 자동 머지 | 7번의 결과 기록 PR이 자동 머지된 커밋에 main-ci 실행과 두 태그가 있음 |
 | 권한 | AWS는 `simulate-principal-policy`로 삭제와 `liftoff-apps/*` push가 거부. GCP는 역할의 권한 목록과 서비스 계정에 붙은 역할 조회 |
 
-**보관**: ECR은 `start-lifecycle-policy-preview`에 보관 수를 낮춘 시험 규칙을 넘긴다(실제 규칙은 그대로). Artifact Registry는 4번의 dry run이 감사 로그에 남긴 삭제 예정 목록을 본다(하루쯤 걸린다). 두 태그의 이미지가 없고 범위를 벗어난 이미지가 있어야 한다.
+**보관**: ECR은 `start-lifecycle-policy-preview`에 보관 수를 낮춘 시험 규칙을 넘긴다(실제 규칙은 그대로). Artifact Registry는 4번의 dry run이 감사 로그에 남긴 삭제 예정 목록을 본다(하루쯤 걸린다. 실제로는 하지 않았다. 아래 운영 검증 결과). 두 태그의 이미지가 없고 범위를 벗어난 이미지가 있어야 한다.
 
 **운영**: 바깥에서 `app-a`·`app-b`를 1초마다 호출해 시각과 상태 코드를 남긴다.
 - 세 번의 전환 동안 두 앱의 응답이 모두 200
@@ -111,8 +112,11 @@
 - **실패와 권한:** 시험 브랜치에서 에이전트 스캔이 실패하자 두 게시가 모두 건너뛰어졌다. 스캔이 통과해도 main이 아닌 브랜치는 GCP와 AWS가 모두 로그인을 거절했다. 권한 조회에서 AWS 역할은 이미지 삭제와 `liftoff-apps/*` push가 거부됐고, GCP 서비스 계정에는 프로젝트 역할이 없었다.
 - **전환:** 갱신 → 되돌리기 → 다시 갱신하는 동안 1초마다 호출한 `app-a`·`app-b`는 각각 481번 모두 200이었다. 서버는 재부팅마다 1분 안에 돌아왔다. 마지막 갱신 뒤 `app-a` 최신 버전 배포가 성공했다.
 - **순서:** 이번에는 에이전트를 먼저 바꿨다. 운영 문서와 spec의 기본 순서(서버 먼저)와 다르지만 두 이미지의 서버·에이전트 코드가 같아 영향은 없었다. 게시된 이미지로 갱신하는 절도 "업그레이드 순서"를 가리키게 했다.
-- **문서:** 이미지 받기, apply, 재부팅·재시작, 확인, 태그 이동, VM 켜고 끄기를 `liftoff-infra` README(3부 3, 4부 12·16)의 명령으로 했다. 다이제스트 커밋만 apply 뒤에 했다.
+- **문서:** 이미지 받기, apply, 재부팅·재시작, 확인, 태그 이동, VM 켜고 끄기를 `liftoff-infra` README(3부 3, 4부 12·16)의 명령으로 했다. 다이제스트 커밋만 apply와 동작 확인 뒤에 했다. 세 번의 전환을 이어서 하느라 확인된 값만 커밋했고, 평소에는 README대로 커밋한 뒤 apply한다.
 - **ECR 보관:** 보관 수를 1로 낮춘 미리보기에서 삭제 예정은 두 태그가 없는 이미지 하나뿐이었다.
 - **스캔 예외:** 에이전트 이미지의 `docker-buildx`에 고친 버전이 없는 취약점 5종이 있어 2027-01-31까지 제외했다(PR #22).
 - **Artifact Registry 보관:** 하루를 기다려 dry run 목록을 보는 대신, 옛 이미지 세 개를 직접 지우고 최근 10개 보관으로 바로 켰다(사용자 결정). 남은 이미지 인덱스가 가리키는 매니페스트는 저장소가 삭제를 거절하는 것을 확인했다. 지금은 모두 보관 범위 안이라 자동 삭제는 아직 일어나지 않았다.
-- **남은 확인:** 자동 머지 뒤 게시, 한쪽만 게시된 커밋 채우기.
+- **인프라 적용:** 두 루트의 plan에 VM 변경이 없었고, apply 뒤와 마지막 갱신 뒤 모두 "No changes"였다.
+- **자동 머지:** PR #24가 자동 머지된 커밋 3e1fc15에 `main-ci-after-merge`가 main-ci를 시작했고 두 이미지가 게시됐다.
+- **빠진 쪽 채우기:** 3e1fc15의 에이전트 이미지를 ECR에서 지우고 다시 실행하자 에이전트만 다시 올라갔고 서버 다이제스트는 그대로였다.
+- **보지 못한 것:** Artifact Registry는 spec의 정리 미리보기를 하지 않았다(위 사용자 결정). 적용된 규칙과 남은 이미지만 조회했고, 10개를 넘은 오래된 이미지가 실제로 자동 삭제되는 것은 아직 보지 못했다. `check-spec`은 완료 기준 9개 중 8개를 통과했고 이 기준은 ECR만 통과했다. 사용자가 이 상태로 6단위를 끝내기로 했다.
