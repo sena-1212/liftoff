@@ -320,6 +320,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 type runnerFixture struct {
 	t     *testing.T
 	st    *store.Store
+	dsn   string
 	agent *fakeAgent
 	n     atomic.Int64
 	stop  context.CancelFunc
@@ -328,7 +329,7 @@ type runnerFixture struct {
 
 // startRunner는 실제 DB와 Runner, 시험용 에이전트를 띄운다. configure로 Runner 값을 바꾼다.
 func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
-	st, _ := storetest.New(t)
+	st, dsn := storetest.New(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	q := queue.New(st.Pool(), "server-1")
 	var machine int64
@@ -343,7 +344,7 @@ func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
 	configure(r)
 	agentDone := make(chan struct{})
 	go func() { defer close(agentDone); fa.loop(ctx, t) }()
-	f := &runnerFixture{t: t, st: st, agent: fa}
+	f := &runnerFixture{t: t, st: st, dsn: dsn, agent: fa}
 	f.stop, f.done = f.startServer(r)
 	t.Cleanup(func() {
 		fa.mu.Lock()

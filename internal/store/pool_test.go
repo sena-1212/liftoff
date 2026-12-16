@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -27,6 +28,27 @@ func TestPoolMaxConns(t *testing.T) {
 		}
 		if cfg.MaxConns != c.want {
 			t.Errorf("PoolConfig(%q).MaxConns = %d, want %d", c.conn, cfg.MaxConns, c.want)
+		}
+	}
+}
+
+// 연결 문자열이 pool_ping_timeout을 정하지 않으면 2초를 쓰고, 정하면 그 값(제한 없음인 0 포함)을 쓴다.
+func TestPoolPingTimeout(t *testing.T) {
+	for _, c := range []struct {
+		conn string
+		want time.Duration
+	}{
+		{"postgres://u:p@h:5432/db?sslmode=disable", 2 * time.Second},
+		{"postgres://u:p@h:5432/db?sslmode=disable&pool_ping_timeout=700ms", 700 * time.Millisecond},
+		{"host=h dbname=db sslmode=disable pool_ping_timeout=0s", 0},
+	} {
+		cfg, err := store.PoolConfig(c.conn)
+		if err != nil {
+			t.Errorf("PoolConfig(%q): %v", c.conn, err)
+			continue
+		}
+		if cfg.PingTimeout != c.want {
+			t.Errorf("PoolConfig(%q).PingTimeout = %s, want %s", c.conn, cfg.PingTimeout, c.want)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,8 +55,12 @@ var (
 // 서버 두 대와 마이그레이션 연결, 관리용 접속을 더해도 한도 안에 든다. 더 큰 DB에서는 연결 문자열로 늘린다.
 const defaultMaxConns = 8
 
-// poolConfig는 연결 문자열로 풀 설정을 만든다. 연결 문자열(서비스 파일 포함)이 pool_max_conns를 정하지 않았으면
-// defaultMaxConns를 쓴다. 정했는지는 pgx가 해석한 결과로 본다. pgxpool.ParseConfig는 그 키를 해석한 뒤 지우므로
+// defaultPingTimeout은 연결 문자열에 pool_ping_timeout이 없을 때, 쉬던 연결을 꺼내며 살아 있는지 확인하는 제한 시간이다.
+// pgxpool의 기본값은 제한 없음이라, 응답 없이 죽은 연결을 꺼낸 호출이 새 연결로 넘어가지 못한다.
+const defaultPingTimeout = 2 * time.Second
+
+// poolConfig는 연결 문자열로 풀 설정을 만든다. 연결 문자열(서비스 파일 포함)이 pool_max_conns나 pool_ping_timeout을
+// 정하지 않았으면 위의 기본값을 쓴다. 정했는지는 pgx가 해석한 결과로 본다. pgxpool.ParseConfig는 그 키를 해석한 뒤 지우므로
 // 같은 문자열을 pgx.ParseConfig로 한 번 더 해석해 확인한다.
 func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
@@ -68,6 +73,9 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	}
 	if _, ok := parsed.RuntimeParams["pool_max_conns"]; !ok {
 		cfg.MaxConns = defaultMaxConns
+	}
+	if _, ok := parsed.RuntimeParams["pool_ping_timeout"]; !ok {
+		cfg.PingTimeout = defaultPingTimeout
 	}
 	return cfg, nil
 }

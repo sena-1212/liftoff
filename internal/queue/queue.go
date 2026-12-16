@@ -12,7 +12,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,6 +46,13 @@ const (
 	// DefaultRestartRetry는 멈춘 컨테이너를 다시 시작하는 명령의 실행 사이에 두는 최소 간격이다. Docker 재시작 정책의
 	// 최대 대기(1분)와 같게 둔다.
 	DefaultRestartRetry = time.Minute
+
+	// callTimeout은 Runner가 부르는 메서드 하나의 DB 작업 전체에 거는 제한 시간이다(임대 갱신과 명령 결과 조회는
+	// leaseCallTimeout). 서버의 statement_timeout은 DB에 닿지 않는 연결에는 듣지 않으므로, 응답 없이 멈춘 연결이 주 루프나
+	// 앱의 작업 차례를 붙잡지 않게 클라이언트에서도 끊는다. 끊은 호출이 DB에는 반영됐을 수 있다.
+	callTimeout = 10 * time.Second
+	// leaseCallTimeout은 임대 갱신과 명령 결과 조회의 제한 시간이다. 한 번 멈춰도 임대 안에서 다시 해 볼 수 있게 더 짧다.
+	leaseCallTimeout = 5 * time.Second
 )
 
 // ErrLost는 이 실행이 더는 그 기록을 맡고 있지 않을 때 돌려준다(세대가 바뀌었거나 상태가 달라졌다).
@@ -69,12 +78,19 @@ type Queue struct {
 	// ExternalBuilds는 이 서버가 시작하는 배포를 에이전트가 아닌 외부에서 빌드하는지다. 참이면 머신의 빌드 자리를
 	// 보지도 예약하지도 않는다. Runner가 시작할 때 정한다.
 	ExternalBuilds bool
+	// Log는 명령 결과 조회의 DB 장애와 복구를 남긴다.
+	Log *slog.Logger
+
+	// 시험이 줄인다.
+	callTimeout      time.Duration
+	leaseCallTimeout time.Duration
 }
 
 // New는 Queue를 만든다. owner는 이 서버 프로세스를 구별하는 값이며, 앱의 작업 차례를 잡을 때 적는다.
 func New(pool *pgxpool.Pool, owner string) *Queue {
 	return &Queue{pool: pool, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
-		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry}
+		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry, Log: slog.Default(),
+		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout}
 }
 
 // Job은 가져간 배포 기록 한 건이다.
@@ -192,6 +208,8 @@ func (q *Queue) Release(ctx context.Context, job Job) error {
 // Renew는 job이 잡은 작업 차례의 임대를 늘린다. 이미 만료됐거나 다른 쪽이 넘겨받았으면 ErrLost를 돌려준다.
 // 만료된 임대는 아직 아무도 넘겨받지 않았더라도 갱신하지 않는다.
 func (q *Queue) Renew(ctx context.Context, job Job) error {
+	ctx, cancel := context.WithTimeout(ctx, q.leaseCallTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -217,6 +235,8 @@ func (q *Queue) Renew(ctx context.Context, job Job) error {
 // TakeOverExpired는 임대가 만료된 작업 차례 하나를 넘겨받는다. 세대를 올려 이전 서버의 명령과 기록을 막고,
 // 진행 중이던 기록은 다시 실행하지 않고 확인 중으로 바꾼다. 넘겨받은 것이 있으면 true를 돌려준다.
 func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -259,6 +279,8 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 
 // UpdateWaitingReasons는 대기 중인 기록에 에이전트가 연결되지 않아 기다린다는 사유를 적거나 지운다.
 func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	_, err := q.pool.Exec(ctx, `
 		UPDATE deployments d
 		SET waiting_reason = COALESCE(w.agent_reason, w.wait_reason)
@@ -287,6 +309,8 @@ func lockApp(ctx context.Context, tx pgx.Tx, appID int64) (generation int64, err
 
 // StageCompleted는 끝낸 단계와 그때까지 정해진 이미지·컨테이너·커밋을 기록한다.
 func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage, res deploy.Result) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE deployments
 		SET completed_stage = $3,
@@ -306,6 +330,8 @@ func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage,
 
 // Finish는 흐름의 결과(성공, 실패, 취소)를 기록한다. 성공이면 같은 트랜잭션에서 그 기록을 서비스 중으로 표시한다.
 func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	var status store.Status
 	switch res.Outcome {
 	case deploy.Succeeded:
@@ -332,7 +358,7 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 	}
 	var stage, reason *string
 	if res.Outcome == deploy.Failed {
-		s, r := string(res.Stage), res.Reason
+		s, r := string(res.Stage), stripNUL(res.Reason)
 		stage, reason = &s, &r
 	}
 	tag, err := tx.Exec(ctx, `
@@ -364,6 +390,9 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 	return tx.Commit(ctx)
 }
 
+// stripNUL은 실패 이유에서 NUL을 지운다. 빌드 출력에는 NUL이 섞일 수 있는데 PostgreSQL text는 NUL을 거절한다.
+func stripNUL(s string) string { return strings.ReplaceAll(s, "\x00", "") }
+
 // 다시 서비스한 이미지는 디스크에 있으므로 롤백 대상으로 삼을 수 있다.
 func unretireServingImage(ctx context.Context, tx pgx.Tx, appID, deploymentID int64) error {
 	_, err := tx.Exec(ctx, `
@@ -375,6 +404,8 @@ func unretireServingImage(ctx context.Context, tx pgx.Tx, appID, deploymentID in
 // MarkVerifying은 결과를 알 수 없게 된 기록을 확인 중으로 바꾼다. 세대를 올려, 그때까지 만든 명령 가운데
 // 아직 실행 시작을 허락받지 않은 것을 무효로 한다. 확인 중인 동안 그 앱의 다음 작업은 시작되지 않는다.
 func (q *Queue) MarkVerifying(ctx context.Context, job Job, reason string) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -496,6 +527,8 @@ func scanCommand(row pgx.Row, extra ...any) (Command, error) {
 // 빌드·컨테이너 실행·전환 명령은 기록이 진행 중일 때만 만든다. 그 밖의 명령(삭제, 조회, 재등록, 정리)은
 // 결과를 기록한 뒤의 정리나 기록 없는 점검에도 쓰므로 세대만 확인한다(세대가 같으면 이 실행이 아직 작업 차례를 잡고 있다).
 func (q *Queue) CreateCommand(ctx context.Context, job Job, kind CommandKind, payload any) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
@@ -554,44 +587,52 @@ var ErrNotDelivered = errors.New("queue: the agent did not take the command in t
 // WaitCommandWithin은 WaitCommand와 같지만, deliverWithin이 0보다 크면 명령을 만든 뒤 그 시간 안에 에이전트가
 // 가져가지 않은 명령을 무효로 바꾸고 ErrNotDelivered를 돌려준다. 에이전트가 연결돼 있어도 자리가 없어 가져가지 않는
 // 동안, 그 명령을 기다리는 차례가 서버의 자리를 오래 쥐지 않게 한다. 이미 가져간 명령에는 이 기한을 쓰지 않는다.
+//
+// DB 조회가 실패하면 다음 주기에 다시 조회한다. 에이전트는 DB와 상관없이 일하고 있으므로 연결이 잠깐 끊겼다고
+// 배포를 포기하지 않는다. 실패가 Lease 넘게 이어지면 그 오류를 돌려준다. DB에 닿지 못하면 임대를 잃은 것도 알 수 없다.
 func (q *Queue) WaitCommandWithin(ctx context.Context, id string, deliverWithin time.Duration) (Command, error) {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	var (
+		failingSince time.Time // 연속으로 실패한 조회 가운데 첫 조회를 시작한 때
+		voidUnknown  bool      // 무효로 바꾸는 요청이 실패한 적이 있다. 응답만 잃고 바뀌었을 수 있다
+	)
 	for {
-		var agentLost, late bool
-		cmd, err := scanCommand(q.pool.QueryRow(ctx, `
-			SELECT `+commandColumns+`,
-			       status IN ('delivered', 'started') AND (
-			           agent_instance_id IS DISTINCT FROM
-			               (SELECT m.agent_instance_id FROM machines m WHERE m.id = commands.machine_id)
-			           OR reported_at < now() - make_interval(secs => $2)
-			           OR outcome IS NOT NULL)
-			       OR status = 'pending' AND COALESCE(
-			           (SELECT m.agent_seen_at FROM machines m WHERE m.id = commands.machine_id)
-			               < now() - make_interval(secs => $2), true),
-			       status = 'pending' AND $3::float8 > 0 AND created_at < now() - make_interval(secs => $3::float8)
-			FROM commands WHERE id = $1`, id, q.CommandSilence.Seconds(), deliverWithin.Seconds()), &agentLost, &late)
+		started := time.Now()
+		callCtx, cancel := context.WithTimeout(ctx, q.leaseCallTimeout)
+		cmd, agentLost, late, err := q.readCommand(callCtx, id, deliverWithin)
+		var voided bool
+		if err == nil && late && !agentLost {
+			voided, err = q.voidPending(callCtx, id)
+			voidUnknown = voidUnknown || err != nil
+		}
+		cancel()
 		if err != nil {
-			return Command{}, err
-		}
-		if cmd.Status == CommandFinished || cmd.Status == CommandVoid {
-			return cmd, nil
-		}
-		if agentLost {
-			return cmd, ErrAgentLost
-		}
-		if late {
-			// 폴링이 같은 행을 잠가 전달하는 중이면 그 뒤에 상태를 다시 보므로, 전달된 명령은 무효로 바뀌지 않는다.
-			tag, err := q.pool.Exec(ctx, `
-				UPDATE commands SET status = 'void', finished_at = now() WHERE id = $1 AND status = 'pending'`, id)
-			if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) || ctx.Err() != nil {
 				return Command{}, err
 			}
-			if tag.RowsAffected() == 1 {
+			// 조회가 잦으므로 첫 실패와 복구만 남긴다.
+			if failingSince.IsZero() {
+				failingSince = started
+				q.Log.Warn("reading a command failed; retrying", "command", id, "error", err)
+			}
+			if time.Since(failingSince) > q.Lease {
+				return Command{}, err
+			}
+		} else {
+			if !failingSince.IsZero() {
+				q.Log.Info("reading a command recovered", "command", id, "after", time.Since(failingSince))
+				failingSince = time.Time{}
+			}
+			switch {
+			case voided, voidUnknown && cmd.Status == CommandVoid:
 				cmd.Status = CommandVoid
 				return cmd, ErrNotDelivered
+			case cmd.Status == CommandFinished, cmd.Status == CommandVoid:
+				return cmd, nil
+			case agentLost:
+				return cmd, ErrAgentLost
 			}
-			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -599,6 +640,31 @@ func (q *Queue) WaitCommandWithin(ctx context.Context, id string, deliverWithin 
 		case <-ticker.C:
 		}
 	}
+}
+
+// readCommand는 명령과 함께, 가져간 에이전트를 잃었는지(agentLost)와 전달 기한이 지났는지(late)를 읽는다.
+func (q *Queue) readCommand(ctx context.Context, id string, deliverWithin time.Duration) (cmd Command, agentLost, late bool, err error) {
+	cmd, err = scanCommand(q.pool.QueryRow(ctx, `
+		SELECT `+commandColumns+`,
+		       status IN ('delivered', 'started') AND (
+		           agent_instance_id IS DISTINCT FROM
+		               (SELECT m.agent_instance_id FROM machines m WHERE m.id = commands.machine_id)
+		           OR reported_at < now() - make_interval(secs => $2)
+		           OR outcome IS NOT NULL)
+		       OR status = 'pending' AND COALESCE(
+		           (SELECT m.agent_seen_at FROM machines m WHERE m.id = commands.machine_id)
+		               < now() - make_interval(secs => $2), true),
+		       status = 'pending' AND $3::float8 > 0 AND created_at < now() - make_interval(secs => $3::float8)
+		FROM commands WHERE id = $1`, id, q.CommandSilence.Seconds(), deliverWithin.Seconds()), &agentLost, &late)
+	return cmd, agentLost, late, err
+}
+
+// voidPending은 에이전트가 아직 가져가지 않은 명령을 무효로 바꾼다. 바꿨으면 true다.
+// 폴링이 같은 행을 잠가 전달하는 중이면 그 뒤에 상태를 다시 보므로, 전달된 명령은 무효로 바뀌지 않는다.
+func (q *Queue) voidPending(ctx context.Context, id string) (bool, error) {
+	tag, err := q.pool.Exec(ctx, `
+		UPDATE commands SET status = 'void', finished_at = now() WHERE id = $1 AND status = 'pending'`, id)
+	return tag.RowsAffected() == 1, err
 }
 
 // MaxPollCommands는 폴링 한 번에 넘기는 명령 수의 상한이다. 남은 자리를 알리지 않는 에이전트에도 이만큼 넘긴다.
@@ -612,6 +678,8 @@ type Capacity struct {
 
 // HasFreeCommands는 마지막 폴링에서 전체 자리가 0이라고 알렸는지 본다. 모르는 경우에는 명령을 보낼 수 있다.
 func (q *Queue) HasFreeCommands(ctx context.Context, machineID int64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	var available bool
 	err := q.pool.QueryRow(ctx, `SELECT free_commands IS DISTINCT FROM 0 FROM machines WHERE id = $1`, machineID).Scan(&available)
 	return available, err
@@ -825,6 +893,7 @@ func (q *Queue) markRestart(ctx context.Context, tx pgx.Tx, appID int64, grantTi
 // FinishCommand는 에이전트가 보낸 결과를 기록한다. 같은 결과를 다시 보내도 한 번만 반영된다.
 // 무효가 된 명령이거나 다른 에이전트 인스턴스가 가져간 명령이면 false를 돌려준다.
 func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error) {
+	reason = stripNUL(reason)
 	if outcome == OutcomeUnknown {
 		// 허락받은 프록시 호출이나 Docker 재시작을 에이전트가 끝까지 지켜보지 못했다. 외부 호출이
 		// 계속될 수 있으므로 끝난 것으로 적지 않는다.

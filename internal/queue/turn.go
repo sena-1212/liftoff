@@ -202,6 +202,8 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	if !filter.Work && !filter.Maintenance {
 		return nil, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -276,6 +278,8 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 // StartNext는 잡고 있는 차례로 가장 오래 기다린 기록을 진행 중으로 바꿔 돌려준다. 대기 중인 기록이 없거나
 // 그 앱에 확정할 것이 남아 있거나 필요한 빌드 자리가 없으면 nil이다. 차례를 잃었으면 ErrLost를 돌려준다.
 func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -337,6 +341,8 @@ func (q *Queue) lockTurn(ctx context.Context, tx pgx.Tx, turn Turn) error {
 // waitReason은 대기 중인 작업을 시작하지 못한 까닭이다. 비어 있지 않으면 그 앱의 대기 중인 기록에 대기 사유로 보인다.
 // 세대가 바뀌었으면(다른 쪽이 넘겨받았으면) 아무것도 하지 않는다.
 func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfter time.Duration, waitReason string) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	_, err := q.pool.Exec(ctx, `
 		UPDATE apps
 		SET turn_holder = NULL, turn_expires_at = NULL,
@@ -351,6 +357,8 @@ func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfte
 // PruneCheckCommands는 배포 기록에 속하지 않는 끝난 명령(점검의 조회·정리, 확정의 조회) 가운데 오래된 것을 지운다.
 // 점검은 주기적으로 돌므로 지우지 않으면 명령이 끝없이 쌓인다.
 func (q *Queue) PruneCheckCommands(ctx context.Context, turn Turn, olderThan time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	_, err := q.pool.Exec(ctx, `
 		DELETE FROM commands
 		WHERE app_id = $1 AND deployment_id IS NULL AND status IN ('finished', 'void')
@@ -393,6 +401,8 @@ type OpenRestart struct {
 // AbortAttempted는 그 앱에서 그 컨테이너를 일시 정지하는 abort 명령을 만든 적이 있는지다.
 // 있으면 그 컨테이너가 정지된 채로 남았을 수 있다.
 func (q *Queue) AbortAttempted(ctx context.Context, turn Turn, container string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	var attempted bool
 	err := q.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'abort' AND payload->>'container' = $2)`,
@@ -402,6 +412,8 @@ func (q *Queue) AbortAttempted(ctx context.Context, turn Turn, container string)
 
 // Unsettled는 차례를 잡은 앱에서 확정해야 할 것을 읽는다.
 func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	var u Unsettled
 	rows, err := q.pool.Query(ctx, `
 		SELECT `+commandColumns+` FROM commands
@@ -468,6 +480,8 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 // 기한 전의 restart는 적지 않고 오류를 돌려준다. settled는 이 호출이 적었는지다. 그 사이 에이전트의 결과로 이미
 // 끝났으면 false다.
 func (q *Queue) SettleCommand(ctx context.Context, turn Turn, commandID string, observation json.RawMessage) (settled bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -510,6 +524,8 @@ func (q *Queue) SettleCommand(ctx context.Context, turn Turn, commandID string, 
 // 전환으로 밀려난 대상이 드레인 중일 수 있어서다. 서버는 프록시가 실제로 무엇을 밀어냈는지 모르므로(기록과 다를 수 있다)
 // 컨테이너가 아니라 앱 단위로 미루고, 차례를 놓기 전에 서버가 죽어도 남게 성공과 같은 트랜잭션에 적는다.
 func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int64, res deploy.Result, drainGrace time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	var status store.Status
 	switch res.Outcome {
 	case deploy.Succeeded:
@@ -568,6 +584,8 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 
 // RecordProxyCheck는 프록시 점검 결과를 적는다: 프록시의 대상이 기록상 서비스 중인 버전과 다른지.
 func (q *Queue) RecordProxyCheck(ctx context.Context, turn Turn, mismatch bool) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE apps SET proxy_mismatch = $4
 		WHERE id = $1 AND generation = $2 AND turn_holder = $3`, turn.AppID, turn.Generation, q.owner, mismatch)
@@ -583,6 +601,8 @@ func (q *Queue) RecordProxyCheck(ctx context.Context, turn Turn, mismatch bool) 
 // RecordContainerState는 주기 점검이 본 서비스 중인 컨테이너(container)의 상태와 그 시각(DB 시각)을 적는다.
 // 차례를 잃었으면 ErrLost다.
 func (q *Queue) RecordContainerState(ctx context.Context, turn Turn, container, state string) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE apps SET container_name = $4, container_state = $5, container_checked_at = now()
 		WHERE id = $1 AND generation = $2 AND turn_holder = $3`, turn.AppID, turn.Generation, q.owner, container, state)
@@ -599,6 +619,8 @@ func (q *Queue) RecordContainerState(ctx context.Context, turn Turn, container, 
 // RestartRetry가 지났거나 허락한 적이 없다. 아무것도 적지 않는다. 같은 조건을 허락(Grant)이 다시 확인하고 적으므로,
 // 여기서는 허락받지 못할 명령을 점검마다 만들지 않으려고 본다.
 func (q *Queue) RestartDue(ctx context.Context, turn Turn) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	var due bool
 	err := q.pool.QueryRow(ctx, `
 		SELECT `+sqlRestartAllowed+` AND (a.container_restart_at IS NULL OR a.container_restart_at <= now() - make_interval(secs => $2))
@@ -608,6 +630,8 @@ func (q *Queue) RestartDue(ctx context.Context, turn Turn) (bool, error) {
 
 // RestartOpen은 그 앱에 허락받고 결과가 아직 없는 restart가 있는지다.
 func (q *Queue) RestartOpen(ctx context.Context, turn Turn) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	var open bool
 	err := q.pool.QueryRow(ctx, `SELECT `+sqlHasOpenRestart+` FROM apps a WHERE a.id = $1`, turn.AppID).Scan(&open)
 	return open, err
@@ -643,6 +667,8 @@ func (s Sweep) Empty() bool { return len(s.ids) == 0 }
 // 허락받은 컨테이너 실행 명령이 끝나지 않은 것이 없고, 아직 없음을 확인하지 않은 기록의 컨테이너다.
 // 진행 중·확인 중·대기·건너뜀 기록과 기록에 없는 컨테이너는 후보가 아니다. 드레인 유예가 지나지 않았으면 ErrSweepLater다.
 func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	var later bool
 	err := q.pool.QueryRow(ctx, `SELECT COALESCE(sweep_after > now(), false) FROM apps WHERE id = $1`,
 		turn.AppID).Scan(&later)
@@ -697,6 +723,8 @@ func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
 // 생길 수 있으므로 다음 정리에서 다시 본다. plan의 후보가 아닌 이름은 무시한다.
 // 세대가 바뀌었으면(다른 쪽이 넘겨받았으면) 아무것도 하지 않는다.
 func (q *Queue) MarkContainersRemoved(ctx context.Context, turn Turn, plan Sweep, removed, absent []string) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	ids := []int64{}
 	for _, name := range removed {
 		if id, ok := plan.ids[name]; ok {
@@ -729,6 +757,8 @@ func (q *Queue) MarkContainersRemoved(ctx context.Context, turn Turn, plan Sweep
 // retired는 이렇게 적힌 이미지 가운데 남기지 않는 것 전부다(앞선 정리가 적은 것도 들어 있다).
 // 차례를 잃었으면 ErrLost다.
 func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) (keep, retired []string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -790,6 +820,8 @@ func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) (keep, ret
 // 그러면 새로 끝난 기록이 없는 한 정리 주기가 지난 뒤에 다시 한다(옛 에이전트에 점검마다 보내지 않는다).
 // 차례를 잃었으면 ErrLost다.
 func (q *Queue) MarkPruned(ctx context.Context, turn Turn) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE apps SET pruned_at = now()
 		WHERE id = $1 AND generation = $2 AND turn_holder = $3`, turn.AppID, turn.Generation, q.owner)
