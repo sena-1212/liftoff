@@ -5,7 +5,9 @@
   "openai_model": "",
   "anthropic_model": "",
   "language": "Korean",
-  "sensitive_paths": [],
+  "sensitive_paths": [
+    ".github/scripts/**"
+  ],
   "max_rounds": 3,
   "incident_days": 90,
   "split_lines": 500,

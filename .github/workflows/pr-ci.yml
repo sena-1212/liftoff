@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    # 저장소를 checkout하지 않으려고(권한 없음) composite action 대신 step을 직접 둔다. main-ci-ok와 같은 내용이다.
+    # 저장소를 checkout하지 않으려고(권한 없음) composite action 대신 step을 직접 둔다. main-ci-ok는 여기에 게시 확인을 더한다.
     steps:
       - name: Fail if any needed job failed or was cancelled
         env:

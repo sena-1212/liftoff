@@ -1,7 +1,8 @@
 name: image
 description: >-
   Dockerfile의 타깃 하나를 linux/amd64 이미지로 빌드해 러너의 Docker에 넣고(레지스트리 push 없음),
-  Trivy로 CRITICAL·HIGH 취약점을 검사한다. SARIF(trivy-<target>.sarif)는 호출한 job이 올린다.
+  Trivy로 CRITICAL·HIGH 취약점을 검사한다. 통과한 이미지는 파일(image-<target>.tar)로 남긴다.
+  SARIF(trivy-<target>.sarif)와 이미지 파일은 호출한 job이 올린다.
 inputs:
   target:
     description: Dockerfile의 최종 타깃(server 또는 agent). 이미지 이름은 liftoff-<target>이다.
@@ -13,6 +14,9 @@ outputs:
   sarif-file:
     description: Trivy SARIF 파일 경로
     value: trivy-${{ inputs.target }}.sarif
+  archive-file:
+    description: 스캔을 통과한 이미지 파일 경로(docker save)
+    value: image-${{ inputs.target }}.tar
 runs:
   using: composite
   steps:
@@ -21,7 +25,6 @@ runs:
     - id: meta
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
       with:
-        # 레지스트리에 올릴 때는 images에 레지스트리 주소를 붙이고 push job을 더한다.
         images: liftoff-${{ inputs.target }}
         tags: |
           type=sha,format=long
@@ -74,3 +77,11 @@ runs:
         trivyignores: .trivyignore.yaml
         format: table
         exit-code: "1"
+
+    # 게시 job이 다시 빌드하지 않고 스캔한 이 이미지를 그대로 올리게 한다. 앞의 검사가 실패하면 남기지 않는다.
+    - name: Save image
+      shell: bash
+      env:
+        IMAGE: ${{ steps.ref.outputs.image }}
+        ARCHIVE: image-${{ inputs.target }}.tar
+      run: docker save --output "$ARCHIVE" "$IMAGE"

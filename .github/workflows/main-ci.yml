@@ -1,5 +1,5 @@
-# main 검사와 이미지 빌드(레지스트리 push 전까지). 검사와 이미지 빌드는 서로 기다리지 않고 병렬로 돈다.
-# 레지스트리 push를 더할 때는 checks와 image를 모두 needs로 두는 job을 추가한다.
+# main 검사와 이미지 빌드·게시. 검사와 이미지 빌드는 서로 기다리지 않고 병렬로 돌고, 둘 다 통과하면 게시한다.
+# GITHUB_TOKEN으로 머지한 커밋은 push로 시작되지 않아 main-ci-after-merge.yml이 workflow_dispatch로 실행한다.
 name: main-ci
 
 on:
@@ -10,8 +10,8 @@ on:
 permissions:
   contents: read
 
-# concurrency를 두지 않는다. 같은 group에서는 cancel-in-progress: false여도 대기 중인 실행이 새 실행에 밀려 취소되므로,
-# 연속 push에서 커밋마다 검사·이미지 스캔이 끝까지 돌게 하려면 group을 두지 않는다.
+# 워크플로 전체에는 concurrency를 두지 않는다. 같은 group에서는 cancel-in-progress: false여도 대기 중인 실행이
+# 새 실행에 밀려 취소되므로, 연속 push에서 커밋마다 검사·이미지 스캔이 끝까지 돌게 하려면 group을 두지 않는다.
 
 jobs:
   checks:
@@ -48,15 +48,112 @@ jobs:
         with:
           sarif_file: trivy-${{ matrix.image }}.sarif
           category: trivy-${{ matrix.image }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ steps.image.outputs.archive-file }}
+          if-no-files-found: error
+          # 실패한 게시 job만 다시 돌릴 때 쓴다.
+          retention-days: 7
+          # 전체를 다시 실행하면 앞 시도가 올린 같은 이름의 아티팩트가 있다.
+          overwrite: true
+
+  publish:
+    name: publish (${{ matrix.image }})
+    needs: [checks, image]
+    # checks 안에는 main에서 늘 건너뛰는 job(dependency-review)이 있어, 기본 조건에 맡기지 않고 결과를 직접 본다.
+    if: >-
+      ${{ !cancelled()
+        && needs.checks.result == 'success'
+        && needs.image.result == 'success'
+        && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      # 한쪽 클라우드가 실패해도 다른 쪽은 끝까지 게시한다. 다시 실행하면 빠진 쪽만 채운다.
+      fail-fast: false
+      matrix:
+        image: [server, agent]
+    # 같은 커밋을 동시에 게시하면 둘 다 태그가 없다고 보고 덮어쓸 수 있어 하나씩만 돈다.
+    concurrency:
+      group: publish-${{ matrix.image }}-${{ github.sha }}
+      cancel-in-progress: false
+    env:
+      # 서버 이미지는 Artifact Registry, 에이전트 이미지는 ECR에 올린다.
+      # 주소·역할·공급자 이름은 키가 아니지만 공개 로그에서 가려지도록 비밀에 둔다.
+      REPOSITORY: ${{ matrix.image == 'server' && secrets.PUBLISH_GCP_REPOSITORY || secrets.PUBLISH_AWS_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ matrix.image }}
+
+      # 비밀은 전체 문자열만 가려진다. 레지스트리 오류에는 프로젝트 ID만 따로 나올 수 있어 먼저 가린다.
+      - name: Mask GCP project ID
+        if: matrix.image == 'server'
+        run: |
+          set -euo pipefail
+          project=${REPOSITORY#*/}
+          echo "::add-mask::${project%%/*}"
+      - id: gcp
+        if: matrix.image == 'server'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.PUBLISH_GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Log in to Artifact Registry
+        if: matrix.image == 'server'
+        env:
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/registry-auth.json
+          ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          skopeo login --username oauth2accesstoken --password-stdin "${REPOSITORY%%/*}" <<<"$ACCESS_TOKEN"
+
+      - if: matrix.image == 'agent'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ap-southeast-2
+          role-to-assume: ${{ secrets.PUBLISH_AWS_ROLE_ARN }}
+          mask-aws-account-id: true
+      # amazon-ecr-login 액션은 토큰을 docker login의 인자로 넘기므로 쓰지 않는다.
+      - name: Log in to ECR
+        if: matrix.image == 'agent'
+        env:
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/registry-auth.json
+        run: |
+          set -euo pipefail
+          aws ecr get-login-password | skopeo login --username AWS --password-stdin "${REPOSITORY%%/*}"
+
+      - name: Publish
+        env:
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/registry-auth.json
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          digest=$(.github/scripts/publish-image.sh "image-$IMAGE.tar" "$REPOSITORY:$GITHUB_SHA")
+          {
+            echo "- 커밋: \`$GITHUB_SHA\`"
+            echo "- 이미지: \`liftoff-$IMAGE\`"
+            echo "- 다이제스트: \`$digest\`"
+          } >>"$GITHUB_STEP_SUMMARY"
 
   main-ci-ok:
     name: main-ci-ok
-    needs: [checks, image]
+    needs: [checks, image, publish]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    # 저장소를 checkout하지 않으려고(권한 없음) composite action 대신 step을 직접 둔다. pr-ci-ok와 같은 내용이다.
+    # 저장소를 checkout하지 않으려고(권한 없음) composite action 대신 step을 직접 둔다. pr-ci-ok의 검사에 게시 확인을 더했다.
     steps:
       - name: Fail if any needed job failed or was cancelled
         env:
@@ -64,8 +161,14 @@ jobs:
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          # skipped는 통과로 본다(예: main에서는 dependency-review가 건너뛰어진다).
+          # skipped는 통과로 본다(예: main이 아닌 브랜치에서는 publish가 건너뛰어진다).
           if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
             echo "::error::실패하거나 취소된 job이 있다."
+            exit 1
+          fi
+          # main에서는 두 이미지가 모두 게시돼야 성공이다. 건너뛴 것도 실패로 본다.
+          if [ "$GITHUB_REF" = refs/heads/main ] &&
+            ! jq -e '.publish.result == "success"' <<<"$NEEDS" >/dev/null; then
+            echo "::error::main인데 이미지가 게시되지 않았다."
             exit 1
           fi
