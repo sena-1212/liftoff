@@ -43,7 +43,7 @@
 - **에이전트의 호출당 제한 시간**: Docker 데몬이나 프록시가 응답하지 않으면 에이전트는 그 명령을 실행 중으로 계속 알리므로 서버의 에이전트 유실 감지가 걸리지 않고, 그 앱의 작업 차례가 풀리지 않는다. 그래서 따로 제한이 없는 호출에 2분(kubelet `runtimeRequestTimeout`의 기본값)을 건다. 넘겼을 때의 보고는 요청이 무엇을 바꿨을 수 있는지로 정한다. 컨테이너 실행·삭제·정지 해제는 Docker가 처리했을 수 있어 결과 모름이고, 허락받기 전의 준비와 인스턴스 조회는 전환을 시작하지 않았으므로 실패다. 제한은 에이전트에서 걸어 `Runtime`·`ProxyDriver` 구현을 바꿔도 그대로 적용되게 한다.
 - **DB 연결의 제한 시간**: PostgreSQL은 `statement_timeout`·`lock_timeout`·`idle_in_transaction_session_timeout`의 기본값이 모두 0(제한 없음)이라, 잠금을 오래 기다리거나 트랜잭션을 연 채 멈춘 연결이 다른 서버의 작업 차례를 붙잡을 수 있다. 값은 흔한 관례(GitLab.com, strong_migrations, Encore)를 따르고, 마이그레이션은 앱보다 오래 걸릴 수 있어 따로 정한다.
   - 공식 문서가 `postgresql.conf` 전역 설정을 권하지 않으므로 서버가 연결할 때 건다. 연결의 시작 파라미터로 넣으면 운영자가 `options=-c`나 `ALTER ROLE`/`ALTER DATABASE`로 정한 값까지 이기므로, 연결한 뒤 값이 0인 설정에만 `set_config`로 건다.
-  - 세션 값이므로 DB 연결 하나가 세션 하나라는 전제다. 트랜잭션 모드 풀러(PgBouncer 등)를 앞에 두면 `ALTER ROLE ... SET`으로 건다. 마이그레이션은 세션 잠금도 쓰므로 그때도 DB에 직접 또는 세션 모드로 연결해야 한다.
+  - 세션 값이므로 DB 연결 하나가 세션 하나라는 전제다. 트랜잭션 모드 풀러(PgBouncer 등)를 앞에 두면 `ALTER ROLE ... SET`으로 건다. 마이그레이션은 세션 잠금도 쓰므로 그때도 DB에 직접 또는 세션 모드로 연결해야 한다. 마이그레이션의 서버 한 대 잠금은 goose가 `pg_try_advisory_lock`을 되풀이해 잡으므로 `lock_timeout`의 영향을 받지 않는다.
 - **kamal-proxy와 Docker 실측(2026-12-07)**: 이미지 `basecamp/kamal-proxy:v0.10.4@sha256:8548fb21b6bd7297f64f8d4d618e0c138f00f61cd705acb2a59e2df74519889f`, Docker Engine 29.6.1(API 1.55).
   - 전환 명령: `kamal-proxy deploy <서비스> --target <컨테이너 이름>:<포트> --host <앱>.localhost --health-check-path <경로> --deploy-timeout <시간> --drain-timeout <시간>`. 성공하면 종료 코드 0, 출력 없음.
   - `list --json`: `{"<서비스>": {"hosts": [...], "targets": ["<이름>:<포트>"], "state": "running", ...}}`. 서비스가 없으면 `{}`. 프록시는 같은 Docker 네트워크의 컨테이너 이름을 풀고, `Host` 헤더로 앱을 고르며, 등록되지 않은 호스트에는 404를 준다.
