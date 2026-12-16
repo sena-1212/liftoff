@@ -24,28 +24,28 @@
 - `units/cloud-deploy.md` — 끝나면 4단위를 `완료`로
 
 ## 작업 순서
-- [ ] 1. 외부 빌드 중 서버 중단 시험. 멈춘 줄 알았던 서버가 늦게 빌드 성공을 받는 가장 나쁜 경우를 본다.
+- [x] 1. 외부 빌드 중 서버 중단 시험. 멈춘 줄 알았던 서버가 늦게 빌드 성공을 받는 가장 나쁜 경우를 본다.
   - 순서: 담당 서버만 띄워 빌드를 붙잡음 → 담당 서버에 종료 신호(`Grace`는 시험보다 길게) → 둘째 서버를 띄움 → SQL로 `turn_expires_at`을 과거로 바꿈 → 확정 → 다음 배포 성공 → 붙잡은 빌드를 성공으로 끝냄(`ignoreCancel`)
   - 첫 빌드가 시작되면 `hold`에서 그 앱을 빼 다음 배포의 빌드는 붙잡히지 않게 한다
   - 확인 중(`observeFails`로 붙잡음): 다음 push는 `queued`, 컨테이너 삭제 명령 없음, 서비스 중 버전 그대로
   - 확정 뒤: 실패·단계 `build`, 다음 배포는 그 뒤에 시작해 성공. 늦은 성공 뒤에도 중단된 배포의 기록과 서비스 중 버전이 그대로이고, 그 배포의 `start`·`switch` 명령이 없음
   - 파일: `internal/remote/external_build_recovery_db_test.go`, `internal/remote/runner_db_test.go`
   - 확인: `make test RUN=TestRunnerExternalBuildSurvivesServerLoss PKG=./internal/remote/`
-- [ ] 2. 외부 빌드 중 정상 종료 시험. 확인 중인 동안의 단언은 1번에서만 하고 여기서는 결과만 본다.
+- [x] 2. 외부 빌드 중 정상 종료 시험. 확인 중인 동안의 단언은 1번에서만 하고 여기서는 결과만 본다.
   - 유예 안에 끝남(서버 하나): 성공으로 기록하고 종료, 종료 중 받은 push는 `queued`
   - 유예를 넘김: 빌더에 취소가 가고 `verifying`으로 종료, 새 서버가 실패로 확정
   - 유예를 넘겼는데 빌더가 답하지 않음: 임대(3초)가 만료돼 다른 서버가 실패로 확정. 그 뒤 빌드가 성공해도 전환 없음. 이 경우 옛 서버의 종료는 보지 않는다
   - 파일: `internal/remote/external_build_recovery_db_test.go`
   - 확인: `make test RUN=TestRunnerShutdownDuringExternalBuild PKG=./internal/remote/`
-- [ ] 3. 검증 앱에 `/slow?ms=`를 더한다. `test/e2e/testdata/sampleapp/main.go`의 처리기를 옮기고 최대 60초로 자르기만 한다. `app.json` 필드는 더하지 않고 시험은 하나만 둔다. README에는 전환 전·직후 시점을 만드는 방법을 적는다.
+- [x] 3. 검증 앱에 `/slow?ms=`를 더한다. `test/e2e/testdata/sampleapp/main.go`의 처리기를 옮기고 최대 60초로 자르기만 한다. `app.json` 필드는 더하지 않고 시험은 하나만 둔다. README에는 전환 전·직후 시점을 만드는 방법을 적는다.
   - 파일: `test/cloudverify/main.go`, `test/cloudverify/main_test.go`, `test/cloudverify/README.md`
   - 확인: `cd test/cloudverify && go test ./...`
-- [ ] 4. 운영 문서의 서버 종료 문단 뒤에 3~4문장만 더한다: 중단된 배포는 자동으로 다시 실행하지 않음, 빌드 중이었으면 실패로 남아 다시 배포해야 함, 늦게 끝난 빌드의 결과는 쓰지 않음. 이미 있는 유예·비용·이미지 정리 설명은 되풀이하지 않는다.
+- [x] 4. 운영 문서의 서버 종료 문단 뒤에 3~4문장만 더한다: 중단된 배포는 자동으로 다시 실행하지 않음, 빌드 중이었으면 실패로 남아 다시 배포해야 함, 늦게 끝난 빌드의 결과는 쓰지 않음. 이미 있는 유예·비용·이미지 정리 설명은 되풀이하지 않는다.
   - 파일: `docs/operations.md`
   - 확인: 1·2의 시험 결과와 내용 대조
-- [ ] 5. 전체 시험과 리뷰. `make test`, `make lint`, `make e2e`를 돌리고 새 컨텍스트에서 리뷰받아 반영한다.
+- [x] 5. 전체 시험과 리뷰. `make test`, `make lint`, 복구와 관련된 e2e 시험 3개(`TestInterruptedWorkIsSettledNotRerun`, `TestShutdownFinishesOrHandsOver`, `TestServersDownAppKeepsServing`)를 돌리고 새 컨텍스트에서 리뷰받아 반영한다.
   - 파일: `internal/remote/external_build_recovery_db_test.go`, `internal/remote/runner_db_test.go`, `test/cloudverify/main.go`
-  - 확인: `make test`, `make lint`, `make e2e`
+  - 확인: `make test`, `make lint`, `make e2e RUN='^(TestInterruptedWorkIsSettledNotRerun|TestShutdownFinishesOrHandsOver|TestServersDownAppKeepsServing)$'`
 - [ ] 6. 운영 확인(아래 `## 테스트`의 운영 절차). 결과를 이 plan에 적고 4단위를 `완료`로 바꾼 뒤 PR을 올린다.
   - 파일: `plan/cloud-deploy-4-recovery.md`, `units/cloud-deploy.md`
   - 확인: 운영 절차 표의 모든 행, `check-spec`
@@ -79,5 +79,6 @@
 - 외부 빌드 시험은 실제 DB와 Runner에 빌더만 대역으로 쓴다. 서버 프로세스를 실제로 죽이는 시험은 e2e가 에이전트 빌드로 이미 하고, 확정 절차는 두 방식이 같다.
 - 제품 코드를 고치지 않으면 서버·에이전트 이미지를 새로 올릴 필요가 없어 PR 전에 운영 확인을 한다. 고치게 되면 이 plan의 파일 목록을 고치고 로컬 시험으로 확인한다. 이미지 게시는 6단위 범위이므로, 고친 이미지를 이번에 올려 운영에서 확인할지는 그때 사용자에게 묻는다.
 - CodeBuild 시작 응답을 잃으면 서버가 종료 유예 뒤에도 최대 약 5분 응답을 확인하느라 남을 수 있고, 운영에서는 180초에 강제 종료된다. 유예가 끝나면 임대 갱신이 멈춰 다른 서버나 다시 켜진 서버가 실패로 확정하므로 결과는 같다. 그래서 종료 경로는 고치지 않고 2번 시험으로 이 성질을 지킨다.
+- 전체 `make e2e` 대신 복구와 관련된 시험 3개만 돌린다(사용자 결정). 제품 코드가 바뀌지 않았다.
 - `liftoff` PR 하나다. `liftoff-infra`는 바뀌지 않는다.
 - 구현은 별도 세션에 맡기고 리뷰는 다른 모델의 새 세션이 한다. 클라우드 VM 켜기, 운영 서버·에이전트 멈추기는 시작 전에 사용자 확인을 받는다.

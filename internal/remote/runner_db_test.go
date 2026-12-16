@@ -322,6 +322,8 @@ type runnerFixture struct {
 	st    *store.Store
 	agent *fakeAgent
 	n     atomic.Int64
+	stop  context.CancelFunc
+	done  <-chan struct{}
 }
 
 // startRunner는 실제 DB와 Runner, 시험용 에이전트를 띄운다. configure로 Runner 값을 바꾼다.
@@ -341,8 +343,8 @@ func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
 	configure(r)
 	agentDone := make(chan struct{})
 	go func() { defer close(agentDone); fa.loop(ctx, t) }()
-	runnerDone := make(chan struct{})
-	go func() { defer close(runnerDone); r.Run(ctx) }()
+	f := &runnerFixture{t: t, st: st, agent: fa}
+	f.stop, f.done = f.startServer(r)
 	t.Cleanup(func() {
 		fa.mu.Lock()
 		for name, gate := range fa.hold {
@@ -350,11 +352,23 @@ func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
 			delete(fa.hold, name)
 		}
 		fa.mu.Unlock()
+		f.stop()
 		cancel()
-		<-runnerDone
+		<-f.done
 		<-agentDone
 	})
-	return &runnerFixture{t: t, st: st, agent: fa}
+	return f
+}
+
+// startServer는 에이전트와 별도로 Runner에 종료 신호를 보낼 수 있게 띄운다.
+func (f *runnerFixture) startServer(r *Runner) (context.CancelFunc, <-chan struct{}) {
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Run(ctx)
+	}()
+	return stop, done
 }
 
 func (f *runnerFixture) app(name string) store.App {

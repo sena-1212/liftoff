@@ -388,3 +388,20 @@ func TestHeaders(t *testing.T) {
 		t.Errorf("GET /headers = %v, want %v", got, want)
 	}
 }
+
+func TestSlow(t *testing.T) {
+	info := map[string]string{"sha": "abc", "deployment": "42"}
+	rec := httptest.NewRecorder()
+	newMux(appConfig{}, info, time.Now(), &runtimeProbe{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/slow?ms=1", nil))
+	if rec.Code != http.StatusOK || !rec.Flushed || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("GET /slow = %d, flushed %t, headers %v", rec.Code, rec.Flushed, rec.Header())
+	}
+	var got map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"sha": "abc", "deployment": "42", "end": "done"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("GET /slow = %v, want %v", got, want)
+	}
+}
