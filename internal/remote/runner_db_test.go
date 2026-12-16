@@ -57,6 +57,8 @@ type fakeAgent struct {
 	pruneFails bool
 	// beforeGrant가 있으면 명령을 가져간 뒤 허락을 요청하기 전에 부른다.
 	beforeGrant func(cmd queue.Command)
+	// dropResponse가 있으면 폴링으로 받은 명령마다 부르고, 하나라도 참이면 그 응답을 통째로 버린다(응답 유실).
+	dropResponse func(cmd queue.Command) bool
 	// seen은 가져간 명령을 가져간 순서대로 모은다.
 	seen []queue.Command
 }
@@ -154,6 +156,12 @@ func (a *fakeAgent) pollOnce(ctx context.Context) ([]queue.Command, error) {
 	cmds, err := a.q.Poll(ctx, a.machine, "fake-agent", ids, capacity)
 	if err == nil && staleFree {
 		_, err = a.st.Pool().Exec(ctx, `UPDATE machines SET free_commands = NULL, free_builds = NULL WHERE id = $1`, a.machine)
+	}
+	a.mu.Lock()
+	drop := a.dropResponse
+	a.mu.Unlock()
+	if drop != nil && slices.ContainsFunc(cmds, drop) {
+		return nil, err
 	}
 	return cmds, err
 }
@@ -707,4 +715,43 @@ func TestRunnerSkipsPostDeploymentPruneWhileMachineReportsNoFreeSlots(t *testing
 	f.agent.mu.Unlock()
 	f.agent.setCapacity(nil, false)
 	f.eventually("the next deployment starts once slots are free", func() bool { return f.status(next) == "succeeded" })
+}
+
+// 빌드·실행·전환 명령을 넘긴 폴링의 응답이 한 번씩 유실돼도 다음 폴링에서 같은 명령을 받아 배포가 성공한다.
+func TestRunnerDeploysDespiteLostPollResponses(t *testing.T) {
+	f := startRunner(t, func(*Runner) {})
+	var mu sync.Mutex
+	dropped := map[queue.CommandKind]string{}
+	f.agent.mu.Lock()
+	f.agent.dropResponse = func(cmd queue.Command) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if _, done := dropped[cmd.Kind]; done {
+			return false
+		}
+		switch cmd.Kind {
+		case queue.CommandBuild, queue.CommandStart, queue.CommandSwitch:
+			dropped[cmd.Kind] = cmd.ID
+			return true
+		}
+		return false
+	}
+	f.agent.mu.Unlock()
+
+	id := f.push(f.app("blog"))
+	f.eventually("the deployment finishes", func() bool {
+		status := f.status(id)
+		return status != string(store.StatusQueued) && status != string(store.StatusRunning)
+	})
+	if got := f.status(id); got != string(store.StatusSucceeded) {
+		t.Fatalf("status = %s, want succeeded", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, kind := range []queue.CommandKind{queue.CommandBuild, queue.CommandStart, queue.CommandSwitch} {
+		got := f.agent.commandsOf(kind, "blog")
+		if len(got) != 1 || got[0].ID != dropped[kind] {
+			t.Errorf("%s commands executed = %+v, want only the dropped command %q once", kind, got, dropped[kind])
+		}
+	}
 }

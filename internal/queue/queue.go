@@ -621,6 +621,7 @@ func (q *Queue) HasFreeCommands(ctx context.Context, machineID int64) (bool, err
 // 그 머신의 대기 중인 명령을 오래된 순으로 가져가 전달됨으로 바꾼다. capacity가 nil이면(남은 자리를 알리지 않는
 // 옛 에이전트) MaxPollCommands개까지 넘긴다. 있으면 전체는 Commands까지, 빌드는 Builds까지만 넘기며,
 // 빌드 자리가 없어도 빌드가 아닌 명령은 넘긴다. 자리가 0이어도 보고는 기록한다.
+// 앞선 폴링의 응답이 유실돼 에이전트가 모르는 명령은 같은 자리 안에서 먼저 다시 넘긴다.
 // 알린 자리에서 넘긴 수를 빼 machines의 전체·빌드 자리에 적어, 받을 수 없는 일이 서버의 자리를 잡지 않게 한다.
 func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *Capacity) ([]Command, error) {
 	limit, builds := MaxPollCommands, MaxPollCommands
@@ -679,6 +680,12 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 		}
 		return []Command{}, tx.Commit(ctx)
 	}
+	commands, err := q.lostCommands(ctx, tx, machineID, instanceID, limit, builds)
+	if err != nil {
+		return nil, err
+	}
+	limit -= len(commands)
+	builds = min(builds-countBuilds(commands), limit)
 	// 빌드와 빌드가 아닌 명령을 각 자리만큼 오래된 순으로 잠가 뽑고, 합친 것에서 오래된 순으로 전체 자리만큼 넘긴다.
 	// 따로 뽑으므로 빌드가 많이 쌓여 있어도 빌드 자리가 없을 때 그 뒤의 다른 명령이 넘어간다.
 	// 뽑았지만 넘기지 않은 행의 잠금은 이 트랜잭션이 끝나면 풀린다.
@@ -709,23 +716,63 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 	if err != nil {
 		return nil, err
 	}
-	commands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Command, error) { return scanCommand(row) })
+	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Command, error) { return scanCommand(row) })
 	if err != nil {
 		return nil, err
 	}
-	var deliveredBuilds int
-	for _, cmd := range commands {
-		if cmd.Kind == CommandBuild {
-			deliveredBuilds++
-		}
-	}
-	if err := recordFree(len(commands), deliveredBuilds); err != nil {
+	commands = append(commands, pending...)
+	if err := recordFree(len(commands), countBuilds(commands)); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return commands, nil
+}
+
+// lostCommands는 이 에이전트 인스턴스에 넘겼지만 폴링 응답이 유실된 것으로 보이는 명령을 오래된 순으로 limit개까지
+// 돌려준다(빌드는 builds개까지). 에이전트는 받은 명령을 다음 폴링부터 실행 중이라고 알리므로, 전달한 뒤 한 번도
+// 알리지 않은 명령(reported_at = delivered_at)이 그것이다. Poll이 이번 보고를 적은 뒤에 부르므로 이번에 알린 것도 빠진다.
+// 한 번이라도 알린 명령은 다시 넘기지 않는다. 결과를 보내지 못한 명령을 끝없이 다시 실행하지 않기 위해서다.
+// reported_at은 갱신하지 않는다. 응답이 계속 유실되면 WaitCommand가 CommandSilence 뒤에 에이전트 유실로 끝낸다.
+func (q *Queue) lostCommands(ctx context.Context, tx pgx.Tx, machineID int64, instanceID string, limit, builds int) ([]Command, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT `+commandColumns+` FROM commands
+		WHERE machine_id = $1 AND agent_instance_id = $2 AND status = 'delivered' AND granted_at IS NULL
+		  AND reported_at = delivered_at AND reported_at >= now() - make_interval(secs => $3)
+		ORDER BY created_at, id`,
+		machineID, instanceID, q.CommandSilence.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	lost, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Command, error) { return scanCommand(row) })
+	if err != nil {
+		return nil, err
+	}
+	picked := make([]Command, 0, min(len(lost), limit))
+	for _, cmd := range lost {
+		if len(picked) == limit {
+			break
+		}
+		if cmd.Kind == CommandBuild {
+			if builds == 0 {
+				continue
+			}
+			builds--
+		}
+		picked = append(picked, cmd)
+	}
+	return picked, nil
+}
+
+func countBuilds(commands []Command) int {
+	n := 0
+	for _, cmd := range commands {
+		if cmd.Kind == CommandBuild {
+			n++
+		}
+	}
+	return n
 }
 
 // Grant는 에이전트가 컨테이너 실행·전환·삭제를 시작해도 되는지 정한다.
