@@ -152,49 +152,84 @@ func TestWaitCommandReportsNotDeliveredWhenVoidingWasUnclear(t *testing.T) {
 	}
 }
 
-// 연결은 열려 있는데 DB가 답하지 않으면 제한 시간 뒤에 돌아온다.
+// 연결은 열려 있는데 DB가 답하지 않으면, Runner가 부르는 모든 호출이 제한 시간 뒤에 돌아온다.
 func TestDBCallsReturnWhenTheConnectionStalls(t *testing.T) {
 	f, proxy := newProxiedFixture(t)
+	// 지울 컨테이너가 있어야 MarkContainersRemoved가 DB를 부른다.
+	f.push(f.app("shop"))
+	failed := f.claim()
+	if failed == nil {
+		t.Fatal("no job claimed")
+	}
+	f.finish(*failed, deploy.Failed)
+	sweep, err := f.q.SweepPlan(context.Background(), queue.Turn{AppID: failed.AppID, AppName: failed.AppName})
+	if err != nil || sweep.Empty() {
+		t.Fatalf("sweep plan = %+v, %v, want a candidate", sweep, err)
+	}
 	job, id := f.runningCommand()
+	turn := queue.Turn{AppID: job.AppID, MachineID: job.MachineID, Generation: job.Generation, AppName: job.AppName}
 	f.q.SetCallTimeouts(300*time.Millisecond, 300*time.Millisecond)
 	f.q.Lease = time.Second // 명령 조회는 임대 시간까지 다시 시도한다
 	proxy.Stall()
 
-	for _, c := range []struct {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := []struct {
 		name string
-		call func(ctx context.Context) error
+		call func() error
 	}{
-		{"ClaimTurn", func(ctx context.Context) error { _, err := f.q.ClaimTurn(ctx, everything); return err }},
-		{"TakeOverExpired", func(ctx context.Context) error { _, err := f.q.TakeOverExpired(ctx); return err }},
-		{"UpdateWaitingReasons", f.q.UpdateWaitingReasons},
-		{"StartNext", func(ctx context.Context) error {
-			_, err := f.q.StartNext(ctx, queue.Turn{AppID: job.AppID, MachineID: job.MachineID, Generation: job.Generation})
-			return err
-		}},
-		{"CreateCommand", func(ctx context.Context) error {
+		{"ClaimTurn", func() error { _, err := f.q.ClaimTurn(ctx, everything); return err }},
+		{"TakeOverExpired", func() error { _, err := f.q.TakeOverExpired(ctx); return err }},
+		{"UpdateWaitingReasons", func() error { return f.q.UpdateWaitingReasons(ctx) }},
+		{"StartNext", func() error { _, err := f.q.StartNext(ctx, turn); return err }},
+		{"CreateCommand", func() error {
 			_, err := f.q.CreateCommand(ctx, job, queue.CommandBuild, struct{}{})
 			return err
 		}},
-		{"StageCompleted", func(ctx context.Context) error {
-			return f.q.StageCompleted(ctx, job, deploy.StageBuild, deploy.Result{})
+		{"StageCompleted", func() error { return f.q.StageCompleted(ctx, job, deploy.StageBuild, deploy.Result{}) }},
+		{"Finish", func() error { return f.q.Finish(ctx, job, deploy.Result{Outcome: deploy.Succeeded}) }},
+		{"Renew", func() error { return f.q.Renew(ctx, job) }},
+		{"WaitCommandWithin", func() error { _, err := f.q.WaitCommandWithin(ctx, id, 0); return err }},
+		{"MarkVerifying", func() error { return f.q.MarkVerifying(ctx, job, "unknown") }},
+		{"ReleaseTurn", func() error { return f.q.ReleaseTurn(ctx, turn, 0, 0, "") }},
+		{"HasFreeCommands", func() error { _, err := f.q.HasFreeCommands(ctx, job.MachineID); return err }},
+		{"StartSettled", func() error { _, err := f.q.StartSettled(ctx, job.DeploymentID); return err }},
+		{"CanceledBy", func() error { _, err := f.q.CanceledBy(ctx, job); return err }},
+		{"StopTimeoutOf", func() error { _, err := f.q.StopTimeoutOf(ctx, job.DeploymentID); return err }},
+		{"PruneCheckCommands", func() error { return f.q.PruneCheckCommands(ctx, turn, time.Hour) }},
+		{"AbortAttempted", func() error { _, err := f.q.AbortAttempted(ctx, turn, "c"); return err }},
+		{"Unsettled", func() error { _, err := f.q.Unsettled(ctx, turn); return err }},
+		{"SettleCommand", func() error { _, err := f.q.SettleCommand(ctx, turn, id, nil); return err }},
+		{"FinishVerifying", func() error {
+			return f.q.FinishVerifying(ctx, turn, job.DeploymentID, deploy.Result{Outcome: deploy.Succeeded}, 0)
 		}},
-		{"Finish", func(ctx context.Context) error {
-			return f.q.Finish(ctx, job, deploy.Result{Outcome: deploy.Succeeded})
+		{"RecordProxyCheck", func() error { return f.q.RecordProxyCheck(ctx, turn, false) }},
+		{"RecordContainerState", func() error { return f.q.RecordContainerState(ctx, turn, "c", "running") }},
+		{"RestartDue", func() error { _, err := f.q.RestartDue(ctx, turn); return err }},
+		{"RestartOpen", func() error { _, err := f.q.RestartOpen(ctx, turn); return err }},
+		{"SweepPlan", func() error { _, err := f.q.SweepPlan(ctx, turn); return err }},
+		{"MarkContainersRemoved", func() error {
+			return f.q.MarkContainersRemoved(ctx, turn, sweep, sweep.Remove, nil)
 		}},
-		{"Renew", func(ctx context.Context) error { return f.q.Renew(ctx, job) }},
-		{"WaitCommandWithin", func(ctx context.Context) error { _, err := f.q.WaitCommandWithin(ctx, id, 0); return err }},
-	} {
+		{"PrunePlan", func() error { _, _, err := f.q.PrunePlan(ctx, turn, 5); return err }},
+		{"MarkPruned", func() error { return f.q.MarkPruned(ctx, turn) }},
+	}
+	// 호출이 많으므로 함께 시작하고 한 기한 안에 모두 돌아오는지 본다.
+	results := make([]chan error, len(calls))
+	for i, c := range calls {
+		results[i] = make(chan error, 1)
+		go func() { results[i] <- c.call() }()
+	}
+	limit, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	for i, c := range calls {
 		t.Run(c.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- c.call(ctx) }()
 			select {
-			case err := <-done:
+			case err := <-results[i]:
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("err = %v, want a deadline error", err)
 				}
-			case <-time.After(5 * time.Second):
+			case <-limit.Done():
 				t.Fatal("still blocked on a stalled connection")
 			}
 		})

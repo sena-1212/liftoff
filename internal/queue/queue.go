@@ -47,9 +47,9 @@ const (
 	// 최대 대기(1분)와 같게 둔다.
 	DefaultRestartRetry = time.Minute
 
-	// callTimeout은 Runner의 짧은 DB 호출 하나의 제한 시간이다. 서버의 statement_timeout은 DB에 닿지 않는 연결에는
-	// 듣지 않으므로, 응답 없이 멈춘 연결이 주 루프나 배포를 붙잡지 않게 클라이언트에서도 끊는다. 끊은 호출이 DB에는
-	// 반영됐을 수 있다.
+	// callTimeout은 Runner가 부르는 메서드 하나의 DB 작업 전체에 거는 제한 시간이다(임대 갱신과 명령 결과 조회는
+	// leaseCallTimeout). 서버의 statement_timeout은 DB에 닿지 않는 연결에는 듣지 않으므로, 응답 없이 멈춘 연결이 주 루프나
+	// 앱의 작업 차례를 붙잡지 않게 클라이언트에서도 끊는다. 끊은 호출이 DB에는 반영됐을 수 있다.
 	callTimeout = 10 * time.Second
 	// leaseCallTimeout은 임대 갱신과 명령 결과 조회의 제한 시간이다. 한 번 멈춰도 임대 안에서 다시 해 볼 수 있게 더 짧다.
 	leaseCallTimeout = 5 * time.Second
@@ -404,6 +404,8 @@ func unretireServingImage(ctx context.Context, tx pgx.Tx, appID, deploymentID in
 // MarkVerifying은 결과를 알 수 없게 된 기록을 확인 중으로 바꾼다. 세대를 올려, 그때까지 만든 명령 가운데
 // 아직 실행 시작을 허락받지 않은 것을 무효로 한다. 확인 중인 동안 그 앱의 다음 작업은 시작되지 않는다.
 func (q *Queue) MarkVerifying(ctx context.Context, job Job, reason string) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -676,6 +678,8 @@ type Capacity struct {
 
 // HasFreeCommands는 마지막 폴링에서 전체 자리가 0이라고 알렸는지 본다. 모르는 경우에는 명령을 보낼 수 있다.
 func (q *Queue) HasFreeCommands(ctx context.Context, machineID int64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	var available bool
 	err := q.pool.QueryRow(ctx, `SELECT free_commands IS DISTINCT FROM 0 FROM machines WHERE id = $1`, machineID).Scan(&available)
 	return available, err

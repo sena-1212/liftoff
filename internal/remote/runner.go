@@ -417,9 +417,8 @@ func (r *Runner) releaseUndelivered(ctx context.Context, log *slog.Logger, turn 
 
 // release는 작업 차례를 놓는다. waitReason은 대기 중인 작업을 시작하지 못한 까닭이고, 이력의 대기 사유로 보인다.
 func (r *Runner) release(log *slog.Logger, turn queue.Turn, nextCheck, retryAfter time.Duration, waitReason string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := r.Queue.ReleaseTurn(ctx, turn, nextCheck, retryAfter, waitReason); err != nil {
+	// 종료 중이거나 차례의 ctx가 끝났어도 놓는다.
+	if err := r.Queue.ReleaseTurn(context.Background(), turn, nextCheck, retryAfter, waitReason); err != nil {
 		log.Error("could not release the app turn", "error", err)
 	}
 }
@@ -446,9 +445,8 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 	if res.Err != nil {
 		reason += ": " + res.Err.Error()
 	}
-	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	err := r.Queue.MarkVerifying(markCtx, job, reason)
+	// 종료 한도를 넘겨 ctx가 끝났어도 기록한다.
+	err := r.Queue.MarkVerifying(context.WithoutCancel(ctx), job, reason)
 	switch {
 	case errors.Is(err, queue.ErrLost):
 		// 롤백이 이 배포를 취소했거나 다른 서버가 넘겨받았다. 기록은 그쪽이 이미 바꿨다.
