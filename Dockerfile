@@ -48,7 +48,7 @@ ENTRYPOINT ["/usr/local/bin/liftoff-server"]
 # 에이전트는 git과 docker CLI를 실행한다. docker:cli(alpine)는 둘과 ca-certificates를 이미 담고 있다.
 # Docker 소켓 접근은 root와 같은 권한이므로 Portainer agent, Dokploy처럼 root로 실행한다.
 # 비root로 돌리려면 docker run --user <uid> --group-add <소켓 GID>로 소켓 그룹을 준다.
-FROM docker:29.10.1-cli@sha256:f65e9c50deb9606383e317aabf6ea5336a5e81721ff038de7ec988b998a6336c AS agent
+FROM docker:29.10.2-cli@sha256:7033d6e9290fd5ef08d3844decb87257ec87670a62865d5be57f8fa10bbb3a08 AS agent
 # 에이전트가 쓰지 않는 compose 플러그인은 지운다(취약점 검사 대상과 공격 면을 줄인다). docker build에 쓰는 buildx는 남긴다.
 RUN rm /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY --from=build-agent /out/liftoff-agent /usr/local/bin/liftoff-agent
