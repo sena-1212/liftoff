@@ -15,6 +15,7 @@
 - `.github/actions/image/action.yml` — 스캔을 통과한 이미지를 `docker save`로 파일에 남김
 - `.github/scripts/publish-image.sh` — 이미지 파일 하나를 태그 하나로 게시. 이미 있으면 건너뜀
 - `.github/workflows/main-ci-after-merge.yml` — 새 파일. 자동 머지 뒤 main-ci 실행
+- `.github/workflows/pr-ci.yml` — `main-ci-ok`와 같다는 주석만 고침
 - `docs/operations.md` — 게시된 이미지를 고르는 방법, 되돌릴 때 먼저 끌 기능
 - `spec/cloud-deploy-6-image-release.md` — 요구 2와 자동 머지 완료 기준에 "몇 초 사이에 이어서 머지되면 마지막 커밋 하나로 게시될 수 있다"를 더함
 - `plan/cloud-deploy-6-image-release.md`, `units/cloud-deploy.md`
@@ -31,7 +32,7 @@
 - `liftoff-infra/README.md` — 게시·갱신·되돌리기 절차
 
 ## 작업 순서
-- [ ] 1. **게시 스크립트.** 입력은 이미지 파일과 `저장소:태그`, 출력은 다이제스트다. 러너에 있는 `skopeo`를 쓴다.
+- [x] 1. **게시 스크립트.** 입력은 이미지 파일과 `저장소:태그`, 출력은 다이제스트다. 러너에 있는 `skopeo`를 쓴다.
   - 태그가 있으면 push하지 않고 그 다이제스트를 낸다. "없음"(manifest unknown)일 때만 push하고, 인증·네트워크 오류는 실패로 끝낸다.
   - push 뒤 config 다이제스트가 파일의 것과 같은지 확인하고, 다르면 실패한다.
   - 파일: `.github/scripts/publish-image.sh`
@@ -99,5 +100,7 @@
 - 자동 머지 대응은 별도 워크플로로 둔다. `pr-review.yml`과 `review.py`는 리뷰 키트를 갱신하면 덮어써진다.
 - 자동 머지가 몇 초 사이에 이어지면 main-ci는 마지막 커밋에서만 돌 수 있다. 앞 커밋의 변경도 그 이미지에 들어 있어 운영에서 잃는 것은 없다. 커밋마다 돌게 하려면 GitHub App을 만들어 그 토큰으로 머지해야 하는데, 앱의 개인 키를 새로 보관해야 하고 리뷰 키트를 갱신할 때마다 워크플로를 다시 고쳐야 해서 쓰지 않는다.
 - `production`·`previous`는 보관용 표시다. VM은 태그가 아니라 커밋된 다이제스트로 받으므로 태그가 바뀌어도 실행 중인 이미지는 바뀌지 않는다.
+- ECR 로그인은 `amazon-ecr-login` 액션 대신 `aws ecr get-login-password`를 표준 입력으로 넘긴다(그 액션은 토큰을 프로세스 인자로 넘긴다). 비밀은 전체 문자열만 가려지므로 GCP 프로젝트 ID는 따로 가린다.
+- 두 레지스트리 모두 없는 태그에 `MANIFEST_UNKNOWN`을 돌려주는 것을 실제로 확인했다(아직 이미지가 없는 Artifact Registry도 같다).
 - apply·머지·VM 켜기는 매번 사용자 확인을 받는다.
 - 구현을 시작하면 이 plan을 `plan/cloud-deploy-6-image-release.md`로 저장하고 그 파일만 먼저 커밋한다.
