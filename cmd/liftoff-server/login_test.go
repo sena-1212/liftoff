@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"io"
 	"os"
 	"slices"
@@ -12,18 +14,25 @@ import (
 
 const testClientSecret = "client-secret-5d1e8b"
 
+// testEncryptionKey는 시험용으로 만든 32바이트다.
+var testEncryptionKey = base64.StdEncoding.EncodeToString([]byte("test-encryption-key-of-32-bytes!"))
+
 var loginEnv = map[string]string{
 	"LIFTOFF_WEB_URL":              "https://liftoff.test",
 	"LIFTOFF_GITHUB_CLIENT_ID":     "test-client-id",
 	"LIFTOFF_GITHUB_CLIENT_SECRET": testClientSecret,
+	"LIFTOFF_GITHUB_APP_SLUG":      "liftoff-test",
+	"LIFTOFF_ENCRYPTION_KEY":       testEncryptionKey,
 	"LIFTOFF_ADMIN_GITHUB_IDS":     "1001,1002",
 }
 
 // 로그인 설정이 빠지거나 형식이 틀리면 DB에 연결하기 전에 그 변수 이름의 오류로 시작하지 않고, 오류에 값이 없다.
 func TestRunRejectsBadLoginConfig(t *testing.T) {
 	const (
-		badURL = "LIFTOFF_WEB_URL must be https://<host>[:port] or http://localhost[:port], in lowercase and without a path or the default port"
-		badIDs = "LIFTOFF_ADMIN_GITHUB_IDS must be numeric GitHub user IDs separated by commas"
+		badURL  = "LIFTOFF_WEB_URL must be https://<host>[:port] or http://localhost[:port], in lowercase and without a path or the default port"
+		badSlug = "LIFTOFF_GITHUB_APP_SLUG must be the name in the GitHub App URL (github.com/apps/<name>)"
+		badKey  = "LIFTOFF_ENCRYPTION_KEY must be 32 bytes encoded in base64"
+		badIDs  = "LIFTOFF_ADMIN_GITHUB_IDS must be numeric GitHub user IDs separated by commas"
 	)
 	type testCase struct{ key, value, want string }
 	var cases []testCase
@@ -45,6 +54,19 @@ func TestRunRejectsBadLoginConfig(t *testing.T) {
 			testCase{key, " " + testClientSecret, key + " must not have leading or trailing whitespace"},
 			testCase{key, "x\n" + testClientSecret, key + " must not contain control characters"})
 	}
+	for _, bad := range []string{"https://github.com/apps/liftoff-test", "apps/liftoff-test", "Liftoff Test", "liftoff_test", " liftoff-test", "liftoff-test\n", "-"} {
+		cases = append(cases, testCase{"LIFTOFF_GITHUB_APP_SLUG", bad, badSlug})
+	}
+	raw := []byte("test-encryption-key-of-32-bytes!")
+	for _, bad := range []string{
+		string(raw), hex.EncodeToString(raw), testEncryptionKey[:40], strings.TrimRight(testEncryptionKey, "="), "!" + testEncryptionKey[1:],
+		base64.StdEncoding.EncodeToString(raw[:31]), base64.StdEncoding.EncodeToString(raw[:16]), base64.StdEncoding.EncodeToString(append(raw, 'x')),
+	} {
+		cases = append(cases, testCase{"LIFTOFF_ENCRYPTION_KEY", bad, badKey})
+	}
+	cases = append(cases,
+		testCase{"LIFTOFF_ENCRYPTION_KEY", testEncryptionKey + "\n", "LIFTOFF_ENCRYPTION_KEY must not have leading or trailing whitespace"},
+		testCase{"LIFTOFF_ENCRYPTION_KEY", testEncryptionKey[:20] + "\n" + testEncryptionKey[20:], "LIFTOFF_ENCRYPTION_KEY must not contain control characters"})
 	for _, bad := range []string{"octo", "1001,octo", "1001,", ",1001", ",", " ", "0", "-1", "+1", "1.5", "1001;1002", "1001 1002", "9223372036854775808"} {
 		cases = append(cases, testCase{"LIFTOFF_ADMIN_GITHUB_IDS", bad, badIDs})
 	}
@@ -62,8 +84,8 @@ func TestRunRejectsBadLoginConfig(t *testing.T) {
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("run() = %v, want %q", err, c.want)
 			}
-			if strings.Contains(err.Error(), testClientSecret) {
-				t.Fatalf("the error contains the client secret: %v", err)
+			if strings.Contains(err.Error(), testClientSecret) || (c.key == "LIFTOFF_ENCRYPTION_KEY" && c.value != "" && strings.Contains(err.Error(), c.value)) {
+				t.Fatalf("the error contains a secret: %v", err)
 			}
 		})
 	}
@@ -94,6 +116,7 @@ func TestReadLoginConfig(t *testing.T) {
 			return loginEnv[key]
 		})
 		if err != nil || got.webURL != webURL || got.github.ClientID != "test-client-id" || got.github.ClientSecret != testClientSecret ||
+			got.github.AppSlug != "liftoff-test" || got.secrets == nil ||
 			!slices.Equal(got.adminGitHubIDs, []int64{1001, 9223372036854775807}) {
 			t.Errorf("readLoginConfig() with %s = %v", webURL, err)
 		}

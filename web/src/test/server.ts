@@ -1,12 +1,14 @@
 import { vi } from 'vitest';
-import type { Me, Status, User } from '../api';
+import type { Branches, Installation, Me, Repositories, Repository, Status, User } from '../api';
 
-type Reply = { status: number; body?: unknown };
+type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 
 const error = (status: number, code: string): Reply => ({
   status,
   body: { error: { code, message: code } },
 });
+
+export const INSTALL_URL = 'https://github.com/apps/liftoff-test/installations/new';
 
 type Handler = (url: URL) => Reply | Promise<Reply>;
 
@@ -14,6 +16,11 @@ type Handler = (url: URL) => Reply | Promise<Reply>;
 export class FakeServer {
   me: Me | null = null;
   users: User[] = [];
+  installations: Installation[] = [];
+  /** 설치 ID별 저장소. */
+  repositories: Record<number, Repositories> = {};
+  /** `소유자/저장소`별 브랜치. */
+  branches: Record<string, Branches> = {};
   requests: string[] = [];
   override = new Map<string, Handler>();
 
@@ -22,13 +29,14 @@ export class FakeServer {
       const url = new URL(path, 'http://localhost');
       const key = `${init?.method ?? 'GET'} ${url.pathname}`;
       this.requests.push(`${init?.method ?? 'GET'} ${path}`);
-      const { status, body } = await (this.override.get(key)?.(url) ?? this.reply(key, url));
-      return new Response(body === undefined ? null : JSON.stringify(body), { status });
+      const { status, body, headers } = await (this.override.get(key)?.(url) ??
+        this.reply(key, url));
+      return new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
     });
   }
 
-  fail(key: string, status: number) {
-    this.override.set(key, () => error(status, 'test'));
+  fail(key: string, status: number, code = 'test', headers?: Record<string, string>) {
+    this.override.set(key, () => ({ ...error(status, code), headers }));
   }
 
   private reply(key: string, url: URL): Reply {
@@ -38,6 +46,7 @@ export class FakeServer {
       this.me = null;
       return { status: 204 };
     }
+    if (key.startsWith('GET /api/github/')) return this.github(url.pathname);
     if (!this.me.admin) return error(403, 'admin_required');
     if (key === 'GET /api/admin/users') {
       const page = Number(url.searchParams.get('page') ?? 1);
@@ -59,6 +68,21 @@ export class FakeServer {
     user.status = action === 'approve' ? 'approved' : 'revoked';
     return { status: 200, body: user };
   }
+
+  private github(path: string): Reply {
+    if (this.me?.status !== 'approved') return error(403, 'approval_required');
+    if (path === '/api/github/installations') {
+      return { status: 200, body: { installations: this.installations, install_url: INSTALL_URL } };
+    }
+    const [, id] = path.match(/^\/api\/github\/installations\/(\d+)\/repositories$/) ?? [];
+    if (id) {
+      const body = this.repositories[Number(id)];
+      return body ? { status: 200, body } : error(404, 'installation_not_found');
+    }
+    const [, name] = path.match(/^\/api\/github\/repositories\/([^/]+\/[^/]+)\/branches$/) ?? [];
+    const body = this.branches[name ?? ''];
+    return body ? { status: 200, body } : error(404, 'repository_not_found');
+  }
 }
 
 export function me(status: Status, admin = false): Me {
@@ -67,4 +91,16 @@ export function me(status: Status, admin = false): Me {
 
 export function user(id: number, login: string, status: Status, admin = false): User {
   return { ...me(status, admin), id, login, created_at: '2026-12-01T03:00:00Z' };
+}
+
+export function installation(id: number, login: string): Installation {
+  return {
+    id,
+    account: { login, avatar_url: 'https://avatars.example/2' },
+  };
+}
+
+export function repository(id: number, fullName: string, isPrivate = false): Repository {
+  const name = fullName.slice(fullName.indexOf('/') + 1);
+  return { id, name, full_name: fullName, private: isPrivate, default_branch: 'main' };
 }

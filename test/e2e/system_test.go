@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -559,6 +560,8 @@ func (s *system) startServerAt(name, addr string) *process {
 		"LIFTOFF_WEB_URL=http://localhost:5173",
 		"LIFTOFF_GITHUB_CLIENT_ID=e2e-client-id",
 		"LIFTOFF_GITHUB_CLIENT_SECRET=e2e-client-secret",
+		"LIFTOFF_GITHUB_APP_SLUG=e2e-app",
+		"LIFTOFF_ENCRYPTION_KEY=" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		"LIFTOFF_ADMIN_GITHUB_IDS=1",
 		"LIFTOFF_LISTEN_ADDR=" + addr,
 		"LIFTOFF_SERVER_ID=" + name,

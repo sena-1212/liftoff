@@ -11,6 +11,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/secretbox"
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
@@ -35,14 +36,19 @@ type Server struct {
 	DeployLatestEnabled bool
 
 	// WebURL은 화면의 주소(스킴과 호스트, 경로 없음)다. 로그인은 이 주소로만 돌아가고, 화면의 요청은 이 주소에서 온 것만 받는다.
-	// WebURL이나 GitHubLogin이 비어 있으면 로그인을, AdminGitHubIDs가 비어 있으면 관리자 권한을 모두 거절한다.
+	// WebURL, GitHubLogin, Secrets 중 하나라도 비어 있으면 로그인을, AdminGitHubIDs가 비어 있으면 관리자 권한을 모두 거절한다.
 	WebURL      string
 	GitHubLogin github.Login
+	// Secrets는 사용자의 GitHub 토큰을 암호화한다. 모든 인스턴스에 같은 키를 넣는다.
+	Secrets *secretbox.Box
 	// AdminGitHubIDs는 관리자의 GitHub 숫자 ID다. 모든 인스턴스에 같은 값을 넣는다.
 	AdminGitHubIDs []int64
 
 	// webTimeout은 webRequestTimeout이다. 시험에서만 줄인다.
 	webTimeout time.Duration
+	// githubTimeout과 refreshTimeout은 githubReadTimeout과 tokenRefreshTimeout이다. 시험에서만 줄인다.
+	githubTimeout  time.Duration
+	refreshTimeout time.Duration
 }
 
 // New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
@@ -55,6 +61,8 @@ func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *sl
 		operatorTokenHash: hashOperatorToken(operatorToken),
 		log:               logger,
 		webTimeout:        webRequestTimeout,
+		githubTimeout:     githubReadTimeout,
+		refreshTimeout:    tokenRefreshTimeout,
 	}
 }
 
@@ -88,6 +96,9 @@ func (s *Server) webAPI() http.Handler {
 	mux.HandleFunc("GET "+loginCallbackPath, s.requireLoginConfig(s.handleLoginCallback))
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
+	mux.HandleFunc("GET /api/github/installations", s.requireLoginConfig(s.requireApproved(s.handleListInstallations)))
+	mux.HandleFunc("GET /api/github/installations/{id}/repositories", s.requireLoginConfig(s.requireApproved(s.handleListRepositories)))
+	mux.HandleFunc("GET /api/github/repositories/{owner}/{repo}/branches", s.requireLoginConfig(s.requireApproved(s.handleListBranches)))
 	mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleListUsers))
 	mux.HandleFunc("POST /api/admin/users/{id}/approve", s.requireAdmin(s.handleApproveUser))
 	mux.HandleFunc("POST /api/admin/users/{id}/revoke", s.requireAdmin(s.handleRevokeUser))

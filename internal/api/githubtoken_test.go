@@ -1,0 +1,406 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/github"
+)
+
+// whoAmI는 가짜 GitHub에 토큰의 사용자를 묻는 호출이다. 쓴 토큰을 used에 남긴다.
+func whoAmI(gh *fakeGitHub, login, used *string) func(context.Context, string) error {
+	return func(ctx context.Context, token string) error {
+		*used = token
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, gh.URL+"/user", nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			return github.ErrUnauthorized
+		}
+		var user github.User
+		err = json.NewDecoder(resp.Body).Decode(&user)
+		*login = user.Login
+		return err
+	}
+}
+
+// usedToken은 사용자의 저장된 토큰이 GitHub에서 login의 토큰으로 통하는지 보고 그 토큰을 돌려준다.
+func usedToken(t *testing.T, srv *webServer, gh *fakeGitHub, userID int64, login string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var got, used string
+	if err := srv.api.withGitHubToken(ctx, userID, whoAmI(gh, &got, &used)); err != nil || got != login {
+		t.Fatalf("the stored token belongs to %q, %v, want %s", got, err, login)
+	}
+	return used
+}
+
+// wantTokenError는 토큰을 쓰지 못하고 want로 끝나는지 본다.
+func wantTokenError(t *testing.T, srv *webServer, gh *fakeGitHub, userID int64, want error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var login, used string
+	if err := srv.api.withGitHubToken(ctx, userID, whoAmI(gh, &login, &used)); !errors.Is(err, want) {
+		t.Fatalf("using the token = %v (as %q), want %v", err, login, want)
+	}
+}
+
+func execSQL(t *testing.T, srv *webServer, sql string, args ...any) {
+	t.Helper()
+	if _, err := srv.store.Pool().Exec(context.Background(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func expireTokens(t *testing.T, srv *webServer) {
+	t.Helper()
+	execSQL(t, srv, `UPDATE github_tokens SET expires_at = now() - interval '1 hour'`)
+}
+
+// loggedIn은 로그인한 사용자 하나가 있는 서버를 띄운다.
+func loggedIn(t *testing.T, configure func(*Server)) (srv *webServer, gh *fakeGitHub, dsn string, id int64) {
+	t.Helper()
+	srv, gh, dsn = newWebServer(t, configure)
+	newBrowser(t).login(srv, gh, account(101, "octo"))
+	return srv, gh, dsn, userID(t, srv, 101)
+}
+
+// holdRefresh는 갱신 요청을 풀어 줄 때까지 잡아 둔다. started는 요청이 GitHub에 닿으면 닫힌다.
+func holdRefresh(gh *fakeGitHub) (started <-chan struct{}, release func()) {
+	reached, released := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	gh.breakPath(githubTokenPath, func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(reached) })
+		<-released
+		gh.breakPath(githubTokenPath, nil)
+		gh.mu.Lock()
+		gh.refreshes-- // 아래에서 다시 세는 같은 요청이다
+		gh.mu.Unlock()
+		gh.handle(w, r)
+	})
+	return reached, func() { close(released) }
+}
+
+// 만료되지 않은 토큰과 만료 시각이 없는 토큰은 갱신하지 않고 그대로 쓴다.
+func TestGitHubTokenIsUsedWithoutRefresh(t *testing.T) {
+	srv, gh, _, id := loggedIn(t, nil)
+	usedToken(t, srv, gh, id, "octo")
+
+	gh.expiresIn = 0
+	newBrowser(t).login(srv, gh, account(101, "octo"))
+	if n := countRows(t, srv, `SELECT count(*) FROM github_tokens WHERE expires_at IS NULL AND refresh_token IS NULL`); n != 1 {
+		t.Fatalf("%d tokens without expiry, want 1", n)
+	}
+	usedToken(t, srv, gh, id, "octo")
+	if n := gh.refreshCount(); n != 0 {
+		t.Errorf("%d refreshes, want none", n)
+	}
+}
+
+// 서버 두 대의 여러 요청이 만료된 토큰을 동시에 써도 갱신은 한 번이고 모두 새 토큰으로 성공한다.
+func TestExpiredGitHubTokenIsRefreshedOnce(t *testing.T) {
+	one, gh, dsn, id := loggedIn(t, nil)
+	two := startWebServer(t, dsn, gh, nil)
+	before := usedToken(t, one, gh, id, "octo")
+	for round := 1; round <= 2; round++ { // 갱신한 refresh token으로 다시 갱신할 수 있다
+		expireTokens(t, one)
+		const requests = 16
+		var wg sync.WaitGroup
+		logins, used, errs := make([]string, requests), make([]string, requests), make([]error, requests)
+		start := make(chan struct{})
+		for i := range requests {
+			wg.Go(func() {
+				<-start
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				errs[i] = []*webServer{one, two}[i%2].api.withGitHubToken(ctx, id, whoAmI(gh, &logins[i], &used[i]))
+			})
+		}
+		close(start)
+		wg.Wait()
+		for i := range requests {
+			if errs[i] != nil || logins[i] != "octo" || used[i] == before || used[i] != used[0] {
+				t.Fatalf("round %d: request %d used %q as %q, %v, want one new token", round, i, used[i], logins[i], errs[i])
+			}
+		}
+		if n := gh.refreshCount(); n != round {
+			t.Fatalf("%d refreshes after round %d", n, round)
+		}
+		before = used[0]
+	}
+}
+
+// GitHub가 refresh token을 거절하면 토큰을 지우고 다시 연결하게 한다. 일시적인 오류와 앱 설정 오류는 토큰을 두고,
+// GitHub가 돌아오면 임대가 끝나기를 기다리지 않고 바로 갱신된다.
+func TestGitHubTokenRefreshFailures(t *testing.T) {
+	answer := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/x-www-form-urlencoded")
+			w.WriteHeader(status)
+			io.WriteString(w, body+"&error_description="+r.PostFormValue("refresh_token"))
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		broken http.HandlerFunc
+		want   error
+	}{
+		{"rejected", answer(200, "error=bad_refresh_token"), errGitHubReconnect},
+		{"rejected with 400", answer(400, "error=bad_refresh_token"), errGitHubReconnect},
+		{"app settings", answer(200, "error=incorrect_client_credentials"), errGitHubUnavailable},
+		{"unknown 400", answer(400, "error=something_new"), errGitHubUnavailable},
+		{"server error", answer(503, ""), errGitHubUnavailable},
+		{"timeout", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, errGitHubUnavailable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, gh, _, id := loggedIn(t, func(s *Server) { s.refreshTimeout = 2 * time.Second })
+			expireTokens(t, srv)
+			gh.breakPath(githubTokenPath, c.broken)
+			wantTokenError(t, srv, gh, id, c.want)
+			if n := gh.refreshCount(); n != 1 {
+				t.Errorf("%d refreshes, want 1", n)
+			}
+			gh.breakPath(githubTokenPath, nil)
+
+			if c.want == errGitHubReconnect {
+				calls := gh.callCount()
+				wantTokenError(t, srv, gh, id, errGitHubReconnect)
+				if n := countRows(t, srv, `SELECT count(*) FROM github_tokens`); n != 0 || gh.callCount() != calls {
+					t.Errorf("%d tokens and %d more calls after the rejection, want none", n, gh.callCount()-calls)
+				}
+				newBrowser(t).login(srv, gh, account(101, "octo")) // 다시 연결하면 쓸 수 있다
+			}
+			start := time.Now()
+			usedToken(t, srv, gh, id, "octo")
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Errorf("the retry took %s", elapsed)
+			}
+			if logs := srv.logs.String(); strings.Contains(logs, "token-for-") {
+				t.Errorf("the log contains a token:\n%s", logs)
+			}
+		})
+	}
+}
+
+// 기다리던 갱신이 실패하면 기다린 요청은 GitHub를 다시 부르지 않고 일시적인 오류로 끝난다.
+func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
+	one, gh, dsn, id := loggedIn(t, nil)
+	two := startWebServer(t, dsn, gh, nil)
+	expireTokens(t, one)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	gh.breakPath(githubTokenPath, func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(started) })
+		<-release
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	errs := make([]error, 4)
+	var wg sync.WaitGroup
+	use := func(i int, srv *webServer) {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var login, used string
+			errs[i] = srv.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used))
+		})
+	}
+	use(0, one)
+	<-started
+	for i := 1; i < len(errs); i++ {
+		use(i, []*webServer{one, two}[i%2])
+	}
+	time.Sleep(3 * tokenPollInterval) // 나머지 요청이 기다리기 시작한다
+	close(release)
+	wg.Wait()
+	for i, err := range errs {
+		if !errors.Is(err, errGitHubUnavailable) {
+			t.Errorf("request %d = %v, want unavailable", i, err)
+		}
+	}
+	if n := gh.refreshCount(); n != 1 {
+		t.Errorf("%d refreshes, want 1", n)
+	}
+}
+
+// 갱신하던 서버가 죽으면 다른 요청은 정한 시간까지만 기다리고, 임대가 끝나면 다음 요청이 이어받는다.
+func TestAbandonedGitHubTokenRefresh(t *testing.T) {
+	srv, gh, _, id := loggedIn(t, nil)
+	execSQL(t, srv, `UPDATE github_tokens SET expires_at = now() - interval '1 hour', refreshing_until = now() + interval '1 hour'`)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var login, used string
+	start := time.Now()
+	if err := srv.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used)); !errors.Is(err, errGitHubUnavailable) || time.Since(start) > 5*time.Second {
+		t.Errorf("waiting for an abandoned refresh = %v after %s, want unavailable in 1s", err, time.Since(start))
+	}
+	if n := gh.refreshCount(); n != 0 {
+		t.Errorf("%d refreshes while another server held the lease", n)
+	}
+	execSQL(t, srv, `UPDATE github_tokens SET refreshing_until = now() - interval '1 second'`)
+	usedToken(t, srv, gh, id, "octo")
+}
+
+// 갱신하는 동안 브라우저가 요청을 끊어도 새 토큰을 저장한다. 저장하지 못하면 한 번 쓴 refresh token만 남는다.
+func TestGitHubTokenRefreshSurvivesDisconnect(t *testing.T) {
+	srv, gh, _, id := loggedIn(t, nil)
+	expireTokens(t, srv)
+	started, release := holdRefresh(gh)
+	ctx, disconnect := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		var login, used string
+		done <- srv.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used))
+	}()
+	<-started
+	disconnect()
+	release()
+	if err := <-done; err == nil {
+		t.Error("the disconnected request succeeded")
+	}
+	if n := countRows(t, srv, `SELECT count(*) FROM github_tokens WHERE expires_at > now() AND refreshing_until IS NULL`); n != 1 {
+		t.Fatal("the refreshed token was not saved")
+	}
+	usedToken(t, srv, gh, id, "octo")
+	if n := gh.refreshCount(); n != 1 {
+		t.Errorf("%d refreshes, want 1", n)
+	}
+}
+
+// 갱신하는 동안 새로 로그인하면 갱신의 결과가 성공이든 거절이든 로그인한 토큰이 남고, 기다리던 요청도 그 토큰을 쓴다.
+func TestLoginDuringGitHubTokenRefresh(t *testing.T) {
+	for _, rejected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rejected=%t", rejected), func(t *testing.T) {
+			srv, gh, _, id := loggedIn(t, nil)
+			expireTokens(t, srv)
+			started, release := make(chan struct{}), make(chan struct{})
+			gh.breakPath(githubTokenPath, func(w http.ResponseWriter, r *http.Request) {
+				if r.PostFormValue("grant_type") != "refresh_token" { // 새 로그인은 그대로 처리한다
+					gh.breakPath(githubTokenPath, nil)
+					gh.handle(w, r)
+					return
+				}
+				close(started)
+				<-release
+				if rejected {
+					gh.mu.Lock()
+					clear(gh.refreshTokens)
+					gh.mu.Unlock()
+				}
+				gh.handle(w, r)
+			})
+			done := make(chan error, 1)
+			var login, used string
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				done <- srv.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used))
+			}()
+			<-started
+			newBrowser(t).login(srv, gh, account(101, "octo"))
+			close(release)
+			if err := <-done; err != nil || login != "octo" || !strings.HasPrefix(used, "user-token-for-login-code-") {
+				t.Errorf("the waiting request used %q as %q, %v, want the token of the new login", used, login, err)
+			}
+			if got := usedToken(t, srv, gh, id, "octo"); got != used {
+				t.Errorf("the stored token is %q, want the token of the new login", got)
+			}
+		})
+	}
+}
+
+// GitHub가 access token을 거절하면 지우고 다시 연결하게 한다. 그사이 토큰이 바뀌었으면 새 토큰을 쓰고,
+// 다른 서버가 갱신하고 있으면 지우지 않고 기다린다.
+func TestRejectedGitHubToken(t *testing.T) {
+	srv, gh, dsn, id := loggedIn(t, nil)
+	other := startWebServer(t, dsn, gh, nil)
+
+	old := usedToken(t, srv, gh, id, "octo")
+	var login, used string
+	for name, between := range map[string]func(){
+		"refreshed": func() { expireTokens(t, srv); usedToken(t, other, gh, id, "octo") },
+		"refreshing": func() {
+			expireTokens(t, srv)
+			started, release := holdRefresh(gh)
+			go func() {
+				var login, used string
+				_ = other.api.withGitHubToken(context.Background(), id, whoAmI(gh, &login, &used))
+			}()
+			<-started
+			time.AfterFunc(3*tokenPollInterval, release)
+		},
+		"logged in again": func() { newBrowser(t).login(other, gh, account(101, "octo")) },
+	} {
+		calls := 0
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := srv.api.withGitHubToken(ctx, id, func(ctx context.Context, token string) error {
+			calls++
+			if calls == 1 { // 토큰을 읽은 뒤 GitHub가 답하기 전에 바뀌었다
+				old = token
+				between()
+				return github.ErrUnauthorized
+			}
+			return whoAmI(gh, &login, &used)(ctx, token)
+		})
+		cancel()
+		if err != nil || calls != 2 || login != "octo" || used == old {
+			t.Errorf("%s: %d calls, used a new token = %t, %v", name, calls, used != old, err)
+		}
+	}
+
+	gh.mu.Lock()
+	clear(gh.tokens) // 사용자가 GitHub에서 로그인 허용을 철회했다
+	gh.mu.Unlock()
+	before := gh.callCount()
+	wantTokenError(t, srv, gh, id, errGitHubReconnect)
+	wantTokenError(t, srv, gh, id, errGitHubReconnect)
+	if calls := gh.callCount() - before; calls != 1 {
+		t.Errorf("GitHub was called %d times with a revoked token, want once", calls)
+	}
+}
+
+// 저장한 토큰이 없거나 풀 수 없으면 GitHub를 부르지 않고 다시 연결하게 한다. 풀 수 없는 암호문은 지우지 않아,
+// 키가 맞는 서버에서는 그대로 쓴다.
+func TestUnreadableGitHubToken(t *testing.T) {
+	srv, gh, dsn, id := loggedIn(t, nil)
+	otherKey := startWebServer(t, dsn, gh, func(s *Server) { s.Secrets = testSecrets(t, 2) })
+	newBrowser(t).login(srv, gh, account(202, "other"))
+	otherID := userID(t, srv, 202)
+
+	before := gh.callCount()
+	wantTokenError(t, otherKey, gh, id, errGitHubReconnect)
+	expireTokens(t, srv)
+	wantTokenError(t, otherKey, gh, id, errGitHubReconnect)
+	if n := gh.callCount() - before; n != 0 {
+		t.Errorf("GitHub was called %d times by the server with another key", n)
+	}
+	usedToken(t, srv, gh, id, "octo")
+
+	// 다른 사용자의 행으로 옮긴 암호문은 풀리지 않는다.
+	execSQL(t, srv, `
+		UPDATE github_tokens SET access_token = o.access_token, refresh_token = o.refresh_token, expires_at = o.expires_at
+		FROM github_tokens o WHERE github_tokens.user_id = $1 AND o.user_id = $2`, otherID, id)
+	wantTokenError(t, srv, gh, otherID, errGitHubReconnect)
+	if n := countRows(t, srv, `SELECT count(*) FROM github_tokens`); n != 2 {
+		t.Errorf("%d tokens, want both kept", n)
+	}
+	// 이 기능 전에 로그인한 사용자에게는 토큰이 없다.
+	execSQL(t, srv, `DELETE FROM github_tokens`)
+	wantTokenError(t, srv, gh, id, errGitHubReconnect)
+}

@@ -3,12 +3,25 @@
   color: var(--color-text-secondary);
 }
 
-.notice {
-  margin-top: var(--spacing-3);
+.start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-6);
+  padding: var(--spacing-4);
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.start p {
+  font-weight: 500;
 }
 
 .example {
-  margin-top: var(--spacing-6);
+  margin-top: var(--spacing-4);
   padding: var(--spacing-4) var(--spacing-8) var(--spacing-8);
   border: 1px solid var(--lift-edge);
   border-radius: var(--radius-container);

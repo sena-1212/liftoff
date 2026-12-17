@@ -1,4 +1,6 @@
+import { Button } from '@astryxdesign/core/Button';
 import type { Ref } from 'react';
+import { Link } from 'react-router';
 import type { Me } from '../api';
 import { AppExample } from '../components/AppExample';
 import { AppFrame } from '../components/AppFrame';
@@ -16,7 +18,10 @@ export function Home({ me, titleRef }: HomeProps) {
       <p className={css.about}>
         GitHub 저장소를 연결하면 push할 때마다 앱을 배포하고 접속 주소를 만듭니다.
       </p>
-      <p className={css.notice}>아직 앱이 없습니다.</p>
+      <div className={css.start}>
+        <p>아직 앱이 없습니다.</p>
+        <Button label="저장소 선택" variant="primary" as={Link} href="/apps/new" />
+      </div>
       <Example login={me.login} />
     </AppFrame>
   );

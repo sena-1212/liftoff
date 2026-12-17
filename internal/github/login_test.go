@@ -19,6 +19,7 @@ const (
 	testClientSecret = "test-client-secret"
 	testCode         = "test-login-code"
 	testToken        = "test-user-token"
+	testRefresh      = "test-refresh-token"
 	testVerifier     = "test-verifier-0123456789-0123456789-0123456789"
 	testRedirect     = "https://liftoff.test/api/auth/github/callback"
 )
@@ -51,8 +52,8 @@ func TestAuthCodeURL(t *testing.T) {
 	}
 }
 
-// fetch는 token과 user로 답하는 가짜 GitHub에서 사용자를 조회한다.
-func fetch(t *testing.T, timeout time.Duration, token, user http.HandlerFunc) (User, error) {
+// signIn은 token과 user로 답하는 가짜 GitHub에 로그인한다.
+func signIn(t *testing.T, timeout time.Duration, token, user http.HandlerFunc) (User, Token, error) {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /login/oauth/access_token", token)
@@ -60,7 +61,7 @@ func fetch(t *testing.T, timeout time.Duration, token, user http.HandlerFunc) (U
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	login := Login{ClientID: testClientID, ClientSecret: testClientSecret, WebURL: srv.URL, APIURL: srv.URL, Timeout: timeout}
-	return login.FetchUser(context.Background(), testRedirect, testCode, testVerifier)
+	return login.SignIn(context.Background(), testRedirect, testCode, testVerifier)
 }
 
 func reply(status int, contentType, body string) http.HandlerFunc {
@@ -78,30 +79,55 @@ var (
 	goodUser  = reply(200, jsonType, `{"id":101,"login":"octo","avatar_url":"https://avatars.test/octo","name":"Octo"}`)
 )
 
-func TestFetchUser(t *testing.T) {
-	user, err := fetch(t, 0, func(w http.ResponseWriter, r *http.Request) {
-		for key, want := range map[string]string{
-			"client_id": testClientID, "client_secret": testClientSecret, "code": testCode,
-			"redirect_uri": testRedirect, "code_verifier": testVerifier,
-		} {
-			if got := r.PostFormValue(key); got != want {
-				t.Errorf("token request: %s = %q, want %q", key, got, want)
+// 만료되는 토큰과, App의 토큰 만료 설정이 꺼져 있을 때의 토큰을 모두 받는다. GitHub는 form으로 답하지만 JSON도 읽는다.
+func TestSignIn(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		token http.HandlerFunc
+		want  Token
+	}{
+		{"expiring", reply(200, form, "access_token="+testToken+"&expires_in=28800&refresh_token="+testRefresh+"&refresh_token_expires_in=15897600&scope=&token_type=bearer"),
+			Token{AccessToken: testToken, RefreshToken: testRefresh, ExpiresIn: 8 * time.Hour}},
+		{"expiring as JSON", reply(200, jsonType, `{"access_token":"`+testToken+`","expires_in":28800,"refresh_token":"`+testRefresh+`","token_type":"bearer"}`),
+			Token{AccessToken: testToken, RefreshToken: testRefresh, ExpiresIn: 8 * time.Hour}},
+		{"not expiring", goodToken, Token{AccessToken: testToken}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			user, token, err := signIn(t, 0, func(w http.ResponseWriter, r *http.Request) {
+				for key, want := range map[string]string{
+					"client_id": testClientID, "client_secret": testClientSecret, "code": testCode,
+					"redirect_uri": testRedirect, "code_verifier": testVerifier,
+				} {
+					if got := r.PostFormValue(key); got != want {
+						t.Errorf("token request: %s = %q, want %q", key, got, want)
+					}
+				}
+				c.token(w, r)
+			}, func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+					t.Errorf("user request: Authorization = %q", got)
+				}
+				goodUser(w, r)
+			})
+			if want := (User{ID: 101, Login: "octo", AvatarURL: "https://avatars.test/octo"}); err != nil || user != want {
+				t.Fatalf("user = %+v, %v, want %+v", user, err, want)
 			}
-		}
-		goodToken(w, r)
-	}, func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
-			t.Errorf("user request: Authorization = %q", got)
-		}
-		goodUser(w, r)
-	})
-	if want := (User{ID: 101, Login: "octo", AvatarURL: "https://avatars.test/octo"}); err != nil || user != want {
-		t.Fatalf("user = %+v, %v, want %+v", user, err, want)
+			wantToken(t, token, c.want)
+		})
+	}
+}
+
+// wantToken은 만료까지 남은 시간이 1분 안의 차이로 같은지 본다.
+func wantToken(t *testing.T, got, want Token) {
+	t.Helper()
+	if got.AccessToken != want.AccessToken || got.RefreshToken != want.RefreshToken || (got.ExpiresIn == 0) != (want.ExpiresIn == 0) ||
+		got.ExpiresIn > want.ExpiresIn || got.ExpiresIn < want.ExpiresIn-time.Minute {
+		t.Fatalf("token = %+v, want %+v", got, want)
 	}
 }
 
 // 실패하면 무엇이 실패했는지는 알 수 있지만, 오류에 GitHub의 응답 본문과 비밀값은 없다. 코드는 한 번만 보낸다.
-func TestFetchUserErrors(t *testing.T) {
+func TestSignInErrors(t *testing.T) {
 	const leak = "leaked-body " + testCode + " " + testToken + " " + testClientSecret
 	query := url.QueryEscape(leak)
 	for _, c := range []struct {
@@ -123,11 +149,11 @@ func TestFetchUserErrors(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var exchanges int
-			user, err := fetch(t, 0, func(w http.ResponseWriter, r *http.Request) {
+			user, token, err := signIn(t, 0, func(w http.ResponseWriter, r *http.Request) {
 				exchanges++
 				c.token(w, r)
 			}, c.user)
-			if err == nil || user != (User{}) || !strings.Contains(err.Error(), c.want) {
+			if err == nil || user != (User{}) || token != (Token{}) || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("user = %+v, %v, want an error with %q", user, err, c.want)
 			}
 			if exchanges != 1 {
@@ -143,7 +169,7 @@ func TestFetchUserErrors(t *testing.T) {
 }
 
 // 제한 시간은 코드 교환과 사용자 조회를 합쳐 하나다. 본문을 보내다 멈춘 응답도 끊는다.
-func TestFetchUserTimeout(t *testing.T) {
+func TestSignInTimeout(t *testing.T) {
 	hang := func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body) // 본문을 읽어야 클라이언트가 끊은 것을 안다
 		<-r.Context().Done()
@@ -165,7 +191,7 @@ func TestFetchUserTimeout(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			start := time.Now()
-			_, err := fetch(t, 200*time.Millisecond, c.token, c.user)
+			_, _, err := signIn(t, 200*time.Millisecond, c.token, c.user)
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("error = %v, want a deadline error", err)
 			}
@@ -176,5 +202,82 @@ func TestFetchUserTimeout(t *testing.T) {
 	}
 	if defaultTimeout != 10*time.Second {
 		t.Errorf("default timeout = %s, want 10s", defaultTimeout)
+	}
+}
+
+// refresh는 token으로 답하는 가짜 GitHub에서 토큰을 갱신한다.
+func refresh(t *testing.T, ctx context.Context, token http.HandlerFunc) (Token, error) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /login/oauth/access_token", token)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return Login{ClientID: testClientID, ClientSecret: testClientSecret, WebURL: srv.URL}.Refresh(ctx, testRefresh)
+}
+
+func TestRefresh(t *testing.T) {
+	token, err := refresh(t, t.Context(), func(w http.ResponseWriter, r *http.Request) {
+		for key, want := range map[string]string{
+			"client_id": testClientID, "client_secret": testClientSecret, "grant_type": "refresh_token", "refresh_token": testRefresh,
+		} {
+			if got := r.PostFormValue(key); got != want {
+				t.Errorf("refresh request: %s = %q, want %q", key, got, want)
+			}
+		}
+		reply(200, form, "access_token=new-access&expires_in=28800&refresh_token=new-refresh&token_type=bearer")(w, r)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantToken(t, token, Token{AccessToken: "new-access", RefreshToken: "new-refresh", ExpiresIn: 8 * time.Hour})
+}
+
+// GitHub가 refresh token을 거절한 것만 ErrRefreshRejected다. 상태 코드가 무엇이든 오류 이름으로 구분한다.
+// 다른 오류에는 응답 본문과 비밀값이 없고, refresh token은 한 번만 보낸다.
+func TestRefreshErrors(t *testing.T) {
+	const leak = "leaked-body " + testRefresh + " " + testClientSecret
+	query := url.QueryEscape(leak)
+	for _, c := range []struct {
+		name     string
+		answer   http.HandlerFunc
+		rejected bool
+		want     string
+	}{
+		{"rejected with 200", reply(200, form, "error=bad_refresh_token&error_description="+query), true, ""},
+		{"rejected with 400", reply(400, form, "error=bad_refresh_token&error_description="+query), true, ""},
+		{"rejected as JSON", reply(400, jsonType, `{"error":"bad_refresh_token"}`), true, ""},
+		{"wrong client secret", reply(200, form, "error=incorrect_client_credentials&error_description="+query), false, "refresh token: status 200, incorrect_client_credentials"},
+		{"another 400", reply(400, form, "error="+query), false, "status 400, unknown error"},
+		{"unauthorized", reply(401, "text/html", leak), false, "status 401"},
+		{"server error", reply(502, "text/html", leak), false, "status 502"},
+		{"token missing", reply(200, form, "note="+query), false, "unexpected response body"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var calls int
+			token, err := refresh(t, t.Context(), func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				c.answer(w, r)
+			})
+			if err == nil || token != (Token{}) || errors.Is(err, ErrRefreshRejected) != c.rejected || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("token = %+v, %v, want rejected = %t and an error with %q", token, err, c.rejected, c.want)
+			}
+			if calls != 1 {
+				t.Errorf("the refresh token was sent %d times, want once", calls)
+			}
+			for _, secret := range []string{"leaked-body", testRefresh, testClientSecret} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("the error contains %q: %v", secret, err)
+				}
+			}
+		})
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := refresh(t, ctx, func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRefreshRejected) {
+		t.Errorf("no answer: %v, want a deadline error", err)
 	}
 }

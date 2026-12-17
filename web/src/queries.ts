@@ -2,6 +2,7 @@ import {
   focusManager,
   keepPreviousData,
   MutationCache,
+  type Query,
   QueryCache,
   QueryClient,
   queryOptions,
@@ -12,6 +13,9 @@ import {
   ApiError,
   changeStatus,
   getMe,
+  listBranches,
+  listInstallations,
+  listRepositories,
   listUsers,
   logout,
   type Status,
@@ -31,6 +35,33 @@ export const usersQuery = (status: Status, page: number) =>
     placeholderData: keepPreviousData,
   });
 
+// 실패하면 사용자가 다시 시도할 때까지 GitHub를 부르지 않는다.
+const GITHUB = {
+  retry: false,
+  refetchOnWindowFocus: (query: Pick<Query, 'state'>) => query.state.status !== 'error',
+  refetchOnReconnect: (query: Pick<Query, 'state'>) => query.state.status !== 'error',
+} as const;
+
+export const installationsQuery = queryOptions({
+  queryKey: ['github', 'installations'],
+  queryFn: ({ signal }) => listInstallations(signal),
+  ...GITHUB,
+});
+
+export const repositoriesQuery = (installationId: number) =>
+  queryOptions({
+    queryKey: ['github', 'repositories', installationId],
+    queryFn: ({ signal }) => listRepositories(installationId, signal),
+    ...GITHUB,
+  });
+
+export const branchesQuery = (fullName: string) =>
+  queryOptions({
+    queryKey: ['github', 'branches', fullName],
+    queryFn: ({ signal }) => listBranches(fullName, signal),
+    ...GITHUB,
+  });
+
 export function createQueryClient(): QueryClient {
   // 로그인이 끝났거나 관리자가 아니게 되면 내 정보를 다시 읽어, 맞는 화면으로 옮긴다.
   const recheckMe = (error: Error) => {
@@ -38,8 +69,21 @@ export function createQueryClient(): QueryClient {
       client.invalidateQueries(meQuery);
     }
   };
+  // 보던 것이 GitHub에서 없어졌으면 그것이 있던 목록을 다시 읽는다.
+  const rereadParent = (error: Error) => {
+    if (!(error instanceof ApiError)) return;
+    if (error.code === 'installation_not_found') client.invalidateQueries(installationsQuery);
+    if (error.code === 'repository_not_found') {
+      client.invalidateQueries({ queryKey: ['github', 'repositories'] });
+    }
+  };
   const client: QueryClient = new QueryClient({
-    queryCache: new QueryCache({ onError: recheckMe }),
+    queryCache: new QueryCache({
+      onError: (error) => {
+        recheckMe(error);
+        rereadParent(error);
+      },
+    }),
     mutationCache: new MutationCache({ onError: recheckMe }),
     defaultOptions: {
       queries: {
@@ -71,6 +115,7 @@ export function useLogout(onLoggedOut: () => void) {
       // 늦게 도착한 이전 응답이 로그인한 화면을 되살리지 않게 한다.
       await client.cancelQueries();
       client.removeQueries({ queryKey: ['users'] });
+      client.removeQueries({ queryKey: ['github'] });
       client.setQueryData(meQuery.queryKey, null);
       onLoggedOut();
     },

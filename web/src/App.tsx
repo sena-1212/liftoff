@@ -43,6 +43,11 @@ export const routes: RouteObject[] = [
       { path: '/', element: <Root /> },
       { path: '/login', element: <Login /> },
       {
+        path: '/apps/new',
+        // 첫 화면을 빨리 열도록 따로 받는다.
+        lazy: async () => ({ Component: (await import('./screens/NewApp')).NewApp }),
+      },
+      {
         path: '/admin/users',
         // 관리자만 쓰므로 따로 받는다.
         lazy: async () => ({ Component: (await import('./screens/Users')).Users }),

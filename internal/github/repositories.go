@@ -1,0 +1,252 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+)
+
+const (
+	// 목록은 100개씩 10번, 1,000개까지만 읽는다.
+	pageSize = 100
+	maxPages = 10
+	// pagesAtOnce는 목록 하나에서 함께 읽는 쪽의 수다. 차례로 읽으면 큰 조직의 목록이 요청의 제한 시간을 넘는다.
+	pagesAtOnce = 5
+
+	// maxBody는 응답 하나에서 읽는 크기다. 저장소 100개의 응답은 1 MiB를 넘을 수 있다.
+	maxBody = 10 << 20
+
+	// defaultRetryAfter는 GitHub가 한도를 알리면서 다시 할 수 있는 시각을 주지 않았을 때 기다릴 시간이다.
+	defaultRetryAfter = time.Minute
+)
+
+// ErrNotFound는 찾는 것이 없거나 사용자가 볼 수 없을 때 돌려준다. GitHub는 둘을 구분해 주지 않는다.
+var ErrNotFound = errors.New("github: not found")
+
+// RateLimitError는 GitHub의 요청 한도를 넘었다는 오류다.
+type RateLimitError struct {
+	// RetryAfter는 다시 요청할 수 있을 때까지의 시간이다.
+	RetryAfter time.Duration
+}
+
+func (e *RateLimitError) Error() string {
+	return fmt.Sprintf("github: rate limit exceeded, retry after %s", e.RetryAfter.Round(time.Second))
+}
+
+// Installation은 사용자의 계정이나 조직 하나에 설치된 GitHub App이다.
+type Installation struct {
+	ID      int64
+	Account Account
+}
+
+// Account는 GitHub App을 설치한 개인이나 조직이다.
+type Account struct {
+	Login     string `json:"login"`
+	AvatarURL string `json:"avatar_url"`
+}
+
+// Repository는 사용자가 App에 열어 준 저장소다.
+type Repository struct {
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	FullName      string `json:"full_name"`
+	Private       bool   `json:"private"`
+	DefaultBranch string `json:"default_branch"`
+}
+
+// InstallURL은 사용자가 App을 설치하고, 설치한 뒤에는 저장소를 더하고 빼는 GitHub의 주소다.
+// 설치마다 있는 설정 주소(html_url)는 조직 관리자가 아니면 404라 쓰지 않는다.
+func (l Login) InstallURL() string {
+	return l.webURL() + "/apps/" + url.PathEscape(l.AppSlug) + "/installations/new"
+}
+
+// 아래 목록은 token의 사용자가 볼 수 있는 것만 돌려준다. token을 거절하면 ErrUnauthorized, 없으면 ErrNotFound,
+// 한도를 넘었으면 *RateLimitError이고, 오류에는 응답 본문과 토큰이 들어 있지 않다. 기다리는 시간은 ctx로 정한다.
+
+// Installations는 사용자가 쓸 수 있는 설치를 돌려준다. 일시 중지된 설치는 뺀다.
+func (l Login) Installations(ctx context.Context, token string) ([]Installation, error) {
+	type page struct {
+		Installations []struct {
+			ID          int64   `json:"id"`
+			Account     Account `json:"account"`
+			SuspendedAt *string `json:"suspended_at"`
+		} `json:"installations"`
+	}
+	var installations []Installation
+	_, err := readPages(ctx, l, token, "list installations", "/user/installations", func(p page) {
+		for _, i := range p.Installations {
+			if i.SuspendedAt == nil {
+				installations = append(installations, Installation{ID: i.ID, Account: i.Account})
+			}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return installations, nil
+}
+
+// Repositories는 설치 하나에 열어 준 저장소를 이름순으로 돌려준다. truncated는 1,000개를 넘어 일부만 읽었다는 뜻이다.
+func (l Login) Repositories(ctx context.Context, token string, installationID int64) (repositories []Repository, truncated bool, err error) {
+	type page struct {
+		Repositories []Repository `json:"repositories"`
+	}
+	path := "/user/installations/" + strconv.FormatInt(installationID, 10) + "/repositories"
+	truncated, err = readPages(ctx, l, token, "list repositories", path, func(p page) {
+		repositories = append(repositories, p.Repositories...)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	slices.SortFunc(repositories, func(a, b Repository) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	return repositories, truncated, nil
+}
+
+// Branches는 저장소의 브랜치 이름을 돌려준다. truncated는 1,000개를 넘어 일부만 읽었다는 뜻이다.
+func (l Login) Branches(ctx context.Context, token, owner, repo string) (branches []string, truncated bool, err error) {
+	type page []struct {
+		Name string `json:"name"`
+	}
+	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/branches"
+	truncated, err = readPages(ctx, l, token, "list branches", path, func(p page) {
+		for _, b := range p {
+			branches = append(branches, b.Name)
+		}
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return branches, truncated, nil
+}
+
+// readPages는 목록을 앞에서부터 maxPages번까지 읽어 쪽의 순서대로 add를 부른다. 읽지 않은 쪽이 남았으면 truncated다.
+// 첫 쪽에서 마지막 쪽 번호를 알면 나머지를 함께 읽고, 모르면 차례로 읽는다.
+func readPages[P any](ctx context.Context, l Login, token, action, path string, add func(P)) (truncated bool, err error) {
+	read := func(ctx context.Context, number int, page *P) (link string, err error) {
+		header, err := l.get(ctx, token, action, fmt.Sprintf("%s?per_page=%d&page=%d", path, pageSize, number), page)
+		return strings.Join(header.Values("Link"), ","), err
+	}
+	for number := 1; number <= maxPages; number++ {
+		var page P
+		link, err := read(ctx, number, &page)
+		if err != nil {
+			return false, err
+		}
+		add(page)
+		if !strings.Contains(link, `rel="next"`) {
+			return false, nil
+		}
+		last := lastPage(link)
+		if number > 1 || last < 2 {
+			continue
+		}
+
+		rest := make([]P, min(last, maxPages)-1)
+		// 한 쪽이 실패하면 나머지를 취소하고 처음 난 오류를 돌려준다.
+		group, ctx := errgroup.WithContext(ctx)
+		group.SetLimit(pagesAtOnce)
+		for i := range rest {
+			group.Go(func() error {
+				_, err := read(ctx, i+2, &rest[i])
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return false, err
+		}
+		for _, page := range rest {
+			add(page)
+		}
+		return last > maxPages, nil
+	}
+	return true, nil
+}
+
+var lastPageLink = regexp.MustCompile(`[?&]page=(\d+)[^>]*>; rel="last"`)
+
+// lastPage는 Link 헤더에 적힌 마지막 쪽 번호다. 없으면 0이다.
+func lastPage(link string) int {
+	match := lastPageLink.FindStringSubmatch(link)
+	if match == nil {
+		return 0
+	}
+	number, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0
+	}
+	return number
+}
+
+// get은 GitHub API의 path를 사용자의 토큰으로 읽어 out에 담고 응답 헤더를 돌려준다.
+func (l Login) get(ctx context.Context, token, action, path string, out any) (http.Header, error) {
+	base := l.APIURL
+	if base == "" {
+		base = defaultAPIURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("github: %s: %w", action, err)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("github: %s: %w", action, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError(action, resp)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(out); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("github: %s: %w", action, ctx.Err())
+		}
+		return nil, fmt.Errorf("github: %s: unexpected response body", action)
+	}
+	return resp.Header, nil
+}
+
+func statusError(action string, resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("github: %s: status 401: %w", action, ErrUnauthorized)
+	case http.StatusNotFound:
+		return fmt.Errorf("github: %s: status 404: %w", action, ErrNotFound)
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		if retryAfter, limited := rateLimit(resp, time.Now()); limited {
+			return &RateLimitError{RetryAfter: retryAfter}
+		}
+	}
+	return fmt.Errorf("github: %s: status %d", action, resp.StatusCode)
+}
+
+// rateLimit은 403이나 429가 요청 한도 때문인지와 얼마 뒤에 다시 할 수 있는지를 GitHub가 정한 순서로 본다.
+// retry-after가 있으면 그 시간, x-ratelimit-remaining이 0이면 x-ratelimit-reset까지, 둘 다 없는 429면 1분이다.
+// 둘 다 없는 403은 한도가 아니라 권한 오류다.
+func rateLimit(resp *http.Response, now time.Time) (retryAfter time.Duration, limited bool) {
+	after, exhausted := resp.Header.Get("Retry-After"), resp.Header.Get("X-RateLimit-Remaining") == "0"
+	if after == "" && !exhausted {
+		return defaultRetryAfter, resp.StatusCode == http.StatusTooManyRequests
+	}
+	if seconds, err := strconv.ParseInt(after, 10, 32); err == nil {
+		return max(time.Duration(seconds)*time.Second, time.Second), true
+	}
+	if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && exhausted {
+		return max(time.Unix(reset, 0).Sub(now), time.Second), true
+	}
+	return defaultRetryAfter, true
+}
