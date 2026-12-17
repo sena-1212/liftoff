@@ -294,7 +294,7 @@ function Help({ url }: { url: string }) {
   return (
     <div className={css.help}>
       <p>찾는 저장소가 없나요? {ORGANIZATION_HELP}</p>
-      <Button label="저장소 추가" size="sm" href={url} />
+      <Button label="GitHub에서 저장소 설정" size="sm" href={url} />
     </div>
   );
 }

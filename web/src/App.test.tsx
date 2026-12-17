@@ -1044,7 +1044,7 @@ describe('저장소 선택', () => {
     expect(screen.getAllByRole('radio')).toHaveLength(3);
     await repo(/^secret\s*비공개$/);
     expect(screen.queryByRole('button', { name: /^브랜치/ })).toBeNull();
-    expect((await link('저장소 추가')).getAttribute('href')).toBe(INSTALL_URL);
+    expect((await link('GitHub에서 저장소 설정')).getAttribute('href')).toBe(INSTALL_URL);
   });
 
   test('저장소를 고르면 기본 브랜치가 골라져 있고, 다른 브랜치를 찾아 고를 수 있다', async () => {
@@ -1099,7 +1099,7 @@ describe('저장소 선택', () => {
     server.repositories[1] = { repositories: [], truncated: false };
     open('/apps/new');
     await screen.findByRole('heading', { name: '표시할 저장소가 없습니다' });
-    await link('저장소 추가');
+    await link('GitHub에서 저장소 설정');
   });
 
   test('1,000개를 넘으면 일부만 보인다고 알리고, 빠진 기본 브랜치도 고를 수 있다', async () => {
