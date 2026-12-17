@@ -1,0 +1,13 @@
+.loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--color-text-secondary);
+  animation: appear 200ms 400ms both;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}

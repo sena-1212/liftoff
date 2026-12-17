@@ -1,0 +1,29 @@
+.account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.account div {
+  display: grid;
+  min-width: 0;
+}
+
+.account strong {
+  font-weight: 700;
+}
+
+.account span {
+  color: var(--color-text-secondary);
+  font-size: 15px;
+}
+
+.result {
+  max-width: 480px;
+  min-height: 48px;
+  margin-top: 14px;
+  color: var(--color-text-secondary);
+  font-size: 15px;
+  line-height: 24px;
+}

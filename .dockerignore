@@ -23,6 +23,9 @@ spec
 plan
 units
 
+# 화면은 이미지에 넣지 않는다.
+web
+
 # 개발 환경과 시험
 dev
 test

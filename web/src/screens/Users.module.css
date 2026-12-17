@@ -1,0 +1,118 @@
+/* 탭마다 목록 길이가 달라 스크롤바가 생겼다 없어져도 화면이 옆으로 밀리지 않게 한다. */
+:global(html):has(.main) {
+  overflow-y: scroll;
+}
+
+.main {
+  width: 100%;
+  max-width: calc(760px + 2 * var(--lift-gutter));
+  padding: clamp(16px, 4vh, 40px) var(--lift-gutter) 64px;
+}
+
+.title {
+  margin-bottom: 20px;
+  font-size: clamp(28px, 3vw, 36px);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.25;
+}
+
+/* 탭 글자의 왼쪽을 제목과 맞춘다. */
+.tabs {
+  margin-inline: -12px;
+}
+
+.panel {
+  min-height: 252px;
+  margin-top: 12px;
+  border-radius: var(--radius-container);
+  background: var(--color-background-surface);
+  outline: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 84px;
+  padding: 16px 20px;
+}
+
+.row + .row {
+  border-top: 1px solid var(--color-border);
+}
+
+.who {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.name strong {
+  font-weight: 700;
+}
+
+.joined {
+  color: var(--color-text-secondary);
+  font-size: 15px;
+}
+
+.more {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--color-border);
+}
+
+.more p {
+  color: var(--color-text-error);
+}
+
+.notice {
+  display: grid;
+  gap: 8px;
+  align-content: center;
+  justify-items: start;
+  min-height: 252px;
+  padding: 32px;
+}
+
+.notice h2 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.notice p {
+  color: var(--color-text-secondary);
+}
+
+.notice button {
+  margin-top: 12px;
+}
+
+.skeleton {
+  animation: appear 200ms 300ms both;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 719px) {
+  .row {
+    gap: 12px;
+    padding: 14px 16px;
+  }
+}

@@ -1,0 +1,174 @@
+.main {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  width: 100%;
+  padding: clamp(16px, 5vh, 72px) var(--lift-gutter) 24px;
+}
+
+.scene {
+  position: relative;
+}
+
+.air {
+  position: relative;
+  height: 132px;
+  margin: 0 var(--lift-gutter);
+}
+
+.path {
+  position: absolute;
+  inset: 0;
+  width: calc(100% + var(--lift-gutter));
+  height: 100%;
+  overflow: visible;
+}
+
+.path path {
+  fill: none;
+  stroke: var(--lift-line);
+  stroke-dasharray: 2 9;
+  stroke-linecap: round;
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.tile {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  display: grid;
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: var(--lift-here);
+  box-shadow: 0 6px 16px -4px var(--color-shadow);
+  color: var(--lift-on-here);
+  place-items: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* 왼쪽과 아래를 다른 속도로 움직여, 활주하다 떠오르는 궤적을 만든다. */
+  .tile {
+    transition:
+      left 1100ms cubic-bezier(0.5, 0, 0.3, 1),
+      bottom 1100ms cubic-bezier(0.75, 0, 0.3, 1),
+      rotate 1100ms cubic-bezier(0.75, 0, 0.3, 1);
+  }
+}
+
+.tile[data-at="1"] {
+  left: calc(100% / 3);
+}
+
+/* 높이는 타일의 중심이 이륙 궤적 위에 오는 값이다. */
+.tile[data-at="2"] {
+  bottom: 34px;
+  left: calc(200% / 3);
+  rotate: -10deg;
+}
+
+.ground {
+  display: grid;
+  min-height: 112px;
+  padding: 20px var(--lift-gutter) 24px;
+  background: var(--lift-asphalt);
+  color: var(--lift-on-asphalt);
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.steps li {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  align-content: start;
+  color: var(--lift-on-asphalt-quiet);
+}
+
+.steps strong {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.steps span {
+  font-size: 14px;
+}
+
+.steps li[aria-current] strong {
+  color: var(--lift-on-asphalt);
+}
+
+.steps li[aria-current] span {
+  color: var(--lift-here);
+  font-weight: 600;
+}
+
+/* 공항의 정지선 표식: 관제 허가를 받아야 넘을 수 있는 실선 둘과 점선 둘. */
+.hold {
+  position: absolute;
+  top: -20px;
+  right: clamp(8px, 14%, 56px);
+  bottom: -24px;
+  width: 24px;
+  background:
+    linear-gradient(var(--lift-here) 0 0) 0 0 / 3px 100% no-repeat,
+    linear-gradient(var(--lift-here) 0 0) 7px 0 / 3px 100% no-repeat,
+    repeating-linear-gradient(var(--lift-here) 0 8px, transparent 8px 16px) 14px 0 / 3px 100%
+    no-repeat,
+    repeating-linear-gradient(var(--lift-here) 0 8px, transparent 8px 16px) 21px 0 / 3px 100%
+    no-repeat;
+}
+
+/* 넓은 화면에서는 이륙 궤적이 본문 오른쪽의 빈 하늘까지 올라간다. */
+@media (min-width: 900px) {
+  .air {
+    height: 400px;
+    margin-top: -332px;
+  }
+
+  .tile[data-at="2"] {
+    bottom: 97px;
+  }
+
+  .ground {
+    min-height: 136px;
+    padding-top: 28px;
+    padding-bottom: 32px;
+  }
+
+  .hold {
+    top: -28px;
+    bottom: -32px;
+  }
+
+  .steps strong {
+    font-size: 23px;
+  }
+
+  .steps span {
+    font-size: 16px;
+  }
+}
+
+/* 낮은 노트북 화면에서도 스크롤 없이 활주로까지 보이게 한다. */
+@media (min-width: 900px) and (max-height: 780px) {
+  .main {
+    padding-top: 12px;
+  }
+
+  .ground {
+    min-height: 108px;
+    padding-top: 18px;
+    padding-bottom: 18px;
+  }
+
+  .hold {
+    top: -18px;
+    bottom: -18px;
+  }
+}

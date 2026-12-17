@@ -1,0 +1,21 @@
+.error {
+  max-width: 480px;
+  margin-bottom: 20px;
+}
+
+.button {
+  width: 300px;
+  font-size: 18px;
+}
+
+.note {
+  margin-top: 14px;
+  color: var(--color-text-secondary);
+  font-size: 15px;
+}
+
+@media (max-width: 719px) {
+  .button {
+    width: 100%;
+  }
+}
