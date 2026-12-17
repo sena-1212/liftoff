@@ -108,7 +108,8 @@ function ThemeMenu() {
 function AccountMenu({ me }: { me: Me }) {
   const navigate = useNavigate();
   const toast = useToast();
-  const logout = useLogout(() => navigate('/', { replace: true }));
+  // 바로 옮기지 않으면 보던 화면이 로그아웃된 것을 먼저 알고 `/login`으로 보낸다.
+  const logout = useLogout(() => navigate('/', { replace: true, flushSync: true }));
   const onLogout = () =>
     logout.mutate(undefined, {
       onError: () =>

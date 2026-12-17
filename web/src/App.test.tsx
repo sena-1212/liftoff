@@ -39,19 +39,56 @@ const status = (name: string) =>
       screen.getByRole('heading', { level: 1, name: '가입 상태', description: name }),
     ).toBeTruthy(),
   );
+const landing = () => heading('GitHub에 푸시하면 배포까지 끝나요');
+const loginLink = () => screen.findByRole('link', { name: 'GitHub로 로그인' });
+const comeBack = () =>
+  act(() => {
+    window.dispatchEvent(new Event('focus'));
+  });
 const clickLogout = async () => {
   await click('계정 메뉴');
   fireEvent.click(await screen.findByRole('menuitem', { name: '로그아웃' }));
 };
 
 describe('상태별 화면', () => {
-  test('로그인 전에는 GitHub로 로그인만 보인다', async () => {
-    open();
-    const login = await screen.findByRole('link', { name: 'GitHub로 로그인' });
-    expect(login.getAttribute('href')).toBe('/api/auth/github/login');
+  test.each(['/', '/login'])(
+    '%s: 내 정보를 확인하는 동안 불러오는 중이라고 알린다',
+    async (path) => {
+      server.override.set('GET /api/me', () => new Promise(() => undefined));
+      open(path);
+      await screen.findByText('불러오는 중');
+      expect(screen.queryByRole('heading')).toBeNull();
+    },
+  );
+
+  test('로그인 전에는 소개 화면이 보이고, Sign in을 누르면 로그인 화면으로 간다', async () => {
+    const router = open();
+    await landing();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'Sign in' }));
+    await heading('Liftoff에 로그인');
+    expect(router.state.location.pathname).toBe('/login');
+  });
+
+  test('로그인 화면에는 GitHub로 로그인만 있고, 로고를 누르면 소개 화면으로 간다', async () => {
+    open('/login');
+    expect((await loginLink()).getAttribute('href')).toBe('/api/auth/github/login');
     expect(screen.queryByRole('navigation')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'Liftoff' }));
+    await landing();
+  });
+
+  test.each([
+    ['approved', '앱'],
+    ['pending', '가입 상태'],
+    ['revoked', '가입 상태'],
+  ] as const)('로그인한 사용자(%s)가 /login을 열면 /로 보낸다', async (state, title) => {
+    server.me = me(state);
+    const router = open('/login');
+    await heading(title);
+    expect(router.state.location.pathname).toBe('/');
   });
 
   test('대기 중이면 로그인한 계정과 승인을 기다린다는 안내가 보인다', async () => {
@@ -109,14 +146,61 @@ describe('상태별 화면', () => {
     ]);
   });
 
-  test('서버에 연결하지 못하면 다시 시도할 수 있다', async () => {
-    server.me = me('approved');
+  describe.each([
+    ['/', landing],
+    ['/login', () => heading('Liftoff에 연결할 수 없습니다')],
+  ])('%s에서 서버에 연결하지 못하면', (path, shown) => {
+    beforeEach(() => {
+      server.me = me('approved');
+      server.fail('GET /api/me', 500);
+    });
+    const retrying = () =>
+      waitFor(() =>
+        expect(screen.getByRole('button', { name: /다시 시도/ }).ariaBusy).toBe('true'),
+      );
+    const wait = () => server.override.set('GET /api/me', () => new Promise(() => undefined));
+
+    test('알리고, 다시 시도하면 맞는 화면으로 간다', async () => {
+      open(path);
+      await shown();
+      expect(screen.getByRole('alert').textContent).toContain('Liftoff에 연결할 수 없');
+      server.override.clear();
+      await click('다시 시도');
+      await heading('앱');
+    });
+
+    test('다시 시도하는 동안 보던 화면을 그대로 둔다', async () => {
+      open(path);
+      await shown();
+      wait();
+      await click('다시 시도');
+      await retrying();
+      await shown();
+      expect(screen.queryByText('불러오는 중')).toBeNull();
+    });
+
+    test('창으로 돌아와 다시 확인하는 동안에도 그대로 둔다', async () => {
+      refetchOnWindowReturn();
+      open(path);
+      await shown();
+      wait();
+      comeBack();
+      await retrying();
+      await shown();
+      expect(screen.queryByText('불러오는 중')).toBeNull();
+      focusManager.setEventListener(() => undefined);
+    });
+  });
+
+  test('소개 화면에서 다시 연결되면 안내만 사라지고 초점은 제목으로 간다', async () => {
     server.fail('GET /api/me', 500);
     open();
-    await heading('Liftoff에 연결할 수 없습니다');
+    const title = await landing();
     server.override.clear();
     await click('다시 시도');
-    await heading('앱');
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(await landing()).toBe(title);
+    expect(document.activeElement).toBe(title);
   });
 });
 
@@ -191,8 +275,8 @@ describe('테마', () => {
   test('로그인 화면에는 버튼이 없지만 고른 테마가 적용된다', async () => {
     localStorage.setItem('liftoff-theme', 'dark');
     server.me = null;
-    open();
-    await screen.findByRole('link', { name: 'GitHub로 로그인' });
+    open('/login');
+    await loginLink();
     expect(screen.queryByRole('button', { name: '테마' })).toBeNull();
     expect(applied()).toEqual(DARK);
   });
@@ -244,20 +328,25 @@ describe('로그인 오류', () => {
     ['server', '로그인하지 못했습니다 잠시 후'],
     ['constructor', '로그인하지 못했습니다 잠시 후'],
   ])('%s: 이유를 알리고 다시 시도할 수 있다', async (code, text) => {
-    open(`/?login_error=${code}`);
+    const router = open(`/?login_error=${code}`);
     expect((await screen.findByRole('alert')).textContent).toContain(text);
-    expect(screen.getByRole('link', { name: 'GitHub로 로그인' })).toBeTruthy();
+    await loginLink();
+    expect(router.state.location).toMatchObject({
+      pathname: '/login',
+      search: `?login_error=${code}`,
+    });
+    expect(router.state.historyAction).toBe('REPLACE');
   });
 
   test('누르면 이동 중이라고 알리고, 뒤로 가기로 돌아오면 다시 누를 수 있다', async () => {
-    open();
-    const login = await screen.findByRole('link', { name: 'GitHub로 로그인' });
+    open('/login');
+    const login = await loginLink();
     // jsdom은 페이지 이동을 하지 못한다.
     login.addEventListener('click', (event) => event.preventDefault());
     fireEvent.click(login);
     await screen.findByRole('link', { name: 'GitHub로 이동 중' });
     fireEvent(window, new Event('pageshow'));
-    await screen.findByRole('link', { name: 'GitHub로 로그인' });
+    await loginLink();
   });
 });
 
@@ -341,13 +430,28 @@ describe('새로고침', () => {
   });
 });
 
+test('앱 화면을 보던 중에 로그인이 끝나면 소개 화면을 보인다', async () => {
+  refetchOnWindowReturn();
+  server.me = me('approved');
+  const router = open();
+  await heading('앱');
+  server.me = null;
+  comeBack();
+  await landing();
+  expect(router.state.location.pathname).toBe('/');
+  focusManager.setEventListener(() => undefined);
+});
+
 describe('로그아웃', () => {
-  test('로그인 화면으로 간다', async () => {
+  test.each(['/', '/admin/users'])('%s에서 로그아웃하면 소개 화면으로 간다', async (path) => {
     server.me = me('approved', true);
-    const router = open('/admin/users');
+    const router = open(path);
+    const visited: string[] = [];
+    router.subscribe(({ location }) => visited.push(location.pathname));
     await clickLogout();
-    await screen.findByRole('link', { name: 'GitHub로 로그인' });
+    await landing();
     expect(router.state.location.pathname).toBe('/');
+    expect(visited).not.toContain('/login');
     expect(server.requests).toContain('POST /api/auth/logout');
   });
 
@@ -432,14 +536,14 @@ describe('사용자', () => {
   });
 
   test.each([
-    ['승인된 사용자', me('approved'), '앱'],
-    ['대기 중인 사용자', me('pending'), '가입 상태'],
-    ['로그인하지 않은 사용자', null, 'Liftoff에 로그인'],
-  ])('%s는 /로 보내고 사용자 목록을 요청하지 않는다', async (_, who, title) => {
+    ['승인된 사용자', me('approved'), '/', '앱'],
+    ['대기 중인 사용자', me('pending'), '/', '가입 상태'],
+    ['로그인하지 않은 사용자', null, '/login', 'Liftoff에 로그인'],
+  ])('%s는 다른 화면으로 보내고 사용자 목록을 요청하지 않는다', async (_, who, path, title) => {
     server.me = who;
     const router = open('/admin/users');
     await heading(title);
-    expect(router.state.location.pathname).toBe('/');
+    expect(router.state.location.pathname).toBe(path);
     expect(server.requests.some((r) => r.includes('/api/admin/'))).toBe(false);
   });
 
@@ -537,11 +641,20 @@ describe('사용자', () => {
   });
 
   test('보던 중에 로그인이 끝나면 로그인 화면으로 보낸다', async () => {
-    open('/admin/users');
+    const router = open('/admin/users');
     await screen.findByText('waiting-user');
     server.me = null;
     fireEvent.click(screen.getByRole('tab', { name: '승인됨' }));
-    await screen.findByRole('link', { name: 'GitHub로 로그인' });
+    await loginLink();
+    expect(router.state.location.pathname).toBe('/login');
+  });
+
+  test('내 정보를 읽지 못하면 연결 안내가 있는 /로 보낸다', async () => {
+    server.fail('GET /api/me', 500);
+    const router = open('/admin/users');
+    await landing();
+    await screen.findByText('Liftoff에 연결할 수 없어요');
+    expect(router.state.location.pathname).toBe('/');
   });
 });
 

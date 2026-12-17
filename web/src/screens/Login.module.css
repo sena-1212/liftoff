@@ -1,3 +1,14 @@
+.screen {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-height: 100dvh;
+}
+
+/* 위 막대를 뺀 나머지 높이만 채운다. */
+.screen > main {
+  min-height: 0;
+}
+
 .error {
   text-align: left;
 }

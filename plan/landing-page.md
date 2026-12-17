@@ -17,7 +17,10 @@
 ## 바뀌는 파일
 - `web/src/App.tsx`, `web/src/screens/Root.tsx`, `web/src/screens/Users.tsx` — `/login` 경로, 상태별로 보일 화면
 - `web/src/screens/Landing.tsx`, `web/src/screens/Landing.module.css`(새 파일) — 메인 화면
-- `web/src/screens/Login.tsx` — 로고에서 메인 화면으로 가는 링크
+- `web/src/screens/Login.tsx`, `web/src/screens/Login.module.css` — 상태별로 보일 화면, 로고에서 메인 화면으로 가는 링크
+- `web/src/components/SiteHeader.tsx`, `web/src/components/SiteHeader.module.css`(새 파일) — 메인 화면과 로그인 화면이 함께 쓰는 위 막대
+- `web/src/components/AppFrame.tsx` — 로그아웃하면 `/`로 바로 옮긴다
+- `web/src/components/EntryPage.tsx` — 쓰는 곳이 없어진 `titleRef`를 뺀다
 - `web/src/components/AppExample.tsx`(새 파일), `web/src/screens/Home.tsx` — 앱 구성 예시 그림을 옮겨 두 화면이 함께 쓴다
 - `web/index.html` — `description`, `og:title`, `og:description`. 미리보기 이미지는 넣지 않는다
 - `web/src/App.test.tsx`
@@ -25,8 +28,8 @@
 - `plan/landing-page.md`
 
 ## 작업 순서
-- [ ] 1. **주소 나누기.** 위 표대로 한다. 메인 화면은 제목, `Sign in`, 연결 안내만 먼저 만든다. GitHub 로그인이 실패하면 서버는 지금처럼 `/?login_error=`로 보내고, 화면이 그 값을 유지한 채 바로 `/login`으로 옮겨(`replace`) 이유를 보인다.
-  - 파일: `web/src/App.tsx`, `web/src/screens/Root.tsx`, `web/src/screens/Users.tsx`, `web/src/screens/Login.tsx`, `web/src/screens/Landing.tsx`, `web/src/screens/Landing.module.css`, `web/src/App.test.tsx`
+- [x] 1. **주소 나누기.** 위 표대로 한다. 메인 화면은 제목, `Sign in`, 연결 안내만 먼저 만든다. GitHub 로그인이 실패하면 서버는 지금처럼 `/?login_error=`로 보내고, 화면이 그 값을 유지한 채 바로 `/login`으로 옮겨(`replace`) 이유를 보인다.
+  - 파일: `web/src/App.tsx`, `web/src/screens/Root.tsx`, `web/src/screens/Users.tsx`, `web/src/screens/Login.tsx`, `web/src/screens/Login.module.css`, `web/src/screens/Landing.tsx`, `web/src/screens/Landing.module.css`, `web/src/components/SiteHeader.tsx`, `web/src/components/SiteHeader.module.css`, `web/src/components/AppFrame.tsx`, `web/src/components/EntryPage.tsx`, `web/src/App.test.tsx`
   - 확인: `web/src/App.test.tsx`에서 표의 칸마다 한 번씩, 로그인 오류, `/`와 `/admin/users`에서 로그아웃과 세션 종료, 연결 실패 뒤 다시 시도하는 동안과 창에 돌아왔을 때 화면이 남아 있는지. 기존 로그인 화면 시험은 `/login`으로 옮긴다
 - [ ] 2. **메인 화면.** 버튼은 모두 `/login`으로 간다. 예시 그림에는 눈에 보이는 `예시` 표시를 두고 스크린 리더에도 알린다. 아래는 담을 내용이고, 문구·배치·모양은 국내외 서비스의 실제 화면을 보고 다듬는다. 위에서부터:
   1. 위 막대: 로고, `Sign in`
@@ -49,6 +52,8 @@
 - `/`는 지금처럼 `/api/me`의 답을 기다렸다가 화면을 정한다. 로그인한 사용자에게 메인 화면이 잠깐 비치지 않는다. 서버가 꺼져 있으면 Cloudflare가 바로 오류로 답한다. 오류 없이 응답만 늦으면 기존 제한 시간(15초, 한 번 다시 시도)까지 로딩이 보인다.
 - 로그인 실패를 서버가 바로 `/login`으로 보내게 하지 않은 것은 서버와 화면의 공개 순서를 맞출 필요가 없게 하려는 것이다.
 - `/login`으로 가는 버튼에만 `as={Link}`를 쓴다. 앱 전체를 astryx의 `LinkProvider`로 감싸면 `GitHub로 로그인`까지 화면 안의 이동이 되어 로그인이 깨진다.
+- 로그아웃은 `flushSync`로 `/`에 먼저 옮긴다. 빼면 `/admin/users`가 로그아웃을 먼저 알고 `/login`으로 보낸다. jsdom 시험은 이 차이를 잡지 못하고, 실제 브라우저에서는 8번 모두 `/login`으로 갔다.
+- React Query는 다시 확인하는 동안 `isError`를 푼다. 보던 화면을 지키려고 실패한 적이 있는지(`errorUpdatedAt`)로 판단한다.
 
 남은 일
 - 3단위의 운영 적용: 이 화면을 함께 공개하고, `/login`을 직접 열어 화면이 나오고 CSP 위반이 없는지 본다.

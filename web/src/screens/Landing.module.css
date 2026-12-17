@@ -1,0 +1,48 @@
+.connection,
+.hero {
+  max-width: calc(1120px + 2 * var(--spacing-6));
+  margin-inline: auto;
+  padding-inline: var(--spacing-6);
+}
+
+.connection {
+  padding-top: var(--spacing-5);
+}
+
+.hero {
+  padding-block: 80px;
+}
+
+.hero h1 {
+  font-size: 48px;
+  letter-spacing: -0.02em;
+  line-height: 62px;
+}
+
+@media (max-width: 767px) {
+  .connection,
+  .hero {
+    padding-inline: var(--spacing-5);
+  }
+
+  .hero {
+    padding-block: 48px;
+  }
+
+  .hero h1 {
+    font-size: 34px;
+    line-height: 45px;
+  }
+}
+
+@media (max-width: 359px) {
+  .connection,
+  .hero {
+    padding-inline: var(--spacing-4);
+  }
+
+  .hero h1 {
+    font-size: 30px;
+    line-height: 40px;
+  }
+}
