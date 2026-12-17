@@ -153,6 +153,9 @@ describe('테마', () => {
     cleanup();
     document.head.innerHTML = html.slice(html.indexOf('<head>') + 6, html.indexOf('</head>'));
     document.documentElement.removeAttribute('data-theme');
+    // 나중에 실행되는 방식으로 바뀌면 다른 색이 먼저 보인다.
+    const script = document.head.querySelector('script[src="/theme.js"]');
+    expect(script?.matches(':not([type], [defer], [async])')).toBe(true);
     new Function(themeScript)();
   };
 
@@ -750,9 +753,15 @@ describe('사용자 페이지', () => {
     open('/admin/users?status=approved&page=2');
     await click('user-1 승인 취소');
     const dialog = await screen.findByRole('alertdialog');
+    // 브라우저는 확인창이 열려 있으면 바깥에 초점을 주지 않지만 jsdom은 준다. 닫힌 뒤에 옮기는지 직접 본다.
+    const openDialogs: number[] = [];
+    document.getElementById('users')?.addEventListener('focus', () => {
+      openDialogs.push(document.querySelectorAll('dialog[open]').length);
+    });
     fireEvent.click(within(dialog).getByRole('button', { name: '승인 취소' }));
     await screen.findByText('user-11');
     expect(names()).toEqual(range(11, 2));
     expect(document.activeElement).toBe(screen.getByRole('tabpanel'));
+    expect(openDialogs).toEqual([0]);
   });
 });
