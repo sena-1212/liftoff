@@ -77,7 +77,7 @@ func TestPrepareSwitchDeployTimeout(t *testing.T) {
 
 			d := New(cli, "kamal-proxy")
 			handle, err := d.PrepareSwitch(t.Context(), "call-1", deploy.SwitchRequest{
-				AppName: "blog", Container: "liftoff-blog-1", Port: 80, Host: "blog.localhost", HealthPath: "/up", DeployTimeout: tt.request,
+				AppName: "blog", Containers: []string{"liftoff-blog-1"}, Port: 80, Host: "blog.localhost", HealthPath: "/up", DeployTimeout: tt.request,
 			})
 			if err != nil || handle != "exec-1" {
 				t.Fatalf("PrepareSwitch = %q, %v", handle, err)
@@ -85,6 +85,46 @@ func TestPrepareSwitchDeployTimeout(t *testing.T) {
 			i := slices.Index(created.Cmd, "--deploy-timeout")
 			if i < 0 || i+1 >= len(created.Cmd) || created.Cmd[i+1] != tt.want {
 				t.Fatalf("command = %v, want --deploy-timeout %s", created.Cmd, tt.want)
+			}
+		})
+	}
+}
+
+// 대상은 컨테이너마다 --target으로 넣는다. 하나면 대상을 하나만 다루던 때와 같은 명령이다.
+func TestPrepareSwitchTargets(t *testing.T) {
+	tests := []struct {
+		name       string
+		containers []string
+		want       []string
+	}{
+		{"one", []string{"liftoff-blog-1"}, []string{"--target", "liftoff-blog-1:80"}},
+		{"two", []string{"liftoff-blog-1", "liftoff-blog-2"}, []string{"--target", "liftoff-blog-1:80", "--target", "liftoff-blog-2:80"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var created struct{ Cmd []string }
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewDecoder(r.Body).Decode(&created)
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprint(w, `{"Id":"exec-1"}`)
+			}))
+			defer server.Close()
+			cli, err := client.New(client.WithHost(server.URL), client.WithAPIVersion("1.53"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cli.Close()
+
+			if _, err := New(cli, "kamal-proxy").PrepareSwitch(t.Context(), "call-1", deploy.SwitchRequest{
+				AppName: "blog", Containers: tt.containers, Port: 80, Host: "blog.localhost", HealthPath: "/up",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want := slices.Concat([]string{"sh", "-c", deployScript, "sh", "call-1", "blog"}, tt.want,
+				[]string{"--host", "blog.localhost", "--health-check-path", "/up", "--deploy-timeout", "30s", "--drain-timeout", "30s"})
+			if !slices.Equal(created.Cmd, want) {
+				t.Fatalf("command = %q, want %q", created.Cmd, want)
 			}
 		})
 	}

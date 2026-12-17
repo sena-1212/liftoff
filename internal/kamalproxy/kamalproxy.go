@@ -100,21 +100,18 @@ func (d *Driver) List(ctx context.Context) (map[string]Service, error) {
 	return services, nil
 }
 
-// Target은 앱의 현재 대상 컨테이너 이름을 돌려준다. 프록시에 그 앱이 없으면 빈 값이다.
-func (d *Driver) Target(ctx context.Context, appName string) (string, error) {
+// Targets는 앱의 현재 대상 컨테이너 이름을 돌려준다. 프록시에 그 앱이 없으면 비어 있다.
+func (d *Driver) Targets(ctx context.Context, appName string) ([]string, error) {
 	services, err := d.List(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	svc, ok := services[appName]
-	if !ok || len(svc.Targets) == 0 {
-		return "", nil
+	var containers []string
+	for _, target := range services[appName].Targets {
+		container, _, _ := strings.Cut(target, ":")
+		containers = append(containers, container)
 	}
-	if len(svc.Targets) != 1 {
-		return "", fmt.Errorf("service %s has %d targets, want 1", appName, len(svc.Targets))
-	}
-	container, _, _ := strings.Cut(svc.Targets[0], ":")
-	return container, nil
+	return containers, nil
 }
 
 // Instance는 프록시 프로세스를 구별하는 값을 돌려준다. 프록시 컨테이너가 재시작하거나 새로 만들어지면 바뀐다.
@@ -139,14 +136,16 @@ func (d *Driver) PrepareSwitch(ctx context.Context, callID string, req deploy.Sw
 	if req.DeployTimeout > 0 {
 		deployTimeout = req.DeployTimeout
 	}
-	cmd := []string{"sh", "-c", deployScript, "sh", callID,
-		req.AppName,
-		"--target", req.Container + ":" + strconv.Itoa(req.Port),
+	cmd := []string{"sh", "-c", deployScript, "sh", callID, req.AppName}
+	for _, container := range req.Containers {
+		cmd = append(cmd, "--target", container+":"+strconv.Itoa(req.Port))
+	}
+	cmd = append(cmd,
 		"--host", req.Host,
 		"--health-check-path", req.HealthPath,
 		"--deploy-timeout", deployTimeout.String(),
 		"--drain-timeout", d.DrainTimeout.String(),
-	}
+	)
 	created, err := d.cli.ExecCreate(ctx, d.container, client.ExecCreateOptions{Cmd: cmd})
 	if err != nil {
 		return "", fmt.Errorf("prepare switch: %w", err)
@@ -182,8 +181,8 @@ func (d *Driver) Observe(ctx context.Context, callID, handle, appName string) (d
 		return obs, err
 	}
 	// 호출 상태를 본 뒤에 대상을 읽는다. 호출이 끝났다고 본 시점보다 대상 조회가 나중이어야 한다.
-	if target, err := d.Target(ctx, appName); err == nil {
-		obs.Target, obs.TargetKnown = target, true
+	if targets, err := d.Targets(ctx, appName); err == nil {
+		obs.Targets, obs.TargetKnown = targets, true
 	}
 	return obs, nil
 }

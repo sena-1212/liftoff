@@ -63,8 +63,8 @@ type ProxyDriver interface {
 	PrepareSwitch(ctx context.Context, callID string, req deploy.SwitchRequest) (handle string, err error)
 	StartSwitch(ctx context.Context, handle string) error
 	Observe(ctx context.Context, callID, handle, appName string) (deploy.SwitchObservation, error)
-	// Target은 앱의 현재 대상 컨테이너를 돌려준다. 없으면 빈 값이다.
-	Target(ctx context.Context, appName string) (string, error)
+	// Targets는 앱의 현재 대상 컨테이너를 모두 돌려준다. 없으면 비어 있다.
+	Targets(ctx context.Context, appName string) ([]string, error)
 	// Timeouts는 헬스체크 대기 시간과 드레인 시간이다. 헬스체크 대기는 전환 요청이 정하지 않았을 때 쓰는 기본값이다.
 	Timeouts() (deployTimeout, drainTimeout time.Duration)
 }
@@ -350,11 +350,11 @@ func (a *Agent) remove(ctx context.Context, cmd CommandMessage) (skipped bool, e
 	// 조회가 돌아오지 않아도 허락 제한 시간에서 멈춘다. 그 뒤로는 어차피 지우지 않는다.
 	targetCtx, cancel := context.WithDeadline(ctx, asked.Add(grantWindow))
 	defer cancel()
-	target, err := a.Proxy.Target(targetCtx, payload.AppName)
+	targets, err := a.Proxy.Targets(targetCtx, payload.AppName)
 	if err != nil {
 		return false, deploy.Failf("container not removed: cannot read proxy target: %v", err)
 	}
-	if target == payload.Container {
+	if slices.Contains(targets, payload.Container) {
 		// 서비스 중이다. 끝났는지 모르는 전환을 막으려고 정지해 둔 컨테이너가 그 뒤에 대상이 됐을 수 있으므로 풀어 둔다.
 		if a.Freezer != nil {
 			if err := a.unpause(ctx, payload.Container); err != nil {
@@ -393,7 +393,7 @@ func (a *Agent) observe(ctx context.Context, cmd CommandMessage) (any, error) {
 		if err != nil {
 			return nil, deploy.Failf("proxy could not be observed: %v", err)
 		}
-		return obs, nil
+		return NewSwitchResult(obs), nil
 	}
 	instanceCtx, cancelInstance := context.WithTimeout(ctx, callTimeout)
 	defer cancelInstance()
@@ -401,12 +401,13 @@ func (a *Agent) observe(ctx context.Context, cmd CommandMessage) (any, error) {
 	if err != nil {
 		return nil, deploy.Failf("proxy could not be observed: %v", err)
 	}
-	res := ObserveResult{SwitchObservation: deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: instance}}
+	obs := deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: instance}
 	targetCtx, cancelTarget := context.WithTimeout(ctx, callTimeout)
 	defer cancelTarget()
-	if target, err := a.Proxy.Target(targetCtx, payload.AppName); err == nil {
-		res.Target, res.TargetKnown = target, true
+	if targets, err := a.Proxy.Targets(targetCtx, payload.AppName); err == nil {
+		obs.Targets, obs.TargetKnown = targets, true
 	}
+	res := ObserveResult{SwitchResult: NewSwitchResult(obs)}
 	if payload.InspectContainer != "" && a.States != nil {
 		// 읽지 못하면 상태를 비워 보낸다. 서버는 모르는 상태로 보고 아무것도 바꾸지 않는다.
 		stateCtx, cancelState := context.WithTimeout(ctx, callTimeout)
@@ -450,11 +451,11 @@ func (a *Agent) restart(ctx context.Context, cmd CommandMessage) (result any, sk
 	if state != ContainerStopped {
 		return RestartResult{State: state}, false, nil
 	}
-	target, err := a.Proxy.Target(readCtx, payload.AppName)
+	targets, err := a.Proxy.Targets(readCtx, payload.AppName)
 	if err != nil {
 		return nil, false, deploy.Failf("container not restarted: cannot read proxy target: %v", err)
 	}
-	if target != payload.Container {
+	if !slices.Contains(targets, payload.Container) {
 		return RestartResult{State: state}, false, nil
 	}
 	// 상태와 대상을 읽는 사이 허락 제한 시간이 지났으면 다른 서버가 차례를 넘겨받았을 수 있다.
@@ -496,7 +497,7 @@ func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skip
 	if err != nil {
 		return nil, false, deploy.Failf("nothing removed: cannot read the proxy instance: %v", err)
 	}
-	target, err := a.Proxy.Target(readCtx, payload.AppName)
+	targets, err := a.Proxy.Targets(readCtx, payload.AppName)
 	if err != nil {
 		return nil, false, deploy.Failf("nothing removed: cannot read proxy target: %v", err)
 	}
@@ -522,11 +523,11 @@ func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skip
 		}
 	}
 	for _, name := range present {
-		if name == target {
+		if slices.Contains(targets, name) {
 			continue
 		}
 		// 지우기 직전마다 대상을 다시 읽는다. 여러 개를 지우는 사이에 대상이 바뀔 수 있다.
-		if target, err = a.Proxy.Target(readCtx, payload.AppName); err != nil {
+		if targets, err = a.Proxy.Targets(readCtx, payload.AppName); err != nil {
 			a.Log.Warn("sweep stopped: cannot read proxy target", "error", err)
 			break
 		}
@@ -537,7 +538,7 @@ func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skip
 			a.Log.Warn("sweep stopped: the grant window has passed", "command", cmd.ID)
 			break
 		}
-		if name == target {
+		if slices.Contains(targets, name) {
 			continue
 		}
 		// 제한 시간을 넘긴 후보는 지워졌는지 모르므로 어느 쪽에도 넣지 않는다.
@@ -605,21 +606,21 @@ func (a *Agent) abort(ctx context.Context, cmd CommandMessage) (result any, skip
 		}
 		return deploy.Failf(format, args...)
 	}
-	target, err := a.Proxy.Target(ctx, payload.AppName)
+	targets, err := a.Proxy.Targets(ctx, payload.AppName)
 	if err != nil {
 		return nil, false, deploy.Failf("nothing changed: cannot read proxy target: %v", err)
 	}
-	if target != payload.Container {
+	if !slices.Contains(targets, payload.Container) {
 		if err := a.Freezer.Pause(ctx, payload.Container); err != nil {
 			// 정지 요청이 처리됐는지 알 수 없을 수 있으므로 풀어 둔다.
 			return nil, false, undo("nothing changed: %v", err)
 		}
 		sleep(ctx, abortSettleDelay)
-		if target, err = a.Proxy.Target(ctx, payload.AppName); err != nil {
+		if targets, err = a.Proxy.Targets(ctx, payload.AppName); err != nil {
 			return nil, false, undo("nothing changed: cannot read proxy target after pausing: %v", err)
 		}
 	}
-	if target == payload.Container {
+	if slices.Contains(targets, payload.Container) {
 		// 서비스 중인 컨테이너다. 앞선 abort가 정지한 채 중단됐을 수 있으므로 처음부터 대상이었어도 푼다.
 		if err := a.unpause(ctx, payload.Container); err != nil {
 			return nil, false, fmt.Errorf("the current proxy target may be left paused: %w", err)
@@ -649,14 +650,17 @@ func (a *Agent) unpause(ctx context.Context, name string) error {
 
 // switchTraffic은 전환(switch)과 다시 등록(register)을 실행한다. 둘 다 프록시에 대상을 설치하는 같은 호출이다.
 func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
-	var req deploy.SwitchRequest
-	if err := json.Unmarshal(cmd.Payload, &req); err != nil {
+	var payload SwitchPayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return nil, false, deploy.Failf("invalid switch payload: %v", err)
 	}
+	req := payload.Request()
 	a.hold(ctx, "switch")
 	if a.ProxyNetworks != nil {
-		if err := a.ensureProxyAttached(ctx, req.Container); err != nil {
-			return nil, false, deploy.Failf("switch could not attach proxy to app network: %v", err)
+		for _, container := range req.Containers {
+			if err := a.ensureProxyAttached(ctx, container); err != nil {
+				return nil, false, deploy.Failf("switch could not attach proxy to app network: %v", err)
+			}
 		}
 	}
 	// 여기서 실패하면 전환 호출은 시작되지 않았으므로 확실한 실패다. 제한 시간을 넘긴 것도 같다.
@@ -698,7 +702,8 @@ func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result a
 	var observeErr error
 	for {
 		obs, err := a.Proxy.Observe(switchCtx, cmd.ID, handle, req.AppName)
-		if err == nil && !obs.TargetKnown {
+		res := NewSwitchResult(obs)
+		if err == nil && !res.TargetKnown {
 			err = errors.New("proxy target could not be read")
 		}
 		observeErr = err
@@ -711,7 +716,7 @@ func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result a
 			// 시작 요청이 아직 반영되지 않았을 수 있다.
 		case obs.Call == deploy.CallSucceeded, obs.Call == deploy.CallRejected:
 			a.hold(ctx, "switched")
-			return obs, false, nil
+			return res, false, nil
 		default:
 			// 호출이 끝나는 것을 보지 못했다(유실, 정보 없음, 시작 실패). 프록시 안에서 계속될 수 있으므로 끝난 명령의
 			// 결과로 보내지 않는다. 결과를 모른다고 알리면 서버가 이 호출을 열린 채로 두고 확정 절차가 조회로 정한다.

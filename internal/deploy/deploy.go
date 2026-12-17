@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/gitref"
@@ -124,9 +125,12 @@ type SwitchRequest struct {
 	DeploymentID int64
 	AppName      string
 	Host         string // 앱 주소의 호스트 이름
-	Container    string // 새 대상 컨테이너
-	Port         int
-	HealthPath   string
+	// Containers는 전환한 뒤의 프록시 대상 전체다. 하나씩 교체하는 중에는 새 컨테이너와 이전 컨테이너가 섞인다.
+	Containers []string
+	// Added는 Containers 가운데 이 전환이 새로 넣는 컨테이너다.
+	Added      []string
+	Port       int
+	HealthPath string
 	// DeployTimeout은 새 대상의 헬스체크를 기다리는 시간이다. 0이면 프록시 구현의 기본값을 쓴다.
 	// 이 필드를 모르는 옛 에이전트는 무시하고 자기 설정을 쓴다.
 	DeployTimeout time.Duration
@@ -158,8 +162,10 @@ type Job struct {
 	PreviousStopTimeout time.Duration
 	// Image가 있으면 빌드하지 않고 그 이미지를 쓴다(롤백).
 	Image string
-	// PreviousContainer는 지금 서비스 중인 컨테이너다. 첫 배포면 비어 있다.
-	PreviousContainer string
+	// Containers는 이 배포가 띄울 컨테이너의 이름이다. 하나 이상이어야 한다.
+	Containers []string
+	// PreviousContainers는 지금 서비스 중인 컨테이너다. 첫 배포면 비어 있다.
+	PreviousContainers []string
 }
 
 // Outcome은 흐름이 어떻게 끝났는지다.
@@ -181,7 +187,8 @@ type Result struct {
 	Reason    string // 실패 이유
 	Image     string // 쓴 이미지
 	CommitSHA string // 빌드가 정한 커밋
-	Container string // 새 컨테이너 이름(띄우기 전이면 빈 값)
+	// Containers는 실행을 시도한 새 컨테이너다. 띄우기 전이면 비어 있다.
+	Containers []string
 	// KeepContainer가 true면 실패했지만 새 컨테이너를 남겨 두었다.
 	KeepContainer bool
 	Err           error // Unknown일 때의 원인
@@ -236,45 +243,72 @@ func (f Flow) Run(ctx context.Context, job Job, rec Recorder) Result {
 		return f.stop(ctx, rec, job, res, StageBuild, err)
 	}
 
-	container := ContainerName(job.AppName, job.DeploymentID)
-	err := f.Runtime.Start(ctx, ContainerSpec{
-		Name:         container,
-		Image:        res.Image,
-		AppID:        job.AppID,
-		AppName:      job.AppName,
-		DeploymentID: job.DeploymentID,
+	if len(job.Containers) == 0 {
+		return f.stop(ctx, rec, job, res, StageStart, Failf("the deployment has no container to start"))
+	}
+	// 교체하는 동안 새것과 이전 것을 모두 띄워 두지 않도록 컨테이너를 하나씩 교체한다.
+	previous := slices.DeleteFunc(slices.Clone(job.PreviousContainers), func(name string) bool {
+		return slices.Contains(job.Containers, name)
 	})
-	// 실행이 실패했어도 컨테이너가 만들어졌을 수 있으므로 이름을 남겨 정리 대상에 넣는다.
-	res.Container = container
-	if err != nil {
-		return f.stop(ctx, rec, job, res, StageStart, err)
-	}
-	if err := rec.StageCompleted(ctx, StageStart, res); err != nil {
-		return f.stop(ctx, rec, job, res, StageStart, err)
-	}
+	last := len(job.Containers) - 1
+	for i, container := range job.Containers {
+		// 첫 전환이 끝난 뒤에는 새것과 이전 것이 함께 서비스 중이다. 그때 멈추면 어떤 오류든 결과를 알 수 없는 것으로 끝낸다.
+		stop := func(stage Stage, err error) Result {
+			if i == 0 {
+				return f.stop(ctx, rec, job, res, stage, err)
+			}
+			res.Outcome, res.Stage, res.Err = Unknown, stage, err
+			return res
+		}
 
-	err = f.Proxy.Switch(ctx, SwitchRequest{
-		DeploymentID:  job.DeploymentID,
-		AppName:       job.AppName,
-		Host:          job.Host,
-		Container:     container,
-		Port:          job.Port,
-		HealthPath:    job.HealthPath,
-		DeployTimeout: job.DeployTimeout,
-	})
-	if err != nil {
-		return f.stop(ctx, rec, job, res, StageSwitch, err)
+		err := f.Runtime.Start(ctx, ContainerSpec{
+			Name:         container,
+			Image:        res.Image,
+			AppID:        job.AppID,
+			AppName:      job.AppName,
+			DeploymentID: job.DeploymentID,
+		})
+		// 실행이 실패했어도 컨테이너가 만들어졌을 수 있으므로 이름을 남겨 정리 대상에 넣는다.
+		res.Containers = append(res.Containers, container)
+		if err != nil {
+			return stop(StageStart, err)
+		}
+		if err := rec.StageCompleted(ctx, StageStart, res); err != nil {
+			return stop(StageStart, err)
+		}
+
+		// 이번에 빠지는 이전 컨테이너는 같은 자리의 하나다. 남는 이전 컨테이너는 마지막 전환에서 모두 뺀다.
+		targets := slices.Clone(job.Containers[:i+1])
+		if i < last {
+			targets = append(targets, previous[min(i+1, len(previous)):]...)
+		}
+		err = f.Proxy.Switch(ctx, SwitchRequest{
+			DeploymentID:  job.DeploymentID,
+			AppName:       job.AppName,
+			Host:          job.Host,
+			Containers:    targets,
+			Added:         []string{container},
+			Port:          job.Port,
+			HealthPath:    job.HealthPath,
+			DeployTimeout: job.DeployTimeout,
+		})
+		if err != nil {
+			return stop(StageSwitch, err)
+		}
+		if i < last && i < len(previous) {
+			_ = f.Runtime.Remove(ctx, previous[i], WithStopTimeout(job.PreviousStopTimeout))
+		}
 	}
 
 	res.Outcome = Succeeded
 	if err := rec.Finished(ctx, res); err != nil {
 		// 전환은 됐지만 기록하지 못했다. 이전 컨테이너를 지우지 않고 확인을 맡긴다.
-		return Result{Outcome: Unknown, Stage: StageSwitch, Image: res.Image, Container: container, Err: err}
+		return Result{Outcome: Unknown, Stage: StageSwitch, Image: res.Image, Containers: res.Containers, Err: err}
 	}
-	// 전환과 드레인이 끝났고 결과도 기록했으므로 이전 컨테이너를 지운다.
+	// 전환과 드레인이 끝났고 결과도 기록했으므로 마지막 전환에서 빠진 이전 컨테이너를 지운다.
 	// 지우지 못해도 배포는 성공이다. 남은 컨테이너는 점검에서 정리한다.
-	if job.PreviousContainer != "" && job.PreviousContainer != container {
-		_ = f.Runtime.Remove(ctx, job.PreviousContainer, WithStopTimeout(job.PreviousStopTimeout))
+	for _, name := range previous[min(last, len(previous)):] {
+		_ = f.Runtime.Remove(ctx, name, WithStopTimeout(job.PreviousStopTimeout))
 	}
 	return res
 }
@@ -297,11 +331,13 @@ func (f Flow) stop(ctx context.Context, rec Recorder, job Job, res Result, stage
 		return res
 	}
 	if recErr := rec.Finished(ctx, res); recErr != nil {
-		return Result{Outcome: Unknown, Stage: stage, Image: res.Image, Container: res.Container, Err: recErr}
+		return Result{Outcome: Unknown, Stage: stage, Image: res.Image, Containers: res.Containers, Err: recErr}
 	}
 	// 실패하거나 취소된 배포의 새 컨테이너는 남기지 않는다.
-	if res.Container != "" && !res.KeepContainer {
-		_ = f.Runtime.Remove(ctx, res.Container, WithStopTimeout(job.StopTimeout))
+	if !res.KeepContainer {
+		for _, name := range res.Containers {
+			_ = f.Runtime.Remove(ctx, name, WithStopTimeout(job.StopTimeout))
+		}
 	}
 	return res
 }

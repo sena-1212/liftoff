@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -106,7 +107,7 @@ type FakeProxy struct {
 	Err error
 
 	mu       sync.Mutex
-	targets  map[string]string
+	targets  map[string][]string
 	requests []SwitchRequest
 }
 
@@ -125,17 +126,17 @@ func (p *FakeProxy) Switch(ctx context.Context, req SwitchRequest) error {
 		return p.Err
 	}
 	if p.targets == nil {
-		p.targets = map[string]string{}
+		p.targets = map[string][]string{}
 	}
-	p.targets[req.AppName] = req.Container
+	p.targets[req.AppName] = slices.Clone(req.Containers)
 	return nil
 }
 
-// Target은 앱의 현재 대상 컨테이너다. 없으면 빈 값이다.
-func (p *FakeProxy) Target(appName string) string {
+// Targets는 앱의 현재 대상 컨테이너다. 없으면 비어 있다.
+func (p *FakeProxy) Targets(appName string) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.targets[appName]
+	return slices.Clone(p.targets[appName])
 }
 
 // MemoryRecorder는 진행과 결과를 메모리에 적는다.

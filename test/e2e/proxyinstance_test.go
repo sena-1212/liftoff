@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func TestProxyFactsCallRecordsTheProxyItRanIn(t *testing.T) {
 		}
 	})
 	handle, err := driver.PrepareSwitch(ctx, callID, deploy.SwitchRequest{
-		AppName: f.service, Host: f.host, Container: a, Port: appPort, HealthPath: appHealthPath,
+		AppName: f.service, Host: f.host, Containers: []string{a}, Port: appPort, HealthPath: appHealthPath,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +51,7 @@ func TestProxyFactsCallRecordsTheProxyItRanIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if obs.Call != deploy.CallSucceeded || obs.Target != a || obs.CallProxy != before || obs.ProxyInstance != before {
+	if obs.Call != deploy.CallSucceeded || !slices.Equal(obs.Targets, []string{a}) || obs.CallProxy != before || obs.ProxyInstance != before {
 		t.Fatalf("observation = %+v, want a succeeded call that ran in proxy %s", obs, before)
 	}
 

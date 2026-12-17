@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func image(id int64) string { return fmt.Sprintf("sha256:image-%d", id) }
 func (f *fixture) finish(job queue.Job, outcome deploy.Outcome) {
 	f.t.Helper()
 	ctx := context.Background()
-	res := deploy.Result{Outcome: outcome, Image: job.Image, Container: deploy.ContainerName(job.AppName, job.DeploymentID)}
+	res := deploy.Result{Outcome: outcome, Image: job.Image, Containers: []string{deploy.ContainerName(job.AppName, job.DeploymentID)}}
 	if res.Image == "" {
 		res.Image = image(job.DeploymentID)
 	}
@@ -163,7 +164,7 @@ func TestRollbackTargetRules(t *testing.T) {
 	// 롤백은 빌드하지 않고 대상 기록의 이미지를 쓰며, 지금 서비스 중인 컨테이너를 이전 것으로 안다.
 	job := f.claim()
 	if job == nil || job.DeploymentID != id || job.Kind != store.KindRollback || job.Image != image(a.ID) ||
-		job.PreviousContainer != deploy.ContainerName("blog", b.ID) {
+		!slices.Equal(job.PreviousContainers, []string{deploy.ContainerName("blog", b.ID)}) {
 		t.Fatalf("rollback job = %+v", job)
 	}
 	if got := job.DeployJob("").Image; got != image(a.ID) {
@@ -240,8 +241,9 @@ func TestRollbackCancelsWorkBeforeSwitch(t *testing.T) {
 		t.Fatalf("claim after cancel = %+v, want the rollback %d", rollback, id)
 	}
 	canceled, err := f.q.CanceledBy(ctx, *rollback)
-	if err != nil || len(canceled) != 1 || canceled[0] != running.ID {
-		t.Fatalf("CanceledBy = %v, %v; want [%d]", canceled, err, running.ID)
+	if err != nil || len(canceled) != 1 || canceled[0].ID != running.ID ||
+		!slices.Equal(canceled[0].Containers, []string{deploy.ContainerName("blog", running.ID)}) {
+		t.Fatalf("CanceledBy = %+v, %v; want deployment %d and its container", canceled, err, running.ID)
 	}
 	// 멈춘 동안의 push는 건너뜀으로 기록되고 가져갈 것이 없다.
 	later := f.push(blog)
@@ -681,7 +683,7 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 				}
 			}
 			time.Sleep(time.Duration(r.IntN(6)) * time.Millisecond)
-			res := deploy.Result{Outcome: deploy.Succeeded, Image: job.Image, Container: deploy.ContainerName("blog", job.DeploymentID)}
+			res := deploy.Result{Outcome: deploy.Succeeded, Image: job.Image, Containers: []string{deploy.ContainerName("blog", job.DeploymentID)}}
 			if res.Image == "" {
 				res.Image = image(job.DeploymentID)
 			}

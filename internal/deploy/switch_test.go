@@ -7,11 +7,15 @@ import (
 
 func TestJudgeSwitch(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	grant := SwitchGrant{Container: "new", ProxyInstance: "p1", StartBy: now.Add(10 * time.Second), Deadline: now.Add(time.Minute)}
-	startMissed := SwitchGrant{Container: "new", ProxyInstance: "p1", StartBy: now.Add(-time.Second), Deadline: now.Add(time.Minute)}
-	past := SwitchGrant{Container: "new", ProxyInstance: "p1", StartBy: now.Add(-time.Minute), Deadline: now.Add(-time.Second)}
+	grant := SwitchGrant{Containers: []string{"new"}, Added: []string{"new"}, ProxyInstance: "p1", StartBy: now.Add(10 * time.Second), Deadline: now.Add(time.Minute)}
+	startMissed := SwitchGrant{Containers: []string{"new"}, Added: []string{"new"}, ProxyInstance: "p1", StartBy: now.Add(-time.Second), Deadline: now.Add(time.Minute)}
+	past := SwitchGrant{Containers: []string{"new"}, Added: []string{"new"}, ProxyInstance: "p1", StartBy: now.Add(-time.Minute), Deadline: now.Add(-time.Second)}
 	obs := func(call CallState, target string) SwitchObservation {
-		return SwitchObservation{Call: call, ProxyInstance: "p1", TargetKnown: true, Target: target}
+		o := SwitchObservation{Call: call, ProxyInstance: "p1", TargetKnown: true}
+		if target != "" {
+			o.Targets = []string{target}
+		}
+		return o
 	}
 	restarted := func(call CallState, target string) SwitchObservation {
 		o := obs(call, target)
@@ -94,7 +98,7 @@ func TestJudgeSwitch(t *testing.T) {
 // 성공으로 정해도 이전 대상의 드레인이 끝났다는 근거가 있을 때만 Drained다.
 func TestJudgeSwitchDrained(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	grant := SwitchGrant{Container: "new", ProxyInstance: "p1", Deadline: now.Add(time.Minute)}
+	grant := SwitchGrant{Containers: []string{"new"}, Added: []string{"new"}, ProxyInstance: "p1", Deadline: now.Add(time.Minute)}
 	tests := []struct {
 		name      string
 		call      CallState
@@ -115,10 +119,40 @@ func TestJudgeSwitchDrained(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			obs := SwitchObservation{Call: tt.call, ProxyInstance: tt.instance, CallProxy: tt.callProxy, TargetKnown: true, Target: "new"}
+			obs := SwitchObservation{Call: tt.call, ProxyInstance: tt.instance, CallProxy: tt.callProxy, TargetKnown: true, Targets: []string{"new"}}
 			got := JudgeSwitch(grant, obs, tt.now)
 			if got.Verdict != SwitchSucceeded || got.Drained != tt.want {
 				t.Fatalf("JudgeSwitch() = %+v, want succeeded with drained %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// 전환은 프록시의 대상이 설치하려는 목록과 같을 때만 성공이다. 순서는 상관없고, 일부만 같거나 목록이 비면 성공이 아니다.
+func TestJudgeSwitchComparesAllTargets(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		containers []string
+		targets    []string
+		want       Verdict
+	}{
+		{"same", []string{"new", "old"}, []string{"new", "old"}, SwitchSucceeded},
+		{"another order", []string{"new", "old"}, []string{"old", "new"}, SwitchSucceeded},
+		{"a container is missing", []string{"new", "old"}, []string{"new"}, SwitchFailed},
+		{"a target remains", []string{"new"}, []string{"new", "old"}, SwitchFailed},
+		{"one differs", []string{"new", "old"}, []string{"new", "older"}, SwitchFailed},
+		{"nothing in common", []string{"new", "old"}, []string{"older", "oldest"}, SwitchFailed},
+		{"no target", []string{"new", "old"}, nil, SwitchFailed},
+		{"no containers and no target", nil, nil, SwitchFailed},
+		{"no containers", nil, []string{"old"}, SwitchFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			grant := SwitchGrant{Containers: tt.containers, ProxyInstance: "p1", Deadline: now.Add(time.Minute)}
+			obs := SwitchObservation{Call: CallSucceeded, ProxyInstance: "p1", CallProxy: "p1", TargetKnown: true, Targets: tt.targets}
+			if got := JudgeSwitch(grant, obs, now); got.Verdict != tt.want {
+				t.Fatalf("JudgeSwitch() = %+v, want %s", got, tt.want)
 			}
 		})
 	}

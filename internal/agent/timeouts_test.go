@@ -22,9 +22,9 @@ func TestSwitchUsesTheRequestedDeployTimeout(t *testing.T) {
 		{"set by the app", 2 * time.Minute, 2 * time.Minute},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := deploy.SwitchRequest{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost", DeployTimeout: tt.request}
+			req := SwitchPayload{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost", DeployTimeout: tt.request}
 			server := newFakeServer(true, command(t, "c-switch", KindSwitch, req))
-			proxy := &fakeProxy{target: "liftoff-blog-1"}
+			proxy := &fakeProxy{targets: []string{"liftoff-blog-1"}}
 			runAgent(t, server, &deploy.FakeRuntime{}, proxy, &deploy.FakeBuilder{}, 1)
 
 			var info SwitchGrantInfo
@@ -58,7 +58,7 @@ func TestRemoveAndSweepPassTheStopTimeout(t *testing.T) {
 			Remove:       []string{"liftoff-blog-3", "liftoff-blog-4"},
 			StopTimeouts: map[string]time.Duration{"liftoff-blog-3": 20 * time.Second, "liftoff-blog-4": 3 * time.Second}}),
 	)
-	runSwitchAgent(t, server, runtime, &fakeProxy{target: "liftoff-blog-5"}, 3)
+	runSwitchAgent(t, server, runtime, &fakeProxy{targets: []string{"liftoff-blog-5"}}, 3)
 
 	for _, id := range []string{"c-remove", "c-remove-default", "c-sweep"} {
 		if got := server.results[id]; got.Outcome != OutcomeOK {

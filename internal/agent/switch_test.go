@@ -26,12 +26,12 @@ func (p restartingProxy) Instance(ctx context.Context) (string, error) {
 // 허락을 구할 때 알리는 프록시 인스턴스는 호출을 준비한 뒤에 읽은 것이어야 한다.
 // 준비 전에 읽은 값을 알리면 서버가 새 프록시에서 도는 호출을 재시작으로 사라진 것으로 본다.
 func TestSwitchReportsProxyInstanceReadAfterPrepare(t *testing.T) {
-	req := deploy.SwitchRequest{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
+	req := SwitchPayload{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
 	server := newFakeServer(true, command(t, "c-switch", KindSwitch, req))
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: &deploy.FakeRuntime{},
-		Proxy:      restartingProxy{&fakeProxy{target: "liftoff-blog-1"}},
+		Proxy:      restartingProxy{&fakeProxy{targets: []string{"liftoff-blog-1"}}},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	finished := make(chan struct{})
@@ -86,11 +86,11 @@ func (p lostCallProxy) Observe(ctx context.Context, callID, handle, appName stri
 // 호출이 끝나는 것을 보지 못했으면 대상이 무엇으로 조회되든 끝난 결과로 보내지 않고 결과를 모른다고 알린다.
 // 그래야 서버가 그 호출을 열린 채로 두고, 확정 절차가 끝난 것을 확인하기 전에는 그 앱의 다음 일을 시작하지 않는다.
 func TestSwitchReportsUnknownWhenCallWasNotSeenToFinish(t *testing.T) {
-	req := deploy.SwitchRequest{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
+	req := SwitchPayload{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
 	for _, kind := range []string{KindSwitch, KindRegister} {
 		t.Run(kind, func(t *testing.T) {
 			server := newFakeServer(true, command(t, "c-1", kind, req))
-			runSwitchAgent(t, server, &deploy.FakeRuntime{}, lostCallProxy{&fakeProxy{target: "liftoff-blog-1"}}, 1)
+			runSwitchAgent(t, server, &deploy.FakeRuntime{}, lostCallProxy{&fakeProxy{targets: []string{"liftoff-blog-1"}}}, 1)
 			got := server.results["c-1"]
 			if got.Outcome != OutcomeUnknown || len(got.Result) != 0 {
 				t.Fatalf("result = %+v, want an unknown outcome without an observation", got)
@@ -106,17 +106,17 @@ type movingProxy struct {
 	candidates []string
 }
 
-func (p movingProxy) Target(ctx context.Context, appName string) (string, error) {
+func (p movingProxy) Targets(ctx context.Context, appName string) ([]string, error) {
 	left := p.runtime.Containers()
 	if len(left) == len(p.candidates)+1 {
-		return p.target, nil
+		return p.targets, nil
 	}
 	for _, name := range p.candidates {
 		if _, ok := left[name]; ok {
-			return name, nil
+			return []string{name}, nil
 		}
 	}
-	return "", nil
+	return nil, nil
 }
 
 // 정리는 컨테이너를 지우기 직전마다 프록시의 대상을 다시 읽는다. 지우는 사이에 대상이 된 컨테이너는 지우지 않는다.
@@ -127,7 +127,7 @@ func TestSweepRereadsTargetBeforeEachRemoval(t *testing.T) {
 	}
 	// 처음 대상은 1이고 기록상 서비스 중이라 후보가 아니다. 2와 3 가운데 하나가 지워지면 남은 쪽이 대상이 된다.
 	proxy := movingProxy{
-		fakeProxy: &fakeProxy{target: "liftoff-blog-1"}, runtime: runtime,
+		fakeProxy: &fakeProxy{targets: []string{"liftoff-blog-1"}}, runtime: runtime,
 		candidates: []string{"liftoff-blog-2", "liftoff-blog-3"},
 	}
 	server := newFakeServer(true, command(t, "c-sweep", KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-2", "liftoff-blog-3"}}))
@@ -149,7 +149,7 @@ func TestSweepStopsAfterGrantWindow(t *testing.T) {
 	server := newFakeServer(true, command(t, "c-sweep", KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-1"}}))
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: &fakeProxy{target: "other"},
+		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: &fakeProxy{targets: []string{"other"}},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		// 컨테이너 목록을 읽은 뒤 제한 시간보다 오래 멈춘 것으로 만든다.
 		Hold: func(ctx context.Context, point string) {

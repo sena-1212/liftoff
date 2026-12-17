@@ -123,9 +123,78 @@ type ObservePayload struct {
 	InspectContainer string `json:"inspect_container,omitempty"`
 }
 
+// SwitchPayload는 switch, register 명령의 내용이다. 컨테이너는 하나만 보낼 수 있다.
+// 필드 이름은 옛 서버·에이전트가 쓰는 그대로다(JSON 이름을 따로 두지 않은 때부터 쓴 형식이고 DB에도 남아 있다).
+type SwitchPayload struct {
+	DeploymentID  int64
+	AppName       string
+	Host          string
+	Container     string
+	Port          int
+	HealthPath    string
+	DeployTimeout time.Duration
+}
+
+// NewSwitchPayload는 전환 요청을 보낼 형식으로 바꾼다. 컨테이너가 하나가 아니면 보낼 수 없으므로 *deploy.Failure를 돌려준다.
+func NewSwitchPayload(req deploy.SwitchRequest) (SwitchPayload, error) {
+	if len(req.Containers) != 1 {
+		return SwitchPayload{}, deploy.Failf("cannot switch to %d containers: the agent protocol carries exactly one", len(req.Containers))
+	}
+	return SwitchPayload{
+		DeploymentID: req.DeploymentID, AppName: req.AppName, Host: req.Host, Container: req.Containers[0],
+		Port: req.Port, HealthPath: req.HealthPath, DeployTimeout: req.DeployTimeout,
+	}, nil
+}
+
+// Request는 받은 내용을 전환 요청으로 바꾼다. 컨테이너가 하나이므로 그것이 대상 전체이자 새로 넣는 컨테이너다.
+func (p SwitchPayload) Request() deploy.SwitchRequest {
+	req := deploy.SwitchRequest{
+		DeploymentID: p.DeploymentID, AppName: p.AppName, Host: p.Host,
+		Port: p.Port, HealthPath: p.HealthPath, DeployTimeout: p.DeployTimeout,
+	}
+	if p.Container != "" {
+		req.Containers, req.Added = []string{p.Container}, []string{p.Container}
+	}
+	return req
+}
+
+// SwitchResult는 switch, register 명령의 결과이고, 전환 호출을 조회한 observe 명령의 결과다. 대상은 하나만 알릴 수 있다.
+// 필드 이름은 SwitchPayload처럼 옛 서버·에이전트가 쓰는 그대로다.
+type SwitchResult struct {
+	Call          deploy.CallState
+	Reason        string
+	ProxyInstance string
+	CallProxy     string
+	TargetKnown   bool
+	Target        string // 대상이 없으면 빈 값
+}
+
+// NewSwitchResult는 조회 결과를 보낼 형식으로 바꾼다. 대상이 둘 이상이면 알릴 수 없으므로 읽지 못한 것으로 한다.
+func NewSwitchResult(obs deploy.SwitchObservation) SwitchResult {
+	res := SwitchResult{Call: obs.Call, Reason: obs.Reason, ProxyInstance: obs.ProxyInstance, CallProxy: obs.CallProxy}
+	if obs.TargetKnown && len(obs.Targets) <= 1 {
+		res.TargetKnown = true
+		if len(obs.Targets) == 1 {
+			res.Target = obs.Targets[0]
+		}
+	}
+	return res
+}
+
+// Observation은 받은 결과를 조회 결과로 바꾼다.
+func (r SwitchResult) Observation() deploy.SwitchObservation {
+	obs := deploy.SwitchObservation{
+		Call: r.Call, Reason: r.Reason, ProxyInstance: r.ProxyInstance, CallProxy: r.CallProxy, TargetKnown: r.TargetKnown,
+	}
+	if r.Target != "" {
+		obs.Targets = []string{r.Target}
+	}
+	return obs
+}
+
 // ObserveResult는 observe 명령의 결과다. 조회 결과에 컨테이너 상태를 덧붙인다(JSON에서는 같은 단계에 놓인다).
 type ObserveResult struct {
-	deploy.SwitchObservation
+	SwitchResult
 	// Container는 InspectContainer의 상태다. 요청하지 않았거나 읽지 못했거나 옛 에이전트면 비어 있다.
 	Container *ContainerStatus `json:"container,omitempty"`
 }
@@ -210,10 +279,8 @@ type SwitchGrantInfo struct {
 	DrainTimeout  time.Duration `json:"drain_timeout"`
 }
 
-// build, start, switch, register 명령의 내용은 각각 deploy.BuildRequest, deploy.ContainerSpec,
-// deploy.SwitchRequest, deploy.SwitchRequest다. switch, register 명령의 결과는 deploy.SwitchObservation이고,
-// observe 명령의 결과는 그것을 담은 ObserveResult다.
+// build, start 명령의 내용은 각각 deploy.BuildRequest, deploy.ContainerSpec이다.
 var (
 	_ = deploy.BuildRequest{}
-	_ = deploy.SwitchObservation{}
+	_ = deploy.ContainerSpec{}
 )

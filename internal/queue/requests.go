@@ -319,24 +319,31 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int
 	return id, nil
 }
 
-// CanceledBy는 job(롤백)이 접수될 때 취소한 기록의 ID를 돌려준다. 그 기록들의 컨테이너는 이 롤백이 지운다.
-func (q *Queue) CanceledBy(ctx context.Context, job Job) ([]int64, error) {
+// CanceledDeployment는 롤백이 접수될 때 취소한 기록이다.
+type CanceledDeployment struct {
+	ID         int64
+	Containers []string // 그 기록의 컨테이너(containersOf). 띄우지 않았을 수도 있다
+	// StopTimeout은 그 기록이 시작할 때 고정한 종료 대기다. 시작한 적이 없거나 정하지 않았으면 0이다.
+	StopTimeout time.Duration
+}
+
+// CanceledBy는 job(롤백)이 접수될 때 취소한 기록을 돌려준다. 그 기록들의 컨테이너는 이 롤백이 지운다.
+func (q *Queue) CanceledBy(ctx context.Context, job Job) ([]CanceledDeployment, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
-	rows, err := q.pool.Query(ctx, `SELECT id FROM deployments WHERE canceled_by_id = $1 ORDER BY id`, job.DeploymentID)
+	rows, err := q.pool.Query(ctx, `
+		SELECT id, COALESCE(stop_timeout_seconds, 0) FROM deployments WHERE canceled_by_id = $1 ORDER BY id`, job.DeploymentID)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
-}
-
-// StopTimeoutOf는 그 기록이 시작할 때 고정한 종료 대기다. 시작한 적이 없거나 정하지 않았으면 0이다.
-func (q *Queue) StopTimeoutOf(ctx context.Context, deploymentID int64) (time.Duration, error) {
-	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
-	defer cancel()
-	var seconds int
-	err := q.pool.QueryRow(ctx, `SELECT COALESCE(stop_timeout_seconds, 0) FROM deployments WHERE id = $1`, deploymentID).Scan(&seconds)
-	return time.Duration(seconds) * time.Second, err
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (CanceledDeployment, error) {
+		var d CanceledDeployment
+		var seconds int
+		err := row.Scan(&d.ID, &seconds)
+		d.Containers = containersOf(job.AppName, d.ID)
+		d.StopTimeout = time.Duration(seconds) * time.Second
+		return d, err
+	})
 }
 
 // sqlStartOpen은 기록 d의 컨테이너 실행 명령 가운데 허락받고 아직 결과가 없는 것이 있는지다.

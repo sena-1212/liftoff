@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -481,21 +482,17 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 // removeCanceled는 job(롤백)이 접수될 때 취소한 배포의 컨테이너를 지운다.
 // 여기서 지우지 못한 컨테이너는 주기 점검이 정리한다.
 func (r *Runner) removeCanceled(ctx context.Context, log *slog.Logger, job queue.Job, exec *Executor) {
-	ids, err := r.Queue.CanceledBy(ctx, job)
+	canceled, err := r.Queue.CanceledBy(ctx, job)
 	if err != nil {
 		log.Error("could not list the deployments this rollback canceled", "error", err)
 		return
 	}
-	for _, id := range ids {
-		r.waitStartSettled(ctx, id)
-		name := deploy.ContainerName(job.AppName, id)
-		stop, err := r.Queue.StopTimeoutOf(ctx, id)
-		if err != nil {
-			log.Warn("could not read the stop timeout of a canceled deployment", "deployment", id, "error", err)
-			continue
-		}
-		if err := exec.Remove(ctx, name, deploy.WithStopTimeout(stop)); err != nil {
-			log.Warn("could not remove the container of a canceled deployment", "container", name, "error", err)
+	for _, d := range canceled {
+		r.waitStartSettled(ctx, d.ID)
+		for _, name := range d.Containers {
+			if err := exec.Remove(ctx, name, deploy.WithStopTimeout(d.StopTimeout)); err != nil {
+				log.Warn("could not remove the container of a canceled deployment", "container", name, "error", err)
+			}
 		}
 	}
 }
@@ -514,17 +511,18 @@ const (
 // checkProxy는 프록시에 그 앱의 대상이 기록상 서비스 중인 컨테이너인지 본다(요구 17·18).
 // 대상이 없으면 기록된 버전으로 다시 등록하고, 다르면 바꾸지 않고 불일치만 적는다. 조회에 실패하면 아무것도 바꾸지 않는다.
 func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) proxyState {
-	if turn.ServingContainer == "" {
+	serving := turn.ServingContainers
+	if len(serving) == 0 {
 		return proxyOK
 	}
 	// 조회하면서 프록시가 서비스 중인 컨테이너의 앱 네트워크에 닿게 한다. 프록시가 다시 만들어져 연결을 잃었어도
 	// 대상 등록이 남아 있으면 이것으로, 등록까지 사라졌으면 아래 재등록으로 새 배포 없이 복구된다.
 	// 컨테이너 상태는 읽혔으면 언제나 적는다. 다시 시작은 프록시가 그 컨테이너로 보낼 때만
 	// 한다. 대상이 없거나 다르거나 모르면 그 컨테이너가 서비스 중이라는 근거가 없다(되살리면 큐 소비자 같은 일이 다시 돈다).
-	obs, err := exec.CheckTarget(ctx, turn.ServingContainer)
+	obs, err := exec.CheckTarget(ctx, serving[0])
 	if err != nil || !obs.TargetKnown {
 		if err == nil {
-			r.checkContainer(ctx, log, turn, exec, obs.Container, false)
+			r.checkContainers(ctx, log, turn, exec, obs.Container, false)
 		}
 		if ctx.Err() == nil {
 			log.Warn("proxy check: the target could not be read; nothing changed", "error", err)
@@ -536,22 +534,24 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 			log.Warn("could not record the proxy check", "error", err)
 		}
 	}
-	switch obs.Target {
-	case turn.ServingContainer:
-		restartOpen := r.checkContainer(ctx, log, turn, exec, obs.Container, true)
+	targets := obs.Observation().Targets
+	switch {
+	case deploy.SameContainers(serving, targets):
+		restartOpen := r.checkContainers(ctx, log, turn, exec, obs.Container, true)
 		record(false)
 		if restartOpen {
 			return proxyUnsettled
 		}
 		return proxyOK
-	case "":
-		r.checkContainer(ctx, log, turn, exec, obs.Container, false)
-		log.Warn("the proxy has no target for the app; registering the serving version again", "container", turn.ServingContainer)
+	case len(targets) == 0:
+		r.checkContainers(ctx, log, turn, exec, obs.Container, false)
+		log.Warn("the proxy has no target for the app; registering the serving version again", "containers", serving)
 		judgement, err := exec.Register(ctx, deploy.SwitchRequest{
 			DeploymentID:  turn.ServingID,
 			AppName:       turn.AppName,
 			Host:          deploy.AppHost(turn.AppName, r.AppDomain),
-			Container:     turn.ServingContainer,
+			Containers:    serving,
+			Added:         serving,
 			Port:          turn.Port,
 			HealthPath:    turn.HealthPath,
 			DeployTimeout: turn.ServingDeployTimeout,
@@ -580,24 +580,46 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 			return proxyUnrepaired
 		}
 	default:
-		r.checkContainer(ctx, log, turn, exec, obs.Container, false)
+		r.checkContainers(ctx, log, turn, exec, obs.Container, false)
 		log.Warn("proxy target differs from the serving record; leaving it as it is",
-			"target", obs.Target, "recorded", turn.ServingContainer)
+			"targets", targets, "recorded", serving)
 		record(true)
 		return proxyMismatch
 	}
+}
+
+// checkContainers는 서비스 중인 컨테이너마다 checkContainer를 한다. first는 대상과 함께 읽은 첫 컨테이너의 상태이고,
+// 나머지는 하나씩 조회한다. 다시 시작했는데 끝났는지 모르는 것이 생기면 거기서 멈추고 true를 돌려준다.
+func (r *Runner) checkContainers(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, first *agent.ContainerStatus, restartable bool) (restartOpen bool) {
+	for i, container := range turn.ServingContainers {
+		seen := first
+		if i > 0 {
+			obs, _, err := exec.ObserveContainer(ctx, container)
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Warn("could not read the state of a serving container", "container", container, "error", err)
+				}
+				continue
+			}
+			seen = obs.Container
+		}
+		if r.checkContainer(ctx, log, turn, exec, container, seen, restartable) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkContainer는 주기 점검이 읽은 서비스 중인 컨테이너의 상태를 그대로 적고, 멈춰 있고 restartable이면 다시 시작한다.
 // 일시 정지(끝났는지 모르는 전환을 막으려고 abort가 건 것일 수 있다)와 Docker가 다시 시작하는 중인 것은 그대로 둔다.
 // 없거나 지울 수만 있는 컨테이너는 새로 만들지 않고 경고만 남긴다. 상태를 알리지 않은 옛 에이전트면 아무것도 하지 않는다.
 // 다시 시작했는데 끝났는지 모르면 true를 돌려준다.
-func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, seen *agent.ContainerStatus, restartable bool) (restartOpen bool) {
+func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, container string, seen *agent.ContainerStatus, restartable bool) (restartOpen bool) {
 	if seen == nil || seen.State == "" {
 		return false
 	}
-	log = log.With("container", turn.ServingContainer)
-	r.recordContainer(ctx, log, turn, seen.State)
+	log = log.With("container", container)
+	r.recordContainer(ctx, log, turn, container, seen.State)
 	switch seen.State {
 	case agent.ContainerStopped:
 		if !restartable {
@@ -610,7 +632,7 @@ func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queu
 			// 대기 중인 배포·롤백이 컨테이너를 바꾸거나 다시 서비스하므로 먼저다(허락도 같은 기준으로 거절한다).
 			log.Warn("the serving container is stopped; the queued deployment runs instead of a restart")
 		default:
-			return r.restartContainer(ctx, log, turn, exec)
+			return r.restartContainer(ctx, log, turn, exec, container)
 		}
 	case agent.ContainerMissing, agent.ContainerRemoving:
 		log.Warn("the serving container does not exist or is being removed; it is not recreated automatically. Redeploy or roll back the app",
@@ -623,8 +645,8 @@ func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queu
 	return false
 }
 
-func (r *Runner) recordContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, state string) {
-	if err := r.Queue.RecordContainerState(ctx, turn, turn.ServingContainer, state); err != nil && ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
+func (r *Runner) recordContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, container, state string) {
+	if err := r.Queue.RecordContainerState(ctx, turn, container, state); err != nil && ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
 		log.Warn("could not record the container state", "error", err)
 	}
 }
@@ -633,7 +655,7 @@ func (r *Runner) recordContainer(ctx context.Context, log *slog.Logger, turn que
 // 명령을 만들지 않는다(간격은 허락이 다시 확인한다). 명령이 상태를 새로 읽었으면 그 상태를 적고, 읽지 못했으면
 // 점검이 읽은 멈춤 상태를 그대로 둔다. 확실한 실패가 아닌 오류면 허락받고 결과가 없는 restart가 남았는지 DB로 보고,
 // 남았으면(읽지 못해도) 시작이 계속될 수 있으므로 true를 돌려준다.
-func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) (open bool) {
+func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, container string) (open bool) {
 	due, err := r.Queue.RestartDue(ctx, turn)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -646,7 +668,7 @@ func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn qu
 		return false
 	}
 	log.Warn("the serving container is stopped; starting it again")
-	res, err := exec.Restart(ctx, turn.ServingContainer)
+	res, err := exec.Restart(ctx, container)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Warn("could not confirm the serving container restart", "error", err)
@@ -666,7 +688,7 @@ func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn qu
 		return open
 	}
 	if res.State != "" {
-		r.recordContainer(ctx, log, turn, res.State)
+		r.recordContainer(ctx, log, turn, container, res.State)
 	}
 	if res.Started {
 		log.Info("the serving container was started again", "state", res.State)
@@ -811,8 +833,13 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			return result{}, false
 		}
 		if call.Kind == queue.CommandSwitch {
+			grant, _, err := grantOf(call)
+			if err != nil {
+				log.Error("settle: cannot read the grant of the switch", "command", call.ID, "error", err)
+				return result{}, false
+			}
 			var ok bool
-			if judgement, ok = r.confirmSwitch(ctx, log, turn, exec, call, judgement); !ok {
+			if judgement, ok = r.confirmSwitch(ctx, log, turn, exec, call.ID, grant, judgement); !ok {
 				return result{}, false
 			}
 		}
@@ -847,8 +874,8 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	}
 
 	log = log.With("deployment", dep.ID)
-	container := deploy.ContainerName(turn.AppName, dep.ID)
-	outcome := deploy.Result{Image: dep.Image, Container: container}
+	// 일부만 교체하고 중단된 배포는 여기서 다루지 않는다. 지금은 배포마다 컨테이너가 하나라(queue의 containersOf) 생기지 않는다.
+	outcome := deploy.Result{Image: dep.Image, Containers: dep.Containers}
 	var drainGrace time.Duration // 이전 컨테이너를 지우기 전에 기다릴 시간. 드레인이 끝났다는 근거가 있으면 0이다
 	if sw := pending.Switch; sw != nil && sw.GrantedAt != nil {
 		res, ok := results[sw.ID]
@@ -880,7 +907,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			}
 			return false, 0
 		}
-		if obs.Target == container {
+		if deploy.SameContainers(dep.Containers, obs.Targets) {
 			outcome.Outcome = deploy.Succeeded
 		} else {
 			outcome.Outcome = deploy.Failed
@@ -900,7 +927,10 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	// 3. 결과를 기록했으므로 서비스 중이 아닌 쪽의 컨테이너를 지운다. 못 지운 것은 점검이 정리한다.
 	switch {
 	case outcome.Outcome == deploy.Succeeded:
-		if prev := turn.ServingContainer; prev != "" && prev != container {
+		for _, prev := range turn.ServingContainers {
+			if slices.Contains(dep.Containers, prev) {
+				continue
+			}
 			if drainGrace > 0 {
 				log.Info("the previous container is left to drain; the next check removes it", "container", prev, "after", drainGrace)
 				return true, drainGrace
@@ -911,8 +941,10 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 		}
 	case !outcome.KeepContainer:
 		r.waitStartSettled(ctx, dep.ID)
-		if err := exec.Remove(ctx, container, deploy.WithStopTimeout(dep.StopTimeout)); err != nil && ctx.Err() == nil {
-			log.Warn("could not remove the container of the failed deployment", "container", container, "error", err)
+		for _, name := range dep.Containers {
+			if err := exec.Remove(ctx, name, deploy.WithStopTimeout(dep.StopTimeout)); err != nil && ctx.Err() == nil {
+				log.Warn("could not remove the container of the failed deployment", "container", name, "error", err)
+			}
 		}
 	}
 	return true, 0
@@ -940,8 +972,8 @@ func (r *Runner) settleRestart(ctx context.Context, log *slog.Logger, turn queue
 		if obs.Container != nil {
 			state = obs.Container.State
 		}
-		if state != "" && payload.Container == turn.ServingContainer {
-			r.recordContainer(ctx, log, turn, state)
+		if state != "" && slices.Contains(turn.ServingContainers, payload.Container) {
+			r.recordContainer(ctx, log, turn, payload.Container, state)
 		}
 	}
 	settled, err := r.Queue.SettleCommand(ctx, turn, cmd.ID, observation)
@@ -965,20 +997,28 @@ func (r *Runner) settleRestart(ctx context.Context, log *slog.Logger, turn queue
 //     바꾸지 못했다고 답하면 조회로 얻은 판정대로 하고(미정이면 다음에 다시 시도한다), 결과를 모르면 정하지 않는다.
 //   - 성공 판정인데 앞선 abort가 있었으면, 새 컨테이너가 정지된 채로 남았을 수 있다. abort로 정지가 풀린 것을
 //     확인하기 전에는 성공으로 정하지 않는다(ok가 false).
-func (r *Runner) confirmSwitch(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, call queue.Command, observed deploy.Judgement) (deploy.Judgement, bool) {
-	grant, _, err := grantOf(call)
-	if err != nil || grant.Container == "" || grant.Container == turn.ServingContainer {
+//
+// 이 전환이 새로 넣는 컨테이너(grant.Added)만 abort한다. 함께 대상이 되는 나머지는 이미 서비스 중인 이전 컨테이너다.
+func (r *Runner) confirmSwitch(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, callID string, grant deploy.SwitchGrant, observed deploy.Judgement) (deploy.Judgement, bool) {
+	added := slices.DeleteFunc(slices.Clone(grant.Added), func(name string) bool {
+		return slices.Contains(turn.ServingContainers, name)
+	})
+	if len(added) == 0 {
 		return observed, true
 	}
 	mustConfirm := false
 	switch {
 	case observed.Unconfirmed:
 	case observed.Verdict == deploy.SwitchSucceeded:
-		if mustConfirm, err = r.Queue.AbortAttempted(ctx, turn, grant.Container); err != nil {
-			if ctx.Err() == nil {
-				log.Error("settle: could not read earlier abort commands", "command", call.ID, "error", err)
+		for _, name := range added {
+			attempted, err := r.Queue.AbortAttempted(ctx, turn, name)
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Error("settle: could not read earlier abort commands", "command", callID, "error", err)
+				}
+				return observed, false
 			}
-			return observed, false
+			mustConfirm = mustConfirm || attempted
 		}
 		if !mustConfirm {
 			return observed, true
@@ -986,15 +1026,22 @@ func (r *Runner) confirmSwitch(ctx context.Context, log *slog.Logger, turn queue
 	default:
 		return observed, true
 	}
-	switched, err := exec.Abort(ctx, grant.Container)
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Warn("settle: could not stop the container of an unconfirmed switch", "command", call.ID, "container", grant.Container, "error", err)
+	switched := false
+	for _, name := range added {
+		var err error
+		if switched, err = exec.Abort(ctx, name); err != nil {
+			if ctx.Err() == nil {
+				log.Warn("settle: could not stop the container of an unconfirmed switch", "command", callID, "container", name, "error", err)
+			}
+			// 에이전트가 아무것도 바꾸지 않았다고 답한 때만 조회로 얻은 판정을 쓴다. 정지했는지, 풀었는지 모르면
+			// 서비스 중인 컨테이너가 멈춰 있을 수 있으므로 정하지 않고 다음에 다시 시도한다.
+			var nothingChanged *deploy.Failure
+			return observed, errors.As(err, &nothingChanged) && !mustConfirm
 		}
-		// 에이전트가 아무것도 바꾸지 않았다고 답한 때만 조회로 얻은 판정을 쓴다. 정지했는지, 풀었는지 모르면
-		// 서비스 중인 컨테이너가 멈춰 있을 수 있으므로 정하지 않고 다음에 다시 시도한다.
-		var nothingChanged *deploy.Failure
-		return observed, errors.As(err, &nothingChanged) && !mustConfirm
+		if !switched {
+			// 프록시는 대상이 모두 건강할 때만 전환하므로 하나를 정지하면 이 전환은 일어날 수 없다.
+			break
+		}
 	}
 	switch {
 	case switched && observed.Verdict == deploy.SwitchSucceeded:

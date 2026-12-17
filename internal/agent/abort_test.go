@@ -44,18 +44,18 @@ type abortProxy struct {
 	failOnPause bool   // 일시 정지 뒤의 대상 읽기가 실패한다
 }
 
-func (p abortProxy) Target(ctx context.Context, appName string) (string, error) {
+func (p abortProxy) Targets(ctx context.Context, appName string) ([]string, error) {
 	p.freezer.mu.Lock()
 	paused := slices.ContainsFunc(p.freezer.ops, func(op string) bool { return op == "pause liftoff-blog-2" })
 	p.freezer.ops = append(p.freezer.ops, "target")
 	p.freezer.mu.Unlock()
 	switch {
 	case paused && p.failOnPause:
-		return "", errors.New("proxy is not answering")
+		return nil, errors.New("proxy is not answering")
 	case paused && p.afterPause != "":
-		return p.afterPause, nil
+		return []string{p.afterPause}, nil
 	}
-	return p.fakeProxy.Target(ctx, appName)
+	return p.fakeProxy.Targets(ctx, appName)
 }
 
 func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFreezer) ResultRequest {
@@ -146,7 +146,7 @@ func TestAbort(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			freezer := &fakeFreezer{pauseErr: tt.pauseErr, unpauseErr: tt.unpauseErr}
-			proxy := abortProxy{fakeProxy: &fakeProxy{target: tt.target}, freezer: freezer, afterPause: tt.afterPause, failOnPause: tt.failOnPause}
+			proxy := abortProxy{fakeProxy: &fakeProxy{targets: targetList(tt.target)}, freezer: freezer, afterPause: tt.afterPause, failOnPause: tt.failOnPause}
 			res := runAbort(t, true, proxy, freezer)
 			if res.Outcome != tt.wantOutcome {
 				t.Fatalf("outcome = %q (%s), want %q", res.Outcome, res.Reason, tt.wantOutcome)
@@ -168,7 +168,7 @@ func TestAbort(t *testing.T) {
 // 허락받지 못한 abort는 아무것도 하지 않고 결과도 보내지 않는다. 일시 정지할 수 없는 에이전트는 실패로 답한다.
 func TestAbortDoesNothingWithoutGrantOrFreezer(t *testing.T) {
 	freezer := &fakeFreezer{}
-	proxy := abortProxy{fakeProxy: &fakeProxy{target: "liftoff-blog-1"}, freezer: freezer}
+	proxy := abortProxy{fakeProxy: &fakeProxy{targets: []string{"liftoff-blog-1"}}, freezer: freezer}
 	if res := runAbort(t, false, proxy, freezer); res.Outcome != "" || len(freezer.ops) != 0 {
 		t.Fatalf("without a grant: result %+v, steps %v; want neither", res, freezer.ops)
 	}
@@ -192,7 +192,7 @@ func TestRemoveUnpausesContainerThatIsTheTarget(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Freezer: freezer,
-		Proxy:      abortProxy{fakeProxy: &fakeProxy{target: container}, freezer: freezer},
+		Proxy:      abortProxy{fakeProxy: &fakeProxy{targets: []string{container}}, freezer: freezer},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	finished := make(chan struct{})

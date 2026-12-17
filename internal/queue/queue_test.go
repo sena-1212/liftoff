@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -120,7 +121,7 @@ func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
 	other := f.push(shop)
 
 	job1 := f.claim()
-	if job1 == nil || job1.DeploymentID != first.ID || job1.AppName != "blog" || job1.PreviousContainer != "" {
+	if job1 == nil || job1.DeploymentID != first.ID || job1.AppName != "blog" || len(job1.PreviousContainers) != 0 {
 		t.Fatalf("first claim = %+v, want deployment %d", job1, first.ID)
 	}
 	second := f.push(blog)
@@ -133,10 +134,10 @@ func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
 		t.Fatalf("claimed %+v while both apps have a running deployment", job)
 	}
 
-	if err := f.q.StageCompleted(ctx, *job1, deploy.StageStart, deploy.Result{Image: "sha256:img1", Container: "liftoff-blog-1"}); err != nil {
+	if err := f.q.StageCompleted(ctx, *job1, deploy.StageStart, deploy.Result{Image: "sha256:img1", Containers: []string{"liftoff-blog-1"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.q.Finish(ctx, *job1, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:img1", Container: "liftoff-blog-1"}); err != nil {
+	if err := f.q.Finish(ctx, *job1, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:img1", Containers: []string{"liftoff-blog-1"}}); err != nil {
 		t.Fatal(err)
 	}
 	app, _ := f.st.AppByName(ctx, "blog")
@@ -158,7 +159,7 @@ func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
 	}
 
 	job3 := f.claim()
-	if job3 == nil || job3.DeploymentID != second.ID || job3.PreviousContainer != "liftoff-blog-1" {
+	if job3 == nil || job3.DeploymentID != second.ID || !slices.Equal(job3.PreviousContainers, []string{"liftoff-blog-1"}) {
 		t.Fatalf("third claim = %+v, want deployment %d with the serving container", job3, second.ID)
 	}
 	if job3.Generation <= job1.Generation {

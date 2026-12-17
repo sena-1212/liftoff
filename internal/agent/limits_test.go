@@ -261,14 +261,14 @@ func (f proxyNetworksFunc) EnsureProxyAttached(ctx context.Context, name string)
 func TestProxyNetworkFailureBeforeSwitchAndDuringObserve(t *testing.T) {
 	var containers []string
 	server := newFakeServer(true)
-	proxy := &fakeProxy{target: "current"}
+	proxy := &fakeProxy{targets: []string{"current"}}
 	a := &Agent{Server: server, Proxy: proxy, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ProxyNetworks: proxyNetworksFunc(func(_ context.Context, name string) error {
 			containers = append(containers, name)
 			return errors.New("could not connect")
 		}),
 	}
-	a.execute(t.Context(), command(t, "switch", KindSwitch, deploy.SwitchRequest{Container: "new"}))
+	a.execute(t.Context(), command(t, "switch", KindSwitch, SwitchPayload{Container: "new"}))
 	if result := server.results["switch"]; result.Outcome != OutcomeFailed || len(proxy.prepared) != 0 || len(server.grants) != 0 {
 		t.Fatalf("switch result = %+v, prepares = %v, grants = %v", result, proxy.prepared, server.grants)
 	}

@@ -195,7 +195,6 @@ func TestDBCallsReturnWhenTheConnectionStalls(t *testing.T) {
 		{"HasFreeCommands", func() error { _, err := f.q.HasFreeCommands(ctx, job.MachineID); return err }},
 		{"StartSettled", func() error { _, err := f.q.StartSettled(ctx, job.DeploymentID); return err }},
 		{"CanceledBy", func() error { _, err := f.q.CanceledBy(ctx, job); return err }},
-		{"StopTimeoutOf", func() error { _, err := f.q.StopTimeoutOf(ctx, job.DeploymentID); return err }},
 		{"PruneCheckCommands", func() error { return f.q.PruneCheckCommands(ctx, turn, time.Hour) }},
 		{"AbortAttempted", func() error { _, err := f.q.AbortAttempted(ctx, turn, "c"); return err }},
 		{"Unsettled", func() error { _, err := f.q.Unsettled(ctx, turn); return err }},

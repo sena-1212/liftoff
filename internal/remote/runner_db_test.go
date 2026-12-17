@@ -51,6 +51,8 @@ type fakeAgent struct {
 	restart func(container string) (result agent.RestartResult, ok bool)
 	// restartUnknown이 참이면 restart를 허락받은 뒤 결과를 unknown으로 알린다(Docker 시작이 답하지 않은 것).
 	restartUnknown bool
+	// loseSwitch가 참이면 전환을 허락받은 뒤 대상을 바꾸지 않고 결과를 unknown으로 알린다(전환 호출을 잃은 것).
+	loseSwitch bool
 	// observeFails가 참이면 조회를 실패로 답한다(프록시를 읽지 못한 것).
 	observeFails bool
 	// pruneFails가 참이면 이미지 정리를 실패로 답한다.
@@ -72,7 +74,7 @@ func (a *fakeAgent) commandsOf(kind queue.CommandKind, appName string) []queue.C
 		if cmd.Kind != kind {
 			continue
 		}
-		// 전환 명령의 내용(deploy.SwitchRequest)은 필드 이름 그대로, 나머지는 app_name이다.
+		// 전환 명령의 내용(agent.SwitchPayload)은 필드 이름 그대로, 나머지는 app_name이다.
 		var named struct {
 			AppName string
 			Snake   string `json:"app_name"`
@@ -230,9 +232,14 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		}
 		result = built
 	case queue.CommandSwitch, queue.CommandRegister:
-		var req deploy.SwitchRequest
+		var req agent.SwitchPayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
+		if a.loseSwitch {
+			a.mu.Unlock()
+			outcome, reason = queue.OutcomeUnknown, "switch call was not seen to finish"
+			break
+		}
 		a.targets[req.AppName] = req.Container
 		mode := a.starveOnSwitch
 		a.mu.Unlock()
@@ -241,7 +248,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 				t.Errorf("starve: %v", err)
 			}
 		}
-		result = deploy.SwitchObservation{Call: deploy.CallSucceeded, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
+		result = agent.SwitchResult{Call: deploy.CallSucceeded, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
 			TargetKnown: true, Target: req.Container}
 	case queue.CommandObserve:
 		var req agent.ObservePayload
@@ -263,7 +270,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		if !targetKnown {
 			target = ""
 		}
-		res := agent.ObserveResult{SwitchObservation: deploy.SwitchObservation{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
+		res := agent.ObserveResult{SwitchResult: agent.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
 		if req.InspectContainer != "" && known {
 			res.Container = &agent.ContainerStatus{State: state}
 		}
@@ -457,7 +464,7 @@ func TestRunnerSwitchAndRegisterUseAppDomain(t *testing.T) {
 				if len(cmds) != 1 {
 					t.Fatalf("%s commands = %d, want 1", kind, len(cmds))
 				}
-				var req deploy.SwitchRequest
+				var req agent.SwitchPayload
 				if err := json.Unmarshal(cmds[0].Payload, &req); err != nil {
 					t.Fatal(err)
 				}

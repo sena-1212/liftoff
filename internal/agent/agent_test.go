@@ -60,10 +60,10 @@ func (s *fakeServer) Result(ctx context.Context, id string, req ResultRequest) e
 // fakeProxy는 전환 호출을 적고, 시작되면 대상을 바꾼다.
 type fakeProxy struct {
 	mu       sync.Mutex
-	target   string
+	targets  []string
 	prepared []deploy.SwitchRequest
 	started  []string
-	pending  map[string]string // 핸들 → 새 대상
+	pending  map[string][]string // 핸들 → 새 대상
 }
 
 func (p *fakeProxy) Instance(ctx context.Context) (string, error) { return "proxy-1", nil }
@@ -73,9 +73,9 @@ func (p *fakeProxy) PrepareSwitch(ctx context.Context, callID string, req deploy
 	defer p.mu.Unlock()
 	p.prepared = append(p.prepared, req)
 	if p.pending == nil {
-		p.pending = map[string]string{}
+		p.pending = map[string][]string{}
 	}
-	p.pending["h-"+callID] = req.Container
+	p.pending["h-"+callID] = req.Containers
 	return "h-" + callID, nil
 }
 
@@ -83,20 +83,28 @@ func (p *fakeProxy) StartSwitch(ctx context.Context, handle string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.started = append(p.started, handle)
-	p.target = p.pending[handle]
+	p.targets = p.pending[handle]
 	return nil
 }
 
 func (p *fakeProxy) Observe(ctx context.Context, callID, handle, appName string) (deploy.SwitchObservation, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return deploy.SwitchObservation{Call: deploy.CallSucceeded, ProxyInstance: "proxy-1", TargetKnown: true, Target: p.target}, nil
+	return deploy.SwitchObservation{Call: deploy.CallSucceeded, ProxyInstance: "proxy-1", TargetKnown: true, Targets: p.targets}, nil
 }
 
-func (p *fakeProxy) Target(ctx context.Context, appName string) (string, error) {
+func (p *fakeProxy) Targets(ctx context.Context, appName string) ([]string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.target, nil
+	return p.targets, nil
+}
+
+// targetList는 대상 이름 하나로 대상 목록을 만든다. 빈 값이면 대상이 없는 것이다.
+func targetList(name string) []string {
+	if name == "" {
+		return nil
+	}
+	return []string{name}
 }
 
 func (p *fakeProxy) Timeouts() (time.Duration, time.Duration) {
@@ -138,12 +146,12 @@ func runAgent(t *testing.T, server *fakeServer, runtime *deploy.FakeRuntime, pro
 
 func TestAgentExecutesGrantedCommands(t *testing.T) {
 	spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}
-	req := deploy.SwitchRequest{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
+	req := SwitchPayload{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
 	server := newFakeServer(true,
 		command(t, "c-build", KindBuild, deploy.BuildRequest{CommitSHA: "abc", DeploymentID: 2}),
 		command(t, "c-start", KindStart, spec),
 	)
-	runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{target: "liftoff-blog-1"}
+	runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{targets: []string{"liftoff-blog-1"}}
 	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
 	runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 2)
 
@@ -158,7 +166,7 @@ func TestAgentExecutesGrantedCommands(t *testing.T) {
 
 	server = newFakeServer(true, command(t, "c-switch", KindSwitch, req))
 	runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 1)
-	var obs deploy.SwitchObservation
+	var obs SwitchResult
 	json.Unmarshal(server.results["c-switch"].Result, &obs)
 	if obs.Call != deploy.CallSucceeded || obs.Target != "liftoff-blog-2" || !obs.TargetKnown {
 		t.Fatalf("switch observation = %+v", obs)
@@ -203,11 +211,11 @@ func TestAgentDoesNothingWithoutGrant(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			server := newFakeServer(tt.granted,
 				command(t, "c-start", KindStart, deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}),
-				command(t, "c-switch", KindSwitch, deploy.SwitchRequest{AppName: "blog", Container: "liftoff-blog-2"}),
+				command(t, "c-switch", KindSwitch, SwitchPayload{AppName: "blog", Container: "liftoff-blog-2"}),
 				command(t, "c-remove", KindRemove, RemovePayload{Container: "liftoff-blog-1", AppName: "blog"}),
 			)
 			server.grantErr = tt.grantErr
-			runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{target: "other"}
+			runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{targets: []string{"other"}}
 			runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
 			runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, tt.results)
 
@@ -218,8 +226,8 @@ func TestAgentDoesNothingWithoutGrant(t *testing.T) {
 			if _, ok := containers["liftoff-blog-1"]; !ok {
 				t.Fatal("a container was removed without a grant")
 			}
-			if len(proxy.started) != 0 || proxy.target != "other" {
-				t.Fatalf("a switch was started without a grant: %v, target %s", proxy.started, proxy.target)
+			if len(proxy.started) != 0 || !slices.Equal(proxy.targets, []string{"other"}) {
+				t.Fatalf("a switch was started without a grant: %v, targets %s", proxy.started, proxy.targets)
 			}
 			if len(server.grants) != tt.grants {
 				t.Fatalf("%d grant requests, want %d", len(server.grants), tt.grants)
@@ -286,7 +294,7 @@ func TestAgentReportsCommitWithDefiniteLatestBuildFailure(t *testing.T) {
 // observe는 아무것도 바꾸지 않고 프록시의 현재 대상을 돌려준다. sweep은 후보만 지우되, 프록시의 현재 대상인 후보와
 // 프록시가 그 인스턴스인 동안 남길 후보는 지우지 않고, 이미 없는 후보는 없다고 답한다.
 func TestAgentObserveAndSweep(t *testing.T) {
-	runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{target: "liftoff-blog-3"}
+	runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{targets: []string{"liftoff-blog-3"}}
 	for _, id := range []int64{1, 2, 3, 4} {
 		runtime.Start(context.Background(), deploy.ContainerSpec{Name: deploy.ContainerName("blog", id), AppID: 7, AppName: "blog"})
 	}
@@ -316,7 +324,7 @@ func TestAgentObserveAndSweep(t *testing.T) {
 	cancel()
 	<-finished
 
-	var obs deploy.SwitchObservation
+	var obs SwitchResult
 	json.Unmarshal(server.results["c-observe"].Result, &obs)
 	if server.results["c-observe"].Outcome != OutcomeOK || !obs.TargetKnown || obs.Target != "liftoff-blog-3" || obs.ProxyInstance != "proxy-1" {
 		t.Fatalf("observe result = %+v (%+v)", obs, server.results["c-observe"])
@@ -349,7 +357,7 @@ func TestSweepRemovesOnlyCandidates(t *testing.T) {
 		runtime.Start(context.Background(), deploy.ContainerSpec{Name: deploy.ContainerName("blog", id), AppID: 7, AppName: "blog"})
 	}
 	server := newFakeServer(true, command(t, "c-sweep", KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-2"}}))
-	runSwitchAgent(t, server, runtime, &fakeProxy{target: "other"}, 1)
+	runSwitchAgent(t, server, runtime, &fakeProxy{targets: []string{"other"}}, 1)
 
 	var swept SweepResult
 	json.Unmarshal(server.results["c-sweep"].Result, &swept)

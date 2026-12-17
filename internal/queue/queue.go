@@ -110,10 +110,11 @@ type Job struct {
 	// 배포를 시작할 때 그 기록에 고정한 값이라 그 뒤에 앱 설정을 바꿔도 이 작업에는 영향이 없다.
 	DeployTimeout time.Duration
 	StopTimeout   time.Duration
-	// PreviousStopTimeout은 PreviousContainer를 만든 배포가 시작할 때 고정한 종료 대기다. 컨테이너는 그것을 만든 배포의 값으로 멈춘다.
+	// PreviousStopTimeout은 PreviousContainers를 만든 배포가 시작할 때 고정한 종료 대기다. 컨테이너는 그것을 만든 배포의 값으로 멈춘다.
 	PreviousStopTimeout time.Duration
-	Image               string // 롤백이 쓸 이미지. 빌드하는 작업이면 빈 값
-	PreviousContainer   string // 지금 서비스 중인 컨테이너. 첫 배포면 빈 값
+	Image               string   // 롤백이 쓸 이미지. 빌드하는 작업이면 빈 값
+	Containers          []string // 이 기록이 띄울 컨테이너(containersOf). 차례만 잡은 값이면 비어 있다
+	PreviousContainers  []string // 지금 서비스 중인 컨테이너. 첫 배포면 비어 있다
 }
 
 // DeployJob은 배포 흐름에 넘길 값으로 바꾼다.
@@ -132,8 +133,31 @@ func (j Job) DeployJob(appDomain string) deploy.Job {
 		StopTimeout:         j.StopTimeout,
 		PreviousStopTimeout: j.PreviousStopTimeout,
 		Image:               j.Image,
-		PreviousContainer:   j.PreviousContainer,
+		Containers:          j.Containers,
+		PreviousContainers:  j.PreviousContainers,
 	}
+}
+
+// containersOf는 기록 하나의 컨테이너 이름이다. 컨테이너 이름은 여기서만 정한다.
+// 둘 이상을 돌려주려면 일부만 교체된 배포를 되돌리고 확정하는 처리부터 있어야 한다(plan/app-instances.md).
+func containersOf(appName string, deploymentID int64) []string {
+	return []string{deploy.ContainerName(appName, deploymentID)}
+}
+
+// containerColumn은 컨테이너 목록을 deployments.container에 적을 값으로 바꾼다. 이 열에는 이름 하나만 적는다. 없으면 빈 값이다.
+func containerColumn(containers []string) string {
+	if len(containers) == 0 {
+		return ""
+	}
+	return containers[0]
+}
+
+// containersIn은 deployments.container에서 읽은 값을 컨테이너 목록으로 바꾼다.
+func containersIn(column *string) []string {
+	if column == nil || *column == "" {
+		return nil
+	}
+	return []string{*column}
 }
 
 // ClaimNext는 작업 차례가 비어 있고 확인 중인 작업이 없는 앱에서 가장 오래 기다린 기록을 가져가 진행 중으로 바꾸고,
@@ -318,7 +342,7 @@ func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage,
 		    container = COALESCE(NULLIF($5, ''), container),
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(stage), res.Image, res.Container, res.CommitSHA)
+		job.DeploymentID, job.Generation, string(stage), res.Image, containerColumn(res.Containers), res.CommitSHA)
 	if err != nil {
 		return err
 	}
@@ -370,7 +394,7 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 		    keep_container = $8,
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $9)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, res.Container, res.KeepContainer, res.CommitSHA)
+		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA)
 	if err != nil {
 		return err
 	}

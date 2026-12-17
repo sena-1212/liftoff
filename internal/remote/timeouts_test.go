@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/agent"
-	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -52,7 +51,7 @@ func TestRunnerSendsAppTimeoutsToTheAgent(t *testing.T) {
 
 	wantDeploy, wantStop := 45*time.Second, 20*time.Second
 	for _, cmd := range f.agent.commandsOf(queue.CommandSwitch, "tuned") {
-		if got := payloadOf[deploy.SwitchRequest](t, cmd).DeployTimeout; got != wantDeploy {
+		if got := payloadOf[agent.SwitchPayload](t, cmd).DeployTimeout; got != wantDeploy {
 			t.Errorf("tuned switch DeployTimeout = %s, want %s", got, wantDeploy)
 		}
 	}
@@ -66,7 +65,7 @@ func TestRunnerSendsAppTimeoutsToTheAgent(t *testing.T) {
 		}
 	}
 	for _, cmd := range f.agent.commandsOf(queue.CommandSwitch, "plain") {
-		if got := payloadOf[deploy.SwitchRequest](t, cmd).DeployTimeout; got != 0 {
+		if got := payloadOf[agent.SwitchPayload](t, cmd).DeployTimeout; got != 0 {
 			t.Errorf("plain switch DeployTimeout = %s, want 0 (the agent's own setting)", got)
 		}
 	}
