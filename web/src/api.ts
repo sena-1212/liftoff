@@ -101,12 +101,11 @@ export async function changeStatus(id: number, action: StatusAction): Promise<Us
 export interface Installation {
   id: number;
   account: { login: string; avatar_url: string };
-  /** 이 계정에서 접근할 저장소를 바꾸는 GitHub 화면. */
 }
 
 export interface Installations {
   installations: Installation[];
-  /** 계정을 골라 처음 연결하는 GitHub 화면. */
+  /** 계정을 골라 저장소를 연결하거나 바꾸는 GitHub 화면. */
   install_url: string;
 }
 

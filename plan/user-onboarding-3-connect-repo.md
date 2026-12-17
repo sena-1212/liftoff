@@ -74,7 +74,7 @@
   - `ApiError`에 서버의 `error.code`와 다시 할 수 있는 시각을 담는다. GitHub 목록은 실패하면 자동 재시도와 창으로 돌아올 때의 재조회를 하지 않는다. 성공했을 때는 창으로 돌아오면 다시 읽어, GitHub에서 바꾼 것이 보인다.
   - 파일: `web/src/screens/NewApp.tsx`, `web/src/screens/NewApp.module.css`, `web/src/App.tsx`, `web/src/screens/Login.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`, `web/src/components/AppFrame.tsx`, `web/src/components/AppFrame.module.css`, `web/src/components/Icon.tsx`, `web/src/theme.ts`
   - 확인: `make web-check`(위 상태마다, 101번째 저장소와 브랜치 찾기, 로그인 전·승인 전, 로그인 취소, 주소 정리, 실패한 뒤 창으로 돌아와도 다시 부르지 않음), 1440px·390px·320px 라이트와 다크 캡처
-- [ ] 6. **문서, 로컬 실제 확인, 리뷰.**
+- [x] 6. **문서, 로컬 실제 확인, 리뷰.**
   - 사용자가 개발용 GitHub App을 바꾼다: 권한 Contents 읽기, Setup URL `http://localhost:5173/apps/new`와 `Redirect on update`, 사용자 토큰 만료 켬, 설치 중 로그인 요청(`Request user authorization`) 끔.
   - 실제 계정으로 개인과 조직 저장소 연결, 저장소 빼기, 일시 중지, 설치 지우기, 로그인 허용 철회, 조직 구성원의 승인 요청과 승인을 확인한다. 갱신은 DB의 만료 시각을 앞당겨 확인한다.
   - 저장소 1,000개인 조직으로 응답 시간을 쟀다. 차례로 읽으면 12초를 넘어, 첫 쪽 뒤의 나머지를 5쪽씩 함께 읽기로 사용자와 정했다.
