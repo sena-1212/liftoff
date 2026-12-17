@@ -14,6 +14,7 @@ const PATHS = {
       <path d="M4.5 5.4v5.2M11.5 6.9c0 2.4-3.4 2-5.6 3.6" />
     </>
   ),
+  check: <path d="m3.2 8.4 3.2 3.2 6.4-7" />,
   clock: (
     <>
       <circle cx="8" cy="8" r="6" />

@@ -64,7 +64,11 @@ export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: Ap
   );
 }
 
-const THEME_ICONS = { light: 'sun', dark: 'moon', system: 'monitor' } as const;
+const THEMES = {
+  light: { label: '라이트', icon: 'sun' },
+  dark: { label: '다크', icon: 'moon' },
+  system: { label: '시스템 설정', icon: 'monitor' },
+} as const;
 
 function ThemeMenu() {
   const [mode, choose] = useColorMode();
@@ -78,18 +82,24 @@ function ThemeMenu() {
           className={css.theme}
           variant="ghost"
           label="테마"
-          icon={<Icon name={THEME_ICONS[mode]} />}
+          icon={<Icon name={THEMES[mode].icon} />}
         />
       )}
     >
       <DropdownMenuRadioGroup
         label="테마"
         value={mode}
-        onChange={(value) => choose(value as keyof typeof THEME_ICONS)}
+        onChange={(value) => choose(value as keyof typeof THEMES)}
       >
-        <DropdownMenuRadioItem value="light" label="라이트" />
-        <DropdownMenuRadioItem value="dark" label="다크" />
-        <DropdownMenuRadioItem value="system" label="시스템 설정" />
+        {Object.entries(THEMES).map(([value, { label, icon }]) => (
+          <DropdownMenuRadioItem
+            key={value}
+            value={value}
+            label={label}
+            icon={<Icon name={icon} />}
+            endContent={value === mode && <Icon name="check" />}
+          />
+        ))}
       </DropdownMenuRadioGroup>
     </DropdownMenu>
   );

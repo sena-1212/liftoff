@@ -29,6 +29,8 @@ export const liftoffTheme = defineTheme({
     'dropdown-menu-section-heading': {
       base: { color: 'var(--color-text-primary)', fontSize: '14px', fontWeight: '600' },
     },
+    // 메뉴에서 고른 항목은 동그라미 대신 오른쪽의 체크로 보인다.
+    'dropdown-menu-radio': { base: { display: 'none' } },
     button: {
       'variant:destructive': {
         backgroundColor: 'var(--color-error)',
