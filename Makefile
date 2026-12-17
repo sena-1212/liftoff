@@ -4,7 +4,7 @@ export LIFTOFF_TEST_DATABASE_URL ?= postgres://liftoff:liftoff@127.0.0.1:15432/l
 # CI(.github/workflows/checks.yml의 lint job)와 같은 golangci-lint 버전.
 GOLANGCI_LINT_VERSION ?= v2.15.0
 
-.PHONY: dev-up dev-down build test e2e lint image
+.PHONY: dev-up dev-down build test e2e lint image web-dev web-check
 
 dev-up: ## PostgreSQL과 kamal-proxy를 띄운다
 	docker compose -f dev/compose.yaml up -d --wait
@@ -30,3 +30,14 @@ lint: ## CI와 같은 버전의 golangci-lint를 Docker로 실행한다(.golangc
 image: ## 서버·에이전트 이미지를 로컬 Docker에 빌드한다(liftoff-server:dev, liftoff-agent:dev)
 	docker buildx build --target server -t liftoff-server:dev --load .
 	docker buildx build --target agent -t liftoff-agent:dev --load .
+
+# 패키지의 설치 스크립트는 실행하지 않는다.
+web/node_modules/.package-lock.json: web/package.json web/package-lock.json
+	cd web && npm ci --ignore-scripts
+	@touch $@
+
+web-dev: web/node_modules/.package-lock.json ## 화면 개발 서버(http://localhost:5173). /api는 로컬 서버로 넘긴다
+	cd web && npm run dev
+
+web-check: web/node_modules/.package-lock.json ## 화면의 형식·타입 검사, 시험, 빌드
+	cd web && npm run lint && npm run typecheck && npm test && npm run build

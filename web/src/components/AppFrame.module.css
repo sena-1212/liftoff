@@ -1,0 +1,128 @@
+.header {
+  --edge: var(--spacing-6);
+
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-background-surface);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  height: 52px;
+  padding-inline: var(--edge);
+}
+
+.logo {
+  display: grid;
+  border-radius: var(--radius-inner);
+  color: var(--color-text-primary);
+}
+
+.logo:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+  outline-offset: 4px;
+}
+
+.slash {
+  color: var(--color-border-emphasized);
+  font-size: 18px;
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+  font-weight: 500;
+}
+
+.who > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menus {
+  display: flex;
+  flex: none;
+  gap: var(--spacing-1);
+  margin-inline: auto calc(-1 * var(--spacing-1));
+}
+
+/* 옆의 계정 버튼과 같은 모양으로 눌린다. */
+.theme {
+  border-radius: 50%;
+}
+
+.theme[aria-expanded="true"] {
+  background: var(--color-overlay-pressed);
+}
+
+.account {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.account:hover,
+.account[aria-expanded="true"] {
+  background: var(--color-overlay-pressed);
+}
+
+.account:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+}
+
+.tabs {
+  display: flex;
+  gap: var(--spacing-6);
+  height: 52px;
+  padding-inline: var(--edge);
+  /* 고른 탭의 밑줄이 머리의 아래 경계선을 덮는다. */
+  margin-bottom: -1px;
+}
+
+.tabs a {
+  display: flex;
+  align-items: center;
+  border-block: 2px solid transparent;
+  color: var(--color-text-secondary);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.tabs a:focus-visible {
+  border-radius: var(--radius-inner);
+  outline: 2px solid var(--focus-outline-color);
+  outline-offset: -8px;
+}
+
+.tabs a:hover {
+  color: var(--color-text-primary);
+}
+
+.tabs a[aria-current="page"] {
+  border-bottom-color: currentColor;
+  color: var(--color-text-primary);
+}
+
+.main {
+  max-width: calc(1160px + 2 * var(--spacing-6));
+  margin-inline: auto;
+  padding: 56px var(--spacing-6);
+}
+
+@media (max-width: 767px) {
+  .header {
+    --edge: var(--spacing-4);
+  }
+
+  .main {
+    padding: var(--spacing-8) var(--spacing-4);
+  }
+}

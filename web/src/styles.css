@@ -1,0 +1,31 @@
+:root {
+  /* 점무늬 바탕과 그 위의 그림. astryx 토큰에 없는 색이다. */
+  --lift-canvas: light-dark(#f9f9fb, #111215);
+  --lift-dots: radial-gradient(light-dark(#e1e1e5, #282a30) 1px, transparent 1.2px) 0 0 / 16px 16px;
+  --lift-edge: light-dark(#dcdcdf, #2f3238);
+  --lift-group: light-dark(#f1f1f3, #1b1d21);
+  --lift-icon: light-dark(#8d8f98, #7f828b);
+  --lift-line: light-dark(#5a8fdf, #4a78bf);
+}
+
+html {
+  background: light-dark(#fbfbfb, #0e0f11);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+body {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-base);
+  line-height: 20px;
+}
+
+h1 {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+}
+
+h1:focus {
+  outline: none;
+}

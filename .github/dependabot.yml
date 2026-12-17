@@ -17,6 +17,20 @@ updates:
     schedule:
       interval: weekly
 
+  # React와 astryx는 짝 패키지끼리 버전이 맞아야 해서 함께 올린다.
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      react:
+        patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+      astryx:
+        patterns: ["@astryxdesign/*", "@stylexjs/*"]
+      web-tools:
+        dependency-type: development
+        exclude-patterns: ["@types/react", "@types/react-dom"]
+
   # Dockerfile의 베이스 이미지 태그와 다이제스트.
   - package-ecosystem: docker
     directory: /

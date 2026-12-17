@@ -35,6 +35,29 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 
 자동 배포가 멈춘 앱도 최신 버전 배포를 접수하며 멈춤 상태를 유지한다. 자동 배포를 재개할 때, 보류된 마지막 push보다 뒤에 접수한 최신 버전 배포가 끝나지 않았거나 성공했으면 그 push는 배포하지 않는다. 이 판단은 재개할 때 확정되므로, 그 배포가 나중에 실패해도 push를 자동으로 다시 배포하지 않는다.
 
+## GitHub 로그인
+로그인 설정 네 개는 필수다. 하나라도 없거나 형식이 틀리면 서버가 시작하지 않는다. 모든 서버 인스턴스에 같은 값을 넣는다.
+
+### GitHub App 만들기
+개발용과 운영용을 따로 만든다. GitHub의 Settings → Developer settings → GitHub Apps에서 다음과 같이 정한다.
+- Redirect URI: `<화면의 주소>/api/auth/github/callback`. GitHub 문서에는 Callback URL로 나온다.
+- Webhook의 Active는 끄고, 권한은 하나도 고르지 않는다.
+- 설치 범위는 `Any account`로 한다. `Only on this account`로 두면 다른 사람이 로그인할 수 없다.
+
+만든 뒤 나오는 Client ID(App ID가 아니다)를 `LIFTOFF_GITHUB_CLIENT_ID`에, 새로 만든 client secret을 `LIFTOFF_GITHUB_CLIENT_SECRET`에 넣는다. 비밀값은 저장소에 쓰지 않는다.
+
+### 화면의 주소와 관리자
+- `LIFTOFF_WEB_URL`은 브라우저가 보내는 주소와 글자까지 같아야 한다. 소문자로 쓰고, 끝의 `/`와 기본 포트(`:443`, `:80`)는 적지 않는다. 값을 바꾸면 GitHub App의 Redirect URI도 함께 바꾼다.
+- `LIFTOFF_ADMIN_GITHUB_IDS`에는 사용자 이름이 아니라 숫자 ID를 쉼표로 나눠 적는다. `gh api users/<이름> --jq .id`로 확인한다.
+- 관리자를 빼려면 모든 서버에서 값을 바꾸고 다시 시작한다. 이전 값으로 실행 중인 서버가 남아 있으면 그 서버에서는 계속 관리자다.
+
+### 로컬에서 화면 띄우기
+1. 개발용 GitHub App의 Redirect URI를 `http://localhost:5173/api/auth/github/callback`으로 한다.
+2. `make dev-up` 뒤 `LIFTOFF_WEB_URL=http://localhost:5173`과 나머지 필수 설정으로 서버를 띄운다.
+3. `make web-dev`를 실행하고 Chrome이나 Firefox에서 `http://localhost:5173`을 연다. Node.js 버전은 `web/.node-version`에 있다.
+
+`127.0.0.1`로 열거나 Safari를 쓰면 쿠키가 맞지 않아 로그인되지 않을 수 있다. 개발 서버는 `/api`를 `127.0.0.1:8080`으로 넘기므로 서버의 주소를 바꿨다면 `web/vite.config.ts`도 맞춘다.
+
 ## 앱별 헬스체크 대기와 종료 대기
 앱마다 두 시간을 초 단위로 정할 수 있다. 등록할 때 정하거나 `PATCH /apps/{name}`로 바꾼다.
 

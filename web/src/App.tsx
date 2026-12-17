@@ -1,0 +1,70 @@
+import { InternationalizationProvider } from '@astryxdesign/core/i18n';
+import koKR from '@astryxdesign/core/locales/ko-KR.generated.js';
+import { ToastViewport } from '@astryxdesign/core/Toast';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ComponentProps } from 'react';
+import { Navigate, Outlet, type RouteObject, useNavigation } from 'react-router';
+import { RouterProvider } from 'react-router/dom';
+import { ColorMode } from './components/ColorMode';
+import { Loading, LoadingOver } from './components/Loading';
+import { Problem } from './components/Problem';
+import { Root } from './screens/Root';
+
+function Crashed() {
+  return (
+    <Problem
+      title="페이지를 표시할 수 없습니다"
+      body="페이지를 새로고침해 주세요."
+      actionLabel="새로고침"
+      onAction={() => window.location.reload()}
+    />
+  );
+}
+
+// 다른 화면의 파일을 받는 동안 보던 화면을 바로 지우지 않아, 금방 받으면 깜박이지 않는다.
+function Screens() {
+  const isLoading = useNavigation().state === 'loading';
+  return (
+    <>
+      <Outlet />
+      {isLoading && <LoadingOver />}
+    </>
+  );
+}
+
+export const routes: RouteObject[] = [
+  {
+    element: <Screens />,
+    hydrateFallbackElement: <Loading />,
+    // 새 버전을 배포해 옛 파일이 없어졌을 때도 새로고침하면 새 파일을 받는다.
+    errorElement: <Crashed />,
+    children: [
+      { path: '/', element: <Root /> },
+      {
+        path: '/admin/users',
+        // 관리자만 쓰므로 따로 받는다.
+        lazy: async () => ({ Component: (await import('./screens/Users')).Users }),
+      },
+      { path: '*', element: <Navigate to="/" replace /> },
+    ],
+  },
+];
+
+interface AppProps {
+  router: ComponentProps<typeof RouterProvider>['router'];
+  queryClient: QueryClient;
+}
+
+export function App({ router, queryClient }: AppProps) {
+  return (
+    <InternationalizationProvider locale="ko-KR" messages={{ 'ko-KR': koKR }}>
+      <ColorMode>
+        <QueryClientProvider client={queryClient}>
+          <ToastViewport position="bottomEnd">
+            <RouterProvider router={router} />
+          </ToastViewport>
+        </QueryClientProvider>
+      </ColorMode>
+    </InternationalizationProvider>
+  );
+}

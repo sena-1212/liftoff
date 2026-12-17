@@ -107,6 +107,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	login, err := readLoginConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -124,13 +128,16 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	go pruneDeliveries(ctx, logger.With("component", "deliveries"), st.PruneDeliveries)
+	go pruneDaily(ctx, logger.With("component", "prune"), st)
 
 	apiLog := logger.With("component", "api")
 	apiServer := api.New(st, []byte(webhookSecret), opToken, apiLog)
 	apiServer.DeployLatestEnabled = os.Getenv("LIFTOFF_DEPLOY_LATEST_ENABLED") == "true"
 	apiServer.ClientIPHeader = ipHeader
 	apiServer.AppDomain = domain
+	apiServer.WebURL = login.webURL
+	apiServer.GitHubLogin = login.github
+	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
@@ -228,18 +235,23 @@ func newHTTPServer(listenAddr string, handler http.Handler, errorLog *log.Logger
 	}
 }
 
-// operatorToken은 관리 API가 받는 운영자 토큰(LIFTOFF_OPERATOR_TOKEN)을 읽는다. 없거나 비었거나 앞뒤에
-// 공백·개행이 있거나 제어 문자(CR·LF·탭 등)가 들어 있으면 오류다(HTTP 헤더로 보낼 수 없어 인증이 영원히 실패한다). 오류에는 토큰 값을 넣지 않는다(시작 실패 로그에 남지 않게).
+// operatorToken은 관리 API가 받는 운영자 토큰(LIFTOFF_OPERATOR_TOKEN)을 읽는다.
 func operatorToken(getenv func(string) string) (string, error) {
-	v := getenv("LIFTOFF_OPERATOR_TOKEN")
+	return requiredToken(getenv, "LIFTOFF_OPERATOR_TOKEN")
+}
+
+// requiredToken은 필수인 토큰이나 비밀값을 읽는다. 없거나 비었거나 앞뒤에 공백·개행이 있거나
+// 제어 문자(CR·LF·탭 등)가 들어 있으면 오류다(HTTP 헤더로 보낼 수 없어 인증이 영원히 실패한다). 오류에는 값을 넣지 않는다(시작 실패 로그에 남지 않게).
+func requiredToken(getenv func(string) string, key string) (string, error) {
+	v := getenv(key)
 	if v == "" {
-		return "", errors.New("LIFTOFF_OPERATOR_TOKEN is required")
+		return "", fmt.Errorf("%s is required", key)
 	}
 	if strings.TrimSpace(v) != v {
-		return "", errors.New("LIFTOFF_OPERATOR_TOKEN must not have leading or trailing whitespace")
+		return "", fmt.Errorf("%s must not have leading or trailing whitespace", key)
 	}
 	if strings.IndexFunc(v, unicode.IsControl) >= 0 {
-		return "", errors.New("LIFTOFF_OPERATOR_TOKEN must not contain control characters")
+		return "", fmt.Errorf("%s must not contain control characters", key)
 	}
 	return v, nil
 }

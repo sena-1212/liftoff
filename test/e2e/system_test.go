@@ -555,6 +555,11 @@ func (s *system) startServerAt(name, addr string) *process {
 		"LIFTOFF_DEPLOY_LATEST_ENABLED=true",
 		"LIFTOFF_WEBHOOK_SECRET=" + webhookSecret,
 		"LIFTOFF_OPERATOR_TOKEN=" + s.operatorToken,
+		// 로그인은 이 시험의 대상이 아니지만 서버의 필수 설정이다.
+		"LIFTOFF_WEB_URL=http://localhost:5173",
+		"LIFTOFF_GITHUB_CLIENT_ID=e2e-client-id",
+		"LIFTOFF_GITHUB_CLIENT_SECRET=e2e-client-secret",
+		"LIFTOFF_ADMIN_GITHUB_IDS=1",
 		"LIFTOFF_LISTEN_ADDR=" + addr,
 		"LIFTOFF_SERVER_ID=" + name,
 		"LIFTOFF_APP_DOMAIN=" + s.opts.appDomain,

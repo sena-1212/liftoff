@@ -2,5 +2,8 @@
 CLAUDE.local.md
 .claude/settings.local.json
 
+web/node_modules/
+web/dist/
+
 # 외부에서 가져온 조사 자료(클론·복사본). 커밋하지 않는다.
 .research/

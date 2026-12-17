@@ -1,0 +1,128 @@
+.panel {
+  max-width: 720px;
+  margin-top: var(--spacing-6);
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.panel > * {
+  padding: var(--spacing-4) var(--spacing-5);
+}
+
+.panel > * + * {
+  border-top: 1px solid var(--color-border);
+}
+
+.status {
+  display: grid;
+  gap: var(--spacing-1);
+  font-weight: 500;
+  justify-items: start;
+}
+
+.status p {
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+
+.steps {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+/* 아직 끝나지 않은 단계의 동그라미. */
+.steps li:not([data-done])::before {
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--color-border-emphasized);
+  border-radius: 50%;
+  content: "";
+}
+
+.steps li[aria-current]::before {
+  border: 5px solid var(--color-accent);
+}
+
+.steps li[aria-current] {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.steps li + li::after {
+  order: -1;
+  width: 32px;
+  height: 1px;
+  margin-right: var(--spacing-1);
+  background: var(--color-border-emphasized);
+  content: "";
+}
+
+.steps circle {
+  fill: var(--color-accent);
+}
+
+.steps path {
+  fill: none;
+  stroke: var(--color-on-accent);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+}
+
+.details {
+  display: grid;
+  gap: var(--spacing-3);
+}
+
+.details > div {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+}
+
+.details dt {
+  color: var(--color-text-secondary);
+}
+
+.details dd {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2) var(--spacing-3);
+}
+
+.footer p {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+@media (max-width: 767px) {
+  .panel > * {
+    padding-inline: var(--spacing-4);
+  }
+
+  .steps {
+    gap: var(--spacing-2);
+  }
+
+  .steps li + li::after {
+    width: 16px;
+  }
+}
