@@ -19,11 +19,13 @@
 - `internal/api/session.go`, `internal/api/api.go` — 승인된 사용자 검사, 경로와 설정
 - `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go`, `cmd/liftoff-server/main.go` — 필수 설정 두 개
 - `test/e2e/system_test.go` — 서버 환경 변수 두 개
+- `internal/remote/containers_db_test.go` — 이 단위와 무관하게 가끔 실패하던 시험. CI를 막을 수 있어 함께 고친다
 
 화면
 - `web/src/screens/NewApp.tsx`, `web/src/screens/NewApp.module.css`(새 파일) — 저장소 고르기
 - `web/src/App.tsx`, `web/src/screens/Login.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`
 - `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
+- `web/src/components/AppFrame.tsx`, `web/src/components/AppFrame.module.css`, `web/src/components/Icon.tsx`, `web/src/theme.ts` — `/apps/new`에서도 Apps 탭 선택, 검색 아이콘, 안내 상자의 색
 
 문서
 - `docs/operations.md`, `docs/design.md`, `units/user-onboarding.md`, `plan/user-onboarding-3-connect-repo.md`
@@ -61,7 +63,7 @@
   - 필수 설정 두 개를 더한다. `LIFTOFF_ENCRYPTION_KEY`(base64로 쓴 32바이트), `LIFTOFF_GITHUB_APP_SLUG`(GitHub App 주소의 이름, 설치 링크에 쓴다). DB에 연결하기 전에 검사하고 오류에는 이름만 넣는다.
   - 파일: `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go`, `cmd/liftoff-server/main.go`, `test/e2e/system_test.go`
   - 확인: `make test`, `make lint`, `go vet -tags e2e ./test/e2e/`, e2e는 서버가 뜨는지만 보게 `make e2e RUN=TestDeployDirectPushAndMerge`
-- [ ] 5. **화면.**
+- [x] 5. **화면.**
   - `/apps/new`는 승인된 사용자만 본다. 로그인 전이면 `/login`으로(로그인 뒤 돌아온다), 승인 전이면 `/`로 간다. 관리 화면처럼 파일을 따로 받는다.
   - 계정이 여럿이면 계정을 고르고, 저장소는 이름으로 찾아 고른다. 고르면 브랜치 선택이 열리고 기본 브랜치가 골라져 있다.
   - 상태: 연결한 저장소 없음, 목록, 찾는 이름 없음, 1,000개 상한, 브랜치 없음, 승인 요청 뒤(`setup_action=request`), 다시 연결, GitHub 오류, 한도 초과(다시 할 수 있는 시각).
@@ -69,14 +71,14 @@
   - GitHub가 붙여 보낸 `installation_id`는 읽지 않고, 처음 열 때 주소에서 지운다.
   - 첫 화면의 "아직 앱이 없습니다" 옆에 저장소를 고르러 가는 버튼을 둔다.
   - `ApiError`에 서버의 `error.code`와 다시 할 수 있는 시각을 담는다. GitHub 목록은 실패하면 자동 재시도와 창으로 돌아올 때의 재조회를 하지 않는다. 성공했을 때는 창으로 돌아오면 다시 읽어, GitHub에서 바꾼 것이 보인다.
-  - 파일: `web/src/screens/NewApp.tsx`, `web/src/screens/NewApp.module.css`, `web/src/App.tsx`, `web/src/screens/Login.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
+  - 파일: `web/src/screens/NewApp.tsx`, `web/src/screens/NewApp.module.css`, `web/src/App.tsx`, `web/src/screens/Login.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`, `web/src/components/AppFrame.tsx`, `web/src/components/AppFrame.module.css`, `web/src/components/Icon.tsx`, `web/src/theme.ts`
   - 확인: `make web-check`(위 상태마다, 101번째 저장소와 브랜치 찾기, 로그인 전·승인 전, 로그인 취소, 주소 정리, 실패한 뒤 창으로 돌아와도 다시 부르지 않음), 1440px·390px·320px 라이트와 다크 캡처
 - [ ] 6. **문서, 로컬 실제 확인, 리뷰.**
   - 사용자가 개발용 GitHub App을 바꾼다: 권한 Contents 읽기, Setup URL `http://localhost:5173/apps/new`와 `Redirect on update`, 사용자 토큰 만료 켬, 설치 중 로그인 요청(`Request user authorization`) 끔.
   - 실제 계정으로 개인과 조직 저장소 연결, 저장소 빼기, 일시 중지, 설치 지우기, 로그인 허용 철회, 조직 구성원의 승인 요청과 승인을 확인한다. 갱신은 DB의 만료 시각을 앞당겨 확인한다.
   - 저장소가 가장 많은 계정으로 응답 시간을 잰다. 1,000개일 때 12초에 가까울 것 같으면, 그때까지 읽은 것만 `truncated`로 돌려줄지 여러 쪽을 함께 읽을지 사용자와 정한다.
   - 새 세션의 코드 리뷰를 받는다.
-  - 파일: `docs/operations.md`, `docs/design.md`, `plan/user-onboarding-3-connect-repo.md`
+  - 파일: `docs/operations.md`, `docs/design.md`, `plan/user-onboarding-3-connect-repo.md`, `internal/remote/containers_db_test.go`
   - 확인: `make test`, `make lint`, `make web-check`, 위의 브라우저 확인
 - [ ] 7. **운영 적용.** PR이 머지된 뒤 순서대로 한다. 켜기, apply, 공개는 사용자 승인을 받는다.
   1. Cloud SQL과 서버 VM을 켜고, 지금 이미지로 2단위의 남은 확인 1·2를 한다(`plan/user-onboarding-2-web-release.md`).
@@ -112,6 +114,8 @@
 - 다른 요청의 갱신을 기다리다 그 갱신이 실패하면, 이어서 갱신하지 않고 일시적인 오류로 답한다. GitHub를 되풀이해 부르지 않고 요청의 시간도 넘기지 않는다.
 - 목록을 읽다 401을 받아도 다른 서버가 갱신 중이면 토큰을 지우지 않는다. 갱신하면 옛 토큰이 거절되는데, 이때 지우면 곧 저장할 새 토큰을 잃는다.
 - 저장소 고르기 주소를 `/apps/new`로 한다. 4단위의 앱 만들기가 같은 화면에서 이어져 GitHub App의 Setup URL을 다시 바꾸지 않아도 된다.
+- GitHub에서 돌아오면 새로 연결한 계정을, 없으면 보던 계정을 먼저 보인다. 주소의 설치 ID를 쓰지 않으므로, 브라우저 탭(`sessionStorage`)에 계정 목록의 ID를 두고 비교한다.
+- 로그인하지 않은 채 승인 요청에서 돌아오면, 로그인한 뒤에는 승인 요청 안내가 나오지 않는다. 로그인을 거치며 주소의 표시가 사라진다.
 - GitHub 오류를 502나 504로 답하지 않는다. Cloudflare가 자기 오류 화면으로 바꿔 화면이 이유를 읽지 못할 수 있다.
 - 일시 중지된 설치도 GitHub는 저장소와 함께 계속 돌려준다. 조직 승인이 끝나면 요청한 사람이 아니라 승인한 관리자가 돌아온다. 둘 다 공식 문서에 없고 다른 개발자의 사례로 확인한 것이라 6번에서 직접 본다.
 - 저장소 목록은 요청마다 사용자의 설치 목록을 먼저 읽어, 본인의 설치이고 일시 중지되지 않았는지 본다. GitHub 호출이 한 번 늘지만 설치 하나만 사용자 토큰으로 조회하는 API가 없다. 브랜치 조회는 설치를 확인하지 않으므로, 일시 중지된 설치의 비공개 저장소에 GitHub가 어떻게 답하는지 6번에서 본다.

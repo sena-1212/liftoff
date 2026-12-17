@@ -56,15 +56,25 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 자동 배포가 멈춘 앱도 최신 버전 배포를 접수하며 멈춤 상태를 유지한다. 자동 배포를 재개할 때, 보류된 마지막 push보다 뒤에 접수한 최신 버전 배포가 끝나지 않았거나 성공했으면 그 push는 배포하지 않는다. 이 판단은 재개할 때 확정되므로, 그 배포가 나중에 실패해도 push를 자동으로 다시 배포하지 않는다.
 
 ## GitHub 로그인
-로그인 설정 네 개는 필수다. 하나라도 없거나 형식이 틀리면 서버가 시작하지 않는다. 모든 서버 인스턴스에 같은 값을 넣는다.
+로그인과 저장소 연결 설정 여섯 개는 필수다. 하나라도 없거나 형식이 틀리면 서버가 시작하지 않는다. 모든 서버 인스턴스에 같은 값을 넣는다.
 
 ### GitHub App 만들기
 개발용과 운영용을 따로 만든다. GitHub의 Settings → Developer settings → GitHub Apps에서 다음과 같이 정한다.
 - Redirect URI: `<화면의 주소>/api/auth/github/callback`. GitHub 문서에는 Callback URL로 나온다.
-- Webhook의 Active는 끄고, 권한은 하나도 고르지 않는다.
+- Setup URL은 `<화면의 주소>/apps/new`로 하고 `Redirect on update`를 켠다. 저장소를 고르거나 바꾼 사용자가 Liftoff로 돌아온다.
+- `Request user authorization (OAuth) during installation`은 끈다. 켜면 Setup URL을 쓸 수 없다.
+- Webhook의 Active는 끄고, 권한은 Repository permissions의 Contents 읽기만 고른다. Metadata 읽기는 GitHub가 함께 켠다.
+- Optional features의 `User-to-server token expiration`을 켠다. 끄면 새어 나간 사용자 토큰이 만료되지 않는다.
 - 설치 범위는 `Any account`로 한다. `Only on this account`로 두면 다른 사람이 로그인할 수 없다.
 
-만든 뒤 나오는 Client ID(App ID가 아니다)를 `LIFTOFF_GITHUB_CLIENT_ID`에, 새로 만든 client secret을 `LIFTOFF_GITHUB_CLIENT_SECRET`에 넣는다. 비밀값은 저장소에 쓰지 않는다.
+만든 뒤 나오는 Client ID(App ID가 아니다)를 `LIFTOFF_GITHUB_CLIENT_ID`에, 새로 만든 client secret을 `LIFTOFF_GITHUB_CLIENT_SECRET`에 넣는다. `LIFTOFF_GITHUB_APP_SLUG`에는 App 주소(`github.com/apps/<이름>`)의 이름을 넣는다. 비밀값은 저장소에 쓰지 않는다.
+
+권한을 더하면 이미 설치한 사용자가 GitHub에서 승인하기 전까지 그 설치에는 새 권한이 없다.
+
+### 암호화 키
+`LIFTOFF_ENCRYPTION_KEY`는 DB에 저장하는 사용자의 GitHub 토큰을 암호화한다. `openssl rand -base64 32`로 만들고 모든 서버에 같은 값을 넣는다. 서버마다 다르면 다른 서버가 저장한 토큰을 풀지 못한다.
+
+키를 바꾸거나 잃으면 저장한 토큰을 풀 수 없어 모든 사용자가 GitHub에 다시 연결해야 한다. 로그인은 유지된다.
 
 ### 화면의 주소와 관리자
 - `LIFTOFF_WEB_URL`은 브라우저가 보내는 주소와 글자까지 같아야 한다. 소문자로 쓰고, 끝의 `/`와 기본 포트(`:443`, `:80`)는 적지 않는다. 값을 바꾸면 GitHub App의 Redirect URI도 함께 바꾼다.
@@ -72,7 +82,7 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 - 관리자를 빼려면 모든 서버에서 값을 바꾸고 다시 시작한다. 이전 값으로 실행 중인 서버가 남아 있으면 그 서버에서는 계속 관리자다.
 
 ### 로컬에서 화면 띄우기
-1. 개발용 GitHub App의 Redirect URI를 `http://localhost:5173/api/auth/github/callback`으로 한다.
+1. 개발용 GitHub App의 Redirect URI를 `http://localhost:5173/api/auth/github/callback`, Setup URL을 `http://localhost:5173/apps/new`로 한다.
 2. `make dev-up` 뒤 `LIFTOFF_WEB_URL=http://localhost:5173`과 나머지 필수 설정으로 서버를 띄운다.
 3. `make web-dev`를 실행하고 Chrome이나 Firefox에서 `http://localhost:5173`을 연다. Node.js 버전은 `web/.node-version`에 있다.
 
