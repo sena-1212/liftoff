@@ -465,6 +465,7 @@ test('앱 화면을 보던 중에 로그인이 끝나면 소개 화면을 보인
   comeBack();
   await landing();
   expect(router.state.location.pathname).toBe('/');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }));
   focusManager.setEventListener(() => undefined);
 });
 

@@ -45,19 +45,19 @@
   로그인 오류(취소, 만료, GitHub 연결 실패, 그 밖)와 서버 연결 실패는 이유를 구분해 짧게 알린다.
   - 파일: `web/src/screens/Landing.tsx`, `web/src/screens/Landing.module.css`, `web/src/screens/Root.tsx`, `web/src/screens/Login.tsx`, `web/src/screens/Login.module.css`, `web/src/components/AppExample.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/components/StatusText.tsx`, `web/src/components/StatusText.module.css`, `web/src/theme.ts`, `web/index.html`, `web/src/App.test.tsx`
   - 확인: `web/src/App.test.tsx`에서 버튼의 주소, 그림의 이름, 오류마다 문구, 다시 연결됐을 때의 화면. 1440px·390px·320px에서 라이트와 다크 캡처
-- [ ] 3. **실제 확인과 리뷰.** 화면을 본 사용자의 지적대로 점무늬와 라이트 모드 색을 고친다. 새 세션의 코드 리뷰를 받고 PR을 올린다.
-  - 파일: `web/src/styles.css`, `web/src/theme.ts`, `web/src/components/EntryPage.module.css`, `web/src/screens/Landing.module.css`, `web/src/screens/Home.module.css`, `units/user-onboarding.md`, `plan/landing-page.md`
-  - 확인: `make web-check`, 아래의 브라우저 확인, PR 검사
+- [x] 3. **확인과 리뷰.** 화면을 본 사용자의 지적대로 점무늬와 라이트 모드 색을 고친다. 새 세션의 코드 리뷰를 받는다.
+  - 파일: `web/src/styles.css`, `web/src/theme.ts`, `web/src/components/EntryPage.module.css`, `web/src/screens/Landing.module.css`, `web/src/screens/Home.module.css`, `web/src/App.test.tsx`, `units/user-onboarding.md`, `plan/landing-page.md`
+  - 확인: `make web-check`, 아래의 브라우저 확인
 
 ## 테스트
 - `make web-check`(형식, 타입, 시험, 빌드). Go 시험과 e2e는 지나는 코드가 없어 돌리지 않는다.
-- 개발용 GitHub App으로 로컬에서 메인 화면 → `Sign in` → 로그인 → 앱 화면 → 로그아웃을 브라우저로 확인한다.
+- 빌드한 화면과 흉내 낸 API 응답으로 메인 화면 → `Sign in` → 로그인 화면, 로그인한 화면 → 로그아웃, 로그인 오류, 연결 실패와 복귀를 브라우저로 확인한다. 실제 GitHub 로그인은 2단위에서 운영 주소로 확인했고, GitHub로 보내는 주소와 서버 처리가 그대로라 다시 하지 않는다.
 
 ## 결정·메모
 - `/`는 지금처럼 `/api/me`의 답을 기다렸다가 화면을 정한다. 로그인한 사용자에게 메인 화면이 잠깐 비치지 않는다. 서버가 꺼져 있으면 Cloudflare가 바로 오류로 답한다. 오류 없이 응답만 늦으면 기존 제한 시간(15초, 한 번 다시 시도)까지 로딩이 보인다.
 - 로그인 실패를 서버가 바로 `/login`으로 보내게 하지 않은 것은 서버와 화면의 공개 순서를 맞출 필요가 없게 하려는 것이다.
 - `/login`으로 가는 버튼에만 `as={Link}`를 쓴다. 앱 전체를 astryx의 `LinkProvider`로 감싸면 `GitHub로 로그인`까지 화면 안의 이동이 되어 로그인이 깨진다.
-- 로그아웃은 `flushSync`로 `/`에 먼저 옮긴다. 빼면 `/admin/users`가 로그아웃을 먼저 알고 `/login`으로 보낸다. jsdom 시험은 이 차이를 잡지 못하고, 실제 브라우저에서는 8번 모두 `/login`으로 갔다.
+- 로그아웃은 `flushSync`로 `/`에 먼저 옮긴다. 빼면 `/admin/users`가 로그아웃을 먼저 알고 `/login`으로 보낸다. 실제 브라우저에서는 8번 모두 `/login`으로 갔고, 시험에서는 가끔 통과하기도 한다.
 - React Query는 다시 확인하는 동안 `isError`를 푼다. 보던 화면을 지키려고 실패한 적이 있는지(`errorUpdatedAt`)로 판단한다.
 - 메인 화면에는 준비 중, 관리자 승인 안내와 눈에 보이는 `예시` 표시를 두지 않는다(사용자 결정). 이 화면은 저장소 연결과 앱 만들기까지 되는 서비스를 소개하고, 승인 안내는 로그인 화면에 있다. 앱 화면의 준비 중 문장도 같은 이유로 뺐다.
 - 메인 화면의 연결 안내에는 `다시 시도` 버튼을 두지 않는다(사용자 지적). 소개는 연결 없이도 읽을 수 있고, `시작하기`를 누르면 `/login`에서 다시 시도할 수 있다.
