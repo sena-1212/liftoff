@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	defaultUsersLimit = 20
+	defaultUsersLimit = 10
 	maxUsersLimit     = 200
 )
 
@@ -65,7 +65,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, user store.Use
 }
 
 // handleListUsers는 사용자를 최근에 가입한 순서로, 조건에 맞는 전체 인원과 함께 돌려준다.
-// status로 고르고 page(1부터)와 limit(기본 20, 최대 200)으로 나눠 읽는다. 마지막보다 큰 page는 빈 목록이다.
+// status로 고르고 page(1부터)와 limit(기본 10, 최대 200)으로 나눠 읽는다. 마지막보다 큰 page는 빈 목록이다.
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, _ store.User) {
 	status := store.UserStatus(r.URL.Query().Get("status"))
 	switch status {

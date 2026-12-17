@@ -14,7 +14,7 @@ export interface User extends Me {
 
 export const LOGIN_URL = '/api/auth/github/login';
 /** 사용자 목록 한 페이지의 인원. */
-export const PAGE_SIZE = 20;
+export const PAGE_SIZE = 10;
 
 const TIMEOUT_MS = 15_000;
 

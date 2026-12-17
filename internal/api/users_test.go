@@ -253,7 +253,7 @@ func TestListUsersAPI(t *testing.T) {
 	}
 }
 
-// 한 페이지는 기본 20명이고, total은 페이지와 상관없이 같은 상태의 전체 인원이다.
+// 한 페이지는 기본 10명이고, total은 페이지와 상관없이 같은 상태의 전체 인원이다.
 func TestListUsersPages(t *testing.T) {
 	srv, gh, _ := newWebServer(t, withAdmins(1))
 	admin := newBrowser(t)
@@ -290,24 +290,24 @@ func TestListUsersPages(t *testing.T) {
 	}
 
 	wantPages("status=pending", 0, 0)
-	addUsers(store.UserPending, 20)
-	addUsers(store.UserApproved, 19) // 관리자까지 20명
-	wantPages("status=pending", 20, 20, 0)
-	wantPages("status=approved", 20, 20, 0)
-	wantPages("status=", 40, 20, 20, 0)
+	addUsers(store.UserPending, 10)
+	addUsers(store.UserApproved, 9) // 관리자까지 10명
+	wantPages("status=pending", 10, 10, 0)
+	wantPages("status=approved", 10, 10, 0)
+	wantPages("status=", 20, 10, 10, 0)
 
 	addUsers(store.UserPending, 1)
 	addUsers(store.UserApproved, 1)
-	addUsers(store.UserRevoked, 41)
-	wantPages("status=pending", 21, 20, 1, 0)
-	wantPages("status=approved", 21, 20, 1, 0)
-	wantPages("status=revoked", 41, 20, 20, 1, 0)
-	wantPages("status=revoked&limit=200", 41, 41, 0)
+	addUsers(store.UserRevoked, 21)
+	wantPages("status=pending", 11, 10, 1, 0)
+	wantPages("status=approved", 11, 10, 1, 0)
+	wantPages("status=revoked", 21, 10, 10, 1, 0)
+	wantPages("status=revoked&limit=200", 21, 21, 0)
 
 	// 가장 큰 page와 limit에서도 자리 계산이 넘치지 않는다.
 	resp := admin.send(srv, "GET", "/api/admin/users?page=2147483647&limit=200", nil)
-	if users, ok := resp.body["users"].([]any); resp.status != http.StatusOK || !ok || len(users) != 0 || resp.body["total"] != float64(83) {
-		t.Fatalf("the largest page = %d %s, want no users, total 83", resp.status, resp.raw)
+	if users, ok := resp.body["users"].([]any); resp.status != http.StatusOK || !ok || len(users) != 0 || resp.body["total"] != float64(43) {
+		t.Fatalf("the largest page = %d %s, want no users, total 43", resp.status, resp.raw)
 	}
 }
 

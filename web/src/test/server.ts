@@ -41,7 +41,7 @@ export class FakeServer {
     if (!this.me.admin) return error(403, 'admin_required');
     if (key === 'GET /api/admin/users') {
       const page = Number(url.searchParams.get('page') ?? 1);
-      const limit = Number(url.searchParams.get('limit') ?? 20);
+      const limit = Number(url.searchParams.get('limit') ?? 10);
       const users = this.users
         .filter((u) => u.status === url.searchParams.get('status'))
         .sort((a, b) => b.id - a.id);

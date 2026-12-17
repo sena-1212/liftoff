@@ -60,7 +60,7 @@ CI와 문서
   - 사용자 관리는 상태별 탭으로 나누고 대기 탭을 먼저 연다. 관리자가 아닌 사용자가 `/admin/users`를 직접 열면 `/`로 보낸다.
   - 첫 화면에는 아직 없는 기능의 버튼을 두지 않는다.
   - 개발 서버는 `/api`를 로컬 서버로 넘겨 화면과 API를 한 주소로 만든다.
-  - 사용자 목록은 20명씩 보이고 현재 페이지를 주소의 `page`에 둔다.
+  - 사용자 목록은 상태마다 10명씩 보이고 현재 페이지를 주소의 `page`에 둔다.
   - 파일: `web/`, `.gitignore`, `.dockerignore`, `Makefile`
   - 확인: `make web-check`(Biome, `tsc`, Vitest, 빌드). 상태별 화면, 새로고침, 로그인 오류 문구, 대기 탭 먼저와 상태별 조회, 관리자가 아닌 사용자의 `/admin/users`, 승인·취소, 페이지 이동(주소, 마지막 페이지를 넘을 때, 비었을 때, 실패), 서버 오류
 - [ ] 6. **CI와 문서.**
@@ -114,7 +114,7 @@ CI와 문서
 | `GET /api/auth/github/callback` | 성공하면 `/`, 실패하면 `/?login_error=cancelled\|expired\|github\|server`로 이동 |
 | `POST /api/auth/logout` | 204 |
 | `GET /api/me` | 200 `{login, avatar_url, status, admin}`. `status`는 `pending`·`approved`·`revoked`. 로그인 전이면 401 |
-| `GET /api/admin/users?status=&page=&limit=` | 200 `{users: [{id, login, avatar_url, status, admin, created_at}], total}`. 최신순, `page`는 1부터, `limit`은 기본 20·최대 200. `total`은 같은 조건의 전체 인원이고, 마지막보다 큰 `page`는 빈 목록이다. 범위를 벗어난 값은 400 |
+| `GET /api/admin/users?status=&page=&limit=` | 200 `{users: [{id, login, avatar_url, status, admin, created_at}], total}`. 최신순, `page`는 1부터, `limit`은 기본 10·최대 200. `total`은 같은 조건의 전체 인원이고, 마지막보다 큰 `page`는 빈 목록이다. 범위를 벗어난 값은 400 |
 | `POST /api/admin/users/{id}/approve`, `/revoke` | 200 바뀐 사용자. 이미 그 상태면 그대로 200. 관리자이거나 승인된 적 없는 사용자의 취소는 409, 없는 사용자는 404 |
 
 오류 본문은 기존 형식(`error.code`, `error.message`)이다. 관리자의 `status`는 저장된 값과 상관없이 `approved`로 내려 주고, 목록의 상태별 조회도 같은 기준을 쓴다. `/api/` 응답에는 `Cache-Control: no-store`를 붙인다.
