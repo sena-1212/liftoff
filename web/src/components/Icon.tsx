@@ -41,7 +41,20 @@ const PATHS = {
       <path d="M5.3 7V5a2.7 2.7 0 0 1 5.4 0v2" />
     </>
   ),
+  monitor: (
+    <>
+      <rect x="2" y="2.8" width="12" height="8.4" rx="1.4" />
+      <path d="M8 11.2v2.3M5.5 13.5h5" />
+    </>
+  ),
+  moon: <path d="M13.4 9.6A5.8 5.8 0 0 1 6.4 2.6a5.8 5.8 0 1 0 7 7Z" />,
   pulse: <path d="M1.5 8.5h2.8l1.9-5 3.4 9 1.9-4h3" />,
+  sun: (
+    <>
+      <circle cx="8" cy="8" r="2.8" />
+      <path d="M8 1.6v1.2M8 13.2v1.2M1.6 8h1.2M13.2 8h1.2M3.5 3.5l.8.8M11.7 11.7l.8.8M12.5 3.5l-.8.8M4.3 11.7l-.8.8" />
+    </>
+  ),
 };
 
 export function Icon({ name }: { name: keyof typeof PATHS }) {

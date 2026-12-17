@@ -1,6 +1,4 @@
 :root {
-  color-scheme: light dark;
-
   /* 점무늬 바탕과 그 위의 그림. astryx 토큰에 없는 색이다. */
   --lift-canvas: light-dark(#f9f9fb, #111215);
   --lift-dots: radial-gradient(light-dark(#e1e1e5, #282a30) 1px, transparent 1.2px) 0 0 / 16px 16px;

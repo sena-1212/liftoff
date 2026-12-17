@@ -1,11 +1,18 @@
 import { Avatar } from '@astryxdesign/core/Avatar';
-import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
+import {
+  DropdownMenu,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+} from '@astryxdesign/core/DropdownMenu';
+import { IconButton } from '@astryxdesign/core/IconButton';
 import { useToast } from '@astryxdesign/core/Toast';
 import type { ReactNode, Ref } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router';
 import type { Me } from '../api';
 import { useLogout } from '../queries';
 import css from './AppFrame.module.css';
+import { useColorMode } from './ColorMode';
+import { Icon } from './Icon';
 import { Logo } from './Logo';
 
 interface AppFrameProps {
@@ -33,7 +40,10 @@ export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: Ap
             <Avatar src={me.avatar_url} name={me.login} alt="" size={20} tooltip={false} />
             <span title={me.login}>{me.login}</span>
           </span>
-          <AccountMenu me={me} />
+          <div className={css.menus}>
+            <ThemeMenu />
+            <AccountMenu me={me} />
+          </div>
         </div>
         {me.status === 'approved' && (
           <nav className={css.tabs} aria-label="메뉴" lang="en">
@@ -51,6 +61,37 @@ export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: Ap
         {children}
       </main>
     </>
+  );
+}
+
+const THEME_ICONS = { light: 'sun', dark: 'moon', system: 'monitor' } as const;
+
+function ThemeMenu() {
+  const [mode, choose] = useColorMode();
+  return (
+    <DropdownMenu
+      alignment="end"
+      menuWidth={160}
+      renderTrigger={(props) => (
+        <IconButton
+          {...props}
+          className={css.theme}
+          variant="ghost"
+          label="테마"
+          icon={<Icon name={THEME_ICONS[mode]} />}
+        />
+      )}
+    >
+      <DropdownMenuRadioGroup
+        label="테마"
+        value={mode}
+        onChange={(value) => choose(value as keyof typeof THEME_ICONS)}
+      >
+        <DropdownMenuRadioItem value="light" label="라이트" />
+        <DropdownMenuRadioItem value="dark" label="다크" />
+        <DropdownMenuRadioItem value="system" label="시스템 설정" />
+      </DropdownMenuRadioGroup>
+    </DropdownMenu>
   );
 }
 

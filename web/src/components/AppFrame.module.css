@@ -43,13 +43,28 @@
   white-space: nowrap;
 }
 
+.menus {
+  display: flex;
+  flex: none;
+  gap: var(--spacing-1);
+  margin-inline: auto calc(-1 * var(--spacing-1));
+}
+
+/* 옆의 계정 버튼과 같은 모양으로 눌린다. */
+.theme {
+  border-radius: 50%;
+}
+
+.theme[aria-expanded="true"] {
+  background: var(--color-overlay-pressed);
+}
+
 .account {
   display: grid;
   flex: none;
   place-items: center;
   width: 36px;
   height: 36px;
-  margin-inline: auto calc(-1 * var(--spacing-1));
   border-radius: 50%;
   cursor: pointer;
 }

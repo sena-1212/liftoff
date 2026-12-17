@@ -80,7 +80,7 @@ export function useLogout(onLoggedOut: () => void) {
 export function useChangeStatus(
   user: User,
   action: StatusAction,
-  callbacks: { onSuccess: () => void; onError: (error: Error) => void },
+  callbacks: { onSuccess: () => Promise<void>; onError: (error: Error) => void },
 ) {
   const client = useQueryClient();
   return useMutation({

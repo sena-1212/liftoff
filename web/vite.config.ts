@@ -3,8 +3,8 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [react()],
-  // React와 astryx만으로 1MB쯤이다(gzip 330KB).
-  build: { chunkSizeWarningLimit: 1200 },
+  // 첫 묶음은 React와 astryx가 대부분이라 1.07MB다(gzip 340KB).
+  build: { chunkSizeWarningLimit: 1100 },
   server: {
     // 로그인 쿠키와 GitHub App의 완료 주소가 localhost:5173이라, 다른 주소나 포트로 뜨면 로그인이 되지 않는다.
     host: 'localhost',

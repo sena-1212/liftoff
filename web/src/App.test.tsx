@@ -1,7 +1,10 @@
 import { focusManager } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createMemoryRouter } from 'react-router';
-import { beforeEach, describe, expect, test } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ComponentType } from 'react';
+import { createMemoryRouter, type RouteObject } from 'react-router';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import html from '../index.html?raw';
+import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
 import { createQueryClient, refetchOnWindowReturn } from './queries';
 import { FakeServer, me, user } from './test/server';
@@ -11,8 +14,8 @@ beforeEach(() => {
   server = new FakeServer();
 });
 
-function open(path = '/') {
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
+function open(path = '/', from = routes) {
+  const router = createMemoryRouter(from, { initialEntries: [path] });
   const queryClient = createQueryClient();
   // 다시 시도하기 전의 기다림만 없앤다. 다시 시도하는 조건은 실제와 같다.
   queryClient.setDefaultOptions({
@@ -75,12 +78,12 @@ describe('상태별 화면', () => {
     await screen.findByRole('menuitem', { name: '로그아웃' });
   });
 
-  test('승인됐으면 앱이 없다고 알리고, 계정 메뉴 말고는 버튼이 없다', async () => {
+  test('승인됐으면 앱이 없다고 알리고, 위 막대 말고는 버튼이 없다', async () => {
     server.me = me('approved');
     open();
     await heading('앱');
     expect(screen.getByText(/^아직 앱이 없습니다\./)).toBeTruthy();
-    expect(screen.getAllByRole('button')).toEqual([screen.getByLabelText('계정 메뉴')]);
+    expect(within(screen.getByRole('main')).queryByRole('button')).toBeNull();
     expect(tabs()).toEqual([['Apps', '/']]);
   });
 
@@ -114,6 +117,119 @@ describe('상태별 화면', () => {
     server.override.clear();
     await click('다시 시도');
     await heading('앱');
+  });
+});
+
+describe('테마', () => {
+  const MODES = ['라이트', '다크', '시스템 설정'];
+  const applied = () => [
+    document.documentElement.dataset.theme,
+    document.querySelector('meta[name="color-scheme"]')?.getAttribute('content'),
+    ...[...document.querySelectorAll('meta[name="theme-color"]')].map((meta) =>
+      meta.getAttribute('media'),
+    ),
+  ];
+  const LIGHT = ['light', 'light', 'all', 'not all'];
+  const DARK = ['dark', 'dark', 'not all', 'all'];
+  const SYSTEM = [
+    undefined,
+    'light dark',
+    '(prefers-color-scheme: light)',
+    '(prefers-color-scheme: dark)',
+  ];
+  /** 메뉴를 열어 고른 항목을 읽는다. */
+  const chosen = async () => {
+    await click('테마');
+    const items = await screen.findAllByRole('menuitemradio');
+    expect(items.map((item) => item.textContent)).toEqual(MODES);
+    return items.filter((item) => item.ariaChecked === 'true').map((item) => item.textContent);
+  };
+  const choose = async (name: string) => {
+    await chosen();
+    fireEvent.click(screen.getByRole('menuitemradio', { name }));
+  };
+  /** 브라우저처럼 HTML을 읽고 화면보다 먼저 theme.js를 실행한다. */
+  const load = () => {
+    cleanup();
+    document.head.innerHTML = html.slice(html.indexOf('<head>') + 6, html.indexOf('</head>'));
+    document.documentElement.removeAttribute('data-theme');
+    new Function(themeScript)();
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    server.me = me('approved');
+    load();
+  });
+
+  test('처음은 시스템 설정이다', async () => {
+    expect(applied()).toEqual(SYSTEM);
+    open();
+    expect(await chosen()).toEqual(['시스템 설정']);
+    expect(applied()).toEqual(SYSTEM);
+  });
+
+  test.each([
+    ['라이트', LIGHT],
+    ['다크', DARK],
+  ])('%s를 고르면 적용되고, 다시 열면 화면을 그리기 전부터 적용된다', async (name, expected) => {
+    open();
+    await choose(name);
+    expect(applied()).toEqual(expected);
+    load();
+    expect(applied()).toEqual(expected);
+    open();
+    expect(await chosen()).toEqual([name]);
+    expect(applied()).toEqual(expected);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '시스템 설정' }));
+    expect(applied()).toEqual(SYSTEM);
+  });
+
+  test('로그인 화면에는 버튼이 없지만 고른 테마가 적용된다', async () => {
+    localStorage.setItem('liftoff-theme', 'dark');
+    server.me = null;
+    open();
+    await screen.findByRole('link', { name: 'GitHub로 로그인' });
+    expect(screen.queryByRole('button', { name: '테마' })).toBeNull();
+    expect(applied()).toEqual(DARK);
+  });
+
+  test('승인 대기 화면에서도 고를 수 있다', async () => {
+    server.me = me('pending');
+    open();
+    await choose('다크');
+    expect(applied()).toEqual(DARK);
+  });
+
+  test('저장된 값이 잘못됐으면 시스템 설정이다', async () => {
+    localStorage.setItem('liftoff-theme', 'blue');
+    load();
+    open();
+    expect(await chosen()).toEqual(['시스템 설정']);
+    expect(applied()).toEqual(SYSTEM);
+  });
+
+  test('저장소를 쓸 수 없어도 시스템 설정으로 열리고, 고르면 이 페이지에 적용된다', async () => {
+    const blocked = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError');
+    });
+    load();
+    open();
+    expect(await chosen()).toEqual(['시스템 설정']);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '다크' }));
+    expect(applied()).toEqual(DARK);
+    blocked.mockRestore();
+  });
+
+  test('다른 탭에서 바꾸면 따라 바뀐다', async () => {
+    open();
+    await heading('앱');
+    localStorage.setItem('liftoff-theme', 'dark');
+    fireEvent(window, new StorageEvent('storage', { key: 'liftoff-theme' }));
+    expect(applied()).toEqual(DARK);
+    localStorage.clear();
+    fireEvent(window, new StorageEvent('storage', { key: null }));
+    expect(applied()).toEqual(SYSTEM);
   });
 });
 
@@ -239,6 +355,65 @@ describe('로그아웃', () => {
     await clickLogout();
     await screen.findAllByText(/로그아웃하지 못했습니다/);
     await heading('앱');
+  });
+});
+
+const Received = () => <h1>받은 화면</h1>;
+
+describe('사용자 화면의 파일', () => {
+  type Lazy = () => Promise<{ Component: ComponentType }>;
+  /** 사용자 화면의 파일만 `lazy`로 받게 한다. */
+  const withUsers = (lazy: Lazy): RouteObject[] =>
+    routes.map(({ children, index: _, ...layout }) => ({
+      ...layout,
+      children: children?.map((route) =>
+        route.path === '/admin/users' ? { path: route.path, lazy } : route,
+      ),
+    }));
+  const never: Lazy = () => new Promise(() => undefined);
+  const missing: Lazy = () => Promise.reject(new TypeError('dynamic import failed'));
+
+  beforeEach(() => {
+    server.me = me('approved', true);
+  });
+
+  test('주소로 바로 열면 받는 동안 불러오는 중이라고 알린다', async () => {
+    open('/admin/users', withUsers(never));
+    await screen.findByText('불러오는 중');
+    expect(screen.queryByRole('heading')).toBeNull();
+  });
+
+  test('탭으로 옮기면 받는 동안 보던 화면 위에 알리고, 받으면 바꾼다', async () => {
+    let receive = () => {};
+    open(
+      '/',
+      withUsers(
+        () =>
+          new Promise((resolve) => {
+            receive = () => resolve({ Component: Received });
+          }),
+      ),
+    );
+    await heading('앱');
+    expect(screen.queryByText('불러오는 중')).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'Users' }));
+    await screen.findByText('불러오는 중');
+    await heading('앱');
+    receive();
+    await heading('받은 화면');
+    expect(screen.queryByText('불러오는 중')).toBeNull();
+  });
+
+  test.each(['/', '/admin/users'])('%s에서 받지 못하면 새로고침하게 한다', async (path) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const router = open(path, withUsers(missing));
+    if (path === '/') fireEvent.click(await screen.findByRole('link', { name: 'Users' }));
+    await heading('페이지를 표시할 수 없습니다');
+    await button('새로고침');
+    // 새로고침하면 열려던 화면을 다시 받는다.
+    expect(router.state.location.pathname).toBe('/admin/users');
+    expect(screen.queryByText('불러오는 중')).toBeNull();
+    log.mockRestore();
   });
 });
 
@@ -551,6 +726,25 @@ describe('사용자 페이지', () => {
     await screen.findByText('승인 대기 중인 사용자가 없습니다');
   });
 
+  test('비어서 떠난 마지막 페이지가 다시 생기면 열 수 있다', async () => {
+    refetchOnWindowReturn();
+    server.users = pending(11);
+    const router = open('/admin/users?page=2');
+    await click('user-1 승인');
+    await screen.findByText('user-11');
+    await waitFor(() => expect(pages()).toBeNull());
+
+    server.users.push(user(12, 'user-12', 'pending'));
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await goTo(2);
+    await waitFor(() => expect(names()).toEqual(['user-2']));
+    expect(current()).toBe('2');
+    expect(router.state.location.search).toBe('?page=2');
+    focusManager.setEventListener(() => undefined);
+  });
+
   test('마지막 페이지의 사용자를 취소해도 이전 페이지로 간다', async () => {
     server.users = pending(11).map((each) => ({ ...each, status: 'approved' }));
     open('/admin/users?status=approved&page=2');
@@ -559,5 +753,6 @@ describe('사용자 페이지', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '승인 취소' }));
     await screen.findByText('user-11');
     expect(names()).toEqual(range(11, 2));
+    expect(document.activeElement).toBe(screen.getByRole('tabpanel'));
   });
 });

@@ -69,9 +69,12 @@ function UserList({ status }: { status: Status }) {
   const list = useQuery(usersQuery(status, page));
   const panel = useRef<HTMLDivElement>(null);
 
-  // 새 페이지를 읽지 못해도 다른 페이지로 갈 수 있게, 마지막으로 안 인원을 남긴다.
-  const [total, setTotal] = useState(0);
-  if (list.data && list.data.total !== total) setTotal(list.data.total);
+  // 캐시에 남은 예전 응답이 아니라 이 페이지를 지금 읽은 결과인지. 예전 인원으로 페이지를 판단하지 않는다.
+  const isCurrent = list.isSuccess && !list.isPlaceholderData && !list.isFetching;
+
+  // 새 페이지를 읽는 중이거나 읽지 못해도 다른 페이지로 갈 수 있게, 마지막으로 안 인원을 남긴다.
+  const [total, setTotal] = useState(list.data?.total ?? 0);
+  if (isCurrent && list.data.total !== total) setTotal(list.data.total);
 
   // 인원이 있는데 비어 있으면 마지막 페이지를 넘은 것이다. 빈 화면 대신 마지막 페이지로 간다.
   const users = list.data?.users.length === 0 && list.data.total > 0 ? undefined : list.data?.users;
@@ -84,7 +87,7 @@ function UserList({ status }: { status: Status }) {
     }, options);
 
   const last = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const isPastEnd = list.data !== undefined && !list.isPlaceholderData && page > last;
+  const isPastEnd = isCurrent && page > last;
   // biome-ignore lint/correctness/useExhaustiveDependencies: 넘어간 순간에 한 번만 옮긴다.
   useLayoutEffect(() => {
     if (!isPastEnd) return;
@@ -188,10 +191,18 @@ function UserRow({ user, onMoved }: { user: User; onMoved: () => void }) {
   const toast = useToast();
   const [confirming, setConfirming] = useState(false);
   const revoking = user.status === 'approved';
+  const dialog = useRef<HTMLDialogElement>(null);
 
   const change = useChangeStatus(user, revoking ? 'revoke' : 'approve', {
-    onSuccess: () => {
+    onSuccess: async () => {
+      // 확인창이 닫히기 전에는 바깥에 초점을 줄 수 없고, 닫힐 때 초점이 곧 사라질 버튼으로 돌아간다.
+      const closed =
+        dialog.current?.open &&
+        new Promise((resolve) =>
+          dialog.current?.addEventListener('close', resolve, { once: true }),
+        );
       setConfirming(false);
+      await closed;
       onMoved();
       toast({
         body: revoking
@@ -239,6 +250,7 @@ function UserRow({ user, onMoved }: { user: User; onMoved: () => void }) {
         )}
         {revoking && (
           <AlertDialog
+            ref={dialog}
             isOpen={confirming}
             onOpenChange={setConfirming}
             title="승인을 취소하시겠습니까?"
