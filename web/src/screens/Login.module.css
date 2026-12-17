@@ -11,4 +11,5 @@
 
 .error {
   text-align: left;
+  text-wrap: balance;
 }

@@ -1,7 +1,7 @@
 import { defineTheme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral';
 
-// 바탕과 경계선은 무채색이다. 파랑은 연결선, 진행 단계, 초점 표시에만 쓴다.
+// 바탕과 경계선은 무채색이다. 파랑은 연결선, 진행 단계, 초점 표시와 소개 화면의 시작 버튼에만 쓴다.
 const FONT =
   '"Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif';
 

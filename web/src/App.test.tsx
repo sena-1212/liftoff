@@ -70,6 +70,32 @@ describe('상태별 화면', () => {
     expect(router.state.location.pathname).toBe('/login');
   });
 
+  test('소개 화면의 버튼은 모두 로그인 화면으로 간다', async () => {
+    open();
+    await landing();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(
+      screen.getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href')]),
+    ).toEqual([
+      ['Liftoff', '/'],
+      ['Sign in', '/login'],
+      ['시작하기', '/login'],
+      ['시작하기', '/login'],
+    ]);
+  });
+
+  test('소개 화면의 그림은 모두 예시라고 스크린 리더에 알린다', async () => {
+    open();
+    await landing();
+    const figures = screen.getAllByRole('figure');
+    expect(figures).toHaveLength(6);
+    expect(screen.getAllByRole('figure', { name: /^예시: / })).toEqual(figures);
+    // 예시 값은 그림 밖에 나오지 않는다.
+    for (const value of screen.getAllByText(/my-app|[0-9a-f]{7}$/)) {
+      expect(value.closest('figure')).not.toBeNull();
+    }
+  });
+
   test('로그인 화면에는 GitHub로 로그인만 있고, 로고를 누르면 소개 화면으로 간다', async () => {
     open('/login');
     expect((await loginLink()).getAttribute('href')).toBe('/api/auth/github/login');
@@ -119,7 +145,7 @@ describe('상태별 화면', () => {
     server.me = me('approved');
     open();
     await heading('앱');
-    expect(screen.getByText(/^아직 앱이 없습니다\./)).toBeTruthy();
+    expect(screen.getByText('아직 앱이 없습니다.')).toBeTruthy();
     expect(within(screen.getByRole('main')).queryByRole('button')).toBeNull();
     expect(tabs()).toEqual([['Apps', '/']]);
   });
@@ -148,59 +174,59 @@ describe('상태별 화면', () => {
 
   describe.each([
     ['/', landing],
-    ['/login', () => heading('Liftoff에 연결할 수 없습니다')],
+    ['/login', () => heading('서버에 연결할 수 없습니다')],
   ])('%s에서 서버에 연결하지 못하면', (path, shown) => {
     beforeEach(() => {
       server.me = me('approved');
       server.fail('GET /api/me', 500);
+      refetchOnWindowReturn();
+      return () => focusManager.setEventListener(() => undefined);
     });
-    const retrying = () =>
-      waitFor(() =>
-        expect(screen.getByRole('button', { name: /다시 시도/ }).ariaBusy).toBe('true'),
-      );
-    const wait = () => server.override.set('GET /api/me', () => new Promise(() => undefined));
 
-    test('알리고, 다시 시도하면 맞는 화면으로 간다', async () => {
+    test('알리고, 창으로 돌아왔을 때 연결되면 맞는 화면으로 간다', async () => {
       open(path);
       await shown();
-      expect(screen.getByRole('alert').textContent).toContain('Liftoff에 연결할 수 없');
+      expect(screen.getByRole('alert').textContent).toContain('서버에 연결할 수 없');
       server.override.clear();
-      await click('다시 시도');
+      comeBack();
       await heading('앱');
     });
 
-    test('다시 시도하는 동안 보던 화면을 그대로 둔다', async () => {
+    test('다시 확인하는 동안 보던 화면을 그대로 둔다', async () => {
       open(path);
       await shown();
-      wait();
-      await click('다시 시도');
-      await retrying();
-      await shown();
-      expect(screen.queryByText('불러오는 중')).toBeNull();
-    });
-
-    test('창으로 돌아와 다시 확인하는 동안에도 그대로 둔다', async () => {
-      refetchOnWindowReturn();
-      open(path);
-      await shown();
-      wait();
+      const recheck = vi.fn(() => new Promise<never>(() => undefined));
+      server.override.set('GET /api/me', recheck);
       comeBack();
-      await retrying();
+      await waitFor(() => expect(recheck).toHaveBeenCalled());
       await shown();
       expect(screen.queryByText('불러오는 중')).toBeNull();
-      focusManager.setEventListener(() => undefined);
     });
   });
 
-  test('소개 화면에서 다시 연결되면 안내만 사라지고 초점은 제목으로 간다', async () => {
+  test('로그인 화면에서 서버에 연결하지 못하면 다시 시도할 수 있다', async () => {
+    server.me = me('approved');
     server.fail('GET /api/me', 500);
-    open();
-    const title = await landing();
+    open('/login');
+    await button('다시 시도');
     server.override.clear();
     await click('다시 시도');
+    await heading('앱');
+  });
+
+  test('소개 화면에서 다시 연결되면 안내만 사라지고 초점은 그대로다', async () => {
+    server.fail('GET /api/me', 500);
+    refetchOnWindowReturn();
+    open();
+    await landing();
+    expect(screen.queryByRole('button')).toBeNull();
+    const signIn = screen.getByRole('link', { name: 'Sign in' });
+    signIn.focus();
+    server.override.clear();
+    comeBack();
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    expect(await landing()).toBe(title);
-    expect(document.activeElement).toBe(title);
+    expect(document.activeElement).toBe(signIn);
+    focusManager.setEventListener(() => undefined);
   });
 });
 
@@ -322,11 +348,11 @@ describe('테마', () => {
 
 describe('로그인 오류', () => {
   test.each([
-    ['cancelled', 'GitHub 로그인을 취소했습니다'],
-    ['expired', '시간이 초과되었거나'],
-    ['github', 'GitHub에 연결할 수 없습니다'],
-    ['server', '로그인하지 못했습니다 잠시 후'],
-    ['constructor', '로그인하지 못했습니다 잠시 후'],
+    ['cancelled', '로그인을 취소했습니다.'],
+    ['expired', '로그인 요청이 만료되었습니다.'],
+    ['github', 'GitHub에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.'],
+    ['server', '로그인하지 못했습니다. 잠시 후 다시 시도해 주세요.'],
+    ['constructor', '로그인하지 못했습니다. 잠시 후 다시 시도해 주세요.'],
   ])('%s: 이유를 알리고 다시 시도할 수 있다', async (code, text) => {
     const router = open(`/?login_error=${code}`);
     expect((await screen.findByRole('alert')).textContent).toContain(text);
@@ -653,7 +679,7 @@ describe('사용자', () => {
     server.fail('GET /api/me', 500);
     const router = open('/admin/users');
     await landing();
-    await screen.findByText('Liftoff에 연결할 수 없어요');
+    await screen.findByText(/^서버에 연결할 수 없어요/);
     expect(router.state.location.pathname).toBe('/');
   });
 });

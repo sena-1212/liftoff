@@ -25,3 +25,7 @@
 .status[data-tone="off"] {
   color: var(--color-text-secondary);
 }
+
+.status[data-tone="error"] {
+  color: var(--color-error);
+}

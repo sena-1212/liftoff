@@ -14,25 +14,14 @@ import { SiteHeader } from '../components/SiteHeader';
 import { meQuery } from '../queries';
 import css from './Login.module.css';
 
-const ERRORS: Record<string, { title: string; body: string }> = {
-  cancelled: {
-    title: 'GitHub 로그인을 취소했습니다',
-    body: '다시 로그인해 주세요.',
-  },
-  expired: {
-    title: '로그인을 완료하지 못했습니다',
-    body: '시간이 초과되었거나 다른 탭에서 로그인을 시작했습니다. 다시 로그인해 주세요.',
-  },
-  github: {
-    title: 'GitHub에 연결할 수 없습니다',
-    body: '잠시 후 다시 시도해 주세요.',
-  },
+const ERRORS: Record<string, string> = {
+  cancelled: '로그인을 취소했습니다.',
+  // 시간이 지났거나 다른 탭에서 새로 로그인을 시작했을 때.
+  expired: '로그인 요청이 만료되었습니다.',
+  github: 'GitHub에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.',
 };
 // 서버 쪽 문제(server)와 모르는 값.
-const OTHER_ERROR = {
-  title: '로그인하지 못했습니다',
-  body: '잠시 후 다시 시도해 주세요.',
-};
+const OTHER_ERROR = '로그인하지 못했습니다. 잠시 후 다시 시도해 주세요.';
 
 /** `/login`. 로그인했으면 `/`로 보낸다. */
 export function Login() {
@@ -44,8 +33,8 @@ export function Login() {
   if (me.errorUpdatedAt === 0) return <Loading />;
   return (
     <Problem
-      title="Liftoff에 연결할 수 없습니다"
-      body="인터넷 연결을 확인한 뒤 다시 시도해 주세요."
+      title="서버에 연결할 수 없습니다"
+      body="잠시 후 다시 시도해 주세요."
       actionLabel="다시 시도"
       isLoading={me.isFetching}
       onAction={() => me.refetch()}
@@ -97,7 +86,7 @@ function LoginForm() {
         <title>로그인 | Liftoff</title>
         {error && (
           <div className={css.error} role="alert">
-            <Banner status="error" title={error.title} description={error.body} />
+            <Banner status="error" title={error} />
           </div>
         )}
         <Button

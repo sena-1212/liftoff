@@ -15,16 +15,13 @@ export function Root() {
 
   // 다시 확인하는 동안에는 isError가 풀리므로, 실패한 적이 있는지로 본다.
   const failed = me.data === undefined && me.errorUpdatedAt > 0;
-  const stage = failed ? 'failed' : me.data === undefined ? undefined : (me.data?.status ?? 'out');
+  const isLoading = me.data === undefined && !failed;
+  const stage = isLoading ? undefined : (me.data?.status ?? 'out');
 
   // 보던 중에 상태가 바뀌면 누르던 버튼이 사라지므로, 새 제목으로 초점을 옮겨 바뀐 것을 알린다.
   const shown = useRef(stage);
   useEffect(() => {
-    if (shown.current !== undefined && shown.current !== stage) {
-      // 소개 화면에서 연결 안내만 사라질 때는 읽던 곳에서 움직이지 않는다.
-      const samePage = shown.current === 'failed' && stage === 'out';
-      title.current?.focus({ preventScroll: samePage });
-    }
+    if (shown.current !== undefined && shown.current !== stage) title.current?.focus();
     shown.current = stage;
   }, [stage]);
 
@@ -35,11 +32,6 @@ export function Root() {
     if (me.data.status === 'approved') return <Home me={me.data} titleRef={title} />;
     return <Waiting key={me.data.status} me={me.data} titleRef={title} />;
   }
-  if (me.data === undefined && !failed) return <Loading />;
-  return (
-    <Landing
-      titleRef={title}
-      connection={failed ? { isRetrying: me.isFetching, onRetry: () => me.refetch() } : undefined}
-    />
-  );
+  if (isLoading) return <Loading />;
+  return <Landing titleRef={title} isDisconnected={failed} />;
 }

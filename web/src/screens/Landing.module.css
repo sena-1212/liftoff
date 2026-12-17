@@ -1,48 +1,371 @@
-.connection,
-.hero {
-  max-width: calc(1120px + 2 * var(--spacing-6));
-  margin-inline: auto;
-  padding-inline: var(--spacing-6);
+.page {
+  --edge: var(--spacing-6);
+  --side: max(var(--edge), calc((100% - 1120px) / 2));
+  --gap: 104px;
+
+  background: var(--color-background-surface);
+}
+
+.page h1 {
+  font-size: 52px;
+  letter-spacing: -0.02em;
+  line-height: 66px;
+}
+
+.page h2 {
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 46px;
+}
+
+.page h3 {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 26px;
+}
+
+.page code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+/* 마지막 줄에 낱말 하나만 남지 않게 한다. */
+.page h2,
+.lead,
+.connection {
+  text-wrap: balance;
+}
+
+.text {
+  text-wrap: pretty;
+}
+
+/* 제목 아래의 설명. */
+.lead {
+  margin-top: var(--spacing-5);
+  color: var(--color-text-secondary);
+  font-size: 17px;
+  line-height: 28px;
+}
+
+/* 작은 제목 아래의 설명. */
+.text {
+  margin-top: var(--spacing-2);
+  color: var(--color-text-secondary);
+  font-size: 15px;
+  line-height: 24px;
 }
 
 .connection {
-  padding-top: var(--spacing-5);
+  width: fit-content;
+  margin-inline: auto;
+  padding: var(--spacing-5) var(--edge) 0;
 }
 
 .hero {
-  padding-block: 80px;
+  display: grid;
+  justify-items: center;
+  padding: 80px var(--side) var(--gap);
+  text-align: center;
 }
 
-.hero h1 {
-  font-size: 48px;
-  letter-spacing: -0.02em;
-  line-height: 62px;
+.start {
+  height: 48px;
+  margin-top: var(--spacing-8);
+  padding-inline: 28px;
+  font-size: 16px;
+}
+
+.example,
+.app {
+  overflow: hidden;
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.app {
+  width: 100%;
+  margin-top: 64px;
+  border-radius: 12px;
+  box-shadow: 0 24px 48px -24px #0000001f;
+  text-align: left;
+}
+
+.appBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding-inline: var(--spacing-5);
+  border-bottom: 1px solid var(--color-border);
+  font-weight: 500;
+}
+
+.slash {
+  color: var(--color-border-emphasized);
+  font-size: 18px;
+}
+
+.canvas {
+  padding: 40px;
+  background: var(--lift-dots) var(--lift-canvas);
+}
+
+.steps {
+  padding: var(--gap) var(--side);
+  background: var(--lift-canvas);
+}
+
+.steps h2 {
+  text-align: center;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--spacing-8);
+  margin-top: 56px;
+  counter-reset: step;
+}
+
+/* 설명의 줄 수가 달라도 세 그림의 위쪽을 맞춘다. */
+.step {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  counter-increment: step;
+}
+
+.step h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.step h3::before {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  content: counter(step);
+  font-size: 13px;
+  place-items: center;
+}
+
+.step .example {
+  margin-top: var(--spacing-6);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding-inline: var(--spacing-4);
+  border-bottom: 1px solid var(--color-border);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.bar svg {
+  flex: none;
+}
+
+.rows,
+.site {
+  display: grid;
+  height: 172px;
+}
+
+.rows {
+  padding: var(--spacing-2);
+}
+
+.rows li {
+  display: flex;
+  align-items: center;
+  padding-inline: var(--spacing-2);
+  border-radius: var(--radius-inner);
+}
+
+.rows li[data-chosen] {
+  background: var(--color-background-gray);
+}
+
+.rows li[data-state]::before {
+  width: 8px;
+  height: 8px;
+  margin-right: var(--spacing-3);
+  border-radius: 50%;
+  background: var(--color-text-green);
+  content: "";
+}
+
+.rows li[data-state="진행 중"]::before {
+  background: var(--color-accent);
+}
+
+.rows li[data-state="대기"]::before {
+  background: var(--color-border-emphasized);
+}
+
+.rows span {
+  margin-left: auto;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.site {
+  grid-template-rows: 14px 10px 1fr;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--spacing-3);
+  padding: var(--spacing-5);
+}
+
+.site i {
+  border-radius: var(--radius-inner);
+  background: var(--color-background-gray);
+}
+
+.site i:nth-child(1) {
+  grid-column: 1 / 3;
+  width: 45%;
+}
+
+.site i:nth-child(2) {
+  grid-column: 1 / 3;
+  width: 75%;
+}
+
+.switching {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 64px;
+  padding: var(--gap) var(--side);
+}
+
+.cases {
+  display: grid;
+  gap: 48px;
+}
+
+.cases .example {
+  margin-top: var(--spacing-4);
+}
+
+.version {
+  display: grid;
+  grid-template-columns: 76px 1fr auto;
+  align-items: center;
+  height: 52px;
+  padding-inline: var(--spacing-4);
+}
+
+.version + .version {
+  border-top: 1px solid var(--color-border);
+}
+
+.version code {
+  color: var(--color-text-secondary);
+}
+
+.end {
+  padding: var(--gap) var(--side);
+  background: var(--lift-dots) var(--lift-canvas);
+  text-align: center;
+}
+
+/* 점무늬가 글자 뒤로 지나가지 않게 한다. */
+.end > div {
+  width: fit-content;
+  margin-inline: auto;
+  background: var(--lift-canvas);
+  box-shadow: 0 0 24px 24px var(--lift-canvas);
+}
+
+.end .lead {
+  margin-top: var(--spacing-3);
+}
+
+@media (max-width: 959px) {
+  .columns,
+  .switching {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .step:not(:first-child) {
+    margin-top: 48px;
+  }
+
+  .switching {
+    gap: 40px;
+  }
 }
 
 @media (max-width: 767px) {
-  .connection,
-  .hero {
-    padding-inline: var(--spacing-5);
+  .page {
+    --edge: var(--spacing-5);
+    --gap: 72px;
+  }
+
+  .page h1 {
+    font-size: 36px;
+    line-height: 47px;
+  }
+
+  .page h2 {
+    font-size: 26px;
+    line-height: 36px;
+  }
+
+  .lead {
+    margin-top: var(--spacing-4);
+    font-size: 16px;
+    line-height: 26px;
+  }
+
+  /* 좁으면 문장마다 줄을 바꾸지 않고 이어 쓴다. */
+  .lead br {
+    display: none;
   }
 
   .hero {
-    padding-block: 48px;
+    padding-top: 56px;
   }
 
-  .hero h1 {
-    font-size: 34px;
-    line-height: 45px;
+  .app {
+    margin-top: 48px;
+  }
+
+  .appBar {
+    padding-inline: var(--spacing-4);
+  }
+
+  .canvas {
+    padding: var(--spacing-3);
+  }
+
+  .columns {
+    margin-top: 40px;
   }
 }
 
 @media (max-width: 359px) {
-  .connection,
-  .hero {
-    padding-inline: var(--spacing-4);
+  .page {
+    --edge: var(--spacing-4);
   }
 
-  .hero h1 {
-    font-size: 30px;
-    line-height: 40px;
+  .page h1 {
+    font-size: 32px;
+    line-height: 42px;
+  }
+
+  .page h2 {
+    font-size: 24px;
+    line-height: 33px;
   }
 }

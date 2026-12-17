@@ -4,14 +4,7 @@
 }
 
 .notice {
-  display: flex;
-  gap: var(--spacing-2);
   margin-top: var(--spacing-3);
-}
-
-.notice svg {
-  flex: none;
-  margin-top: calc((1lh - 16px) / 2);
 }
 
 .example {
