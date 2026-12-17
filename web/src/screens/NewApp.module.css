@@ -117,6 +117,12 @@
   gap: var(--spacing-2);
 }
 
+.buttons a {
+  border-color: currentcolor;
+  background-color: transparent;
+  color: var(--color-text-accent);
+}
+
 .action {
   display: grid;
   gap: var(--spacing-4);
