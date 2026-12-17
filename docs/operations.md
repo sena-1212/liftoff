@@ -14,6 +14,26 @@ main에서 검사와 두 이미지 스캔이 모두 통과하면 main-ci가 서�
 
 클라우드별 명령은 `liftoff-infra` 저장소의 `docs/`에 있다.
 
+## 화면 공개와 되돌리기
+main에서 검사를 통과하면 main-ci가 그 커밋의 화면을 버킷의 `releases/<커밋>/`에 올린다. 올리기만 하고 공개 중인 화면은 바꾸지 않는다.
+
+1. 공개할 커밋의 main-ci에서 `publish-web`이 성공했는지 본다.
+2. GitHub Actions의 web-release를 main에서 실행하고 커밋 SHA 40자리를 넣는다. 이전 커밋을 넣으면 되돌리기다.
+
+   ```sh
+   gh workflow run web-release.yml --ref main -f commit=<커밋 SHA>
+   ```
+
+3. 끝나면 `https://app.mainship.cloud/version.txt`가 고른 커밋인지 확인한다.
+
+- 새 API가 필요한 화면은 서버를 먼저 갱신한 뒤 공개한다. 되돌릴 때는 화면을 먼저 되돌리고 서버를 되돌린다.
+- 한 번에 하나만 실행된다. 기다리던 실행은 새 실행이 들어오면 취소되므로 `version.txt`로 결과를 확인한다.
+- 공개 중간에 실패하면 같은 커밋으로 다시 실행한다.
+- 버킷의 `assets/`와 `releases/`는 지우지 않는다. 이미 열린 탭과 되돌리기가 쓴다.
+- 화면이 새 외부 주소를 쓰면 공개하기 전에 `liftoff-infra`의 CSP에 먼저 더한다.
+
+버킷, 주소, Actions 비밀 등록과 확인 명령은 `liftoff-infra` 저장소의 `docs/`에 있다.
+
 ## CodeBuild와 ECR 적용
 적용 절차는 `liftoff-infra`의 `docs/5-image-build.md`에 있다.
 - 빌드 방식(`LIFTOFF_BUILDER=aws`)은 에이전트와 서버를 모두 준비한 뒤 마지막에 켠다. 먼저 켜면 에이전트가 ECR 이미지를 받지 못해 배포가 실패한다.

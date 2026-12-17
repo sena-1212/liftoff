@@ -1,4 +1,5 @@
-# main 검사와 이미지 빌드·게시. 검사와 이미지 빌드는 서로 기다리지 않고 병렬로 돌고, 둘 다 통과하면 게시한다.
+# main 검사와 이미지 빌드·게시, 화면 올리기. 검사와 이미지 빌드는 서로 기다리지 않고 병렬로 돌고, 둘 다 통과하면 게시한다.
+# 화면은 검사만 통과하면 올리고, 공개는 web-release.yml이 한다.
 # GITHUB_TOKEN으로 머지한 커밋은 push로 시작되지 않아 main-ci-after-merge.yml이 workflow_dispatch로 실행한다.
 name: main-ci
 
@@ -146,9 +147,51 @@ jobs:
             echo "- 다이제스트: \`$digest\`"
           } >>"$GITHUB_STEP_SUMMARY"
 
+  publish-web:
+    name: publish-web
+    needs: checks
+    # publish와 같은 이유로 결과를 직접 본다.
+    if: >-
+      ${{ !cancelled()
+        && needs.checks.result == 'success'
+        && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SERVICE_ACCOUNT: ${{ secrets.PUBLISH_WEB_SERVICE_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: web/dist
+      - name: Mask GCP project ID
+        run: |
+          set -euo pipefail
+          project=${SERVICE_ACCOUNT#*@}
+          echo "::add-mask::${project%%.*}"
+      - id: gcp
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Upload
+        env:
+          CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          BUCKET: ${{ secrets.PUBLISH_WEB_BUCKET }}
+        run: .github/scripts/upload-web.sh web/dist "$BUCKET" "$GITHUB_SHA"
+
   main-ci-ok:
     name: main-ci-ok
-    needs: [checks, image, publish]
+    needs: [checks, image, publish, publish-web]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -166,9 +209,9 @@ jobs:
             echo "::error::실패하거나 취소된 job이 있다."
             exit 1
           fi
-          # main에서는 두 이미지가 모두 게시돼야 성공이다. 건너뛴 것도 실패로 본다.
+          # main에서는 두 이미지와 화면이 모두 올라가야 성공이다. 건너뛴 것도 실패로 본다.
           if [ "$GITHUB_REF" = refs/heads/main ] &&
-            ! jq -e '.publish.result == "success"' <<<"$NEEDS" >/dev/null; then
-            echo "::error::main인데 이미지가 게시되지 않았다."
+            ! jq -e '.publish.result == "success" and .["publish-web"].result == "success"' <<<"$NEEDS" >/dev/null; then
+            echo "::error::main인데 이미지나 화면이 올라가지 않았다."
             exit 1
           fi
