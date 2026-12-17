@@ -53,15 +53,15 @@ CI와 문서
   - 끝난 세션은 시작 때와 하루 한 번 지운다.
   - 파일: `cmd/liftoff-server/login.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/prune.go`, `cmd/liftoff-server/deliveries.go`, `test/e2e/system_test.go`
   - 확인: `make test`, `make lint`, `go vet -tags e2e ./test/e2e/`, `make e2e`는 배포 시험 하나로 서버가 뜨는지만
-- [ ] 5. **화면.**
+- [x] 5. **화면.**
   - React Router로 `/`와 `/admin/users`, TanStack Query로 서버 상태를 다룬다. 컴포넌트는 astryx이고 모든 의존성은 정확한 버전으로 고정한다.
-  - `/`는 `/api/me`에 따라 로그인, 승인 대기, 승인 취소, 첫 화면을 보여 준다. 승인 대기 화면에는 로그인한 계정과 다시 확인 버튼을 두고, 창으로 돌아와도 자동으로 다시 확인한다.
+  - `/`는 `/api/me`에 따라 로그인, 승인 대기, 승인 취소, 첫 화면을 보여 준다. 승인 대기 화면에는 로그인한 계정과 새로고침 버튼을 두고, 창으로 돌아와도 자동으로 다시 확인한다.
   - 로그인한 모든 화면의 위쪽에 계정과 로그아웃을 두고, 관리자에게만 사용자 관리 링크를 보인다. 승인 취소는 한 번 더 확인한다.
   - 사용자 관리는 상태별 탭으로 나누고 대기 탭을 먼저 연다. 관리자가 아닌 사용자가 `/admin/users`를 직접 열면 `/`로 보낸다.
   - 첫 화면에는 아직 없는 기능의 버튼을 두지 않는다.
   - 개발 서버는 `/api`를 로컬 서버로 넘겨 화면과 API를 한 주소로 만든다.
   - 파일: `web/`, `.gitignore`, `.dockerignore`, `Makefile`
-  - 확인: `make web-check`(Biome, `tsc`, Vitest, 빌드). 상태별 화면, 다시 확인, 로그인 오류 문구, 대기 탭 먼저와 상태별 조회, 관리자가 아닌 사용자의 `/admin/users`, 승인·취소, 더 보기, 서버 오류
+  - 확인: `make web-check`(Biome, `tsc`, Vitest, 빌드). 상태별 화면, 새로고침, 로그인 오류 문구, 대기 탭 먼저와 상태별 조회, 관리자가 아닌 사용자의 `/admin/users`, 승인·취소, 더 보기, 서버 오류
 - [ ] 6. **CI와 문서.**
   - CodeQL의 `javascript-typescript`는 Go와 빌드 방식이 달라 job을 나눈다.
   - 화면 검사는 기존 `changes` 조건을 따르고 `npm ci --ignore-scripts`로 설치한다. 액션은 커밋 SHA로 고정한다.
