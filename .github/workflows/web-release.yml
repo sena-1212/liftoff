@@ -1,0 +1,67 @@
+# main-ci가 올려 둔 화면 가운데 하나를 골라 공개한다. 이전 커밋을 고르면 되돌리기다(docs/operations.md).
+name: web-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 공개할 커밋 SHA(40자리)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: web-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    env:
+      SERVICE_ACCOUNT: ${{ secrets.PUBLISH_WEB_SERVICE_ACCOUNT }}
+    steps:
+      - name: Check commit SHA
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if [[ ! $COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::커밋 SHA 40자리를 넣는다."
+            exit 1
+          fi
+      - name: Mask GCP project ID
+        run: |
+          set -euo pipefail
+          project=${SERVICE_ACCOUNT#*@}
+          echo "::add-mask::${project%%.*}"
+      - id: gcp
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Release
+        env:
+          CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          BUCKET: ${{ secrets.PUBLISH_WEB_BUCKET }}
+          COMMIT: ${{ inputs.commit }}
+          WEB_URL: https://app.mainship.cloud
+        run: |
+          set -euo pipefail
+          release=gs://$BUCKET/releases/$COMMIT
+          # 올라가지 않은 커밋이면 여기서 실패하고 공개 중인 화면은 그대로다.
+          gcloud storage cat "$release/index.html" >index.html
+
+          gcloud storage ls "$release/" | grep -v '/index\.html$' |
+            gcloud storage cp --read-paths-from-stdin "gs://$BUCKET/"
+          gcloud storage cp "$release/index.html" "gs://$BUCKET/"
+
+          test "$(curl -fsS "$WEB_URL/version.txt")" = "$COMMIT"
+          curl -fsS "$WEB_URL/" | cmp - index.html
