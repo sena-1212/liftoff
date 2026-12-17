@@ -9,8 +9,9 @@
 - `internal/github/login.go`, `internal/github/login_test.go` — GitHub 로그인 주소 만들기, 코드 교환, 사용자 조회
 - `internal/api/login.go`, `internal/api/users.go`, `internal/api/session.go`와 시험 `internal/api/login_test.go`, `internal/api/users_test.go`
 - `internal/api/api.go` — `/api/` 경로 등록
+- `internal/api/history.go`, `internal/store/machines.go` — `before` 읽기와 토큰 만들기를 함께 쓰게 함수로 뺀다
 - `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go` — 필수 설정 읽기
-- `cmd/liftoff-server/main.go`, `cmd/liftoff-server/main_test.go`
+- `cmd/liftoff-server/main.go`
 - `cmd/liftoff-server/deliveries.go`, `cmd/liftoff-server/deliveries_test.go` → `cmd/liftoff-server/prune.go`, `cmd/liftoff-server/prune_test.go` — 하루 한 번 정리를 전달 기록과 세션이 함께 쓰게 한다
 - `test/e2e/system_test.go` — 서버 환경 변수 네 개
 - `go.mod`, `go.sum` — `golang.org/x/oauth2`
@@ -28,13 +29,13 @@ CI와 문서
 - `plan/user-onboarding-1-signup-approval.md`, `units/user-onboarding.md`
 
 ## 작업 순서
-- [ ] 1. **사용자와 세션 저장.**
+- [x] 1. **사용자와 세션 저장.**
   - `users`: `github_id`(유일), `github_login`, `avatar_url`, `status`, 시각. 로그인은 `INSERT ... ON CONFLICT (github_id) DO UPDATE`로 이름과 사진만 갱신한다.
   - 상태 바꾸기는 사용자 행을 잠근 트랜잭션에서 하고, 실제로 바뀌었을 때만 `user_status_changes`에 대상·처리한 관리자·시각을 남긴다.
   - `sessions`: 세션 값의 SHA-256 해시가 키다. 세션 값은 `IssueMachineToken`처럼 32바이트 난수다. 조회는 세션과 사용자를 한 번에 읽고, 7일·30일 조건을 DB 시각으로 검사한다. 마지막 사용 시각은 1시간이 지났을 때만 갱신한다(요청마다 쓰지 않는다).
   - 파일: `internal/store/migrations/0012_users_and_sessions.sql`, `internal/store/users.go`, `internal/store/sessions.go`
   - 확인: `make test PKG=./internal/store/`(동시 가입, 이름 변경, 옛 이름을 가져간 다른 계정은 다른 사용자, 만료 두 가지, 상태 이력)
-- [ ] 2. **GitHub 로그인과 세션 API.**
+- [x] 2. **GitHub 로그인과 세션 API.**
   - `golang.org/x/oauth2`로 state와 PKCE(S256)를 쓴다. GitHub 호출은 10초로 제한하고, 토큰은 `GET /user`에만 쓰고 버린다. GitHub의 응답 본문은 오류 로그에 남기지 않는다.
   - state와 PKCE 값은 10분짜리 쿠키 `__Host-liftoff_login`에 두고 완료 요청에서 한 번 쓰고 지운다. 그래서 어느 서버가 완료 요청을 받아도 된다.
   - 세션 쿠키는 `__Host-liftoff_session`이다. 둘 다 `HttpOnly`·`Secure`·`SameSite=Lax`·`Path=/`다. 세션 쿠키의 `Max-Age`는 30일이라 브라우저를 닫아도 로그인이 이어진다.
@@ -44,10 +45,10 @@ CI와 문서
   - `api.New`의 인자는 그대로 두고, 화면의 주소·GitHub 설정·관리자 목록은 `ClientIPHeader`처럼 `Server`의 필드로 받는다. 비어 있으면 로그인과 관리자 권한이 모두 거절된다.
   - 파일: `internal/github/login.go`, `internal/api/login.go`, `internal/api/session.go`, `internal/api/api.go`, `go.mod`, `go.sum`
   - 확인: `make test PKG=./internal/github/`, `make test PKG=./internal/api/`(가짜 GitHub로 성공·취소·오류·지연·state 불일치·재사용, 로그인 쿠키가 없는 다른 브라우저의 완료 요청은 세션을 만들지 않음, 취소·오류·지연 때 사용자가 생기거나 바뀌지 않음, 다른 출처(`cross-site`, `same-site`, `Origin`만 다른 요청), 앞단이 Host를 바꿔도 설정한 화면의 `Origin`이면 통과, 주소에 따른 쿠키 이름과 속성, 서버 두 개에서 로그인 → 한쪽에서 로그아웃 → 같은 쿠키로 양쪽 401, 로그에 비밀값 없음)
-- [ ] 3. **사용자 관리 API.** 관리자 여부는 요청마다 설정의 ID 목록으로 판단하고 DB에 저장하지 않는다.
+- [x] 3. **사용자 관리 API.** 관리자 여부는 요청마다 설정의 ID 목록으로 판단하고 DB에 저장하지 않는다.
   - 파일: `internal/api/users.go`, `internal/api/api.go`
   - 확인: `make test PKG=./internal/api/`(401·403·409이고 401·403에 사용자 정보가 없음, 승인과 취소가 다른 서버의 다음 요청에 적용, 관리자 목록이 다른 서버 두 개로 설정에서 뺀 관리자가 403이고 저장된 상태로 돌아감, 먼저 가입해도 관리자가 아님, 운영자 토큰과 세션의 교차 사용)
-- [ ] 4. **서버 설정과 세션 정리.**
+- [x] 4. **서버 설정과 세션 정리.**
   - 필수: `LIFTOFF_WEB_URL`(`https://`, 또는 `http://localhost[:포트]`. 경로 없음), `LIFTOFF_GITHUB_CLIENT_ID`, `LIFTOFF_GITHUB_CLIENT_SECRET`, `LIFTOFF_ADMIN_GITHUB_IDS`(쉼표로 나눈 숫자 ID, 하나 이상). DB에 연결하기 전에 검사하고 오류에 값을 넣지 않는다.
   - 끝난 세션은 시작 때와 하루 한 번 지운다.
   - 파일: `cmd/liftoff-server/login.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/prune.go`, `cmd/liftoff-server/deliveries.go`, `test/e2e/system_test.go`
@@ -94,6 +95,7 @@ CI와 문서
 - 마지막 사용 시각을 1시간 간격으로 갱신하므로 세션은 마지막 사용 뒤 6일 23시간에서 7일 사이에 끝난다. 7일을 넘기지 않으므로 완료 기준을 지키고, 요청마다 DB에 쓰지 않는다.
 - 다른 출처 거절은 Go 표준 검사만 쓴다. 출처 헤더가 없는 요청은 통과하지만, 다른 사이트에서 보낸 POST에는 `SameSite=Lax` 때문에 세션 쿠키가 붙지 않는다.
 - 로그인 쿠키가 하나라, 탭 두 개에서 동시에 로그인을 시작하면 먼저 연 탭은 다시 시도해야 한다.
+- 로그인 완료 요청은 우리 쪽 오류여도 JSON이 아니라 `login_error=server`로 화면에 돌려보낸다. 브라우저 주소창으로 여는 요청이라 사용자가 오류 본문을 그대로 보게 된다.
 - 관리자 여부를 DB에 복사하지 않는다. 설정에서 빼면 재시작 뒤 바로 관리자가 아니다.
 - 화면 형식 검사는 Biome를 쓴다. 형식과 린트를 도구 하나로 하고 TypeScript 버전에 묶이지 않는다.
 - 로그인 설정이 필수라서, 이 PR이 들어간 이미지로 운영 서버를 갱신하려면 2단위의 인프라 작업(운영용 GitHub App, 설정 네 개)이 먼저 필요하다. 그 전에는 운영 서버를 이전 이미지로 둔다.
@@ -106,10 +108,10 @@ CI와 문서
 | 요청 | 응답 |
 |---|---|
 | `GET /api/auth/github/login` | GitHub로 이동 |
-| `GET /api/auth/github/callback` | 성공하면 `/`, 실패하면 `/?login_error=cancelled\|expired\|github`로 이동 |
+| `GET /api/auth/github/callback` | 성공하면 `/`, 실패하면 `/?login_error=cancelled\|expired\|github\|server`로 이동 |
 | `POST /api/auth/logout` | 204 |
 | `GET /api/me` | 200 `{login, avatar_url, status, admin}`. `status`는 `pending`·`approved`·`revoked`. 로그인 전이면 401 |
 | `GET /api/admin/users?status=&before=&limit=` | 200 `{users: [{id, login, avatar_url, status, admin, created_at}]}`. 최신순, 기본 50명 |
-| `POST /api/admin/users/{id}/approve`, `/revoke` | 200 바뀐 사용자. 이미 그 상태면 그대로 200. 관리자이거나 승인된 적 없는 사용자의 취소는 409 |
+| `POST /api/admin/users/{id}/approve`, `/revoke` | 200 바뀐 사용자. 이미 그 상태면 그대로 200. 관리자이거나 승인된 적 없는 사용자의 취소는 409, 없는 사용자는 404 |
 
 오류 본문은 기존 형식(`error.code`, `error.message`)이다. 관리자의 `status`는 저장된 값과 상관없이 `approved`로 내려 주고, 목록의 상태별 조회도 같은 기준을 쓴다. `/api/` 응답에는 `Cache-Control: no-store`를 붙인다.

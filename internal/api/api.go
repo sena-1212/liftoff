@@ -3,9 +3,11 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 
+	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -25,6 +27,13 @@ type Server struct {
 	AppDomain string
 	// DeployLatestEnabled는 서버와 에이전트 업그레이드가 끝난 뒤 최신 배포 접수를 연다.
 	DeployLatestEnabled bool
+
+	// WebURL은 화면의 주소(스킴과 호스트, 경로 없음)다. 로그인은 이 주소로만 돌아가고, 화면의 요청은 이 주소에서 온 것만 받는다.
+	// WebURL이나 GitHubLogin이 비어 있으면 로그인을, AdminGitHubIDs가 비어 있으면 관리자 권한을 모두 거절한다.
+	WebURL      string
+	GitHubLogin github.Login
+	// AdminGitHubIDs는 관리자의 GitHub 숫자 ID다. 모든 인스턴스에 같은 값을 넣는다.
+	AdminGitHubIDs []int64
 }
 
 // New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
@@ -40,7 +49,7 @@ func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *sl
 }
 
 // Handler는 API의 경로를 묶은 핸들러를 돌려준다. 요청마다 로그 한 줄을 남긴다(logRequests).
-// 관리 경로는 운영자 토큰(requireOperator)으로, 웹훅은 서명으로, 에이전트 API는 에이전트 토큰으로 검사한다.
+// 관리 경로는 운영자 토큰(requireOperator)으로, 웹훅은 서명으로, 에이전트 API는 에이전트 토큰으로, 화면의 API는 세션 쿠키로 검사한다.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +67,36 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/v1/poll", s.handleAgentPoll)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", s.handleAgentGrant)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)
+	mux.Handle("/api/", s.webAPI())
 	return s.logRequests(mux)
+}
+
+// webAPI는 화면이 부르는 /api/ 경로다. 쿠키로 인증하므로, 다른 출처의 화면이 사용자 몰래 보낸 변경 요청을 거절한다.
+func (s *Server) webAPI() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/auth/github/login", s.requireLoginConfig(s.handleLogin))
+	mux.HandleFunc("GET "+loginCallbackPath, s.requireLoginConfig(s.handleLoginCallback))
+	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
+	mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleListUsers))
+	mux.HandleFunc("POST /api/admin/users/{id}/approve", s.requireAdmin(s.handleApproveUser))
+	mux.HandleFunc("POST /api/admin/users/{id}/revoke", s.requireAdmin(s.handleRevokeUser))
+
+	protection := http.NewCrossOriginProtection()
+	if s.WebURL != "" {
+		// 앞단의 프록시가 Host를 바꿔도 화면의 요청은 통과하게 한다.
+		if err := protection.AddTrustedOrigin(s.WebURL); err != nil {
+			panic(fmt.Sprintf("api: WebURL: %v", err))
+		}
+	}
+	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusForbidden, "cross_origin_request", "the request did not come from the web app")
+	}))
+	protected := protection.Handler(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		protected.ServeHTTP(w, r)
+	})
 }
 
 type errorBody struct {
