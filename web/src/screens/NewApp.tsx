@@ -1,7 +1,6 @@
 import { Avatar } from '@astryxdesign/core/Avatar';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
-import { Link } from '@astryxdesign/core/Link';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Selector } from '@astryxdesign/core/Selector';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
@@ -295,10 +294,10 @@ function Help({ manageUrl, installUrl }: { manageUrl: string; installUrl: string
   return (
     <div className={css.help}>
       <p>찾는 저장소가 없나요? {ORGANIZATION_HELP}</p>
-      <p className={css.links}>
-        <Link href={manageUrl}>GitHub에서 저장소 추가·제외</Link>
-        <Link href={installUrl}>다른 계정 연결</Link>
-      </p>
+      <div className={css.buttons}>
+        <Button label="연결할 저장소 변경" size="sm" href={manageUrl} />
+        <Button label="계정·조직 추가" size="sm" href={installUrl} />
+      </div>
     </div>
   );
 }
@@ -335,6 +334,7 @@ function RepositoryPicker({
         <Selector
           label="GitHub 계정"
           width="100%"
+          placement="below"
           options={accounts.map(({ id, account: { login, avatar_url } }) => ({
             value: String(id),
             label: login,
