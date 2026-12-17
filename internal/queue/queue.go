@@ -139,6 +139,7 @@ func (j Job) DeployJob(appDomain string) deploy.Job {
 }
 
 // containersOf는 기록 하나의 컨테이너 이름이다. 컨테이너 이름은 여기서만 정한다.
+// 둘 이상을 돌려주려면 일부만 교체된 배포를 되돌리고 확정하는 처리부터 있어야 한다(plan/app-instances.md).
 func containersOf(appName string, deploymentID int64) []string {
 	return []string{deploy.ContainerName(appName, deploymentID)}
 }

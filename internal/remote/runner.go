@@ -874,7 +874,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	}
 
 	log = log.With("deployment", dep.ID)
-	// 컨테이너가 둘 이상인 배포는 첫 전환 명령을 만들기 전에 실패하므로, 일부만 교체하고 중단된 배포는 여기서 다루지 않는다.
+	// 일부만 교체하고 중단된 배포는 여기서 다루지 않는다. 지금은 배포마다 컨테이너가 하나라(queue의 containersOf) 생기지 않는다.
 	outcome := deploy.Result{Image: dep.Image, Containers: dep.Containers}
 	var drainGrace time.Duration // 이전 컨테이너를 지우기 전에 기다릴 시간. 드레인이 끝났다는 근거가 있으면 0이다
 	if sw := pending.Switch; sw != nil && sw.GrantedAt != nil {
