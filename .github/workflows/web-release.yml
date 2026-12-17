@@ -60,11 +60,11 @@ jobs:
           set -euo pipefail
           release=gs://$BUCKET/releases/$COMMIT
           # 올라가지 않은 커밋이면 여기서 실패하고 공개 중인 화면은 그대로다.
-          gcloud storage cat "$release/index.html" >index.html
+          gcloud storage ls "$release/index.html"
 
           gcloud storage ls "$release/" | grep -v '/index\.html$' |
             gcloud storage cp --read-paths-from-stdin "gs://$BUCKET/"
           gcloud storage cp "$release/index.html" "gs://$BUCKET/"
 
-          test "$(curl -fsS "$WEB_URL/version.txt")" = "$COMMIT"
-          curl -fsS "$WEB_URL/" | cmp - index.html
+          # Cloudflare가 HTML에 방문 통계 스크립트를 넣을 수 있어 화면 대신 커밋만 비교한다.
+          test "$(curl -fsS --retry 3 "$WEB_URL/version.txt")" = "$COMMIT"

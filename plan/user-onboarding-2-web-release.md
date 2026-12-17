@@ -53,7 +53,7 @@ PR은 `liftoff-infra`와 `liftoff`에 하나씩이다. `liftoff-infra` 브랜치
   - 확인: `actionlint`, `shellcheck`, 1번에서 이 스크립트로 올린 화면이 열림
 - [x] 4. **공개와 되돌리기.**
   - `web-release`는 `workflow_dispatch`로 커밋 SHA(40자리)를 받고 main에서만 돈다. `concurrency`로 한 번에 하나만 실행하고 진행 중인 실행은 취소하지 않는다.
-  - 순서: `releases/<커밋>/index.html`이 있는지 확인(없으면 실패) → `index.html`을 뺀 파일 복사 → `index.html` 복사 → 공개 주소의 `version.txt`와 `index.html`이 고른 커밋과 같은지 확인.
+  - 순서: `releases/<커밋>/index.html`이 있는지 확인(없으면 실패) → `index.html`을 뺀 파일 복사 → `index.html` 복사 → 공개 주소의 `version.txt`가 고른 커밋과 같은지 확인.
   - 파일: `.github/workflows/web-release.yml`
   - 확인: `actionlint`. 실제 실행은 6번에서 한다(기본 브랜치에 있어야 실행할 수 있다)
 - [ ] 5. **문서와 리뷰.**
