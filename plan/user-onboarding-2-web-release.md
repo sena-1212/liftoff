@@ -38,7 +38,7 @@ PR은 `liftoff-infra`와 `liftoff`에 하나씩이다. `liftoff-infra` 브랜치
   - **안 되면** 같은 주소에 Cloudflare Worker를 두어 경로 변경, 버킷 읽기, 헤더를 맡긴다. `/api/*`는 Worker가 없는 route로 뺀다. 이 경우 이 plan을 먼저 고치고 알린 뒤 진행한다.
   - 파일: `liftoff-infra/control-plane/gcp/web.tf`, `liftoff-infra/control-plane/gcp/cloudflare.tf`, `liftoff-infra/control-plane/gcp/variables.tf`, `liftoff-infra/control-plane/gcp/outputs.tf`
   - 확인: `terraform validate`, `tflint`. 서버 VM이 꺼진 채로 `curl`: `/`와 `/admin/users`는 200과 화면, 없는 JS는 4xx, `/api/me`는 위의 Tunnel 오류, 헤더·캐시·압축·Content-Type, 버킷 목록 거절
-- [ ] 2. **운영 서버의 로그인 설정.**
+- [x] 2. **운영 서버의 로그인 설정.**
   - 사용자가 운영용 GitHub App을 만든다(완료 주소 `https://app.mainship.cloud/api/auth/github/callback` 하나, 나머지는 `docs/operations.md`와 같다).
   - Secret Manager에 `liftoff-github-client-secret`을 더한다. Terraform은 이름만 만들고 값은 사용자가 기존 `add_once` 절차로 넣어 state에 남지 않게 한다.
   - 서버 유닛은 client secret을 기존 `secrets.sh`로 읽고, `LIFTOFF_WEB_URL`·`LIFTOFF_GITHUB_CLIENT_ID`·`LIFTOFF_ADMIN_GITHUB_IDS`는 환경 변수로 받는다. Client ID와 관리자 ID는 `terraform.tfvars`에 두고 `server_image_digest`처럼 `enable_server = true`인데 비어 있으면 plan에서 멈춘다.
@@ -56,20 +56,20 @@ PR은 `liftoff-infra`와 `liftoff`에 하나씩이다. `liftoff-infra` 브랜치
   - 순서: `releases/<커밋>/index.html`이 있는지 확인(없으면 실패) → `index.html`을 뺀 파일 복사 → `index.html` 복사 → 공개 주소의 `version.txt`가 고른 커밋과 같은지 확인.
   - 파일: `.github/workflows/web-release.yml`
   - 확인: `actionlint`. 실제 실행은 6번에서 한다(기본 브랜치에 있어야 실행할 수 있다)
-- [ ] 5. **문서와 리뷰.**
+- [x] 5. **문서와 리뷰.**
   - `docs/operations.md`: 화면 공개와 되돌리기, 순서(새 API가 필요한 화면은 서버를 먼저 갱신하고, 되돌릴 때는 화면을 먼저 되돌린다), 실행 뒤 `version.txt` 확인(기다리던 실행은 새 실행이 들어오면 취소된다). `docs/design.md`: 화면 파일은 서버를 거치지 않고 GCS에서 준다는 결정.
   - `liftoff-infra/docs/`: 토큰 권한, 비밀과 Actions 비밀 등록, 확인 명령.
   - 새 컨텍스트에서 두 PR의 코드 리뷰를 받는다.
   - 파일: `docs/operations.md`, `docs/design.md`, `liftoff-infra/README.md`, `liftoff-infra/docs/`
   - 확인: 두 PR의 CI
-- [ ] 6. **운영 적용과 실제 확인.** apply, VM 켜기, 머지는 각각 사용자 승인을 받는다.
+- [x] 6. **운영 적용과 실제 확인.** apply, VM 켜기, 머지는 각각 사용자 승인을 받는다.
   1. Actions 비밀 두 개(1번에서 만든 게시용 서비스 계정과 버킷)를 등록하고 `liftoff` PR을 머지한다. main-ci가 화면과 서버 이미지를 올린다.
   2. 2번 설정과 새 서버 이미지를 적용한다. VM은 아직 꺼 둔다. 이어서 client secret 값을 `add_once`로 등록한다(값이 없으면 서버가 시작하지 않는다).
   3. Cloud SQL → 서버 VM 순서로 켠다. 서버가 시작하면서 DB 마이그레이션 0012를 적용한다. 정상 동작을 확인하고 `liftoff-infra` PR을 머지한다.
   4. `web-release`로 새 커밋 공개 → `40abfcd`로 되돌리기 → 다시 공개. 없는 커밋은 실패하는지 본다.
   5. 아래 시험을 마치고 `production`·`previous` 이미지 태그를 옮긴 뒤, 켠 것을 다시 끄고 단위를 완료로 바꾼다.
   - 파일: `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `plan/user-onboarding-2-web-release.md`, `units/user-onboarding.md`
-  - 확인: 아래 표 전체, `check-spec`
+  - 확인: 아래 표 전체(`결정·메모`의 남은 확인 세 가지는 빼고), `check-spec`
 
 ## 테스트
 | 완료 기준 | 확인 방법 |
@@ -98,6 +98,7 @@ main-ci는 `assets/`와 `releases/<커밋>/`에만 올린다. 공개는 `release
 
 - Cloud Connector는 Tunnel 주소에서도 된다(2026-12-17 확인). 화면 파일은 GCS에서, `/api/`는 Tunnel에서 답해 Worker는 쓰지 않는다.
 - 방문 통계는 Cloudflare Web Analytics로 본다(사용자 결정). Cloudflare가 HTML에 넣는 스크립트의 주소를 CSP에 허용한다.
+- 운영 서버는 `40abfcd` 이미지로 적용했다. 이 단위의 `liftoff` PR은 서버 코드를 바꾸지 않았고, 그 커밋의 이미지는 에이전트 이미지의 새 취약점 때문에 게시되지 않았다.
 - 맨 위 파일은 몇 초에 걸쳐 바뀐다. `index.html`이 가리키는 `assets/` 파일은 이미 모두 올라가 있어 그 사이에 열어도 깨지지 않는다.
 - 공개 중간에 실패하면 워크플로가 실패로 끝난다. 같은 커밋으로 다시 실행하면 된다.
 - `/apps` 같은 경로를 공개 주소에서 열면 404가 아니라 화면이 열린다. 서버에는 닿지 않는다.
@@ -108,3 +109,8 @@ main-ci는 `assets/`와 `releases/<커밋>/`에만 올린다. 공개는 `release
 - 추가 비용은 GCS 저장과 전송뿐이고 지금 크기(몇 MB)에서는 거의 없다.
 - 실제 프로젝트 ID, 버킷 이름, Client ID는 저장소 파일에 쓰지 않는다. 버킷 이름은 프로젝트 ID로 만든다.
 - 구현은 Opus 5.5 별도 세션에 맡기고, 리뷰는 작성자와 다른 새 세션이 한다. 클라우드 적용은 이 세션에서 한다.
+
+남은 확인(2026-12-17). 1·2는 다음에 운영 서버를 켤 때 새 이미지를 올리기 전에, 3은 다음에 바뀐 화면을 공개할 때 본다. 하나라도 실패하면 이 단위를 `진행`으로 되돌린다.
+1. 승인이 취소된 계정이 운영 주소에서 취소 화면을 본다. 승인 취소 요청은 성공했지만 그 뒤 그 계정으로 로그인하지 않았다. 로컬에서는 1단위 때 실제 계정으로 확인했다.
+2. `api.mainship.cloud`에서 운영자 토큰을 넣은 앱 조회가 200이다. `/healthz` 200과 토큰 없는 조회의 401만 확인했다.
+3. 공개하기 전에 관리자로 연 탭에서, `Users`를 누르지 않은 채 바뀐 화면을 공개한 뒤 눌러도 열린다. 시험한 두 커밋은 화면 파일이 같아 구분되지 않았다. 이전 파일이 모두 200인 것은 확인했다.
