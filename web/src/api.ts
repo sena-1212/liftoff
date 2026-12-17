@@ -102,7 +102,6 @@ export interface Installation {
   id: number;
   account: { login: string; avatar_url: string };
   /** 이 계정에서 접근할 저장소를 바꾸는 GitHub 화면. */
-  manage_url: string;
 }
 
 export interface Installations {

@@ -106,7 +106,7 @@ function Source({ me }: { me: Me }) {
                   value={repositoryId}
                   onChange={setRepositoryId}
                 />
-                <Help manageUrl={account.manage_url} installUrl={installations.data.install_url} />
+                <Help url={installations.data.install_url} />
                 {repository && (
                   <BranchPicker key={repository.id} repository={repository} query={branches} />
                 )}
@@ -290,14 +290,11 @@ function Connect({ url }: { url: string }) {
   );
 }
 
-function Help({ manageUrl, installUrl }: { manageUrl: string; installUrl: string }) {
+function Help({ url }: { url: string }) {
   return (
     <div className={css.help}>
       <p>찾는 저장소가 없나요? {ORGANIZATION_HELP}</p>
-      <div className={css.buttons}>
-        <Button label="연결할 저장소 변경" size="sm" href={manageUrl} />
-        <Button label="계정·조직 추가" size="sm" href={installUrl} />
-      </div>
+      <Button label="저장소 추가" size="sm" href={url} />
     </div>
   );
 }

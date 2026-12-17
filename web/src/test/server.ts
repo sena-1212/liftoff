@@ -97,7 +97,6 @@ export function installation(id: number, login: string): Installation {
   return {
     id,
     account: { login, avatar_url: 'https://avatars.example/2' },
-    manage_url: `https://github.com/settings/installations/${id}`,
   };
 }
 

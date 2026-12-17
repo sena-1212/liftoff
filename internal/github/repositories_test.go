@@ -219,14 +219,14 @@ func TestRepositories(t *testing.T) {
 func TestInstallations(t *testing.T) {
 	login, _ := listServer(t, "/user/installations", 1, func(int, int) string {
 		return `{"total_count":3,"installations":[
-			{"id":1,"account":{"login":"octo","avatar_url":"https://avatars.test/octo"},"html_url":"https://github.test/settings/installations/1","suspended_at":null},
-			{"id":2,"account":{"login":"paused","avatar_url":"https://avatars.test/paused"},"html_url":"https://github.test/settings/installations/2","suspended_at":"2026-12-01T00:00:00Z"},
-			{"id":3,"account":{"login":"team","avatar_url":"https://avatars.test/team"},"html_url":"https://github.test/organizations/team/settings/installations/3"}]}`
+			{"id":1,"account":{"login":"octo","avatar_url":"https://avatars.test/octo"},"suspended_at":null},
+			{"id":2,"account":{"login":"paused","avatar_url":"https://avatars.test/paused"},"suspended_at":"2026-12-01T00:00:00Z"},
+			{"id":3,"account":{"login":"team","avatar_url":"https://avatars.test/team"}}]}`
 	})
 	got, err := login.Installations(t.Context(), testToken)
 	want := []Installation{
-		{ID: 1, Account: Account{Login: "octo", AvatarURL: "https://avatars.test/octo"}, ManageURL: "https://github.test/settings/installations/1"},
-		{ID: 3, Account: Account{Login: "team", AvatarURL: "https://avatars.test/team"}, ManageURL: "https://github.test/organizations/team/settings/installations/3"},
+		{ID: 1, Account: Account{Login: "octo", AvatarURL: "https://avatars.test/octo"}},
+		{ID: 3, Account: Account{Login: "team", AvatarURL: "https://avatars.test/team"}},
 	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("installations = %+v, %v, want %+v", got, err, want)

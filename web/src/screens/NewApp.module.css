@@ -111,13 +111,8 @@
   font-size: 13px;
 }
 
-.buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--spacing-2);
-}
-
-.buttons a {
+.help a {
+  justify-self: start;
   border-color: currentcolor;
   background-color: transparent;
   color: var(--color-text-accent);

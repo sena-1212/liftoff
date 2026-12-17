@@ -30,9 +30,8 @@ type installationsResponse struct {
 }
 
 type installationResponse struct {
-	ID        int64           `json:"id"`
-	Account   accountResponse `json:"account"`
-	ManageURL string          `json:"manage_url"`
+	ID      int64           `json:"id"`
+	Account accountResponse `json:"account"`
 }
 
 type accountResponse struct {
@@ -71,7 +70,7 @@ func (s *Server) handleListInstallations(w http.ResponseWriter, r *http.Request,
 	}
 	resp := installationsResponse{Installations: make([]installationResponse, 0, len(installations)), InstallURL: s.GitHubLogin.InstallURL()}
 	for _, i := range installations {
-		resp.Installations = append(resp.Installations, installationResponse{ID: i.ID, Account: accountResponse(i.Account), ManageURL: i.ManageURL})
+		resp.Installations = append(resp.Installations, installationResponse{ID: i.ID, Account: accountResponse(i.Account)})
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

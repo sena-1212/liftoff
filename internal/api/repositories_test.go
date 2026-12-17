@@ -34,10 +34,6 @@ type fakeRepository struct {
 	branches []string
 }
 
-func (i fakeInstallation) manageURL() string {
-	return fmt.Sprintf("https://github.test/settings/installations/%d", i.id)
-}
-
 // handleLists는 GitHub처럼 account가 볼 수 있는 설치, 저장소, 브랜치만 쪽으로 나눠 답한다. g.mu를 잡고 부른다.
 func (g *fakeGitHub) handleLists(w http.ResponseWriter, r *http.Request, account github.User) {
 	if account.ID == 0 {
@@ -48,7 +44,7 @@ func (g *fakeGitHub) handleLists(w http.ResponseWriter, r *http.Request, account
 	if r.URL.Path == "/user/installations" {
 		list := []map[string]any{}
 		for _, i := range visible {
-			item := map[string]any{"id": i.id, "html_url": i.manageURL(), "suspended_at": nil,
+			item := map[string]any{"id": i.id, "suspended_at": nil,
 				"account": map[string]any{"login": i.login, "avatar_url": "https://avatars.test/" + i.login}}
 			if i.suspended {
 				item["suspended_at"] = "2026-12-01T00:00:00Z"
@@ -156,8 +152,8 @@ func TestListGitHubRepositories(t *testing.T) {
 		{id: 8, login: "team"},
 	}
 	octo.wantJSON(srv, installationsPath, `{"installations":[`+
-		`{"id":7,"account":{"login":"octo","avatar_url":"https://avatars.test/octo"},"manage_url":"https://github.test/settings/installations/7"},`+
-		`{"id":8,"account":{"login":"team","avatar_url":"https://avatars.test/team"},"manage_url":"https://github.test/settings/installations/8"}],`+install)
+		`{"id":7,"account":{"login":"octo","avatar_url":"https://avatars.test/octo"}},`+
+		`{"id":8,"account":{"login":"team","avatar_url":"https://avatars.test/team"}}],`+install)
 	octo.wantJSON(srv, repositoriesPath(7), `{"repositories":[`+
 		`{"id":70001,"name":"API","full_name":"octo/API","private":true,"default_branch":"main"},`+
 		`{"id":70000,"name":"web","full_name":"octo/web","private":false,"default_branch":"main"}],"truncated":false}`)

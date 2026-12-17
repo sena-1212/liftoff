@@ -48,8 +48,6 @@ func (e *RateLimitError) Error() string {
 type Installation struct {
 	ID      int64
 	Account Account
-	// ManageURL은 사용자가 저장소를 더하고 빼는 GitHub의 주소다.
-	ManageURL string
 }
 
 // Account는 GitHub App을 설치한 개인이나 조직이다.
@@ -67,7 +65,8 @@ type Repository struct {
 	DefaultBranch string `json:"default_branch"`
 }
 
-// InstallURL은 사용자가 App을 설치하고 저장소를 고르는 GitHub의 주소다.
+// InstallURL은 사용자가 App을 설치하고, 설치한 뒤에는 저장소를 더하고 빼는 GitHub의 주소다.
+// 설치마다 있는 설정 주소(html_url)는 조직 관리자가 아니면 404라 쓰지 않는다.
 func (l Login) InstallURL() string {
 	return l.webURL() + "/apps/" + url.PathEscape(l.AppSlug) + "/installations/new"
 }
@@ -81,7 +80,6 @@ func (l Login) Installations(ctx context.Context, token string) ([]Installation,
 		Installations []struct {
 			ID          int64   `json:"id"`
 			Account     Account `json:"account"`
-			HTMLURL     string  `json:"html_url"`
 			SuspendedAt *string `json:"suspended_at"`
 		} `json:"installations"`
 	}
@@ -89,7 +87,7 @@ func (l Login) Installations(ctx context.Context, token string) ([]Installation,
 	_, err := readPages(ctx, l, token, "list installations", "/user/installations", func(p page) {
 		for _, i := range p.Installations {
 			if i.SuspendedAt == nil {
-				installations = append(installations, Installation{ID: i.ID, Account: i.Account, ManageURL: i.HTMLURL})
+				installations = append(installations, Installation{ID: i.ID, Account: i.Account})
 			}
 		}
 	})
