@@ -55,16 +55,16 @@ func TestCheckTurnForAppThatNeverServed(t *testing.T) {
 		t.Fatalf("StartNext = %+v, %v", job, err)
 	}
 	container := deploy.ContainerName(blog.Name, job.DeploymentID)
-	if err := f.q.StageCompleted(ctx, *job, deploy.StageStart, deploy.Result{Image: "img", Container: container}); err != nil {
+	if err := f.q.StageCompleted(ctx, *job, deploy.StageStart, deploy.Result{Image: "img", Containers: []string{container}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageSwitch, Reason: "unhealthy", Image: "img", Container: container}); err != nil {
+	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageSwitch, Reason: "unhealthy", Image: "img", Containers: []string{container}}); err != nil {
 		t.Fatal(err)
 	}
 	f.releaseTurn(*turn, 0)
 
 	next := f.turn()
-	if next == nil || next.Purpose != queue.PurposeCheck || next.ServingContainer != "" {
+	if next == nil || next.Purpose != queue.PurposeCheck || len(next.ServingContainers) != 0 {
 		t.Fatalf("turn = %+v, want a check turn for an app that never served", next)
 	}
 }

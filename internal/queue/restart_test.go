@@ -29,7 +29,7 @@ func (f *fixture) servingApp(name string) store.App {
 func (f *fixture) restartCommand(q *queue.Queue, turn queue.Turn) string {
 	f.t.Helper()
 	ctx := context.Background()
-	id, err := q.CreateCommand(ctx, turn.Job(), queue.CommandRestart, map[string]string{"container": turn.ServingContainer})
+	id, err := q.CreateCommand(ctx, turn.Job(), queue.CommandRestart, map[string]string{"container": turn.ServingContainers[0]})
 	if err != nil {
 		f.t.Fatal(err)
 	}

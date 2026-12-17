@@ -113,9 +113,9 @@ func TestAgentAsksAgainWhenGrantResponseNeverComes(t *testing.T) {
 // slowTargetProxy는 대상을 조회하는 데 허락 제한 시간보다 오래 걸리는 프록시다.
 type slowTargetProxy struct{ *fakeProxy }
 
-func (p slowTargetProxy) Target(ctx context.Context, appName string) (string, error) {
+func (p slowTargetProxy) Targets(ctx context.Context, appName string) ([]string, error) {
 	time.Sleep(grantWindow + 200*time.Millisecond)
-	return p.fakeProxy.Target(ctx, appName)
+	return p.fakeProxy.Targets(ctx, appName)
 }
 
 // 삭제는 허락을 구한 때부터 제한 시간 안에 시작해야 한다. 대상 조회가 그보다 오래 걸렸으면 지우지 않는다.
@@ -125,7 +125,7 @@ func TestRemoveDoesNothingAfterGrantWindow(t *testing.T) {
 	server := newFakeServer(true, command(t, "c-remove", KindRemove, RemovePayload{Container: "liftoff-blog-1", AppName: "blog"}))
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: slowTargetProxy{&fakeProxy{target: "other"}},
+		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: slowTargetProxy{&fakeProxy{targets: []string{"other"}}},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	finished := make(chan struct{})
@@ -152,11 +152,11 @@ type slowRereadProxy struct {
 	reads *atomic.Int32
 }
 
-func (p slowRereadProxy) Target(ctx context.Context, appName string) (string, error) {
+func (p slowRereadProxy) Targets(ctx context.Context, appName string) ([]string, error) {
 	if p.reads.Add(1) > 1 {
 		time.Sleep(grantWindow + 200*time.Millisecond)
 	}
-	return p.fakeProxy.Target(ctx, appName)
+	return p.fakeProxy.Targets(ctx, appName)
 }
 
 // 정리도 지우기 직전의 대상 조회가 허락 제한 시간보다 오래 걸렸으면 지우지 않는다.
@@ -167,7 +167,7 @@ func TestSweepDoesNotRemoveAfterSlowTargetRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime,
-		Proxy:      slowRereadProxy{&fakeProxy{target: "other"}, new(atomic.Int32)},
+		Proxy:      slowRereadProxy{&fakeProxy{targets: []string{"other"}}, new(atomic.Int32)},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	finished := make(chan struct{})
@@ -187,9 +187,9 @@ func TestSweepDoesNotRemoveAfterSlowTargetRead(t *testing.T) {
 // hangingTargetProxy는 대상 조회가 돌아오지 않는 프록시다(ctx가 끝날 때까지 막힌다).
 type hangingTargetProxy struct{ *fakeProxy }
 
-func (p hangingTargetProxy) Target(ctx context.Context, appName string) (string, error) {
+func (p hangingTargetProxy) Targets(ctx context.Context, appName string) ([]string, error) {
 	<-ctx.Done()
-	return "", ctx.Err()
+	return nil, ctx.Err()
 }
 
 // 삭제 직전의 대상 조회가 돌아오지 않아도 허락 제한 시간에서 멈추고, 지우지 않았다고 알린다.
@@ -201,7 +201,7 @@ func TestRemoveStopsWaitingForTargetAtGrantWindow(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		a := &Agent{
-			Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: hangingTargetProxy{&fakeProxy{target: "other"}},
+			Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: hangingTargetProxy{&fakeProxy{targets: []string{"other"}}},
 			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}
 		finished := make(chan struct{})
@@ -232,7 +232,7 @@ func TestSweepStopsWaitingForTargetAtGrantWindow(t *testing.T) {
 		defer cancel()
 		a := &Agent{
 			Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime,
-			Proxy:      hangingTargetProxy{&fakeProxy{target: "other"}},
+			Proxy:      hangingTargetProxy{&fakeProxy{targets: []string{"other"}}},
 			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}
 		finished := make(chan struct{})
@@ -260,12 +260,12 @@ type hangingRereadProxy struct {
 	reads *atomic.Int32
 }
 
-func (p hangingRereadProxy) Target(ctx context.Context, appName string) (string, error) {
+func (p hangingRereadProxy) Targets(ctx context.Context, appName string) ([]string, error) {
 	if p.reads.Add(1) > 2 {
 		<-ctx.Done()
-		return "", ctx.Err()
+		return nil, ctx.Err()
 	}
-	return p.fakeProxy.Target(ctx, appName)
+	return p.fakeProxy.Targets(ctx, appName)
 }
 
 // 정리가 하나를 지운 뒤 다음 대상 조회가 돌아오지 않아도 허락 제한 시간에서 멈추고, 그때까지 지운 것만 알린다.
@@ -280,7 +280,7 @@ func TestSweepStopsWaitingForRereadAtGrantWindow(t *testing.T) {
 		defer cancel()
 		a := &Agent{
 			Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime,
-			Proxy:      hangingRereadProxy{&fakeProxy{target: "other"}, new(atomic.Int32)},
+			Proxy:      hangingRereadProxy{&fakeProxy{targets: []string{"other"}}, new(atomic.Int32)},
 			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}
 		finished := make(chan struct{})

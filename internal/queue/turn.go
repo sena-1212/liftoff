@@ -84,9 +84,9 @@ type Turn struct {
 	AppName    string
 	HealthPath string
 	Port       int
-	// ServingID와 ServingContainer는 차례를 잡았을 때 기록상 서비스 중인 기록과 그 컨테이너다. 없으면 0과 빈 값이다.
-	ServingID        int64
-	ServingContainer string
+	// ServingID와 ServingContainers는 차례를 잡았을 때 기록상 서비스 중인 기록과 그 컨테이너다. 없으면 0과 빈 목록이다.
+	ServingID         int64
+	ServingContainers []string
 	// ServingDeployTimeout은 프록시 복구 등록에 쓰는 서비스 중인 배포의 헬스체크 대기다.
 	ServingDeployTimeout time.Duration
 	// ServingStopTimeout은 서비스 중인 기록이 시작할 때 고정한 종료 대기다. 그 컨테이너를 멈출 때 쓴다. 0이면 정하지 않았다.
@@ -109,7 +109,7 @@ func (t Turn) Job() Job {
 	return Job{
 		AppID: t.AppID, MachineID: t.MachineID, Generation: t.Generation,
 		AppName: t.AppName, HealthPath: t.HealthPath, Port: t.Port,
-		PreviousContainer: t.ServingContainer, PreviousStopTimeout: t.ServingStopTimeout,
+		PreviousContainers: t.ServingContainers, PreviousStopTimeout: t.ServingStopTimeout,
 	}
 }
 
@@ -142,9 +142,7 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 		}
 		turn.ServingDeployTimeout = time.Duration(deploySeconds) * time.Second
 		turn.ServingStopTimeout = time.Duration(stopSeconds) * time.Second
-		if container != nil {
-			turn.ServingContainer = *container
-		}
+		turn.ServingContainers = containersIn(container)
 	}
 	return turn, nil
 }
@@ -184,6 +182,7 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, erro
 	if err != nil {
 		return nil, err
 	}
+	job.Containers = containersOf(job.AppName, job.DeploymentID)
 	job.DeployTimeout = time.Duration(deploySeconds) * time.Second
 	job.StopTimeout = time.Duration(stopSeconds) * time.Second
 	return &job, nil
@@ -373,6 +372,7 @@ type Verifying struct {
 	CompletedStage deploy.Stage // 끝낸 마지막 단계. 없으면 빈 값
 	Reason         string       // 확인 중이 된 까닭
 	Image          string
+	Containers     []string // 그 기록의 컨테이너(containersOf). 띄우지 않았을 수도 있다
 	// DeployTimeout과 StopTimeout은 그 기록을 시작할 때 고정한 헬스체크 대기와 종료 대기다. 0이면 정하지 않았다.
 	DeployTimeout time.Duration
 	StopTimeout   time.Duration
@@ -457,6 +457,7 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 	if err != nil {
 		return u, err
 	}
+	v.Containers = containersOf(turn.AppName, v.ID)
 	v.DeployTimeout = time.Duration(deploySeconds) * time.Second
 	v.StopTimeout = time.Duration(stopSeconds) * time.Second
 	u.Deployment = &v
@@ -555,7 +556,7 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
 		    keep_container = $7
 		WHERE id = $1 AND app_id = $2 AND status = 'verifying'`,
-		deploymentID, turn.AppID, string(status), stage, reason, res.Container, res.KeepContainer)
+		deploymentID, turn.AppID, string(status), stage, reason, containerColumn(res.Containers), res.KeepContainer)
 	if err != nil {
 		return err
 	}
@@ -705,14 +706,15 @@ func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
 		if err := rows.Scan(&id, &startKnown, &keep, &instance, &stop); err != nil {
 			return Sweep{}, err
 		}
-		name := deploy.ContainerName(turn.AppName, id)
-		plan.ids[name] = id
-		plan.startKnown[name] = startKnown
-		plan.StopTimeouts[name] = time.Duration(stop) * time.Second
-		if keep {
-			plan.RemoveUnlessProxy[name] = instance
-		} else {
-			plan.Remove = append(plan.Remove, name)
+		for _, name := range containersOf(turn.AppName, id) {
+			plan.ids[name] = id
+			plan.startKnown[name] = startKnown
+			plan.StopTimeouts[name] = time.Duration(stop) * time.Second
+			if keep {
+				plan.RemoveUnlessProxy[name] = instance
+			} else {
+				plan.Remove = append(plan.Remove, name)
+			}
 		}
 	}
 	return plan, rows.Err()

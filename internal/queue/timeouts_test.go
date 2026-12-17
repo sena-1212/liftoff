@@ -2,6 +2,7 @@ package queue_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -148,7 +149,7 @@ func TestTakeoverAndSweepUseTheTimeoutsPinnedAtStart(t *testing.T) {
 
 	// 실패로 확정한 배포가 남긴 컨테이너를 정리할 때도 같다.
 	res := deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageSwitch, Reason: "it failed", Image: "sha256:x",
-		Container: deploy.ContainerName("blog", job.DeploymentID)}
+		Containers: []string{deploy.ContainerName("blog", job.DeploymentID)}}
 	if err := other.FinishVerifying(ctx, *turn, job.DeploymentID, res, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -182,12 +183,12 @@ func TestEachContainerIsStoppedWithTheTimeoutOfItsOwnDeployment(t *testing.T) {
 	}
 
 	a := run(30, deploy.Succeeded)
-	if a.PreviousContainer != "" || a.PreviousStopTimeout != 0 {
+	if len(a.PreviousContainers) != 0 || a.PreviousStopTimeout != 0 {
 		t.Fatalf("first job = %+v, want no previous container", a)
 	}
 	b := run(120, deploy.Succeeded)
-	if b.PreviousContainer != deploy.ContainerName("blog", a.DeploymentID) || b.PreviousStopTimeout != 30*time.Second || b.StopTimeout != 120*time.Second {
-		t.Fatalf("B = previous %q (%s), own %s; want A's container with A's 30s and its own 120s", b.PreviousContainer, b.PreviousStopTimeout, b.StopTimeout)
+	if !slices.Equal(b.PreviousContainers, []string{deploy.ContainerName("blog", a.DeploymentID)}) || b.PreviousStopTimeout != 30*time.Second || b.StopTimeout != 120*time.Second {
+		t.Fatalf("B = previous %q (%s), own %s; want A's container with A's 30s and its own 120s", b.PreviousContainers, b.PreviousStopTimeout, b.StopTimeout)
 	}
 	// B가 서비스 중인 채 서버가 죽어 A가 남았다. 그 뒤 값이 바뀌고 C가 시작했다가 실패한다.
 	c := run(1, deploy.Failed)
@@ -210,7 +211,27 @@ func TestEachContainerIsStoppedWithTheTimeoutOfItsOwnDeployment(t *testing.T) {
 	if len(plan.StopTimeouts) != 2 || plan.StopTimeouts[nameA] != 30*time.Second || plan.StopTimeouts[nameC] != time.Second {
 		t.Fatalf("sweep stop timeouts = %v, want A (%s) 30s and C (%s) 1s", plan.StopTimeouts, nameA, nameC)
 	}
-	if got, err := f.q.StopTimeoutOf(ctx, b.DeploymentID); err != nil || got != 120*time.Second {
-		t.Fatalf("StopTimeoutOf(B) = %s, %v, want 120s", got, err)
+	if err := f.q.ReleaseTurn(ctx, *turn, time.Hour, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 롤백이 취소한 배포 D의 컨테이너도 D가 시작할 때 고정한 값으로 멈춘다.
+	f.patchTimeouts("blog", nil, ptr(45))
+	f.push(blog)
+	d := f.claim()
+	if d == nil {
+		t.Fatal("no job claimed")
+	}
+	f.patchTimeouts("blog", nil, ptr(2))
+	if _, err := f.q.RequestRollback(ctx, blog.ID, a.DeploymentID); err != nil {
+		t.Fatal(err)
+	}
+	rollback := f.claim()
+	if rollback == nil {
+		t.Fatal("the rollback was not claimed")
+	}
+	canceled, err := f.q.CanceledBy(ctx, *rollback)
+	if err != nil || len(canceled) != 1 || canceled[0].ID != d.DeploymentID || canceled[0].StopTimeout != 45*time.Second {
+		t.Fatalf("CanceledBy = %+v, %v, want D (%d) with its own 45s", canceled, err, d.DeploymentID)
 	}
 }

@@ -49,7 +49,7 @@ func (f *fakeStates) StartStopped(ctx context.Context, name string) error {
 }
 
 func quietAgent(server *fakeServer, states ContainerStates) *Agent {
-	return &Agent{Server: server, Proxy: &fakeProxy{target: "liftoff-blog-1"}, States: states, InstanceID: "agent-1",
+	return &Agent{Server: server, Proxy: &fakeProxy{targets: []string{"liftoff-blog-1"}}, States: states, InstanceID: "agent-1",
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
@@ -84,7 +84,7 @@ func TestObserveReportsContainerState(t *testing.T) {
 				t.Fatalf("observe result = %+v (%v)", got, err)
 			}
 			if !res.TargetKnown || res.Target != "liftoff-blog-1" {
-				t.Fatalf("target = %+v", res.SwitchObservation)
+				t.Fatalf("target = %+v", res.SwitchResult)
 			}
 			switch {
 			case tc.want == "" && res.Container != nil:
@@ -166,8 +166,8 @@ type restartTargetProxy struct {
 	err    error
 }
 
-func (p restartTargetProxy) Target(context.Context, string) (string, error) {
-	return p.target, p.err
+func (p restartTargetProxy) Targets(context.Context, string) ([]string, error) {
+	return targetList(p.target), p.err
 }
 
 func TestRestartRechecksProxyTarget(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
@@ -39,7 +40,7 @@ func (f *fixture) grantSwitch(job queue.Job, proxyInstance string) string {
 func (f *fixture) grantCommand(job queue.Job, kind queue.CommandKind, proxyInstance string) string {
 	f.t.Helper()
 	ctx := context.Background()
-	id, err := f.q.CreateCommand(ctx, job, kind, deploy.SwitchRequest{
+	id, err := f.q.CreateCommand(ctx, job, kind, agent.SwitchPayload{
 		Container: deploy.ContainerName(job.AppName, job.DeploymentID),
 	})
 	if err != nil {
@@ -68,7 +69,7 @@ func TestClaimTurnPurposeAndOrder(t *testing.T) {
 	}
 	first := f.push(blog)
 	turn := f.turn()
-	if turn == nil || turn.Purpose != queue.PurposeWork || turn.ServingContainer != "" {
+	if turn == nil || turn.Purpose != queue.PurposeWork || len(turn.ServingContainers) != 0 {
 		t.Fatalf("turn = %+v, want work without a serving container", turn)
 	}
 	// 차례를 잡은 동안에는 다른 서버가 잡지 못한다.
@@ -91,7 +92,7 @@ func TestClaimTurnPurposeAndOrder(t *testing.T) {
 	// 서비스 중인 버전이 생겼으므로 점검 때가 됐다(한 번도 점검하지 않았다).
 	turn = f.turn()
 	if turn == nil || turn.Purpose != queue.PurposeCheck || turn.ServingID != first.ID ||
-		turn.ServingContainer != deploy.ContainerName("blog", first.ID) {
+		!slices.Equal(turn.ServingContainers, []string{deploy.ContainerName("blog", first.ID)}) {
 		t.Fatalf("turn = %+v, want a check of the serving deployment", turn)
 	}
 	if err := f.q.RecordProxyCheck(ctx, *turn, true); err != nil {
@@ -189,7 +190,7 @@ func TestSettleVerifyingDeployment(t *testing.T) {
 	if cmd, _ := f.q.WaitCommand(ctx, switchID); cmd.Status != queue.CommandFinished {
 		t.Fatalf("settled command is %s, want finished", cmd.Status)
 	}
-	res := deploy.Result{Outcome: deploy.Succeeded, Container: deploy.ContainerName("blog", b.ID)}
+	res := deploy.Result{Outcome: deploy.Succeeded, Containers: []string{deploy.ContainerName("blog", b.ID)}}
 	if err := f.q.FinishVerifying(ctx, *turn, b.ID, res, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func TestSettleVerifyingDeployment(t *testing.T) {
 	f.releaseTurn(*turn, 0)
 
 	// 확정된 뒤에는 대기하던 기록을 가져간다. 이전 컨테이너는 방금 확정된 기록의 것이다.
-	if got := f.claim(); got == nil || got.DeploymentID != next.ID || got.PreviousContainer != deploy.ContainerName("blog", b.ID) {
+	if got := f.claim(); got == nil || got.DeploymentID != next.ID || !slices.Equal(got.PreviousContainers, []string{deploy.ContainerName("blog", b.ID)}) {
 		t.Fatalf("claim after settling = %+v", got)
 	}
 }
@@ -435,7 +436,7 @@ func TestSweepPlanUsesTheProxyTheCallRanIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := f.turn()
-	observation, err := json.Marshal(deploy.SwitchObservation{Call: deploy.CallLost, CallProxy: "proxy-2", ProxyInstance: "proxy-2", TargetKnown: true})
+	observation, err := json.Marshal(agent.SwitchResult{Call: deploy.CallLost, CallProxy: "proxy-2", ProxyInstance: "proxy-2", TargetKnown: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +477,7 @@ func (f *fixture) settleSwitch(res deploy.Result, drainGrace time.Duration, befo
 	if before != nil {
 		before(blog.ID)
 	}
-	res.Container = deploy.ContainerName("blog", b.ID)
+	res.Containers = []string{deploy.ContainerName("blog", b.ID)}
 	if err := f.q.FinishVerifying(ctx, *claimed, b.ID, res, drainGrace); err != nil {
 		f.t.Fatal(err)
 	}

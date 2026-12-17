@@ -13,6 +13,7 @@ func testJob() Job {
 	return Job{
 		DeploymentID: 7, AppID: 1, AppName: "blog", Host: "blog.localhost",
 		RepoURL: "/tmp/repo", Branch: "main", CommitSHA: "abc", Port: 80, HealthPath: "/up",
+		Containers: []string{"liftoff-blog-7"},
 	}
 }
 
@@ -20,15 +21,15 @@ func TestFlowDeploysAndRemovesPrevious(t *testing.T) {
 	builder, runtime, proxy, rec := &FakeBuilder{}, &FakeRuntime{}, &FakeProxy{}, &MemoryRecorder{}
 	runtime.Start(context.Background(), ContainerSpec{Name: "liftoff-blog-6"})
 	job := testJob()
-	job.PreviousContainer = "liftoff-blog-6"
+	job.PreviousContainers = []string{"liftoff-blog-6"}
 
 	res := Flow{builder, runtime, proxy}.Run(context.Background(), job, rec)
 
-	if res.Outcome != Succeeded || res.Container != "liftoff-blog-7" || res.Image != "fake-image:abc-7" {
+	if res.Outcome != Succeeded || !reflect.DeepEqual(res.Containers, []string{"liftoff-blog-7"}) || res.Image != "fake-image:abc-7" {
 		t.Fatalf("result = %+v", res)
 	}
-	if got := proxy.Target("blog"); got != "liftoff-blog-7" {
-		t.Fatalf("proxy target = %q", got)
+	if got := proxy.Targets("blog"); !reflect.DeepEqual(got, []string{"liftoff-blog-7"}) {
+		t.Fatalf("proxy targets = %q", got)
 	}
 	containers := runtime.Containers()
 	if _, ok := containers["liftoff-blog-7"]; !ok || len(containers) != 1 {
@@ -116,24 +117,24 @@ func TestFlowFailures(t *testing.T) {
 			rec := &MemoryRecorder{}
 			runtime.Start(context.Background(), ContainerSpec{Name: "liftoff-blog-6"})
 			runtime.StartErr = tt.startErr
-			proxy.Switch(context.Background(), SwitchRequest{AppName: "other", Container: "x"})
+			proxy.Switch(context.Background(), SwitchRequest{AppName: "other", Containers: []string{"x"}})
 			job := testJob()
-			job.PreviousContainer = "liftoff-blog-6"
+			job.PreviousContainers = []string{"liftoff-blog-6"}
 
 			res := Flow{builder, runtime, proxy}.Run(context.Background(), job, rec)
 
 			if res.Outcome != Failed || res.Stage != tt.wantStage || res.Reason == "" {
 				t.Fatalf("result = %+v", res)
 			}
-			if (res.Container != "") != tt.wantContainer {
-				t.Fatalf("result container = %q", res.Container)
+			if (len(res.Containers) != 0) != tt.wantContainer {
+				t.Fatalf("result containers = %q", res.Containers)
 			}
 			// 실패한 새 컨테이너는 남지 않고, 기존 컨테이너와 프록시 대상은 그대로다.
 			containers := runtime.Containers()
 			if _, ok := containers["liftoff-blog-6"]; !ok || len(containers) != 1 {
 				t.Fatalf("containers = %v, want only the previous one", containers)
 			}
-			if got := proxy.Target("blog"); got != "" {
+			if got := proxy.Targets("blog"); len(got) != 0 {
 				t.Fatalf("proxy target changed to %q", got)
 			}
 			if last, ok := rec.Last(); !ok || last.Outcome != Failed || last.Stage != tt.wantStage {
@@ -155,7 +156,7 @@ func TestFlowUnknownLeavesEverything(t *testing.T) {
 			runtime.Start(context.Background(), ContainerSpec{Name: "liftoff-blog-6"})
 			setup(runtime, proxy)
 			job := testJob()
-			job.PreviousContainer = "liftoff-blog-6"
+			job.PreviousContainers = []string{"liftoff-blog-6"}
 
 			res := Flow{builder, runtime, proxy}.Run(context.Background(), job, rec)
 
@@ -178,7 +179,7 @@ func TestFlowKeepsPreviousWhenSuccessIsNotRecorded(t *testing.T) {
 	rec := &MemoryRecorder{FinishErr: errors.New("database unavailable")}
 	runtime.Start(context.Background(), ContainerSpec{Name: "liftoff-blog-6"})
 	job := testJob()
-	job.PreviousContainer = "liftoff-blog-6"
+	job.PreviousContainers = []string{"liftoff-blog-6"}
 
 	res := Flow{builder, runtime, proxy}.Run(context.Background(), job, rec)
 
@@ -204,7 +205,7 @@ func TestFlowCanceledBeforeSwitch(t *testing.T) {
 			if n := len(runtime.Containers()); n != 0 {
 				t.Fatalf("%d containers left after cancel", n)
 			}
-			if got := proxy.Target("blog"); got != "" {
+			if got := proxy.Targets("blog"); len(got) != 0 {
 				t.Fatalf("canceled deployment was switched to %q", got)
 			}
 		})
@@ -228,10 +229,10 @@ func (r *countingRuntime) Start(ctx context.Context, spec ContainerSpec) error {
 	return r.FakeRuntime.Start(ctx, spec)
 }
 
-type hostProxy struct{ hosts map[string]string }
+type hostProxy struct{ hosts map[string][]string }
 
 func (p *hostProxy) Switch(ctx context.Context, req SwitchRequest) error {
-	p.hosts[req.Host] = req.Container
+	p.hosts[req.Host] = req.Containers
 	return nil
 }
 
@@ -253,9 +254,9 @@ func TestFlowAcceptsOtherImplementations(t *testing.T) {
 		}
 	})
 	t.Run("proxy", func(t *testing.T) {
-		proxy := &hostProxy{hosts: map[string]string{}}
+		proxy := &hostProxy{hosts: map[string][]string{}}
 		res := Flow{&FakeBuilder{}, &FakeRuntime{}, proxy}.Run(ctx, testJob(), &MemoryRecorder{})
-		if res.Outcome != Succeeded || proxy.hosts["blog.localhost"] != "liftoff-blog-7" {
+		if res.Outcome != Succeeded || !reflect.DeepEqual(proxy.hosts["blog.localhost"], []string{"liftoff-blog-7"}) {
 			t.Fatalf("result = %+v, hosts = %v", res, proxy.hosts)
 		}
 	})
@@ -277,7 +278,7 @@ func TestFlowStopsEachContainerWithItsOwnTimeout(t *testing.T) {
 			runtime, proxy := &FakeRuntime{}, &FakeProxy{Err: tt.proxyErr}
 			runtime.Start(context.Background(), ContainerSpec{Name: "liftoff-blog-6"})
 			job := testJob()
-			job.PreviousContainer = "liftoff-blog-6"
+			job.PreviousContainers = []string{"liftoff-blog-6"}
 			job.DeployTimeout, job.StopTimeout, job.PreviousStopTimeout = 90*time.Second, 4*time.Second, 25*time.Second
 
 			Flow{&FakeBuilder{}, runtime, proxy}.Run(context.Background(), job, &MemoryRecorder{})

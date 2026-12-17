@@ -1,6 +1,9 @@
 package deploy
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // CallState는 프록시에 보낸 전환 호출 한 건이 어디까지 갔는지다.
 type CallState string
@@ -31,12 +34,15 @@ type SwitchObservation struct {
 	CallProxy string
 	// TargetKnown이 false면 프록시의 현재 대상을 조회하지 못한 것이다.
 	TargetKnown bool
-	Target      string // 현재 대상 컨테이너. 대상이 없으면 빈 값
+	Targets     []string // 현재 대상 컨테이너. 대상이 없으면 비어 있다
 }
 
 // SwitchGrant는 실행 시작을 허락한 전환이다.
 type SwitchGrant struct {
-	Container     string // 이 전환이 설치하려는 새 컨테이너. 작업마다 고유하다
+	// Containers는 이 전환이 설치하려는 프록시 대상 전체다.
+	Containers []string
+	// Added는 그 가운데 이 전환이 새로 넣는 컨테이너다. 작업마다 고유하다.
+	Added         []string
 	ProxyInstance string // 허락할 때의 프록시 프로세스
 	// StartBy는 허락 시각 + 허락 제한 시간이다. 에이전트는 이 시각 뒤에는 호출을 시작하지 않는다.
 	StartBy time.Time
@@ -82,11 +88,17 @@ type Judgement struct {
 	Unconfirmed bool
 }
 
+// SameContainers는 프록시의 대상 targets가 containers와 같은지 순서와 상관없이 본다.
+// containers가 비어 있으면 같다고 보지 않는다. 대상이 없는 프록시를 전환된 것으로 보지 않기 위해서다.
+func SameContainers(containers, targets []string) bool {
+	return len(containers) > 0 && slices.Equal(slices.Sorted(slices.Values(containers)), slices.Sorted(slices.Values(targets)))
+}
+
 // JudgeSwitch는 허락한 전환이 실제로 일어났는지 정한다. 정상 경로와 중단 뒤의 확정이 함께 쓴다.
 // now는 obs를 조회한 때보다 늦지 않은 시각이어야 한다(조회를 시킨 때). 더 늦은 시각을 넘기면
 // 기한 전에 한 조회로 기한 뒤의 결론을 내리게 된다.
 //
-// 새 컨테이너는 작업마다 고유하므로, 그것이 대상으로 조회되면 이 전환이 일어난 것이다.
+// 새 컨테이너는 작업마다 고유하므로, 설치하려는 목록이 대상으로 조회되면 이 전환이 일어난 것이다.
 // 이전 대상이 조회될 때는 호출이 끝났다는 근거(프록시의 응답을 받았거나, 허락 뒤에 프록시가 재시작됨)가
 // 있어야 실패로 정한다. 근거가 없으면 Deadline이 지난 뒤에만 실패로 정하고 새 컨테이너는 남긴다.
 // 근거 없이 내린 판정에는 Unconfirmed를 표시한다.
@@ -101,7 +113,7 @@ func JudgeSwitch(grant SwitchGrant, obs SwitchObservation, now time.Time) Judgem
 		restarted = obs.CallProxy != obs.ProxyInstance
 	}
 	expired := !now.Before(grant.Deadline)
-	if obs.Target == grant.Container {
+	if SameContainers(grant.Containers, obs.Targets) {
 		// 전환 호출은 드레인이 끝난 뒤 돌아온다. 호출이 성공으로 돌아왔거나, 드레인하던 프록시가 재시작했거나,
 		// 기한(드레인 시간을 포함한다)이 지났으면 드레인은 끝났다. 호출이 아직 돌고 있으면 프록시가 재시작했거나
 		// 기한이 지났더라도 지금의 프록시에서 드레인을 기다리는 중이다(허락받고 늦게 시작한 호출일 수 있다).

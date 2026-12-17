@@ -71,11 +71,11 @@ func (p hangingProxy) Observe(ctx context.Context, callID, handle, appName strin
 	return p.fakeProxy.Observe(ctx, callID, handle, appName)
 }
 
-func (p hangingProxy) Target(ctx context.Context, appName string) (string, error) {
+func (p hangingProxy) Targets(ctx context.Context, appName string) ([]string, error) {
 	if err := p.block(ctx, "target"); err != nil {
-		return "", err
+		return nil, err
 	}
-	return p.fakeProxy.Target(ctx, appName)
+	return p.fakeProxy.Targets(ctx, appName)
 }
 
 // hangingFreezer는 정지 해제가 ctx가 끝날 때까지 막힌다.
@@ -92,7 +92,7 @@ func (f *hangingFreezer) Unpause(ctx context.Context, name string) error {
 // 전환 준비와 인스턴스 조회는 실패다. 정리는 넘긴 후보만 빼고 나머지는 그대로 알린다.
 func TestAgentStopsWaitingForHungCallAtCallTimeout(t *testing.T) {
 	spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img", AppID: 7, AppName: "blog"}
-	switchReq := deploy.SwitchRequest{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
+	switchReq := SwitchPayload{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
 	cases := []struct {
 		name    string
 		cmd     CommandMessage
@@ -118,7 +118,7 @@ func TestAgentStopsWaitingForHungCallAtCallTimeout(t *testing.T) {
 		{name: "observe the target", cmd: command(t, "c", KindObserve, ObservePayload{AppName: "blog"}),
 			hang: "target", target: "other", wait: callTimeout, outcome: OutcomeOK,
 			check: func(t *testing.T, got ResultRequest) {
-				var obs deploy.SwitchObservation
+				var obs SwitchResult
 				if err := json.Unmarshal(got.Result, &obs); err != nil || obs.TargetKnown || obs.ProxyInstance != "proxy-1" {
 					t.Fatalf("observation = %+v, %v; want the instance without a known target", obs, err)
 				}
@@ -146,7 +146,7 @@ func TestAgentStopsWaitingForHungCallAtCallTimeout(t *testing.T) {
 				for _, name := range []string{"liftoff-blog-1", "liftoff-blog-2"} {
 					runtime.FakeRuntime.Start(context.Background(), deploy.ContainerSpec{Name: name, AppID: 7, AppName: "blog"})
 				}
-				proxy := &fakeProxy{target: tc.target}
+				proxy := &fakeProxy{targets: targetList(tc.target)}
 				server := newFakeServer(true, tc.cmd)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel() // 시험이 중간에 멈춰도 에이전트가 끝나야 synctest.Test가 돌아온다

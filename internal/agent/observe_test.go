@@ -35,7 +35,7 @@ var (
 		return deploy.SwitchObservation{}, errors.New("docker unreachable")
 	}
 	switchedObserve = func(ctx context.Context, _ time.Duration) (deploy.SwitchObservation, error) {
-		return deploy.SwitchObservation{Call: deploy.CallSucceeded, ProxyInstance: "proxy-1", TargetKnown: true, Target: "liftoff-blog-2"}, nil
+		return deploy.SwitchObservation{Call: deploy.CallSucceeded, ProxyInstance: "proxy-1", TargetKnown: true, Targets: []string{"liftoff-blog-2"}}, nil
 	}
 )
 
@@ -72,9 +72,9 @@ func TestSwitchReportsUnknownWhenNoObservationByDeadline(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				req := deploy.SwitchRequest{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
+				req := SwitchPayload{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
 				server := newFakeServer(true, command(t, "c-switch", KindSwitch, req))
-				proxy := blindProxy{fakeProxy: &fakeProxy{target: "liftoff-blog-1"}, start: time.Now(), observe: tc.observe}
+				proxy := blindProxy{fakeProxy: &fakeProxy{targets: []string{"liftoff-blog-1"}}, start: time.Now(), observe: tc.observe}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel() // 시험이 중간에 멈춰도 에이전트가 끝나야 synctest.Test가 돌아온다
 				a := &Agent{

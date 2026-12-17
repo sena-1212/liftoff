@@ -372,7 +372,7 @@ func TestServingImageAgainAllowsRollback(t *testing.T) {
 			if job == nil {
 				t.Fatal("no redeployment claimed")
 			}
-			res := deploy.Result{Outcome: deploy.Succeeded, Image: image(first.ID), Container: deploy.ContainerName(blog.Name, job.DeploymentID)}
+			res := deploy.Result{Outcome: deploy.Succeeded, Image: image(first.ID), Containers: job.Containers}
 			if mode == "finish" {
 				if err := f.q.Finish(ctx, *job, res); err != nil {
 					t.Fatal(err)

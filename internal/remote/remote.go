@@ -97,7 +97,11 @@ func (e *Executor) Remove(ctx context.Context, name string, opts ...deploy.Remov
 
 // Switch는 에이전트에게 전환을 시키고, 에이전트가 조회한 결과로 전환이 실제로 일어났는지 판정한다.
 func (e *Executor) Switch(ctx context.Context, req deploy.SwitchRequest) error {
-	cmd, err := e.run(ctx, queue.CommandSwitch, req)
+	payload, err := agent.NewSwitchPayload(req)
+	if err != nil {
+		return err
+	}
+	cmd, err := e.run(ctx, queue.CommandSwitch, payload)
 	if err != nil {
 		var failure *deploy.Failure
 		if errors.As(err, &failure) && cmd.GrantedAt != nil {
@@ -127,11 +131,11 @@ func (e *Executor) Switch(ctx context.Context, req deploy.SwitchRequest) error {
 // 조회는 명령을 만든 뒤에 한 것이므로 그때를 판정 시각으로 쓴다. 그래서 이 명령이 보낸 조회만으로는
 // 기한이 지났다는 결론(시간 경과로 정한 실패, 드레인 완료)을 내리지 않는다.
 func Judge(cmd queue.Command) (deploy.Judgement, error) {
-	var obs deploy.SwitchObservation
-	if err := json.Unmarshal(cmd.Result, &obs); err != nil {
+	var res agent.SwitchResult
+	if err := json.Unmarshal(cmd.Result, &res); err != nil {
 		return deploy.Judgement{}, fmt.Errorf("%s command %s has no observation: %w", cmd.Kind, cmd.ID, err)
 	}
-	return JudgeObserved(cmd, obs, cmd.CreatedAt)
+	return JudgeObserved(cmd, res.Observation(), cmd.CreatedAt)
 }
 
 // JudgeObserved는 허락받은 프록시 호출(전환, 재등록)이 실제로 일어났는지를 조회 결과 obs로 판정한다.
@@ -153,12 +157,14 @@ func grantOf(cmd queue.Command) (deploy.SwitchGrant, agent.SwitchGrantInfo, erro
 	if err := json.Unmarshal(cmd.GrantInfo, &info); err != nil {
 		return deploy.SwitchGrant{}, info, fmt.Errorf("%s command %s has no grant info: %w", cmd.Kind, cmd.ID, err)
 	}
-	var payload deploy.SwitchRequest
+	var payload agent.SwitchPayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return deploy.SwitchGrant{}, info, fmt.Errorf("%s command %s has no payload: %w", cmd.Kind, cmd.ID, err)
 	}
+	req := payload.Request()
 	return deploy.SwitchGrant{
-		Container:     payload.Container,
+		Containers:    req.Containers,
+		Added:         req.Added,
 		ProxyInstance: info.ProxyInstance,
 		StartBy:       cmd.GrantedAt.Add(queue.GrantTimeout),
 		Deadline:      deploy.SwitchDeadline(*cmd.GrantedAt, info.DeployTimeout, info.DrainTimeout),
@@ -216,20 +222,24 @@ func (e *Executor) Restart(ctx context.Context, container string) (agent.Restart
 }
 
 func (e *Executor) observe(ctx context.Context, payload agent.ObservePayload) (deploy.SwitchObservation, queue.Command, error) {
-	var obs deploy.SwitchObservation
+	var res agent.SwitchResult
 	cmd, err := e.run(ctx, queue.CommandObserve, payload)
 	if err != nil {
-		return obs, cmd, err
+		return deploy.SwitchObservation{}, cmd, err
 	}
-	if err := json.Unmarshal(cmd.Result, &obs); err != nil {
-		return obs, cmd, fmt.Errorf("observe command %s returned no observation: %w", cmd.ID, err)
+	if err := json.Unmarshal(cmd.Result, &res); err != nil {
+		return deploy.SwitchObservation{}, cmd, fmt.Errorf("observe command %s returned no observation: %w", cmd.ID, err)
 	}
-	return obs, cmd, nil
+	return res.Observation(), cmd, nil
 }
 
 // Register는 에이전트에게 프록시가 잃은 앱의 대상을 다시 등록하게 하고, 그 등록이 일어났는지를 전환과 같은 방법으로 판정한다.
 func (e *Executor) Register(ctx context.Context, req deploy.SwitchRequest) (deploy.Judgement, error) {
-	cmd, err := e.run(ctx, queue.CommandRegister, req)
+	payload, err := agent.NewSwitchPayload(req)
+	if err != nil {
+		return deploy.Judgement{}, err
+	}
+	cmd, err := e.run(ctx, queue.CommandRegister, payload)
 	if err != nil {
 		return deploy.Judgement{}, err
 	}
