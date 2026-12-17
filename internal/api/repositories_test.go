@@ -87,7 +87,8 @@ func fakePage[T any](w http.ResponseWriter, r *http.Request, all []T) []T {
 	number, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	from, to := min((number-1)*size, len(all)), min(number*size, len(all))
 	if to < len(all) {
-		w.Header().Set("Link", `<https://api.github.test/next>; rel="next"`)
+		w.Header().Set("Link", fmt.Sprintf(`<https://api.github.test/x?per_page=%d&page=%d>; rel="next", <https://api.github.test/x?per_page=%d&page=%d>; rel="last"`,
+			size, number+1, size, (len(all)+size-1)/size))
 	}
 	return all[from:to]
 }

@@ -9,26 +9,28 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // listServer는 path의 목록 total개를 쪽으로 나눠 답하는 가짜 GitHub다. body는 from부터 to 앞까지의 항목으로 응답을 만든다.
-func listServer(t *testing.T, path string, total int, body func(from, to int) string) (login Login, calls *int) {
+func listServer(t *testing.T, path string, total int, body func(from, to int) string) (login Login, calls *atomic.Int32) {
 	t.Helper()
-	calls = new(int)
+	calls = new(atomic.Int32)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-		*calls++
+		calls.Add(1)
 		query := r.URL.Query()
 		size, _ := strconv.Atoi(query.Get("per_page"))
 		number, _ := strconv.Atoi(query.Get("page"))
-		if size != 100 || number != *calls || r.Header.Get("Authorization") != "Bearer "+testToken {
-			t.Errorf("request %d: %s with Authorization %q", *calls, r.URL, r.Header.Get("Authorization"))
+		if size != 100 || number < 1 || number > 10 || r.Header.Get("Authorization") != "Bearer "+testToken {
+			t.Errorf("request %s with Authorization %q", r.URL, r.Header.Get("Authorization"))
 		}
 		from, to := min((number-1)*size, total), min(number*size, total)
 		if to < total {
-			w.Header().Set("Link", fmt.Sprintf(`<https://api.github.test%s?page=%d>; rel="next", <https://api.github.test%s?page=9>; rel="last"`, path, number+1, path))
+			w.Header().Set("Link", pageLink(number, (total+size-1)/size))
 		} else {
 			w.Header().Set("Link", fmt.Sprintf(`<https://api.github.test%s?page=1>; rel="first"`, path))
 		}
@@ -37,6 +39,11 @@ func listServer(t *testing.T, path string, total int, body func(from, to int) st
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return Login{APIURL: srv.URL, WebURL: "https://github.test", AppSlug: "liftoff-test"}, calls
+}
+
+// pageLink는 GitHub가 number쪽에 붙이는 Link 헤더다. 마지막 쪽이 아닐 때 쓴다.
+func pageLink(number, last int) string {
+	return fmt.Sprintf(`<https://api.github.test/x?per_page=100&page=%d>; rel="next", <https://api.github.test/x?per_page=100&page=%d>; rel="last"`, number+1, last)
 }
 
 // items는 from부터 to 앞까지 번호를 넣은 항목들을 쉼표로 잇는다.
@@ -51,24 +58,140 @@ func items(format string, from, to int) string {
 // 목록은 100개씩 이어 읽고 1,000개에서 멈춘다. 정확히 1,000개면 일부가 아니다.
 func TestListPages(t *testing.T) {
 	for _, c := range []struct {
-		total, want, calls int
-		truncated          bool
+		total, want int
+		calls       int32
+		truncated   bool
 	}{{0, 0, 1, false}, {100, 100, 1, false}, {101, 101, 2, false}, {1000, 1000, 10, false}, {1001, 1000, 10, true}} {
 		login, calls := listServer(t, "/user/installations/7/repositories", c.total, func(from, to int) string {
 			return `{"total_count":` + strconv.Itoa(c.total) + `,"repositories":[` + items(`{"id":%d,"name":"repo"}`, from, to) + `]}`
 		})
 		repositories, truncated, err := login.Repositories(t.Context(), testToken, 7)
-		if err != nil || len(repositories) != c.want || truncated != c.truncated || *calls != c.calls {
-			t.Errorf("%d repositories: got %d, truncated = %t in %d calls, %v", c.total, len(repositories), truncated, *calls, err)
+		if err != nil || len(repositories) != c.want || truncated != c.truncated || calls.Load() != c.calls {
+			t.Errorf("%d repositories: got %d, truncated = %t in %d calls, %v", c.total, len(repositories), truncated, calls.Load(), err)
 		}
 
 		login, calls = listServer(t, "/repos/octo/blog.js/branches", c.total, func(from, to int) string {
 			return `[` + items(`{"name":"branch-%d","protected":false}`, from, to) + `]`
 		})
 		branches, truncated, err := login.Branches(t.Context(), testToken, "octo", "blog.js")
-		if err != nil || len(branches) != c.want || truncated != c.truncated || *calls != c.calls ||
+		if err != nil || len(branches) != c.want || truncated != c.truncated || calls.Load() != c.calls ||
 			(c.want > 0 && branches[c.want-1] != fmt.Sprintf("branch-%d", c.want-1)) {
-			t.Errorf("%d branches: got %d, truncated = %t in %d calls, %v", c.total, len(branches), truncated, *calls, err)
+			t.Errorf("%d branches: got %d, truncated = %t in %d calls, %v", c.total, len(branches), truncated, calls.Load(), err)
+		}
+	}
+}
+
+// 첫 쪽 뒤의 나머지는 다섯 쪽씩 함께 읽고, 늦게 온 쪽이 있어도 순서는 그대로다.
+// 다섯 요청이 모여야 답하므로 차례로 읽으면 끝나지 않는다.
+func TestPagesAreReadTogether(t *testing.T) {
+	const pages = 10
+	var inFlight, most atomic.Int32
+	var answered sync.WaitGroup // 2쪽을 뺀 나머지
+	answered.Add(pages - 2)
+	var once sync.Once
+	together := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		number, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if number == 1 {
+			w.Header().Set("Link", pageLink(1, pages))
+		} else {
+			now := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
+			}
+			if now == 5 {
+				once.Do(func() { time.AfterFunc(100*time.Millisecond, func() { close(together) }) }) // 여섯 번째 요청이 있으면 그동안 온다
+			}
+			select {
+			case <-together:
+			case <-r.Context().Done():
+				return
+			}
+			if number == 2 { // 가장 늦게 온다
+				answered.Wait()
+			} else {
+				defer answered.Done()
+			}
+		}
+		reply(200, jsonType, `[`+items(`{"name":"branch-%04d"}`, (number-1)*100, number*100)+`]`)(w, r)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	branches, truncated, err := Login{APIURL: srv.URL}.Branches(ctx, testToken, "octo", "blog")
+	if err != nil || truncated || len(branches) != pages*100 || !slices.IsSorted(branches) {
+		t.Errorf("got %d branches, truncated = %t, sorted = %t, %v", len(branches), truncated, slices.IsSorted(branches), err)
+	}
+	if n := most.Load(); n != 5 {
+		t.Errorf("%d pages were read at once, want 5", n)
+	}
+}
+
+// 함께 읽던 가운데 쪽이 실패하면 나머지를 취소하고 그 오류를 돌려준다. 남은 쪽과 실패한 쪽을 더 부르지 않는다.
+func TestPagesReadTogetherFail(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		want   func(error) bool
+	}{
+		{401, func(err error) bool { return errors.Is(err, ErrUnauthorized) }},
+		{404, func(err error) bool { return errors.Is(err, ErrNotFound) }},
+		{429, func(err error) bool { var limited *RateLimitError; return errors.As(err, &limited) }},
+		{502, func(err error) bool { return strings.Contains(err.Error(), "status 502") }},
+	} {
+		t.Run(strconv.Itoa(c.status), func(t *testing.T) {
+			var calls atomic.Int32
+			together := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 6 { // 첫 쪽과 함께 읽는 다섯 쪽
+					close(together)
+				}
+				switch r.URL.Query().Get("page") {
+				case "1":
+					w.Header().Set("Link", pageLink(1, 10))
+					reply(200, jsonType, `[{"name":"main"}]`)(w, r)
+				case "4":
+					select {
+					case <-together:
+					case <-r.Context().Done():
+					}
+					reply(c.status, jsonType, "leaked-body")(w, r)
+				default:
+					<-r.Context().Done() // 취소될 때까지 답하지 않는다
+				}
+			}))
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			branches, _, err := Login{APIURL: srv.URL}.Branches(ctx, testToken, "octo", "blog")
+			if err == nil || branches != nil || !c.want(err) || errors.Is(err, context.Canceled) {
+				t.Errorf("branches = %v, %v, want the error of status %d", branches, err, c.status)
+			}
+			if n := calls.Load(); n != 6 {
+				t.Errorf("GitHub was called %d times, want 6", n)
+			}
+		})
+	}
+}
+
+// 마지막 쪽 번호가 없고 다음 쪽만 있으면 차례로 읽는다.
+func TestPagesWithoutLast(t *testing.T) {
+	for _, c := range []struct {
+		pages, want int
+		truncated   bool
+	}{{3, 3, false}, {11, 10, true}} {
+		var read []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			page := r.URL.Query().Get("page")
+			read = append(read, page) // 함께 부르면 -race가 잡는다
+			if len(read) < c.pages {
+				w.Header().Set("Link", `<https://api.github.test/x?page=2>; rel="next"`)
+			}
+			reply(200, jsonType, `[{"name":"`+page+`"}]`)(w, r)
+		}))
+		branches, truncated, err := Login{APIURL: srv.URL}.Branches(t.Context(), testToken, "octo", "blog")
+		srv.Close()
+		if err != nil || len(branches) != c.want || truncated != c.truncated || !slices.Equal(branches, read) {
+			t.Errorf("%d pages: branches = %v, truncated = %t, %v after reading %v", c.pages, branches, truncated, err, read)
 		}
 	}
 }

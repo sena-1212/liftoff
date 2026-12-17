@@ -8,16 +8,21 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const (
 	// 목록은 100개씩 10번, 1,000개까지만 읽는다.
 	pageSize = 100
 	maxPages = 10
+	// pagesAtOnce는 목록 하나에서 함께 읽는 쪽의 수다. 차례로 읽으면 큰 조직의 목록이 요청의 제한 시간을 넘는다.
+	pagesAtOnce = 5
 
 	// maxBody는 응답 하나에서 읽는 크기다. 저장소 100개의 응답은 1 MiB를 넘을 수 있다.
 	maxBody = 10 << 20
@@ -129,20 +134,62 @@ func (l Login) Branches(ctx context.Context, token, owner, repo string) (branche
 	return branches, truncated, nil
 }
 
-// readPages는 목록을 앞에서부터 maxPages번까지 읽어 쪽마다 add를 부른다. 읽지 않은 쪽이 남았으면 truncated다.
+// readPages는 목록을 앞에서부터 maxPages번까지 읽어 쪽의 순서대로 add를 부른다. 읽지 않은 쪽이 남았으면 truncated다.
+// 첫 쪽에서 마지막 쪽 번호를 알면 나머지를 함께 읽고, 모르면 차례로 읽는다.
 func readPages[P any](ctx context.Context, l Login, token, action, path string, add func(P)) (truncated bool, err error) {
+	read := func(ctx context.Context, number int, page *P) (link string, err error) {
+		header, err := l.get(ctx, token, action, fmt.Sprintf("%s?per_page=%d&page=%d", path, pageSize, number), page)
+		return strings.Join(header.Values("Link"), ","), err
+	}
 	for number := 1; number <= maxPages; number++ {
 		var page P
-		header, err := l.get(ctx, token, action, fmt.Sprintf("%s?per_page=%d&page=%d", path, pageSize, number), &page)
+		link, err := read(ctx, number, &page)
 		if err != nil {
 			return false, err
 		}
 		add(page)
-		if !strings.Contains(strings.Join(header.Values("Link"), ","), `rel="next"`) {
+		if !strings.Contains(link, `rel="next"`) {
 			return false, nil
 		}
+		last := lastPage(link)
+		if number > 1 || last < 2 {
+			continue
+		}
+
+		rest := make([]P, min(last, maxPages)-1)
+		// 한 쪽이 실패하면 나머지를 취소하고 처음 난 오류를 돌려준다.
+		group, ctx := errgroup.WithContext(ctx)
+		group.SetLimit(pagesAtOnce)
+		for i := range rest {
+			group.Go(func() error {
+				_, err := read(ctx, i+2, &rest[i])
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return false, err
+		}
+		for _, page := range rest {
+			add(page)
+		}
+		return last > maxPages, nil
 	}
 	return true, nil
+}
+
+var lastPageLink = regexp.MustCompile(`[?&]page=(\d+)[^>]*>; rel="last"`)
+
+// lastPage는 Link 헤더에 적힌 마지막 쪽 번호다. 없으면 0이다.
+func lastPage(link string) int {
+	match := lastPageLink.FindStringSubmatch(link)
+	if match == nil {
+		return 0
+	}
+	number, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0
+	}
+	return number
 }
 
 // get은 GitHub API의 path를 사용자의 토큰으로 읽어 out에 담고 응답 헤더를 돌려준다.

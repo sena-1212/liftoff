@@ -17,6 +17,7 @@
 - `internal/api/repositories.go`, `internal/api/repositories_test.go`(새 파일) — 화면이 부르는 API
 - `internal/api/login.go`, `internal/api/login_test.go` — 로그인 때 토큰 저장, 로그인 뒤 돌아갈 화면
 - `internal/api/session.go`, `internal/api/api.go` — 승인된 사용자 검사, 경로와 설정
+- `go.mod` — `golang.org/x/sync`(errgroup)를 직접 쓴다
 - `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go`, `cmd/liftoff-server/main.go` — 필수 설정 두 개
 - `test/e2e/system_test.go` — 서버 환경 변수 두 개
 - `internal/remote/containers_db_test.go` — 이 단위와 무관하게 가끔 실패하던 시험. CI를 막을 수 있어 함께 고친다
@@ -55,9 +56,9 @@
   - 승인된 사용자인지는 `userStatus`로 판단한다. 관리자는 DB 상태가 대기여도 쓸 수 있다.
   - 일시 중지된 설치(`suspended_at`)는 목록에서 빼고, 그 설치의 저장소를 물으면 없는 것으로 답한다.
   - 소유자와 저장소 이름은 GitHub 이름에 쓰는 문자만, 설치 ID는 양의 정수만 받는다. 아니면 GitHub를 부르지 않고 404다.
-  - 100개씩 차례로 최대 10번 읽는다. 요청 하나에서 GitHub에 쓰는 시간은 갱신을 기다린 시간까지 12초다.
+  - 100개씩 최대 10쪽을 읽는다. 첫 쪽에서 마지막 쪽 번호를 알면 나머지를 5쪽씩 함께 읽고, 모르면 차례로 읽는다. 요청 하나에서 GitHub에 쓰는 시간은 갱신을 기다린 시간까지 12초다.
   - 요청 한도는 403이나 429이면서 `x-ratelimit-remaining: 0`이거나 `retry-after`가 있을 때다. 다시 할 수 있는 시각은 `retry-after`, 없으면 `x-ratelimit-reset`으로 정한다. 두 헤더가 없는 429는 1분 뒤로, 그 밖의 403은 일시적인 오류로 답한다. 어느 쪽도 토큰은 지우지 않는다.
-  - 파일: `internal/github/repositories.go`, `internal/github/repositories_test.go`, `internal/api/repositories.go`, `internal/api/repositories_test.go`, `internal/api/session.go`, `internal/api/api.go`
+  - 파일: `internal/github/repositories.go`, `internal/github/repositories_test.go`, `internal/api/repositories.go`, `internal/api/repositories_test.go`, `internal/api/session.go`, `internal/api/api.go`, `go.mod`
   - 확인: `make test PKG=./internal/github/`, `make test PKG=./internal/api/`(401·403일 때 GitHub를 부르지 않음, 101개와 1,001개, 일시 중지, 다른 사용자의 설치와 저장소, 이름에 `/`·`?`·`..`를 넣은 요청, 5xx·지연·한도, 이때 GitHub를 다시 부르지 않음, 응답과 로그에 토큰 없음)
 - [x] 4. **서버 설정.**
   - 필수 설정 두 개를 더한다. `LIFTOFF_ENCRYPTION_KEY`(base64로 쓴 32바이트), `LIFTOFF_GITHUB_APP_SLUG`(GitHub App 주소의 이름, 설치 링크에 쓴다). DB에 연결하기 전에 검사하고 오류에는 이름만 넣는다.
@@ -76,7 +77,7 @@
 - [ ] 6. **문서, 로컬 실제 확인, 리뷰.**
   - 사용자가 개발용 GitHub App을 바꾼다: 권한 Contents 읽기, Setup URL `http://localhost:5173/apps/new`와 `Redirect on update`, 사용자 토큰 만료 켬, 설치 중 로그인 요청(`Request user authorization`) 끔.
   - 실제 계정으로 개인과 조직 저장소 연결, 저장소 빼기, 일시 중지, 설치 지우기, 로그인 허용 철회, 조직 구성원의 승인 요청과 승인을 확인한다. 갱신은 DB의 만료 시각을 앞당겨 확인한다.
-  - 저장소가 가장 많은 계정으로 응답 시간을 잰다. 1,000개일 때 12초에 가까울 것 같으면, 그때까지 읽은 것만 `truncated`로 돌려줄지 여러 쪽을 함께 읽을지 사용자와 정한다.
+  - 저장소 1,000개인 조직으로 응답 시간을 쟀다. 차례로 읽으면 12초를 넘어, 첫 쪽 뒤의 나머지를 5쪽씩 함께 읽기로 사용자와 정했다.
   - 새 세션의 코드 리뷰를 받는다.
   - 파일: `docs/operations.md`, `docs/design.md`, `plan/user-onboarding-3-connect-repo.md`, `internal/remote/containers_db_test.go`
   - 확인: `make test`, `make lint`, `make web-check`, 위의 브라우저 확인
@@ -119,6 +120,7 @@
 - GitHub 오류를 502나 504로 답하지 않는다. Cloudflare가 자기 오류 화면으로 바꿔 화면이 이유를 읽지 못할 수 있다.
 - 일시 중지된 설치도 GitHub는 저장소와 함께 계속 돌려준다. 조직 승인이 끝나면 요청한 사람이 아니라 승인한 관리자가 돌아온다. 둘 다 공식 문서에 없고 다른 개발자의 사례로 확인한 것이라 6번에서 직접 본다.
 - 저장소 목록은 요청마다 사용자의 설치 목록을 먼저 읽어, 본인의 설치이고 일시 중지되지 않았는지 본다. GitHub 호출이 한 번 늘지만 설치 하나만 사용자 토큰으로 조회하는 API가 없다. 브랜치 조회는 설치를 확인하지 않으므로, 일시 중지된 설치의 비공개 저장소에 GitHub가 어떻게 답하는지 6번에서 본다.
+- 저장소 1,000개를 읽는 데 차례로 20.4초, 3쪽씩 9.5초, 5쪽씩 6.6초 걸려 5쪽씩 함께 읽는다. GitHub는 차례로 부르기를 권하지만 동시 요청 한도는 100이라, 목록 하나에 5개는 그 안에 든다.
 - 공개 저장소의 브랜치는 연결하지 않았어도 조회된다. 누구나 볼 수 있는 정보라 막지 않는다. 앱을 만들 때 연결된 저장소인지 확인하는 것은 4단위에서 한다.
 - 암호화 키를 잃거나 바꾸면 모든 사용자가 GitHub에 다시 연결해야 한다. 로그인은 유지된다.
 - 새 테이블만 더하므로 서버를 이전 이미지로 되돌려도 DB는 호환된다. 화면은 새 API를 쓰므로 서버를 먼저 적용하고 화면을 나중에 공개한다.
