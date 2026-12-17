@@ -4,28 +4,28 @@ import { Spinner } from '@astryxdesign/core/Spinner';
 import { type MouseEvent, type Ref, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { LOGIN_URL } from '../api';
+import { EntryPage } from '../components/EntryPage';
 import { GitHubMark } from '../components/GitHubMark';
-import { Message } from '../components/Message';
 import css from './Login.module.css';
 
 const ERRORS: Record<string, { title: string; body: string }> = {
   cancelled: {
-    title: 'GitHub에서 로그인을 취소했어요',
-    body: '계속하려면 아래 버튼을 다시 눌러 주세요.',
+    title: 'GitHub 로그인을 취소했습니다',
+    body: '다시 로그인해 주세요.',
   },
   expired: {
-    title: '로그인을 끝내지 못했어요',
-    body: '시간이 오래 지났거나 다른 탭에서 로그인을 시작했어요. 아래 버튼을 다시 눌러 주세요.',
+    title: '로그인을 완료하지 못했습니다',
+    body: '시간이 초과되었거나 다른 탭에서 로그인을 시작했습니다. 다시 로그인해 주세요.',
   },
   github: {
-    title: 'GitHub에 연결하지 못했어요',
-    body: '잠시 뒤 아래 버튼을 다시 눌러 주세요.',
+    title: 'GitHub에 연결할 수 없습니다',
+    body: '잠시 후 다시 시도해 주세요.',
   },
 };
 // 서버 쪽 문제(server)와 모르는 값.
 const OTHER_ERROR = {
-  title: '로그인을 끝내지 못했어요',
-  body: '잠시 뒤 아래 버튼을 다시 눌러 주세요.',
+  title: '로그인하지 못했습니다',
+  body: '잠시 후 다시 시도해 주세요.',
 };
 
 export function Login({ titleRef }: { titleRef: Ref<HTMLHeadingElement> }) {
@@ -47,29 +47,32 @@ export function Login({ titleRef }: { titleRef: Ref<HTMLHeadingElement> }) {
   };
 
   return (
-    <>
+    <EntryPage
+      titleRef={titleRef}
+      title="Liftoff에 로그인"
+      body="GitHub 저장소의 앱을 배포하는 서비스입니다."
+    >
       <title>로그인 | Liftoff</title>
-      <Message
-        titleRef={titleRef}
-        title="GitHub에 올린 앱을 인터넷에 띄워 드려요"
-        body="GitHub 계정으로 가입하고 관리자가 승인하면 시작할 수 있어요."
-      />
-      {error && (
-        <div className={css.error} role="alert">
-          <Banner status="error" title={error.title} description={error.body} />
+      <div className={css.action}>
+        {error && (
+          <div role="alert">
+            <Banner status="error" title={error.title} description={error.body} />
+          </div>
+        )}
+        <Button
+          label={leaving ? 'GitHub로 이동 중' : 'GitHub로 로그인'}
+          href={LOGIN_URL}
+          variant="primary"
+          size="lg"
+          icon={leaving ? <Spinner size="sm" shade="onMedia" aria-hidden="true" /> : <GitHubMark />}
+          aria-busy={leaving || undefined}
+          onClick={onClick}
+        />
+        <div className={css.note}>
+          <p>처음 로그인하면 가입되며, 관리자 승인 후 이용할 수 있습니다.</p>
+          <p>저장소 권한은 요청하지 않습니다.</p>
         </div>
-      )}
-      <Button
-        label={leaving ? 'GitHub로 이동하고 있어요' : 'GitHub로 계속하기'}
-        href={LOGIN_URL}
-        variant="primary"
-        size="lg"
-        className={css.button}
-        icon={leaving ? <Spinner size="sm" shade="onMedia" aria-hidden="true" /> : <GitHubMark />}
-        aria-busy={leaving || undefined}
-        onClick={onClick}
-      />
-      <p className={css.note}>저장소를 볼 권한은 요청하지 않아요.</p>
-    </>
+      </div>
+    </EntryPage>
   );
 }

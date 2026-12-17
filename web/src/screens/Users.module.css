@@ -1,107 +1,98 @@
 /* 탭마다 목록 길이가 달라 스크롤바가 생겼다 없어져도 화면이 옆으로 밀리지 않게 한다. */
-:global(html):has(.main) {
+:global(html):has(.tabs) {
   overflow-y: scroll;
-}
-
-.main {
-  width: 100%;
-  max-width: calc(760px + 2 * var(--lift-gutter));
-  padding: clamp(16px, 4vh, 40px) var(--lift-gutter) 64px;
-}
-
-.title {
-  margin-bottom: 20px;
-  font-size: clamp(28px, 3vw, 36px);
-  font-weight: 800;
-  letter-spacing: -0.035em;
-  line-height: 1.25;
 }
 
 /* 탭 글자의 왼쪽을 제목과 맞춘다. */
 .tabs {
-  margin-inline: -12px;
+  margin-inline: calc(-1 * var(--spacing-3));
+  margin-bottom: var(--spacing-4);
 }
 
 .panel {
-  min-height: 252px;
-  margin-top: 12px;
-  border-radius: var(--radius-container);
-  background: var(--color-background-surface);
   outline: none;
 }
 
-.row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 84px;
-  padding: 16px 20px;
+/* 모서리를 둥글게 하려면 테두리를 합치지 않아야 한다. */
+.table {
+  width: 100%;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-container);
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
 }
 
-.row + .row {
+.table th,
+.table td {
+  padding-inline: var(--spacing-4);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.table th {
+  height: 40px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.table td {
+  height: 56px;
   border-top: 1px solid var(--color-border);
 }
 
-.who {
-  display: grid;
-  flex: 1;
-  gap: 2px;
+.table th:nth-child(2),
+.table th:nth-child(3) {
+  width: 160px;
+}
+
+.table th:nth-child(4) {
+  width: 128px;
+}
+
+.table td:nth-child(4) {
+  text-align: right;
+}
+
+.user {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
   min-width: 0;
 }
 
-.name {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-}
-
-.name strong {
-  font-weight: 700;
+.login {
+  font-weight: 500;
 }
 
 .joined {
   color: var(--color-text-secondary);
-  font-size: 15px;
+  font-variant-numeric: tabular-nums;
 }
 
 .more {
   display: grid;
-  gap: 12px;
+  gap: var(--spacing-2);
   justify-items: center;
-  padding: 16px 20px 20px;
-  border-top: 1px solid var(--color-border);
+  margin-top: var(--spacing-4);
 }
 
 .more p {
   color: var(--color-text-error);
 }
 
-.notice {
-  display: grid;
-  gap: 8px;
-  align-content: center;
-  justify-items: start;
-  min-height: 252px;
-  padding: 32px;
-}
-
-.notice h2 {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-}
-
-.notice p {
-  color: var(--color-text-secondary);
-}
-
-.notice button {
-  margin-top: 12px;
-}
-
-.skeleton {
+.loading {
   animation: appear 200ms 300ms both;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 @keyframes appear {
@@ -110,9 +101,46 @@
   }
 }
 
-@media (max-width: 719px) {
-  .row {
-    gap: 12px;
-    padding: 14px 16px;
+/* 좁은 화면에서는 한 줄을 두 줄짜리 목록으로 바꾼다. */
+@media (max-width: 767px) {
+  .table,
+  .table tbody {
+    display: block;
+  }
+
+  .table thead {
+    display: none;
+  }
+
+  .table tr {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: var(--spacing-1) var(--spacing-2);
+    align-items: center;
+    padding: var(--spacing-3) var(--spacing-4);
+  }
+
+  .table tr + tr {
+    border-top: 1px solid var(--color-border);
+  }
+
+  .table td {
+    height: auto;
+    padding: 0;
+    border-top: 0;
+  }
+
+  .table td:nth-child(1) {
+    grid-column: 1 / 3;
+  }
+
+  /* 둘째 줄을 사진 옆의 이름에 맞춘다. */
+  .table td:nth-child(2) {
+    padding-left: calc(28px + var(--spacing-3));
+  }
+
+  .table td:nth-child(4) {
+    grid-row: 1 / 3;
+    grid-column: 3;
   }
 }

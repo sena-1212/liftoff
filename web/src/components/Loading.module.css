@@ -1,7 +1,13 @@
 .loading {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+}
+
+.loading div {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--spacing-2);
   color: var(--color-text-secondary);
   animation: appear 200ms 400ms both;
 }

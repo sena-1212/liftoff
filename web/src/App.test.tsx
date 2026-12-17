@@ -26,13 +26,23 @@ const heading = (name: string | RegExp) => screen.findByRole('heading', { level:
 const button = (name: string | RegExp) => screen.findByRole('button', { name });
 const click = async (name: string | RegExp) => fireEvent.click(await button(name));
 const currentStep = () => document.querySelector('[aria-current="step"]')?.textContent;
+const status = (name: string) =>
+  waitFor(() =>
+    expect(
+      screen.getByRole('heading', { level: 1, name: '가입 상태', description: name }),
+    ).toBeTruthy(),
+  );
+const clickLogout = async () => {
+  await click('계정 메뉴');
+  fireEvent.click(await screen.findByRole('menuitem', { name: '로그아웃' }));
+};
 
 describe('상태별 화면', () => {
-  test('로그인 전에는 GitHub로 계속하기만 보인다', async () => {
+  test('로그인 전에는 GitHub로 로그인만 보인다', async () => {
     open();
-    const login = await screen.findByRole('link', { name: 'GitHub로 계속하기' });
+    const login = await screen.findByRole('link', { name: 'GitHub로 로그인' });
     expect(login.getAttribute('href')).toBe('/api/auth/github/login');
-    expect(currentStep()).toContain('가입');
+    expect(screen.queryByRole('navigation')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -40,33 +50,38 @@ describe('상태별 화면', () => {
   test('대기 중이면 로그인한 계정과 승인을 기다린다는 안내가 보인다', async () => {
     server.me = me('pending');
     open();
-    await heading('관리자의 승인을 기다리고 있어요');
-    expect(within(screen.getByRole('main')).getByText('haneul-dev')).toBeTruthy();
-    expect(currentStep()).toBe('승인기다리는 중');
-    await button('다시 확인');
-    await button('로그아웃');
+    await status('승인 대기 관리자 승인 후 이용할 수 있습니다.');
+    const main = within(screen.getByRole('main'));
+    expect(main.getByText('haneul-dev')).toBeTruthy();
+    expect(main.getByText('마지막 확인').nextSibling?.textContent).toMatch(/\d:\d\d/);
+    expect(currentStep()).toBe('승인');
+    await button('새로고침');
+    await click('계정 메뉴');
+    await screen.findByRole('menuitem', { name: '로그아웃' });
   });
 
   test('승인이 취소됐으면 취소됐다고 알린다', async () => {
     server.me = me('revoked');
     open();
-    await heading('승인이 취소됐어요');
-    expect(currentStep()).toBe('승인취소됨');
-    await button('로그아웃');
+    await status('승인 취소됨 승인이 취소되어 이용할 수 없습니다. 관리자에게 문의해 주세요.');
+    expect(currentStep()).toBe('승인');
+    await click('계정 메뉴');
+    await screen.findByRole('menuitem', { name: '로그아웃' });
   });
 
-  test('승인됐으면 앱이 없다고 알리고, 로그아웃 말고는 버튼이 없다', async () => {
+  test('승인됐으면 앱이 없다고 알리고, 계정 메뉴 말고는 버튼이 없다', async () => {
     server.me = me('approved');
     open();
-    await heading('아직 앱이 없어요');
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['로그아웃']);
-    expect(screen.queryByRole('link', { name: '사용자 관리' })).toBeNull();
+    await heading('앱');
+    expect(screen.getByRole('heading', { name: '앱이 없습니다' })).toBeTruthy();
+    expect(screen.getAllByRole('button')).toEqual([screen.getByLabelText('계정 메뉴')]);
+    expect(screen.queryByRole('link', { name: '사용자' })).toBeNull();
   });
 
-  test('관리자에게는 사용자 관리 링크가 보인다', async () => {
+  test('관리자에게는 사용자 메뉴가 보인다', async () => {
     server.me = me('approved', true);
     open();
-    const link = await screen.findByRole('link', { name: '사용자 관리' });
+    const link = await screen.findByRole('link', { name: '사용자' });
     expect(link.getAttribute('href')).toBe('/admin/users');
   });
 
@@ -74,76 +89,76 @@ describe('상태별 화면', () => {
     server.me = me('approved');
     server.fail('GET /api/me', 500);
     open();
-    await heading('Liftoff에 연결하지 못했어요');
+    await heading('Liftoff에 연결할 수 없습니다');
     server.override.clear();
     await click('다시 시도');
-    await heading('아직 앱이 없어요');
+    await heading('앱');
   });
 });
 
 describe('로그인 오류', () => {
   test.each([
-    ['cancelled', 'GitHub에서 로그인을 취소했어요'],
-    ['expired', '시간이 오래 지났거나'],
-    ['github', 'GitHub에 연결하지 못했어요'],
-    ['server', '로그인을 끝내지 못했어요 잠시 뒤'],
-    ['constructor', '로그인을 끝내지 못했어요 잠시 뒤'],
+    ['cancelled', 'GitHub 로그인을 취소했습니다'],
+    ['expired', '시간이 초과되었거나'],
+    ['github', 'GitHub에 연결할 수 없습니다'],
+    ['server', '로그인하지 못했습니다 잠시 후'],
+    ['constructor', '로그인하지 못했습니다 잠시 후'],
   ])('%s: 이유를 알리고 다시 시도할 수 있다', async (code, text) => {
     open(`/?login_error=${code}`);
     expect((await screen.findByRole('alert')).textContent).toContain(text);
-    expect(screen.getByRole('link', { name: 'GitHub로 계속하기' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'GitHub로 로그인' })).toBeTruthy();
   });
 
   test('누르면 이동 중이라고 알리고, 뒤로 가기로 돌아오면 다시 누를 수 있다', async () => {
     open();
-    const login = await screen.findByRole('link', { name: 'GitHub로 계속하기' });
+    const login = await screen.findByRole('link', { name: 'GitHub로 로그인' });
     // jsdom은 페이지 이동을 하지 못한다.
     login.addEventListener('click', (event) => event.preventDefault());
     fireEvent.click(login);
-    await screen.findByRole('link', { name: 'GitHub로 이동하고 있어요' });
+    await screen.findByRole('link', { name: 'GitHub로 이동 중' });
     fireEvent(window, new Event('pageshow'));
-    await screen.findByRole('link', { name: 'GitHub로 계속하기' });
+    await screen.findByRole('link', { name: 'GitHub로 로그인' });
   });
 });
 
-describe('다시 확인', () => {
+describe('새로고침', () => {
   beforeEach(() => {
     server.me = me('pending');
   });
 
   test('아직 승인 전이면 확인한 결과를 알린다', async () => {
     open();
-    await click('다시 확인');
-    await screen.findByText(/에 확인했어요. 아직 승인 전이에요/);
+    await click('새로고침');
+    await screen.findByText('아직 승인되지 않았습니다.');
   });
 
   test('승인됐으면 첫 화면으로 바뀌고 새 제목으로 초점이 간다', async () => {
     open();
-    await button('다시 확인');
+    await button('새로고침');
     server.me = me('approved');
-    await click('다시 확인');
-    const title = await heading('아직 앱이 없어요');
+    await click('새로고침');
+    const title = await heading('앱');
     await waitFor(() => expect(document.activeElement).toBe(title));
   });
 
   test('확인하지 못하면 보던 화면에서 알린다', async () => {
     open();
-    await button('다시 확인');
+    await button('새로고침');
     server.fail('GET /api/me', 500);
-    await click('다시 확인');
-    await screen.findByText(/확인하지 못했어요/);
-    await heading('관리자의 승인을 기다리고 있어요');
+    await click('새로고침');
+    await screen.findByText(/상태를 확인하지 못했습니다/);
+    await heading('가입 상태');
   });
 
   test('창으로 돌아오면 자동으로 다시 확인한다', async () => {
     refetchOnWindowReturn();
     open();
-    await button('다시 확인');
+    await button('새로고침');
     server.me = me('approved');
     act(() => {
       window.dispatchEvent(new Event('focus'));
     });
-    await heading('아직 앱이 없어요');
+    await heading('앱');
     focusManager.setEventListener(() => undefined);
   });
 });
@@ -152,8 +167,8 @@ describe('로그아웃', () => {
   test('로그인 화면으로 간다', async () => {
     server.me = me('approved', true);
     const router = open('/admin/users');
-    await click('로그아웃');
-    await screen.findByRole('link', { name: 'GitHub로 계속하기' });
+    await clickLogout();
+    await screen.findByRole('link', { name: 'GitHub로 로그인' });
     expect(router.state.location.pathname).toBe('/');
     expect(server.requests).toContain('POST /api/auth/logout');
   });
@@ -162,13 +177,13 @@ describe('로그아웃', () => {
     server.me = me('approved');
     server.fail('POST /api/auth/logout', 500);
     open();
-    await click('로그아웃');
-    await screen.findAllByText(/로그아웃하지 못했어요/);
-    await heading('아직 앱이 없어요');
+    await clickLogout();
+    await screen.findAllByText(/로그아웃하지 못했습니다/);
+    await heading('앱');
   });
 });
 
-describe('사용자 관리', () => {
+describe('사용자', () => {
   beforeEach(() => {
     server.me = me('approved', true);
     server.users = [
@@ -180,9 +195,9 @@ describe('사용자 관리', () => {
   });
 
   test.each([
-    ['승인된 사용자', me('approved'), '아직 앱이 없어요'],
-    ['대기 중인 사용자', me('pending'), '관리자의 승인을 기다리고 있어요'],
-    ['로그인하지 않은 사용자', null, /GitHub에 올린 앱을/],
+    ['승인된 사용자', me('approved'), '앱'],
+    ['대기 중인 사용자', me('pending'), '가입 상태'],
+    ['로그인하지 않은 사용자', null, 'Liftoff에 로그인'],
   ])('%s는 /로 보내고 사용자 목록을 요청하지 않는다', async (_, who, title) => {
     server.me = who;
     const router = open('/admin/users');
@@ -194,14 +209,15 @@ describe('사용자 관리', () => {
   test('관리자인지 알기 전에는 관리 화면의 틀을 보이지 않는다', async () => {
     server.override.set('GET /api/me', () => new Promise(() => undefined));
     open('/admin/users');
-    await screen.findByText('불러오고 있어요');
+    await screen.findByText('불러오는 중');
     expect(screen.queryByRole('heading')).toBeNull();
+    expect(screen.queryByRole('navigation')).toBeNull();
   });
 
-  test('대기 중 탭을 먼저 열고, 탭마다 그 상태만 조회한다', async () => {
+  test('승인 대기 탭을 먼저 열고, 탭마다 그 상태만 조회한다', async () => {
     open('/admin/users');
     await screen.findByText('waiting-user');
-    expect(screen.getByRole('tab', { name: '대기 중', selected: true })).toBe(
+    expect(screen.getByRole('tab', { name: '승인 대기', selected: true })).toBe(
       screen.getAllByRole('tab')[0],
     );
     expect(screen.queryByText('approved-user')).toBeNull();
@@ -219,8 +235,8 @@ describe('사용자 관리', () => {
   test('승인하면 목록에서 사라지고 알린다', async () => {
     open('/admin/users');
     await click('waiting-user 승인');
-    await screen.findByText('기다리는 사람이 없어요');
-    expect(screen.getAllByText('waiting-user 님을 승인했어요.').length).toBeGreaterThan(0);
+    await screen.findByText('승인 대기 중인 사용자가 없습니다');
+    expect(screen.getAllByText('waiting-user 사용자를 승인했습니다.').length).toBeGreaterThan(0);
     expect(server.requests).toContain('POST /api/admin/users/4/approve');
   });
 
@@ -228,7 +244,7 @@ describe('사용자 관리', () => {
     open('/admin/users?status=approved');
     await click('approved-user 승인 취소');
     let dialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: '그대로 두기' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '닫기' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(server.users[1]?.status).toBe('approved');
 
@@ -241,14 +257,14 @@ describe('사용자 관리', () => {
 
   test('취소한 사용자를 다시 승인할 수 있다', async () => {
     open('/admin/users?status=revoked');
-    await click('revoked-user 다시 승인');
-    await screen.findByText('승인을 취소한 사람이 없어요');
+    await click('revoked-user 승인');
+    await screen.findByText('승인이 취소된 사용자가 없습니다');
     expect(server.users[2]?.status).toBe('approved');
   });
 
   test('관리자에게는 승인 취소 버튼이 없다', async () => {
     open('/admin/users?status=approved');
-    const row = (await screen.findByText('the-admin')).closest('li') as HTMLElement;
+    const row = (await screen.findByText('the-admin')).closest('tr') as HTMLElement;
     expect(within(row).getByText('관리자')).toBeTruthy();
     expect(within(row).queryByRole('button')).toBeNull();
   });
@@ -276,16 +292,16 @@ describe('사용자 관리', () => {
   test('목록을 불러오지 못하면 다시 시도할 수 있다', async () => {
     server.fail('GET /api/admin/users', 500);
     open('/admin/users');
-    await screen.findByText('사용자를 불러오지 못했어요');
+    await screen.findByText('사용자 목록을 불러오지 못했습니다');
     server.override.clear();
     await click('다시 시도');
     await screen.findByText('waiting-user');
   });
 
   test.each([
-    [500, /waiting-user 님의 상태를 바꾸지 못했어요/],
-    [404, /waiting-user 님의 상태가 그사이 바뀌었어요/],
-    [409, /waiting-user 님의 상태가 그사이 바뀌었어요/],
+    [500, /waiting-user 사용자의 상태를 변경하지 못했습니다/],
+    [404, /waiting-user 사용자의 상태가 이미 변경되어/],
+    [409, /waiting-user 사용자의 상태가 이미 변경되어/],
   ])('승인이 %i로 실패하면 알리고 사용자를 목록에 둔다', async (status, text) => {
     server.fail('POST /api/admin/users/4/approve', status);
     open('/admin/users');
@@ -299,7 +315,7 @@ describe('사용자 관리', () => {
     await screen.findByText('waiting-user');
     server.me = me('pending');
     await click('waiting-user 승인');
-    await heading('관리자의 승인을 기다리고 있어요');
+    await heading('가입 상태');
     expect(router.state.location.pathname).toBe('/');
   });
 
@@ -308,6 +324,6 @@ describe('사용자 관리', () => {
     await screen.findByText('waiting-user');
     server.me = null;
     fireEvent.click(screen.getByRole('tab', { name: '승인됨' }));
-    await screen.findByRole('link', { name: 'GitHub로 계속하기' });
+    await screen.findByRole('link', { name: 'GitHub로 로그인' });
   });
 });

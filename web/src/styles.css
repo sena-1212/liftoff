@@ -1,28 +1,17 @@
 :root {
   color-scheme: light dark;
-
-  /* 활주로. astryx 토큰에 없는 Liftoff만의 색이다. */
-  --lift-sky: light-dark(#dcebf4, #102436);
-  --lift-asphalt: light-dark(#1d3548, #06121d);
-  --lift-on-asphalt: #f1f7fb;
-  --lift-on-asphalt-quiet: #a9c0d1;
-  --lift-line: light-dark(#55748a, #7c9db5);
-  --lift-here: #ffc62e;
-  --lift-on-here: #12293c;
-
-  --lift-gutter: clamp(20px, 6vw, 88px);
 }
 
 html {
-  background: var(--lift-sky);
+  background: light-dark(#ffffff, #0e0f11);
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
 body {
-  background: var(--lift-sky);
   color: var(--color-text-primary);
   font-size: var(--font-size-base);
+  line-height: 1.5;
 }
 
 h1:focus {

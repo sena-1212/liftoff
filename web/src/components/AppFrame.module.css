@@ -1,0 +1,128 @@
+.frame {
+  display: grid;
+  grid-template: 56px 1fr / 240px minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+.bar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: var(--spacing-5) var(--spacing-6);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-background-body);
+}
+
+.account {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-right: calc(-1 * var(--spacing-1));
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.account:hover,
+.account[aria-expanded="true"] {
+  background: var(--color-overlay-pressed);
+}
+
+.account:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+}
+
+.nav {
+  position: sticky;
+  top: 56px;
+  display: grid;
+  gap: var(--spacing-1);
+  align-content: start;
+  height: calc(100dvh - 56px);
+  padding: var(--spacing-3);
+  border-right: 1px solid var(--color-border);
+  background: var(--color-background-muted);
+}
+
+.nav a {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  height: 32px;
+  padding-inline: var(--spacing-2);
+  border-radius: var(--radius-element);
+  color: var(--color-text-secondary);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.nav svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.4;
+}
+
+.nav a:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+}
+
+.nav a:hover {
+  background: var(--color-overlay-hover);
+  color: var(--color-text-primary);
+}
+
+.nav a[aria-current="page"] {
+  background: var(--color-accent-muted);
+  color: var(--color-text-accent);
+}
+
+.main {
+  width: 100%;
+  max-width: 1200px;
+  padding: var(--spacing-8);
+}
+
+.main h1 {
+  margin-bottom: var(--spacing-6);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+}
+
+@media (max-width: 767px) {
+  .frame {
+    grid-template: 56px 48px 1fr / minmax(0, 1fr);
+  }
+
+  .bar {
+    padding-inline: var(--spacing-4);
+  }
+
+  .nav {
+    position: static;
+    display: flex;
+    align-items: center;
+    height: auto;
+    padding-block: 0;
+    padding-inline: var(--spacing-2);
+    border-right: 0;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .nav a {
+    height: 36px;
+  }
+
+  .main {
+    padding: var(--spacing-6) var(--spacing-4);
+  }
+
+  .main h1 {
+    margin-bottom: var(--spacing-4);
+  }
+}

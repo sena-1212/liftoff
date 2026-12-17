@@ -1,6 +1,7 @@
 import type { Ref } from 'react';
 import type { Me } from '../api';
-import { Message } from '../components/Message';
+import { AppFrame } from '../components/AppFrame';
+import { EmptyState } from '../components/EmptyState';
 
 interface HomeProps {
   me: Me;
@@ -9,17 +10,9 @@ interface HomeProps {
 
 export function Home({ me, titleRef }: HomeProps) {
   return (
-    <>
-      <title>홈 | Liftoff</title>
-      <Message
-        titleRef={titleRef}
-        title="아직 앱이 없어요"
-        body={
-          me.admin
-            ? '관리자로 로그인했어요.\n위의 사용자 관리에서 가입한 사람을 승인할 수 있어요.'
-            : '승인이 끝나 Liftoff를 쓸 수 있어요.\n지금 더 할 일은 없어요.'
-        }
-      />
-    </>
+    <AppFrame me={me} title="앱" titleRef={titleRef}>
+      <title>앱 | Liftoff</title>
+      <EmptyState title="앱이 없습니다" body="앱 만들기 기능은 준비 중입니다." />
+    </AppFrame>
   );
 }

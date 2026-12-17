@@ -6,7 +6,6 @@ import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ComponentProps } from 'react';
 import { Navigate, type RouteObject } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
-import css from './App.module.css';
 import { Problem } from './components/Problem';
 import { Root } from './screens/Root';
 import { Users } from './screens/Users';
@@ -15,8 +14,8 @@ import { liftoffTheme } from './theme';
 function Crashed() {
   return (
     <Problem
-      title="화면을 보여 주지 못했어요"
-      body="새로고침하면 대부분 해결돼요."
+      title="페이지를 표시할 수 없습니다"
+      body="페이지를 새로고침해 주세요."
       actionLabel="새로고침"
       onAction={() => window.location.reload()}
     />
@@ -45,9 +44,7 @@ export function App({ router, queryClient }: AppProps) {
       <Theme theme={liftoffTheme} mode="system">
         <QueryClientProvider client={queryClient}>
           <ToastViewport position="bottomEnd">
-            <div className={css.page}>
-              <RouterProvider router={router} />
-            </div>
+            <RouterProvider router={router} />
           </ToastViewport>
         </QueryClientProvider>
       </Theme>

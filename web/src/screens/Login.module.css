@@ -1,21 +1,9 @@
-.error {
-  max-width: 480px;
-  margin-bottom: 20px;
+.action {
+  display: grid;
+  gap: var(--spacing-3);
 }
 
-.button {
-  width: 300px;
-  font-size: 18px;
-}
-
-.note {
-  margin-top: 14px;
+.note p {
   color: var(--color-text-secondary);
-  font-size: 15px;
-}
-
-@media (max-width: 719px) {
-  .button {
-    width: 100%;
-  }
+  font-size: 13px;
 }
