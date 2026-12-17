@@ -21,7 +21,7 @@ PR은 `liftoff-infra`와 `liftoff`에 하나씩이다. `liftoff-infra` 브랜치
 - `plan/user-onboarding-2-web-release.md`, `units/user-onboarding.md`
 
 ## 작업 순서
-- [ ] 1. **화면 주소 만들기.** Cloud Connector가 Tunnel 주소에서 함께 되는지 여기서 먼저 확인한다.
+- [x] 1. **화면 주소 만들기.** Cloud Connector가 Tunnel 주소에서 함께 되는지 여기서 먼저 확인한다.
   - 버킷: 서울, uniform bucket-level access. `allUsers`에는 `roles/storage.legacyObjectReader`(파일 읽기만, 목록 불가)를 준다.
   - 게시용 서비스 계정: 이미지용과 따로 두고 이 버킷의 `roles/storage.objectUser`만 준다. 기존 Workload Identity 공급자를 함께 써서 main에서 돈 워크플로만 쓸 수 있다.
   - DNS: `app.mainship.cloud`를 기존 Tunnel로 보내는 프록시 CNAME. Tunnel ingress는 이 호스트의 `^/api/`만 서버로 보내고 나머지는 기존 404가 받는다.
@@ -45,13 +45,13 @@ PR은 `liftoff-infra`와 `liftoff`에 하나씩이다. `liftoff-infra` 브랜치
   - 이 변경은 1번을 apply하고 GitHub App을 만든 뒤에 적용한다.
   - 파일: `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/server.tf`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/variables.tf`, `liftoff-infra/control-plane/gcp/terraform.tfvars.example`
   - 확인: `terraform validate`, plan에 의도한 변경만 있고 비밀값이 없음
-- [ ] 3. **main-ci가 화면을 올린다.**
+- [x] 3. **main-ci가 화면을 올린다.**
   - `web-check`가 main에서 만든 `web/dist`를 아티팩트로 남기고, `publish-web`이 그것을 올린다. 검사한 결과물을 그대로 쓰고 다시 빌드하지 않는다.
   - `publish-web`은 기존 `publish`와 같은 조건(`checks` 성공, main)과 인증 방식을 쓴다. `main-ci-ok`는 화면까지 올라가야 성공이다.
   - `upload-web.sh <dist> <버킷> <커밋>`: `assets/`는 `public, max-age=31536000, immutable`로 없는 파일만 올린다. 나머지는 `version.txt`(커밋 SHA)와 함께 `releases/<커밋>/`에 `no-cache`로 올리고 `index.html`을 마지막에 올린다.
   - 파일: `.github/scripts/upload-web.sh`, `.github/workflows/checks.yml`, `.github/workflows/main-ci.yml`
   - 확인: `actionlint`, `shellcheck`, 1번에서 이 스크립트로 올린 화면이 열림
-- [ ] 4. **공개와 되돌리기.**
+- [x] 4. **공개와 되돌리기.**
   - `web-release`는 `workflow_dispatch`로 커밋 SHA(40자리)를 받고 main에서만 돈다. `concurrency`로 한 번에 하나만 실행하고 진행 중인 실행은 취소하지 않는다.
   - 순서: `releases/<커밋>/index.html`이 있는지 확인(없으면 실패) → `index.html`을 뺀 파일 복사 → `index.html` 복사 → 공개 주소의 `version.txt`와 `index.html`이 고른 커밋과 같은지 확인.
   - 파일: `.github/workflows/web-release.yml`
@@ -96,7 +96,8 @@ index.html, theme.js…  지금 공개 중인 화면. releases/<커밋>/에서 �
 ```
 main-ci는 `assets/`와 `releases/<커밋>/`에만 올린다. 공개는 `releases/<커밋>/`을 맨 위로 복사하는 일이고, 이전 커밋을 복사하면 되돌리기다.
 
-- 첫 확인(1번)은 서버 VM을 켜지 않고 할 수 있다. 화면이 서버를 거치지 않기 때문이다.
+- Cloud Connector는 Tunnel 주소에서도 된다(2026-12-17 확인). 화면 파일은 GCS에서, `/api/`는 Tunnel에서 답해 Worker는 쓰지 않는다.
+- Cloudflare Web Analytics가 브라우저에 주는 HTML에 외부 스크립트를 넣고 CSP가 그것을 막는다. 쓰지 않는 기능이라 CSP를 넓히지 않고 대시보드에서 끈다.
 - 맨 위 파일은 몇 초에 걸쳐 바뀐다. `index.html`이 가리키는 `assets/` 파일은 이미 모두 올라가 있어 그 사이에 열어도 깨지지 않는다.
 - 공개 중간에 실패하면 워크플로가 실패로 끝난다. 같은 커밋으로 다시 실행하면 된다.
 - `/apps` 같은 경로를 공개 주소에서 열면 404가 아니라 화면이 열린다. 서버에는 닿지 않는다.
