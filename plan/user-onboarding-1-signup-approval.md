@@ -64,12 +64,12 @@ CI와 문서
   - 테마(라이트·다크·시스템 설정)는 위 막대에서 고르고 브라우저에만 저장한다. 첫 화면을 그리기 전에 적용하는 코드는 CSP 때문에 인라인이 아니라 `web/public/theme.js`로 둔다.
   - 파일: `web/`, `.gitignore`, `.dockerignore`, `Makefile`
   - 확인: `make web-check`(Biome, `tsc`, Vitest, 빌드). 상태별 화면, 새로고침, 로그인 오류 문구, 대기 탭 먼저와 상태별 조회, 관리자가 아닌 사용자의 `/admin/users`, 승인·취소, 페이지 이동(주소, 마지막 페이지를 넘을 때, 비었을 때, 실패), 서버 오류
-- [ ] 6. **CI와 문서.**
+- [x] 6. **CI와 문서.**
   - CodeQL의 `javascript-typescript`는 Go와 빌드 방식이 달라 job을 나눈다.
   - 화면 검사는 기존 `changes` 조건을 따르고 `npm ci --ignore-scripts`로 설치한다. 액션은 커밋 SHA로 고정한다.
   - 파일: `.github/workflows/checks.yml`, `.github/dependabot.yml`, `docs/operations.md`, `docs/design.md`
   - 확인: `actionlint`, PR에서 새 job과 CodeQL 통과
-- [ ] 7. **실제 확인과 리뷰.**
+- [x] 7. **실제 확인과 리뷰.**
   - 사용자가 개발용 GitHub App을 만든다(권한 없음, 웹훅 끔, 완료 주소 `http://localhost:5173/api/auth/github/callback`). 비밀값은 사용자가 직접 환경 변수로 넣고 저장소에 쓰지 않는다.
   - Chrome이나 Firefox에서 `http://localhost:5173`으로 연다. `127.0.0.1`로 열거나 Safari를 쓰면 쿠키가 맞지 않아 로그인이 안 될 수 있다.
   - GitHub 계정은 관리자용과 일반 사용자용 두 개가 필요하다. 브라우저 프로필을 나눠 동시에 로그인한다.
