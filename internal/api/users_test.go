@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sena-1212/liftoff/internal/store"
 )
 
 // userID는 로그인한 계정의 사용자 ID다.
@@ -204,7 +206,7 @@ func TestRemovedAdminFollowsStoredStatus(t *testing.T) {
 	removed.wantMe(before, "removed", "approved", true)
 }
 
-// 목록은 최근에 가입한 순서이고 상태와 커서로 나눠 읽는다. 관리자는 저장된 상태와 상관없이 승인으로 보인다.
+// 목록은 최근에 가입한 순서이고 상태로 고르고 페이지로 나눠 읽는다. 관리자는 저장된 상태와 상관없이 승인으로 보인다.
 func TestListUsersAPI(t *testing.T) {
 	srv, gh, _ := newWebServer(t, withAdmins(1))
 	admin := newBrowser(t)
@@ -218,14 +220,14 @@ func TestListUsersAPI(t *testing.T) {
 	admin.send(srv, "POST", revokePath(formerID), nil).wantUser(t, formerID, "former", "revoked", false)
 
 	for query, want := range map[string][]string{
-		"":                 {"former revoked false", "member approved false", "waiting pending false", "admin approved true"},
-		"?status=pending":  {"waiting pending false"},
-		"?status=approved": {"member approved false", "admin approved true"},
-		"?status=revoked":  {"former revoked false"},
-		"?limit=2":         {"former revoked false", "member approved false"},
-		fmt.Sprintf("?limit=2&before=%d", memberID):         {"waiting pending false", "admin approved true"},
-		fmt.Sprintf("?status=revoked&before=%d", formerID):  nil,
-		fmt.Sprintf("?status=approved&before=%d", memberID): {"admin approved true"},
+		"":                                {"former revoked false", "member approved false", "waiting pending false", "admin approved true"},
+		"?status=pending":                 {"waiting pending false"},
+		"?status=approved":                {"member approved false", "admin approved true"},
+		"?status=revoked":                 {"former revoked false"},
+		"?limit=2":                        {"former revoked false", "member approved false"},
+		"?limit=2&page=2":                 {"waiting pending false", "admin approved true"},
+		"?status=revoked&page=2":          nil,
+		"?status=approved&limit=1&page=2": {"admin approved true"},
 	} {
 		resp := admin.send(srv, "GET", "/api/admin/users"+query, nil)
 		users, ok := resp.body["users"].([]any)
@@ -244,10 +246,68 @@ func TestListUsersAPI(t *testing.T) {
 			t.Errorf("users%s = %q, want %q", query, got, want)
 		}
 	}
-	for _, query := range []string{"?status=blocked", "?limit=0", "?limit=201", "?limit=x", "?before=0", "?before=x"} {
+	for _, query := range []string{"?status=blocked", "?limit=0", "?limit=201", "?limit=x", "?page=0", "?page=-1", "?page=x", "?page=2147483648", "?page=99999999999999999999"} {
 		if resp := admin.send(srv, "GET", "/api/admin/users"+query, nil); resp.status != http.StatusBadRequest || resp.errorCode() != "invalid_request" {
 			t.Errorf("users%s = %d %s, want 400", query, resp.status, resp.raw)
 		}
+	}
+}
+
+// 한 페이지는 기본 20명이고, total은 페이지와 상관없이 같은 상태의 전체 인원이다.
+func TestListUsersPages(t *testing.T) {
+	srv, gh, _ := newWebServer(t, withAdmins(1))
+	admin := newBrowser(t)
+	admin.login(srv, gh, account(1, "admin")) // 저장된 상태는 대기지만 승인으로 센다
+	githubID := 1000
+	addUsers := func(status store.UserStatus, n int) {
+		t.Helper()
+		if _, err := srv.store.Pool().Exec(context.Background(), `
+			INSERT INTO users (github_id, github_login, avatar_url, status)
+			SELECT id, 'user-' || id, 'https://avatars.test/user', $1 FROM generate_series($2::bigint, $3::bigint) AS id`,
+			status, githubID+1, githubID+n); err != nil {
+			t.Fatal(err)
+		}
+		githubID += n
+	}
+	// wantPages는 1페이지부터 차례로 사용자 수를 보고, 겹치거나 빠진 사용자가 없는지 본다.
+	wantPages := func(query string, total int, pages ...int) {
+		t.Helper()
+		seen := map[any]bool{}
+		for i, want := range pages {
+			path := fmt.Sprintf("/api/admin/users?%s&page=%d", query, i+1)
+			resp := admin.send(srv, "GET", path, nil)
+			users, ok := resp.body["users"].([]any)
+			if resp.status != http.StatusOK || !ok || len(users) != want || resp.body["total"] != float64(total) {
+				t.Fatalf("%s = %d, %d users, total %v, want %d users, total %d", path, resp.status, len(users), resp.body["total"], want, total)
+			}
+			for _, u := range users {
+				seen[u.(map[string]any)["id"]] = true
+			}
+		}
+		if len(seen) != total {
+			t.Fatalf("%s: the pages have %d different users, want %d", query, len(seen), total)
+		}
+	}
+
+	wantPages("status=pending", 0, 0)
+	addUsers(store.UserPending, 20)
+	addUsers(store.UserApproved, 19) // 관리자까지 20명
+	wantPages("status=pending", 20, 20, 0)
+	wantPages("status=approved", 20, 20, 0)
+	wantPages("status=", 40, 20, 20, 0)
+
+	addUsers(store.UserPending, 1)
+	addUsers(store.UserApproved, 1)
+	addUsers(store.UserRevoked, 41)
+	wantPages("status=pending", 21, 20, 1, 0)
+	wantPages("status=approved", 21, 20, 1, 0)
+	wantPages("status=revoked", 41, 20, 20, 1, 0)
+	wantPages("status=revoked&limit=200", 41, 41, 0)
+
+	// 가장 큰 page와 limit에서도 자리 계산이 넘치지 않는다.
+	resp := admin.send(srv, "GET", "/api/admin/users?page=2147483647&limit=200", nil)
+	if users, ok := resp.body["users"].([]any); resp.status != http.StatusOK || !ok || len(users) != 0 || resp.body["total"] != float64(83) {
+		t.Fatalf("the largest page = %d %s, want no users, total 83", resp.status, resp.raw)
 	}
 }
 

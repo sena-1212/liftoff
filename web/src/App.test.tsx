@@ -171,6 +171,44 @@ describe('새로고침', () => {
     await heading('가입 상태');
   });
 
+  describe.each([
+    ['pending', 'revoked', /^승인 취소됨/, '아직 승인되지 않았습니다.'],
+    ['revoked', 'pending', /^승인 대기/, '승인이 취소된 상태입니다.'],
+  ] as const)(
+    '%s에서 %s로 바뀌면 이전 안내가 남지 않고 제목으로 초점이 간다',
+    (from, to, shown, old) => {
+      const changed = async () => {
+        const name = '가입 상태';
+        const title = await screen.findByRole('heading', { name, description: shown });
+        await waitFor(() => expect(document.activeElement).toBe(title));
+        expect(screen.queryByText(old)).toBeNull();
+      };
+
+      test('새로고침', async () => {
+        server.me = me(from);
+        open();
+        await button('새로고침');
+        server.me = me(to);
+        await click('새로고침');
+        await changed();
+      });
+
+      test('창 복귀', async () => {
+        refetchOnWindowReturn();
+        server.me = me(from);
+        open();
+        await click('새로고침');
+        await screen.findByText(old);
+        server.me = me(to);
+        act(() => {
+          window.dispatchEvent(new Event('focus'));
+        });
+        await changed();
+        focusManager.setEventListener(() => undefined);
+      });
+    },
+  );
+
   test('창으로 돌아오면 자동으로 다시 확인한다', async () => {
     refetchOnWindowReturn();
     open();
@@ -248,8 +286,8 @@ describe('사용자', () => {
     expect(screen.queryByText('waiting-user')).toBeNull();
     const lists = server.requests.filter((r) => r.includes('/api/admin/users?'));
     expect(lists).toEqual([
-      'GET /api/admin/users?status=pending&limit=50',
-      'GET /api/admin/users?status=approved&limit=50',
+      'GET /api/admin/users?status=pending&page=1&limit=20',
+      'GET /api/admin/users?status=approved&page=1&limit=20',
     ]);
   });
 
@@ -290,26 +328,6 @@ describe('사용자', () => {
     expect(within(row).queryByRole('button')).toBeNull();
   });
 
-  test('50명을 넘으면 더 보기로 이어서 읽는다', async () => {
-    server.users = Array.from({ length: 51 }, (_, i) => user(i + 1, `user-${i + 1}`, 'pending'));
-    open('/admin/users');
-    await screen.findByText('user-51');
-    expect(screen.queryByText('user-1')).toBeNull();
-    await click('더 보기');
-    await screen.findByText('user-1');
-    expect(server.requests).toContain('GET /api/admin/users?status=pending&limit=50&before=2');
-    await waitFor(() => expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull());
-  });
-
-  test('승인해서 첫 쪽이 줄어도 나머지를 더 볼 수 있다', async () => {
-    server.users = Array.from({ length: 52 }, (_, i) => user(i + 1, `user-${i + 1}`, 'pending'));
-    open('/admin/users');
-    await click('user-52 승인');
-    await waitFor(() => expect(screen.queryByText('user-52')).toBeNull());
-    await click('더 보기');
-    await screen.findByText('user-1');
-  });
-
   test('목록을 불러오지 못하면 다시 시도할 수 있다', async () => {
     server.fail('GET /api/admin/users', 500);
     open('/admin/users');
@@ -346,5 +364,200 @@ describe('사용자', () => {
     server.me = null;
     fireEvent.click(screen.getByRole('tab', { name: '승인됨' }));
     await screen.findByRole('link', { name: 'GitHub로 로그인' });
+  });
+});
+
+describe('사용자 페이지', () => {
+  const list = 'GET /api/admin/users';
+  const pending = (count: number) =>
+    Array.from({ length: count }, (_, i) => user(i + 1, `user-${i + 1}`, 'pending'));
+  const rows = () => [...document.querySelectorAll('tbody tr')].map((row) => row.textContent);
+  const names = () => rows().map((text) => text?.match(/^user-\d+/)?.[0]);
+  const range = (from: number, to: number) =>
+    Array.from({ length: from - to + 1 }, (_, i) => `user-${from - i}`);
+  const pages = () => screen.queryByRole('navigation', { name: '페이지 매김' });
+  const current = () => pages()?.querySelector('[aria-current="page"]')?.textContent;
+  const goTo = (page: number) => click(`${page} 페이지로 이동`);
+  const isOff = async (name: string) =>
+    (await button(name)).getAttribute('aria-disabled') === 'true';
+
+  beforeEach(() => {
+    server.me = me('approved', true);
+  });
+
+  test('20명까지는 페이지 번호가 없다', async () => {
+    server.users = pending(20);
+    open('/admin/users');
+    await screen.findByText('user-20');
+    expect(names()).toEqual(range(20, 1));
+    expect(pages()).toBeNull();
+  });
+
+  test('한 번에 20명씩 보이고, 첫 페이지와 마지막 페이지에서는 더 가지 못한다', async () => {
+    server.users = pending(41);
+    const router = open('/admin/users');
+    await screen.findByText('user-41');
+    expect(names()).toEqual(range(41, 22));
+    expect(current()).toBe('1');
+    expect(await isOff('이전 페이지로 이동')).toBe(true);
+
+    await click('다음 페이지로 이동');
+    await screen.findByText('user-21');
+    expect(names()).toEqual(range(21, 2));
+    expect(router.state.location.search).toBe('?page=2');
+    expect(await isOff('이전 페이지로 이동')).toBe(false);
+
+    await goTo(3);
+    await screen.findByText('user-1');
+    expect(names()).toEqual(['user-1']);
+    expect(current()).toBe('3');
+    expect(await isOff('다음 페이지로 이동')).toBe(true);
+
+    await goTo(1);
+    await screen.findByText('user-41');
+    expect(router.state.location.search).toBe('');
+  });
+
+  test('주소의 페이지를 열고, 뒤로 가면 보던 페이지로 돌아간다', async () => {
+    server.users = pending(41);
+    const router = open('/admin/users?page=2');
+    await screen.findByText('user-21');
+    expect(server.requests).not.toContain(`${list}?status=pending&page=1&limit=20`);
+    await goTo(3);
+    await screen.findByText('user-1');
+    await act(() => router.navigate(-1));
+    await screen.findByText('user-21');
+    expect(current()).toBe('2');
+  });
+
+  test.each(['0', '-1', 'x', '1.5', ''])('주소의 페이지가 "%s"이면 1페이지다', async (value) => {
+    server.users = pending(21);
+    open(`/admin/users?page=${value}`);
+    await screen.findByText('user-21');
+    expect(current()).toBe('1');
+  });
+
+  test.each(['4', '99999999999999999999'])(
+    '마지막보다 큰 %s이면 마지막 페이지로 간다',
+    async (value) => {
+      server.users = pending(41);
+      const router = open(`/admin/users?page=${value}`);
+      await screen.findByText('user-1');
+      expect(current()).toBe('3');
+      expect(router.state.location.search).toBe('?page=3');
+      expect(router.state.historyAction).toBe('REPLACE');
+    },
+  );
+
+  test('상태 탭을 바꾸면 1페이지부터 보이고, 이전 탭의 사용자는 남지 않는다', async () => {
+    server.users = [...pending(41), user(100, 'approved-user', 'approved')];
+    const router = open('/admin/users?page=2');
+    await screen.findByText('user-21');
+    server.override.set(list, () => new Promise(() => undefined));
+    fireEvent.click(screen.getByRole('tab', { name: '승인됨' }));
+    await waitFor(() => expect(router.state.location.search).toBe('?status=approved'));
+    await waitFor(() => expect(screen.queryByText(/^user-/)).toBeNull());
+    expect(pages()).toBeNull();
+    expect(server.requests.at(-1)).toBe(`${list}?status=approved&page=1&limit=20`);
+  });
+
+  test('옮기는 동안 이전 내용을 두고, 다 읽으면 초점을 목록으로 옮긴다', async () => {
+    server.users = pending(21);
+    open('/admin/users');
+    await screen.findByText('user-21');
+    let respond = () => {};
+    server.override.set(list, async () => {
+      await new Promise<void>((resolve) => {
+        respond = resolve;
+      });
+      return { status: 200, body: { users: [server.users[0]], total: 21 } };
+    });
+    await goTo(2);
+    await waitFor(() => expect(screen.getByRole('table').getAttribute('aria-busy')).toBe('true'));
+    expect(names()).toEqual(range(21, 2));
+    respond();
+    await screen.findByText('user-1');
+    expect(names()).toEqual(['user-1']);
+    expect(screen.getByRole('table').getAttribute('aria-busy')).toBe('false');
+    expect(document.activeElement).toBe(screen.getByRole('tabpanel'));
+    // 스크린 리더에 바뀐 페이지를 알린다.
+    await screen.findByText('2 페이지 중 2 페이지');
+  });
+
+  test('옮기지 못하면 알리고, 다시 시도하거나 다른 페이지로 갈 수 있다', async () => {
+    server.users = pending(41);
+    open('/admin/users');
+    await screen.findByText('user-41');
+    server.fail(list, 500);
+    await goTo(2);
+    const main = within(screen.getByRole('main'));
+    expect((await main.findByRole('alert')).textContent).toContain(
+      '사용자 목록을 불러오지 못했습니다',
+    );
+    expect(current()).toBe('2');
+    server.override.clear();
+    await click('다시 시도');
+    await screen.findByText('user-21');
+
+    server.fail(list, 500);
+    await goTo(3);
+    await main.findByRole('alert');
+    server.override.clear();
+    await goTo(1);
+    await screen.findByText('user-41');
+  });
+
+  test('승인하면 다음 페이지의 사용자로 채운다', async () => {
+    server.users = pending(41);
+    open('/admin/users');
+    await click('user-41 승인');
+    await screen.findByText('user-21');
+    expect(names()).toEqual(range(40, 21));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '3 페이지로 이동' })).toBeNull(),
+    );
+  });
+
+  test('처리한 사용자는 목록을 다시 읽을 때까지 다시 처리할 수 없다', async () => {
+    server.users = pending(2);
+    open('/admin/users');
+    await button('user-2 승인');
+    let respond = () => {};
+    server.override.set(list, async () => {
+      await new Promise<void>((resolve) => {
+        respond = resolve;
+      });
+      return { status: 200, body: { users: [server.users[0]], total: 1 } };
+    });
+    await click('user-2 승인');
+    await screen.findAllByText('user-2 사용자를 승인했습니다.');
+    await click(/^user-2 승인/);
+    expect(server.requests.filter((r) => r.startsWith('POST'))).toHaveLength(1);
+    respond();
+    await waitFor(() => expect(names()).toEqual(['user-1']));
+  });
+
+  test('마지막 페이지가 비면 이전 페이지로, 첫 페이지까지 비면 빈 화면으로 간다', async () => {
+    server.users = pending(21);
+    const router = open('/admin/users?page=2');
+    await click('user-1 승인');
+    await screen.findByText('user-21');
+    expect(names()).toEqual(range(21, 2));
+    expect(router.state.location.search).toBe('');
+    await waitFor(() => expect(pages()).toBeNull());
+
+    for (const each of server.users) if (each.id !== 2) each.status = 'approved';
+    await click('user-2 승인');
+    await screen.findByText('승인 대기 중인 사용자가 없습니다');
+  });
+
+  test('마지막 페이지의 사용자를 취소해도 이전 페이지로 간다', async () => {
+    server.users = pending(21).map((each) => ({ ...each, status: 'approved' }));
+    open('/admin/users?status=approved&page=2');
+    await click('user-1 승인 취소');
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '승인 취소' }));
+    await screen.findByText('user-21');
+    expect(names()).toEqual(range(21, 2));
   });
 });

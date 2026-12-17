@@ -2,15 +2,21 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
+
+// webRequestTimeout은 화면의 요청 하나를 처리하는 시간 상한이다. DB가 응답 없이 멈춰도 오류로 답한다.
+// GitHub 로그인의 10초보다 길고, 화면이 기다리는 시간과 서버가 종료할 때 기다리는 시간(각각 15초)을 넘지 않는다.
+const webRequestTimeout = 15 * time.Second
 
 // Server는 HTTP 요청을 처리한다. 상태는 모두 DB에 있어 여러 인스턴스를 함께 띄울 수 있다.
 type Server struct {
@@ -34,6 +40,9 @@ type Server struct {
 	GitHubLogin github.Login
 	// AdminGitHubIDs는 관리자의 GitHub 숫자 ID다. 모든 인스턴스에 같은 값을 넣는다.
 	AdminGitHubIDs []int64
+
+	// webTimeout은 webRequestTimeout이다. 시험에서만 줄인다.
+	webTimeout time.Duration
 }
 
 // New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
@@ -45,6 +54,7 @@ func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *sl
 		webhookSecret:     webhookSecret,
 		operatorTokenHash: hashOperatorToken(operatorToken),
 		log:               logger,
+		webTimeout:        webRequestTimeout,
 	}
 }
 
@@ -95,7 +105,9 @@ func (s *Server) webAPI() http.Handler {
 	protected := protection.Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		protected.ServeHTTP(w, r)
+		ctx, cancel := context.WithTimeout(r.Context(), s.webTimeout)
+		defer cancel()
+		protected.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

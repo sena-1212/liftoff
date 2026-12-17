@@ -74,15 +74,16 @@
   white-space: nowrap;
 }
 
-.more {
+.pages {
   display: grid;
-  gap: var(--spacing-2);
   justify-items: center;
   margin-top: var(--spacing-4);
 }
 
-.more p {
-  color: var(--color-text-error);
+/* 다음 페이지를 읽는 데 오래 걸릴 때만, 보이는 것이 이전 내용임을 알린다. */
+.table[aria-busy="true"] tbody {
+  opacity: 0.5;
+  transition: opacity 150ms 300ms;
 }
 
 .loading {

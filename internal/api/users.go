@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -10,7 +11,7 @@ import (
 )
 
 const (
-	defaultUsersLimit = 50
+	defaultUsersLimit = 20
 	maxUsersLimit     = 200
 )
 
@@ -32,6 +33,7 @@ type userResponse struct {
 
 type usersResponse struct {
 	Users []userResponse `json:"users"`
+	Total int            `json:"total"`
 }
 
 func (s *Server) toUserResponse(u store.User) userResponse {
@@ -62,7 +64,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, user store.Use
 	})
 }
 
-// handleListUsers는 사용자를 최근에 가입한 순서로 돌려준다. status로 고르고 limit과 before(이 ID보다 먼저 가입)로 나눠 읽는다.
+// handleListUsers는 사용자를 최근에 가입한 순서로, 조건에 맞는 전체 인원과 함께 돌려준다.
+// status로 고르고 page(1부터)와 limit(기본 20, 최대 200)으로 나눠 읽는다. 마지막보다 큰 page는 빈 목록이다.
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, _ store.User) {
 	status := store.UserStatus(r.URL.Query().Get("status"))
 	switch status {
@@ -75,18 +78,18 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, _ store
 	if !ok {
 		return
 	}
-	before, ok := beforeQuery(w, r)
+	page, ok := intQuery(w, r, "page", 1, 1, math.MaxInt32)
 	if !ok {
 		return
 	}
-	users, err := s.store.ListUsers(r.Context(), store.UserFilter{
-		Status: status, AdminGitHubIDs: s.AdminGitHubIDs, BeforeID: before, Limit: limit,
+	users, total, err := s.store.ListUsers(r.Context(), store.UserFilter{
+		Status: status, AdminGitHubIDs: s.AdminGitHubIDs, Offset: int64(page-1) * int64(limit), Limit: limit,
 	})
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	resp := usersResponse{Users: make([]userResponse, 0, len(users))}
+	resp := usersResponse{Users: make([]userResponse, 0, len(users)), Total: total}
 	for _, u := range users {
 		resp.Users = append(resp.Users, s.toUserResponse(u))
 	}

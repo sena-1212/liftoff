@@ -470,6 +470,43 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 	}
 }
 
+// DB가 응답하지 않아도 화면의 요청은 제한 시간 안에 끝난다. 로그인 완료는 이유와 함께 화면으로, 다른 API는 500으로 답한다.
+func TestWebRequestsTimeOut(t *testing.T) {
+	srv, gh, _ := newWebServer(t, func(s *Server) { s.webTimeout = time.Second })
+	known, b := newBrowser(t), newBrowser(t)
+	known.login(srv, gh, account(101, "octo"))
+	callback := b.startLogin(srv, gh, account(202, "newcomer"))
+
+	ctx := context.Background()
+	tx, err := srv.store.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	// 제한 시간이 없으면 시험이 멈추지 않고 실패하게, 잠금은 10초 뒤에 풀린다.
+	if _, err := tx.Exec(ctx, `SET LOCAL idle_in_transaction_session_timeout = '10s'; LOCK TABLE users, sessions`); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := b.send(srv, "GET", callback, nil)
+	if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || len(b.cookies) != 0 {
+		t.Errorf("callback = %d, Location %q, cookies %v, want login_error=server", resp.status, resp.header.Get("Location"), b.cookies)
+	}
+	for _, req := range [][2]string{{"GET", "/api/me"}, {"GET", "/api/admin/users"}, {"POST", "/api/auth/logout"}} {
+		if resp := known.send(srv, req[0], req[1], nil); resp.status != http.StatusInternalServerError || resp.errorCode() != "internal" {
+			t.Errorf("%s %s = %d %s, want 500", req[0], req[1], resp.status, resp.raw)
+		}
+	}
+
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	known.wantMe(srv, "octo", "pending", false) // DB가 돌아오면 세션은 그대로다
+	if n := countRows(t, srv, `SELECT count(*) FROM users`); n != 1 {
+		t.Errorf("%d users, want only the one that existed", n)
+	}
+}
+
 // 사용자나 세션을 저장하지 못하면 JSON 대신 이유와 함께 화면으로 보내고, 세션 쿠키를 주지 않고, 원인을 오류 로그로 남긴다.
 func TestLoginServerErrorReturnsToWeb(t *testing.T) {
 	for _, table := range []string{"users", "sessions"} { // 이 테이블에 저장하지 못한다

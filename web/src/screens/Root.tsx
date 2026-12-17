@@ -34,5 +34,5 @@ export function Root() {
   }
   if (me.data === null) return <Login titleRef={title} />;
   if (me.data.status === 'approved') return <Home me={me.data} titleRef={title} />;
-  return <Waiting me={me.data} titleRef={title} />;
+  return <Waiting key={me.data.status} me={me.data} titleRef={title} />;
 }

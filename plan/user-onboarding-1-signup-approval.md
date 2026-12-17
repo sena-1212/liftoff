@@ -9,7 +9,7 @@
 - `internal/github/login.go`, `internal/github/login_test.go` — GitHub 로그인 주소 만들기, 코드 교환, 사용자 조회
 - `internal/api/login.go`, `internal/api/users.go`, `internal/api/session.go`와 시험 `internal/api/login_test.go`, `internal/api/users_test.go`
 - `internal/api/api.go` — `/api/` 경로 등록
-- `internal/api/history.go`, `internal/store/machines.go` — `before` 읽기와 토큰 만들기를 함께 쓰게 함수로 뺀다
+- `internal/store/machines.go` — 토큰 만들기를 세션과 함께 쓰게 함수로 뺀다
 - `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go` — 필수 설정 읽기
 - `cmd/liftoff-server/main.go`
 - `cmd/liftoff-server/deliveries.go`, `cmd/liftoff-server/deliveries_test.go` → `cmd/liftoff-server/prune.go`, `cmd/liftoff-server/prune_test.go` — 하루 한 번 정리를 전달 기록과 세션이 함께 쓰게 한다
@@ -60,8 +60,9 @@ CI와 문서
   - 사용자 관리는 상태별 탭으로 나누고 대기 탭을 먼저 연다. 관리자가 아닌 사용자가 `/admin/users`를 직접 열면 `/`로 보낸다.
   - 첫 화면에는 아직 없는 기능의 버튼을 두지 않는다.
   - 개발 서버는 `/api`를 로컬 서버로 넘겨 화면과 API를 한 주소로 만든다.
+  - 사용자 목록은 20명씩 보이고 현재 페이지를 주소의 `page`에 둔다.
   - 파일: `web/`, `.gitignore`, `.dockerignore`, `Makefile`
-  - 확인: `make web-check`(Biome, `tsc`, Vitest, 빌드). 상태별 화면, 새로고침, 로그인 오류 문구, 대기 탭 먼저와 상태별 조회, 관리자가 아닌 사용자의 `/admin/users`, 승인·취소, 더 보기, 서버 오류
+  - 확인: `make web-check`(Biome, `tsc`, Vitest, 빌드). 상태별 화면, 새로고침, 로그인 오류 문구, 대기 탭 먼저와 상태별 조회, 관리자가 아닌 사용자의 `/admin/users`, 승인·취소, 페이지 이동(주소, 마지막 페이지를 넘을 때, 비었을 때, 실패), 서버 오류
 - [ ] 6. **CI와 문서.**
   - CodeQL의 `javascript-typescript`는 Go와 빌드 방식이 달라 job을 나눈다.
   - 화면 검사는 기존 `changes` 조건을 따르고 `npm ci --ignore-scripts`로 설치한다. 액션은 커밋 SHA로 고정한다.
@@ -101,6 +102,8 @@ CI와 문서
 - 로그인 설정이 필수라서, 이 PR이 들어간 이미지로 운영 서버를 갱신하려면 2단위의 인프라 작업(운영용 GitHub App, 설정 네 개)이 먼저 필요하다. 그 전에는 운영 서버를 이전 이미지로 둔다.
 - 새 테이블만 더하므로 이전 이미지로 되돌려도 DB는 호환된다.
 - 1~4는 Fable 5.2, 5~6은 Opus 5.5 별도 세션에 맡기고, 리뷰는 작성자와 다른 새 세션이 한다.
+- 사용자 목록은 번호로 바로 갈 수 있게 전체 인원을 세고 OFFSET으로 나눈다. 관리자만 보는 작은 목록이라 충분하다. 배포 기록은 지금처럼 `before`로 이어 읽는다.
+- `/api/` 요청은 15초로 제한한다. DB가 응답 없이 멈춰도 로그인은 `login_error=server`로, 다른 요청은 500으로 끝난다. GitHub의 10초보다 길고, 화면이 기다리는 시간과 종료 대기(각 15초)를 넘지 않는다.
 
 ### API 계약
 서버(1~4)와 화면(5)이 함께 따르는 기준이다.
@@ -111,7 +114,7 @@ CI와 문서
 | `GET /api/auth/github/callback` | 성공하면 `/`, 실패하면 `/?login_error=cancelled\|expired\|github\|server`로 이동 |
 | `POST /api/auth/logout` | 204 |
 | `GET /api/me` | 200 `{login, avatar_url, status, admin}`. `status`는 `pending`·`approved`·`revoked`. 로그인 전이면 401 |
-| `GET /api/admin/users?status=&before=&limit=` | 200 `{users: [{id, login, avatar_url, status, admin, created_at}]}`. 최신순, 기본 50명 |
+| `GET /api/admin/users?status=&page=&limit=` | 200 `{users: [{id, login, avatar_url, status, admin, created_at}], total}`. 최신순, `page`는 1부터, `limit`은 기본 20·최대 200. `total`은 같은 조건의 전체 인원이고, 마지막보다 큰 `page`는 빈 목록이다. 범위를 벗어난 값은 400 |
 | `POST /api/admin/users/{id}/approve`, `/revoke` | 200 바뀐 사용자. 이미 그 상태면 그대로 200. 관리자이거나 승인된 적 없는 사용자의 취소는 409, 없는 사용자는 404 |
 
 오류 본문은 기존 형식(`error.code`, `error.message`)이다. 관리자의 `status`는 저장된 값과 상관없이 `approved`로 내려 주고, 목록의 상태별 조회도 같은 기준을 쓴다. `/api/` 응답에는 `Cache-Control: no-store`를 붙인다.

@@ -13,7 +13,8 @@ export interface User extends Me {
 }
 
 export const LOGIN_URL = '/api/auth/github/login';
-export const PAGE_SIZE = 50;
+/** 사용자 목록 한 페이지의 인원. */
+export const PAGE_SIZE = 20;
 
 const TIMEOUT_MS = 15_000;
 
@@ -61,21 +62,17 @@ export async function logout(): Promise<void> {
 
 export interface UserPage {
   users: User[];
-  /** 다음 쪽을 읽을 기준 ID. 더 없으면 null이다. */
-  next: number | null;
+  /** 같은 상태의 전체 인원. */
+  total: number;
 }
 
 export async function listUsers(
   status: Status,
-  before: number | null,
+  page: number,
   signal?: AbortSignal,
 ): Promise<UserPage> {
-  const query = new URLSearchParams({ status, limit: String(PAGE_SIZE) });
-  if (before !== null) query.set('before', String(before));
-  const res = await request(`/api/admin/users?${query}`, { signal });
-  const { users } = (await res.json()) as { users: User[] };
-  const last = users.at(-1);
-  return { users, next: last && users.length === PAGE_SIZE ? last.id : null };
+  const query = new URLSearchParams({ status, page: String(page), limit: String(PAGE_SIZE) });
+  return (await request(`/api/admin/users?${query}`, { signal })).json();
 }
 
 export type StatusAction = 'approve' | 'revoke';

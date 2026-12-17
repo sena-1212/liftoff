@@ -48,8 +48,8 @@ func TestSignInUserConcurrently(t *testing.T) {
 			t.Fatalf("sign-in %d = %+v, %v, want the same pending user as %+v", i, users[i], errs[i], users[0])
 		}
 	}
-	if list, err := st.ListUsers(context.Background(), store.UserFilter{Limit: 10}); err != nil || len(list) != 1 {
-		t.Fatalf("users = %+v, %v, want one", list, err)
+	if list, total, err := st.ListUsers(context.Background(), store.UserFilter{Limit: 10}); err != nil || len(list) != 1 || total != 1 {
+		t.Fatalf("users = %+v, total %d, %v, want one", list, total, err)
 	}
 }
 
@@ -184,7 +184,8 @@ func TestApproveUserConcurrently(t *testing.T) {
 	}
 }
 
-// 최근에 가입한 순서로, 상태와 커서로 나눠 읽는다. 관리자는 저장된 상태와 상관없이 승인된 사용자로 고른다.
+// 최근에 가입한 순서로, 상태로 고르고 나눠 읽는다. 전체 인원은 나눠 읽어도 같다.
+// 관리자는 저장된 상태와 상관없이 승인된 사용자로 고르고 센다.
 func TestListUsers(t *testing.T) {
 	st, _ := storetest.New(t)
 	ctx := context.Background()
@@ -208,16 +209,19 @@ func TestListUsers(t *testing.T) {
 		name   string
 		filter store.UserFilter
 		want   []int64
+		total  int
 	}{
-		{"all", store.UserFilter{AdminGitHubIDs: admins, Limit: 10}, []int64{revoked.ID, approved.ID, pending.ID, admin.ID}},
-		{"pending", store.UserFilter{Status: store.UserPending, AdminGitHubIDs: admins, Limit: 10}, []int64{pending.ID}},
-		{"approved", store.UserFilter{Status: store.UserApproved, AdminGitHubIDs: admins, Limit: 10}, []int64{approved.ID, admin.ID}},
-		{"revoked", store.UserFilter{Status: store.UserRevoked, AdminGitHubIDs: admins, Limit: 10}, []int64{revoked.ID}},
-		{"pending without admins", store.UserFilter{Status: store.UserPending, Limit: 10}, []int64{pending.ID, admin.ID}},
-		{"first page", store.UserFilter{Limit: 2}, []int64{revoked.ID, approved.ID}},
-		{"next page", store.UserFilter{BeforeID: approved.ID, Limit: 2}, []int64{pending.ID, admin.ID}},
+		{"all", store.UserFilter{AdminGitHubIDs: admins, Limit: 10}, []int64{revoked.ID, approved.ID, pending.ID, admin.ID}, 4},
+		{"pending", store.UserFilter{Status: store.UserPending, AdminGitHubIDs: admins, Limit: 10}, []int64{pending.ID}, 1},
+		{"approved", store.UserFilter{Status: store.UserApproved, AdminGitHubIDs: admins, Limit: 10}, []int64{approved.ID, admin.ID}, 2},
+		{"revoked", store.UserFilter{Status: store.UserRevoked, AdminGitHubIDs: admins, Limit: 10}, []int64{revoked.ID}, 1},
+		{"pending without admins", store.UserFilter{Status: store.UserPending, Limit: 10}, []int64{pending.ID, admin.ID}, 2},
+		{"first page", store.UserFilter{Limit: 2}, []int64{revoked.ID, approved.ID}, 4},
+		{"next page", store.UserFilter{Offset: 2, Limit: 2}, []int64{pending.ID, admin.ID}, 4},
+		{"next page of approved", store.UserFilter{Status: store.UserApproved, AdminGitHubIDs: admins, Offset: 1, Limit: 1}, []int64{admin.ID}, 2},
+		{"past the end", store.UserFilter{Offset: 4, Limit: 2}, nil, 4},
 	} {
-		list, err := st.ListUsers(ctx, c.filter)
+		list, total, err := st.ListUsers(ctx, c.filter)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,8 +229,8 @@ func TestListUsers(t *testing.T) {
 		for _, u := range list {
 			got = append(got, u.ID)
 		}
-		if !slices.Equal(got, c.want) {
-			t.Errorf("%s = %v, want %v", c.name, got, c.want)
+		if !slices.Equal(got, c.want) || total != c.total {
+			t.Errorf("%s = %v, total %d, want %v, total %d", c.name, got, total, c.want, c.total)
 		}
 	}
 }

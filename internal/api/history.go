@@ -73,9 +73,16 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	before, ok := beforeQuery(w, r)
-	if !ok {
-		return
+	// before는 32비트 플랫폼에서도 int64로 읽는다.
+	var before int64
+	if raw := r.URL.Query().Get("before"); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 1 {
+			writeError(w, http.StatusBadRequest, "invalid_request",
+				"before must be an integer between 1 and "+strconv.FormatInt(math.MaxInt64, 10))
+			return
+		}
+		before = v
 	}
 	app, ok := s.loadApp(w, r)
 	if !ok {
@@ -96,22 +103,6 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 		resp.Deployments = append(resp.Deployments, toDeploymentResponse(d, history.ServingID))
 	}
 	writeJSON(w, http.StatusOK, resp)
-}
-
-// beforeQuery는 목록을 나눠 읽는 커서 before를 읽는다. 없으면 0을 돌려주고, ID가 될 수 없으면 400을 쓴다.
-func beforeQuery(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	raw := r.URL.Query().Get("before")
-	if raw == "" {
-		return 0, true
-	}
-	// 32비트 플랫폼에서도 int64로 읽는다.
-	v, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || v < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_request",
-			"before must be an integer between 1 and "+strconv.FormatInt(math.MaxInt64, 10))
-		return 0, false
-	}
-	return v, true
 }
 
 // intQuery는 정수 쿼리 값을 읽는다. 없으면 def를 돌려주고, 범위를 벗어나면 400을 쓴다.

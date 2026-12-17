@@ -63,23 +63,32 @@ type UserFilter struct {
 	Status UserStatus
 	// AdminGitHubIDs의 사용자는 저장된 상태와 상관없이 승인된 것으로 보고 고른다.
 	AdminGitHubIDs []int64
-	// BeforeID가 0보다 크면 그보다 먼저 가입한 사용자만 고른다.
-	BeforeID int64
-	Limit    int
+	Offset         int64
+	Limit          int
 }
 
-// ListUsers는 사용자를 최근에 가입한 순서로 돌려준다.
-func (s *Store) ListUsers(ctx context.Context, f UserFilter) ([]User, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT `+userColumns+` FROM users
-		WHERE ($1::text = '' OR $1::text = CASE WHEN github_id = ANY($2::bigint[]) THEN 'approved' ELSE status END)
-		  AND ($3::bigint <= 0 OR id < $3::bigint)
-		ORDER BY id DESC
-		LIMIT $4`, f.Status, f.AdminGitHubIDs, f.BeforeID, f.Limit)
+// ListUsers는 조건에 맞는 사용자 중 Offset부터 Limit명을 최근에 가입한 순서로, 조건에 맞는 전체 인원과 함께 돌려준다.
+// 둘을 같은 스냅숏에서 읽으므로 그사이 상태가 바뀌어도 목록과 인원이 어긋나지 않는다.
+func (s *Store) ListUsers(ctx context.Context, f UserFilter) ([]User, int, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (User, error) { return scanUser(row) })
+	defer tx.Rollback(ctx)
+
+	const matching = ` FROM users
+		WHERE ($1::text = '' OR $1::text = CASE WHEN github_id = ANY($2::bigint[]) THEN 'approved' ELSE status END)`
+	var total int
+	if err := tx.QueryRow(ctx, `SELECT count(*)`+matching, f.Status, f.AdminGitHubIDs).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.Query(ctx, `SELECT `+userColumns+matching+` ORDER BY id DESC OFFSET $3 LIMIT $4`,
+		f.Status, f.AdminGitHubIDs, f.Offset, f.Limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	users, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (User, error) { return scanUser(row) })
+	return users, total, err
 }
 
 // ApproveUser는 사용자를 승인하고 처리한 관리자 adminID를 남긴다. 이미 승인됐으면 그대로 돌려준다.

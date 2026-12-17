@@ -1,7 +1,6 @@
 import {
   focusManager,
-  type InfiniteData,
-  infiniteQueryOptions,
+  keepPreviousData,
   MutationCache,
   QueryCache,
   QueryClient,
@@ -18,7 +17,6 @@ import {
   type Status,
   type StatusAction,
   type User,
-  type UserPage,
 } from './api';
 
 export const meQuery = queryOptions({
@@ -26,12 +24,11 @@ export const meQuery = queryOptions({
   queryFn: ({ signal }) => getMe(signal),
 });
 
-export const usersQuery = (status: Status) =>
-  infiniteQueryOptions({
-    queryKey: ['users', status],
-    queryFn: ({ pageParam, signal }) => listUsers(status, pageParam, signal),
-    initialPageParam: null as number | null,
-    getNextPageParam: (page) => page.next,
+export const usersQuery = (status: Status, page: number) =>
+  queryOptions({
+    queryKey: ['users', status, page],
+    queryFn: ({ signal }) => listUsers(status, page, signal),
+    placeholderData: keepPreviousData,
   });
 
 export function createQueryClient(): QueryClient {
@@ -88,23 +85,9 @@ export function useChangeStatus(
   const client = useQueryClient();
   return useMutation({
     mutationFn: () => changeStatus(user.id, action),
-    onSuccess: () => {
-      client.setQueryData<InfiniteData<UserPage, number | null>>(
-        usersQuery(user.status).queryKey,
-        (data) =>
-          data && {
-            ...data,
-            pages: data.pages.map((page) => ({
-              ...page,
-              users: page.users.filter(({ id }) => id !== user.id),
-            })),
-          },
-      );
-      callbacks.onSuccess();
-    },
+    onSuccess: callbacks.onSuccess,
     onError: callbacks.onError,
-    onSettled: () => {
-      client.invalidateQueries({ queryKey: ['users'] });
-    },
+    // 목록을 다시 읽을 때까지 진행 중으로 두어, 처리한 사용자의 버튼을 다시 누르지 못하게 한다.
+    onSettled: () => client.invalidateQueries({ queryKey: ['users'] }),
   });
 }

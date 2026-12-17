@@ -40,13 +40,16 @@ export class FakeServer {
     }
     if (!this.me.admin) return error(403, 'admin_required');
     if (key === 'GET /api/admin/users') {
-      const before = Number(url.searchParams.get('before') ?? Number.POSITIVE_INFINITY);
-      const limit = Number(url.searchParams.get('limit') ?? 50);
+      const page = Number(url.searchParams.get('page') ?? 1);
+      const limit = Number(url.searchParams.get('limit') ?? 20);
       const users = this.users
-        .filter((u) => u.status === url.searchParams.get('status') && u.id < before)
-        .sort((a, b) => b.id - a.id)
-        .slice(0, limit);
-      return { status: 200, body: { users } };
+        .filter((u) => u.status === url.searchParams.get('status'))
+        .sort((a, b) => b.id - a.id);
+      const start = (page - 1) * limit;
+      return {
+        status: 200,
+        body: { users: users.slice(start, start + limit), total: users.length },
+      };
     }
     const [, id, action] = key.match(/^POST \/api\/admin\/users\/(\d+)\/(approve|revoke)$/) ?? [];
     const user = this.users.find((u) => u.id === Number(id));
