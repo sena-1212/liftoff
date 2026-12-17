@@ -11,7 +11,7 @@
 서버
 - `internal/secretbox/secretbox.go`, `internal/secretbox/secretbox_test.go`(새 파일) — AES-256-GCM 암호화. 8단위의 앱 비밀값도 쓴다
 - `internal/store/migrations/0013_github_tokens.sql`, `internal/store/github_tokens.go`, `internal/store/github_tokens_test.go`(새 파일)
-- `internal/github/login.go`, `internal/github/login_test.go` — 코드 교환과 사용자 조회를 나누고, 토큰 갱신을 더한다
+- `internal/github/login.go`, `internal/github/login_test.go` — 로그인이 사용자와 함께 토큰을 돌려주고, 토큰 갱신을 더한다
 - `internal/github/repositories.go`, `internal/github/repositories_test.go`(새 파일) — 설치, 저장소, 브랜치 목록
 - `internal/api/githubtoken.go`, `internal/api/githubtoken_test.go`(새 파일) — 저장한 토큰 꺼내기와 갱신
 - `internal/api/repositories.go`, `internal/api/repositories_test.go`(새 파일) — 화면이 부르는 API
@@ -40,7 +40,7 @@
   - 갱신 차례 잡기와 놓기, 새 토큰으로 바꾸기, 지우기는 각각 한 문장의 SQL이다. 바꾸기와 지우기는 읽었던 토큰이 그대로일 때만 되어, 그사이 새로 로그인한 토큰을 덮지 않는다. 만료와 임대는 DB 시각으로 본다.
   - 파일: `internal/secretbox/secretbox.go`, `internal/secretbox/secretbox_test.go`, `internal/store/migrations/0013_github_tokens.sql`, `internal/store/github_tokens.go`, `internal/store/github_tokens_test.go`
   - 확인: `make test PKG=./internal/secretbox/`(되돌리기, 다른 키, 바뀐 암호문, 옮긴 암호문), `make test PKG=./internal/store/`(동시에 차례를 잡으면 하나만, 임대가 지나면 다시 잡힘, 새로 로그인한 토큰을 덮거나 지우지 않음)
-- [ ] 2. **로그인 때 토큰 저장과 갱신.**
+- [x] 2. **로그인 때 토큰 저장과 갱신.**
   - 로그인이 끝나면 토큰을 저장한다. 저장하지 못하면 지금의 `login_error=server`다.
   - 만료 시각이 없는 토큰은 갱신하지 않고 그대로 쓴다. GitHub App의 토큰 만료 설정이 꺼져 있을 때 받는다.
   - 만료 1분 전부터 갱신한다. 차례를 잡은 서버만 GitHub를 부르고, 나머지 요청은 새 토큰이 저장될 때까지 DB를 짧은 간격으로 다시 읽는다. GitHub를 기다리는 동안 DB 연결이나 트랜잭션을 잡지 않는다.
@@ -108,6 +108,8 @@
 ## 결정·메모
 - 토큰을 갱신하는 동안 DB 행을 잠그지 않고 임대를 쓴다. GitHub가 느릴 때 요청마다 연결을 하나씩 잡으면, 서버마다 8개뿐인 연결이 동나 배포까지 멈출 수 있다.
 - 갱신이 일시적인 오류로 끝나면 차례를 바로 놓는다. 놓지 않으면 사용자가 다시 시도해도 임대 20초가 끝날 때까지 실패한다.
+- 코드 교환과 사용자 조회는 한 호출로 두고 토큰을 함께 돌려준다. 나누면 로그인 하나에 걸던 10초 제한을 부르는 쪽이 다시 묶어야 한다.
+- 다른 요청의 갱신을 기다리다 그 갱신이 실패하면, 이어서 갱신하지 않고 일시적인 오류로 답한다. GitHub를 되풀이해 부르지 않고 요청의 시간도 넘기지 않는다.
 - 목록을 읽다 401을 받아도 다른 서버가 갱신 중이면 토큰을 지우지 않는다. 갱신하면 옛 토큰이 거절되는데, 이때 지우면 곧 저장할 새 토큰을 잃는다.
 - 저장소 고르기 주소를 `/apps/new`로 한다. 4단위의 앱 만들기가 같은 화면에서 이어져 GitHub App의 Setup URL을 다시 바꾸지 않아도 된다.
 - GitHub 오류를 502나 504로 답하지 않는다. Cloudflare가 자기 오류 화면으로 바꿔 화면이 이유를 읽지 못할 수 있다.

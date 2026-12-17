@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +22,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/logging"
+	"github.com/sena-1212/liftoff/internal/secretbox"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
@@ -30,6 +34,8 @@ const (
 	testOperator      = "login-operator-token"
 	prodSessionCookie = "__Host-liftoff_session"
 	prodLoginCookie   = "__Host-liftoff_login"
+
+	githubTokenPath = "/login/oauth/access_token"
 )
 
 // fakeGitHub는 로그인 코드를 한 번만 받고 PKCE와 돌아올 주소를 검사하는 가짜 GitHub다.
@@ -39,6 +45,11 @@ type fakeGitHub struct {
 	codes  map[string]grantedLogin
 	tokens map[string]github.User
 	calls  int
+	// expiresIn은 주는 토큰의 expires_in(초)이다. 0이면 App의 토큰 만료 설정이 꺼진 것처럼 만료되지 않는 토큰을 준다.
+	expiresIn int
+	// refreshTokens는 아직 쓰지 않은 refresh token과 그것으로 갱신할 access token이고, refreshes는 갱신 요청의 수다.
+	refreshTokens map[string]string
+	refreshes     int
 	// breakage가 있으면 그 경로의 요청을 대신 처리한다.
 	breakage map[string]http.HandlerFunc
 }
@@ -50,7 +61,8 @@ type grantedLogin struct {
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
-	g := &fakeGitHub{codes: map[string]grantedLogin{}, tokens: map[string]github.User{}, breakage: map[string]http.HandlerFunc{}}
+	g := &fakeGitHub{codes: map[string]grantedLogin{}, tokens: map[string]github.User{}, breakage: map[string]http.HandlerFunc{},
+		expiresIn: 8 * 60 * 60, refreshTokens: map[string]string{}}
 	g.Server = httptest.NewServer(http.HandlerFunc(g.handle))
 	t.Cleanup(g.Close)
 	return g
@@ -59,6 +71,9 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.calls++
+	if r.URL.Path == githubTokenPath && r.PostFormValue("grant_type") == "refresh_token" {
+		g.refreshes++
+	}
 	broken := g.breakage[r.URL.Path]
 	g.mu.Unlock()
 	if broken != nil {
@@ -68,8 +83,21 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch r.URL.Path {
-	case "/login/oauth/access_token":
+	case githubTokenPath:
 		w.Header().Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+		if r.PostFormValue("grant_type") == "refresh_token" {
+			used := r.PostFormValue("refresh_token")
+			old, ok := g.refreshTokens[used]
+			delete(g.refreshTokens, used)
+			if !ok || r.PostFormValue("client_id") != testClientID || r.PostFormValue("client_secret") != testClientSecret {
+				io.WriteString(w, url.Values{"error": {"bad_refresh_token"}, "error_description": {"rejected " + r.PostForm.Encode()}}.Encode())
+				return
+			}
+			account := g.tokens[old]
+			delete(g.tokens, old) // 갱신하면 옛 토큰은 바로 거절된다
+			io.WriteString(w, g.issue(fmt.Sprintf("refresh-%d", g.refreshes), account))
+			return
+		}
 		code := r.PostFormValue("code")
 		login, ok := g.codes[code]
 		delete(g.codes, code)
@@ -78,9 +106,7 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, url.Values{"error": {"bad_verification_code"}, "error_description": {"rejected " + r.PostForm.Encode()}}.Encode())
 			return
 		}
-		token := "user-token-for-" + code
-		g.tokens[token] = login.account
-		io.WriteString(w, url.Values{"access_token": {token}, "scope": {""}, "token_type": {"bearer"}}.Encode())
+		io.WriteString(w, g.issue(code, login.account))
 	case "/user":
 		account, ok := g.tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 		if !ok {
@@ -91,6 +117,21 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// issue는 name의 토큰을 만들어 GitHub의 응답으로 돌려준다. g.mu를 잡고 부른다.
+func (g *fakeGitHub) issue(name string, account github.User) string {
+	token := "user-token-for-" + name
+	g.tokens[token] = account
+	values := url.Values{"access_token": {token}, "scope": {""}, "token_type": {"bearer"}}
+	if g.expiresIn != 0 {
+		refresh := "refresh-token-for-" + name
+		g.refreshTokens[refresh] = token
+		values.Set("expires_in", strconv.Itoa(g.expiresIn))
+		values.Set("refresh_token", refresh)
+		values.Set("refresh_token_expires_in", "15897600")
+	}
+	return values.Encode()
 }
 
 // authorize는 사용자가 GitHub 화면에서 로그인을 허락한 것처럼, 서버가 보낸 로그인 주소로 코드를 만든다.
@@ -117,6 +158,12 @@ func (g *fakeGitHub) callCount() int {
 	return g.calls
 }
 
+func (g *fakeGitHub) refreshCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.refreshes
+}
+
 // breakPath는 path의 응답을 바꾼다. nil이면 되돌린다.
 func (g *fakeGitHub) breakPath(path string, h http.HandlerFunc) {
 	g.mu.Lock()
@@ -131,8 +178,19 @@ func account(id int64, login string) github.User {
 // webServer는 화면의 API를 받는 시험 서버다. 같은 dsn으로 여러 개를 띄울 수 있다.
 type webServer struct {
 	*httptest.Server
+	api   *Server
 	store *store.Store
 	logs  *lockedBuffer
+}
+
+// testSecrets는 fill로 채운 키의 암호화 상자다. 같은 fill이면 같은 키다.
+func testSecrets(t *testing.T, fill byte) *secretbox.Box {
+	t.Helper()
+	box, err := secretbox.New(bytes.Repeat([]byte{fill}, secretbox.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return box
 }
 
 // startWebServer는 dsn의 DB를 쓰는 서버를 띄운다. 서버마다 연결 풀이 따로다.
@@ -151,12 +209,13 @@ func startWebServer(t *testing.T, dsn string, gh *fakeGitHub, configure func(*Se
 	s := New(st, []byte("webhook-secret"), testOperator, logger)
 	s.WebURL = testWebURL
 	s.GitHubLogin = github.Login{ClientID: testClientID, ClientSecret: testClientSecret, WebURL: gh.URL, APIURL: gh.URL}
+	s.Secrets = testSecrets(t, 1)
 	if configure != nil {
 		configure(s)
 	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return &webServer{Server: srv, store: st, logs: logs}
+	return &webServer{Server: srv, api: s, store: st, logs: logs}
 }
 
 // newWebServer는 빈 DB와 가짜 GitHub를 쓰는 서버 하나를 띄운다.
@@ -326,6 +385,68 @@ func TestLoginReturnsOnlyToWebURL(t *testing.T) {
 	}
 }
 
+// 로그인은 시작할 때 고른 화면으로 돌아간다. 첫 화면과 저장소 고르기 화면뿐이고, 모르는 값이면 첫 화면이다.
+// 실패하면 같은 화면에 이유를 붙인다. 완료 주소에 적힌 to는 쓰지 않는다.
+func TestLoginReturnsToChosenScreen(t *testing.T) {
+	srv, gh, _ := newWebServer(t, nil)
+	for _, c := range []struct{ query, want string }{
+		{"", "/"},
+		{"?to=", "/"},
+		{"?to=new-app", "/apps/new"},
+		{"?to=/apps/new", "/"},
+		{"?to=new-app.evil", "/"},
+		{"?to=https://evil.test/", "/"},
+		{"?to=//evil.test", "/"},
+	} {
+		start := func(b *browser) (code, state string) {
+			resp := b.send(srv, "GET", "/api/auth/github/login"+c.query, nil)
+			return gh.authorize(t, resp.header.Get("Location"), account(101, "octo"))
+		}
+		done, cancelled, mismatched := newBrowser(t), newBrowser(t), newBrowser(t)
+		code, state := start(done)
+		if resp := done.send(srv, "GET", loginCallbackPath+"?to=https://evil.test/&code="+code+"&state="+state, nil); resp.header.Get("Location") != testWebURL+c.want || done.cookies[prodSessionCookie] == "" {
+			t.Errorf("login%s: Location %q, cookies %v, want %s", c.query, resp.header.Get("Location"), done.cookies, c.want)
+		}
+		_, state = start(cancelled)
+		if resp := cancelled.send(srv, "GET", loginCallbackPath+"?error=access_denied&state="+state, nil); resp.header.Get("Location") != testWebURL+c.want+"?login_error=cancelled" {
+			t.Errorf("cancelled login%s: Location %q, want %s", c.query, resp.header.Get("Location"), c.want)
+		}
+		code, _ = start(mismatched)
+		if resp := mismatched.send(srv, "GET", loginCallbackPath+"?state=other&code="+code, nil); resp.header.Get("Location") != testWebURL+c.want+"?login_error=expired" {
+			t.Errorf("mismatched login%s: Location %q, want %s", c.query, resp.header.Get("Location"), c.want)
+		}
+	}
+	// 쿠키를 고쳐도 정해 둔 화면으로만 간다.
+	b := newBrowser(t)
+	b.cookies[prodLoginCookie] = "state.verifier.https://evil.test/"
+	if resp := b.send(srv, "GET", loginCallbackPath+"?error=access_denied&state=state", nil); resp.header.Get("Location") != testWebURL+"/?login_error=cancelled" {
+		t.Errorf("changed cookie: Location %q", resp.header.Get("Location"))
+	}
+}
+
+// 로그아웃해도 GitHub 토큰은 남고, 다시 로그인하면 새 토큰으로 바뀐다. 사용자마다 자기 토큰을 쓴다.
+func TestLoginReplacesGitHubToken(t *testing.T) {
+	srv, gh, _ := newWebServer(t, nil)
+	b, other := newBrowser(t), newBrowser(t)
+	b.login(srv, gh, account(101, "octo"))
+	other.login(srv, gh, account(202, "other"))
+	id := userID(t, srv, 101)
+	first := usedToken(t, srv, gh, id, "octo")
+
+	b.send(srv, "POST", "/api/auth/logout", nil)
+	if got := usedToken(t, srv, gh, id, "octo"); got != first {
+		t.Errorf("the token changed on logout: %s, want %s", got, first)
+	}
+	b.login(srv, gh, account(101, "octo"))
+	if got := usedToken(t, srv, gh, id, "octo"); got == first {
+		t.Error("the token is the same after a new login")
+	}
+	if n := countRows(t, srv, `SELECT count(*) FROM github_tokens`); n != 2 {
+		t.Errorf("%d stored tokens, want one for each user", n)
+	}
+	usedToken(t, srv, gh, userID(t, srv, 202), "other")
+}
+
 // 로그인을 시작한 브라우저의 쿠키와 state가 맞지 않으면 GitHub에 묻지 않고 거절한다. 세션도 사용자도 생기지 않는다.
 func TestLoginRejectsCallbackFromAnotherBrowser(t *testing.T) {
 	srv, gh, _ := newWebServer(t, nil)
@@ -410,7 +531,7 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 		fmt.Fprintf(w, "%s %s %s", leak, body, r.Header.Get("Authorization"))
 	}
-	const tokenPath, userPath = "/login/oauth/access_token", "/user"
+	const tokenPath, userPath = githubTokenPath, "/user"
 	for _, c := range []struct {
 		name   string
 		path   string // 고장 낼 GitHub 경로
@@ -456,7 +577,7 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 					t.Errorf("cookies after the failure = %v, want none", b.cookies)
 				}
 				_, verifier, _ := strings.Cut(loginCookie, ".")
-				for _, secret := range []string{leak, code, "user-token-for-", testClientSecret, verifier} {
+				for _, secret := range []string{leak, code, "user-token-for-", "refresh-token-for-", testClientSecret, verifier} {
 					if strings.Contains(srv.logs.String(), secret) {
 						t.Errorf("the log contains %q:\n%s", secret, srv.logs.String())
 					}
@@ -507,9 +628,9 @@ func TestWebRequestsTimeOut(t *testing.T) {
 	}
 }
 
-// 사용자나 세션을 저장하지 못하면 JSON 대신 이유와 함께 화면으로 보내고, 세션 쿠키를 주지 않고, 원인을 오류 로그로 남긴다.
+// 사용자나 토큰, 세션을 저장하지 못하면 JSON 대신 이유와 함께 화면으로 보내고, 세션 쿠키를 주지 않고, 원인을 오류 로그로 남긴다.
 func TestLoginServerErrorReturnsToWeb(t *testing.T) {
-	for _, table := range []string{"users", "sessions"} { // 이 테이블에 저장하지 못한다
+	for _, table := range []string{"users", "github_tokens", "sessions"} { // 이 테이블에 저장하지 못한다
 		t.Run(table, func(t *testing.T) {
 			srv, gh, _ := newWebServer(t, nil)
 			b := newBrowser(t)
@@ -542,7 +663,7 @@ func TestLoginServerErrorReturnsToWeb(t *testing.T) {
 			if !logged {
 				t.Errorf("no error log with the cause:\n%s", srv.logs.String())
 			}
-			for _, secret := range []string{code, testClientSecret} {
+			for _, secret := range []string{code, "user-token-for-", "refresh-token-for-", testClientSecret} {
 				if strings.Contains(srv.logs.String(), secret) {
 					t.Errorf("the log contains %q", secret)
 				}
@@ -606,8 +727,9 @@ func TestLoginWithoutConfig(t *testing.T) {
 	for name, configure := range map[string]func(*Server){
 		"no web URL":    func(s *Server) { s.WebURL = "" },
 		"no GitHub App": func(s *Server) { s.GitHubLogin = github.Login{} },
+		"no key":        func(s *Server) { s.Secrets = nil },
 	} {
-		s := &Server{log: slog.New(slog.DiscardHandler), WebURL: testWebURL, GitHubLogin: github.Login{ClientID: testClientID}}
+		s := &Server{log: slog.New(slog.DiscardHandler), WebURL: testWebURL, GitHubLogin: github.Login{ClientID: testClientID}, Secrets: testSecrets(t, 1)}
 		configure(s)
 		for _, path := range []string{"/api/auth/github/login", "/api/auth/github/callback?state=a&code=b"} {
 			req := httptest.NewRequest("GET", path, nil)
@@ -621,7 +743,7 @@ func TestLoginWithoutConfig(t *testing.T) {
 	}
 }
 
-// 로그인부터 로그아웃까지 GitHub 토큰, 로그인 코드, 클라이언트 비밀값, 세션 값은 로그에 없고, DB에는 세션 값의 해시만 있다.
+// 로그인부터 로그아웃까지 GitHub 토큰, 로그인 코드, 클라이언트 비밀값, 세션 값은 로그에 없고, DB에는 토큰의 암호문과 세션 값의 해시만 있다.
 func TestLoginSecretsAreNotStoredOrLogged(t *testing.T) {
 	srv, gh, dsn := newWebServer(t, nil)
 	b := newBrowser(t)
@@ -635,6 +757,16 @@ func TestLoginSecretsAreNotStoredOrLogged(t *testing.T) {
 	if !strings.Contains(stored, store.HashToken(session)) {
 		t.Fatalf("the database dump has no session hash:\n%s", stored)
 	}
+	for column, want := range map[string]string{"access_token": "user-token-for-" + code, "refresh_token": "refresh-token-for-" + code} {
+		var sealed []byte
+		if err := srv.store.Pool().QueryRow(context.Background(), `SELECT `+column+` FROM github_tokens`).Scan(&sealed); err != nil {
+			t.Fatal(err)
+		}
+		purpose := fmt.Sprintf("github_tokens.%s/%d", column, userID(t, srv, 101))
+		if got, err := testSecrets(t, 1).Open(sealed, purpose); err != nil || got != want {
+			t.Errorf("stored %s opens to %q, %v, want the token from GitHub", column, got, err)
+		}
+	}
 	b.send(srv, "POST", "/api/auth/logout", nil)
 	b.cookies[prodSessionCookie] = session
 	b.wantMe(srv, "", "", false)
@@ -646,12 +778,13 @@ func TestLoginSecretsAreNotStoredOrLogged(t *testing.T) {
 		t.Fatalf("the log has no line for the callback:\n%s", logs)
 	}
 	for name, secret := range map[string]string{
-		"GitHub token": "user-token-for-" + code, "login code": code, "client secret": testClientSecret, "session": session,
+		"GitHub token": "user-token-for-" + code, "refresh token": "refresh-token-for-" + code, "login code": code, "client secret": testClientSecret, "session": session,
 	} {
 		if secret == "" {
 			t.Fatalf("the test has no %s", name)
 		}
-		if strings.Contains(stored, secret) {
+		// bytea 열은 16진수로 읽힌다.
+		if strings.Contains(stored, secret) || strings.Contains(stored, hex.EncodeToString([]byte(secret))) {
 			t.Errorf("the database contains the %s", name)
 		}
 		if strings.Contains(logs, secret) {

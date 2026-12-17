@@ -39,7 +39,7 @@ func New(key []byte) (*Box, error) {
 // Seal은 value를 암호화한다. purpose는 값의 주인과 종류(예: "github_tokens.access_token/42")다.
 // 암호문에 함께 인증되어, 다른 행이나 열로 옮긴 암호문은 풀리지 않는다.
 func (b *Box) Seal(value, purpose string) []byte {
-	return b.aead.Seal(nil, nil, []byte(value), []byte(purpose))
+	return b.aead.Seal(nil, nil, []byte(value), []byte(purpose)) // #nosec G407 -- nonce는 aead가 난수로 만들고, nil만 받는다.
 }
 
 // Open은 같은 purpose로 암호화한 값을 푼다. 풀 수 없으면 ErrCannotOpen이다.
