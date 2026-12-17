@@ -1,9 +1,3 @@
-.action {
-  display: grid;
-  gap: var(--spacing-3);
-}
-
-.note p {
-  color: var(--color-text-secondary);
-  font-size: 13px;
+.error {
+  text-align: left;
 }

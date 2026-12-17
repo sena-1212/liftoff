@@ -1,0 +1,51 @@
+.about {
+  margin-top: var(--spacing-1);
+  color: var(--color-text-secondary);
+}
+
+.notice {
+  display: flex;
+  gap: var(--spacing-2);
+  margin-top: var(--spacing-3);
+}
+
+.notice svg {
+  flex: none;
+  margin-top: calc((1lh - 16px) / 2);
+}
+
+.example {
+  margin-top: var(--spacing-6);
+  padding: var(--spacing-4) var(--spacing-8) var(--spacing-8);
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--lift-dots) var(--lift-canvas);
+}
+
+/* 점무늬가 글자 뒤로 지나가지 않게 한다. */
+.example figcaption {
+  width: fit-content;
+  margin-bottom: 14px;
+  padding-right: var(--spacing-2);
+  background: var(--lift-canvas);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 22px;
+}
+
+.example strong {
+  display: inline-block;
+  margin-right: var(--spacing-1);
+  padding-inline: var(--spacing-2);
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-inner);
+  background: var(--color-background-card);
+  font-weight: 500;
+  line-height: 20px;
+}
+
+@media (max-width: 767px) {
+  .example {
+    padding: var(--spacing-3);
+  }
+}

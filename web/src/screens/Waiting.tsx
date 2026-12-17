@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { type Ref, useState } from 'react';
 import type { Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
-import { STATUS_LABEL, StatusBadge } from '../components/StatusBadge';
+import { USER_STATUS, UserStatus } from '../components/StatusText';
 import { meQuery } from '../queries';
 import css from './Waiting.module.css';
 
@@ -42,10 +42,10 @@ export function Waiting({ me, titleRef }: WaitingProps) {
 
   return (
     <AppFrame me={me} title="가입 상태" titleRef={titleRef} titleDescribedBy="signup-status">
-      <title>{`${STATUS_LABEL[status]} | Liftoff`}</title>
+      <title>{`${USER_STATUS[status]} | Liftoff`}</title>
       <section className={css.panel} aria-label="가입 상태">
         <div className={css.status} id="signup-status">
-          <StatusBadge status={status} />
+          <UserStatus status={status} />
           <p>{TEXT[status].body}</p>
         </div>
         <ol className={css.steps} aria-label="진행 단계">

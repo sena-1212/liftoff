@@ -1,34 +1,82 @@
 .page {
   display: grid;
-  justify-items: center;
+  gap: var(--spacing-6);
   align-content: center;
+  justify-items: center;
   min-height: 100dvh;
   /* 눈에 보이는 가운데는 실제 가운데보다 조금 위다. */
-  padding: var(--spacing-8) var(--spacing-4) 12vh;
+  padding: var(--spacing-6) var(--spacing-4) calc(var(--spacing-6) + 64px);
+  background: var(--lift-dots) var(--lift-canvas);
+  text-align: center;
 }
 
-.column {
-  display: grid;
-  gap: var(--spacing-6);
+.box {
   width: 100%;
-  max-width: 360px;
+  max-width: 400px;
+  padding: 40px var(--spacing-8) var(--spacing-8);
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+  box-shadow: 0 1px 3px #0000000a;
 }
 
-.column > a:first-child {
-  justify-self: start;
+.box h1 {
+  margin-block: var(--spacing-6) var(--spacing-1);
 }
 
-.heading {
-  display: grid;
-  gap: var(--spacing-1);
-}
-
-.heading h1 {
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 28px;
-}
-
-.heading p {
+.box p {
   color: var(--color-text-secondary);
+}
+
+.mark {
+  display: flex;
+  justify-content: center;
+}
+
+.tile {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-element);
+}
+
+.tile + .tile {
+  position: relative;
+  margin-left: 40px;
+}
+
+.tile + .tile::before {
+  position: absolute;
+  right: 100%;
+  width: 40px;
+  height: 1px;
+  margin-right: 1px;
+  background: var(--lift-line);
+  content: "";
+}
+
+.action {
+  display: grid;
+  gap: var(--spacing-3);
+  margin-top: 28px;
+}
+
+/* 점무늬가 글자 뒤로 지나가지 않게 한다. */
+.footer {
+  background: var(--lift-canvas);
+  box-shadow: 0 0 0 8px var(--lift-canvas);
+}
+
+.footer p {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+@media (max-width: 479px) {
+  .box {
+    padding-inline: var(--spacing-5);
+  }
 }

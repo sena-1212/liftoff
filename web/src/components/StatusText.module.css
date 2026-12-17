@@ -1,0 +1,27 @@
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.status::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.status[data-tone="ok"] {
+  color: var(--color-text-green);
+}
+
+.status[data-tone="waiting"] {
+  color: var(--color-text-yellow);
+}
+
+.status[data-tone="off"] {
+  color: var(--color-text-secondary);
+}

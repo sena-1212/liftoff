@@ -12,7 +12,7 @@ import { ApiError, type Status, type User } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { EmptyState } from '../components/EmptyState';
 import { Loading } from '../components/Loading';
-import { STATUS_LABEL, StatusBadge } from '../components/StatusBadge';
+import { USER_STATUS, UserStatus } from '../components/StatusText';
 import { meQuery, useChangeStatus, usersQuery } from '../queries';
 import css from './Users.module.css';
 
@@ -44,7 +44,7 @@ export function Users() {
         onChange={(next) => setParams(next === 'pending' ? {} : { status: next })}
       >
         {ORDER.map((s) => (
-          <Tab key={s} value={s} label={STATUS_LABEL[s]} panelId="users" />
+          <Tab key={s} value={s} label={USER_STATUS[s]} panelId="users" />
         ))}
       </TabList>
       <UserList key={status} status={status} />
@@ -63,7 +63,7 @@ function UserList({ status }: { status: Status }) {
       ref={panel}
       className={css.panel}
       role="tabpanel"
-      aria-label={STATUS_LABEL[status]}
+      aria-label={USER_STATUS[status]}
       tabIndex={-1}
     >
       {users === undefined && list.isError ? (
@@ -175,7 +175,7 @@ function UserRow({ user, onMoved }: { user: User; onMoved: () => void }) {
         </div>
       </td>
       <td>
-        <StatusBadge status={user.status} />
+        <UserStatus status={user.status} />
       </td>
       <td className={css.joined}>{day.format(new Date(user.created_at))}</td>
       <td>

@@ -4,8 +4,9 @@ import { Spinner } from '@astryxdesign/core/Spinner';
 import { type MouseEvent, type Ref, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { LOGIN_URL } from '../api';
-import { EntryPage } from '../components/EntryPage';
+import { EntryPage, Tile } from '../components/EntryPage';
 import { GitHubMark } from '../components/GitHubMark';
+import { Logo } from '../components/Logo';
 import css from './Login.module.css';
 
 const ERRORS: Record<string, { title: string; body: string }> = {
@@ -48,31 +49,40 @@ export function Login({ titleRef }: { titleRef: Ref<HTMLHeadingElement> }) {
 
   return (
     <EntryPage
+      mark={
+        <>
+          <Tile>
+            <GitHubMark size={24} />
+          </Tile>
+          <Tile>
+            <Logo size={26} />
+          </Tile>
+        </>
+      }
       titleRef={titleRef}
       title="Liftoff에 로그인"
-      body="GitHub 저장소의 앱을 배포하는 서비스입니다."
+      body="GitHub 저장소를 연결해 앱을 배포합니다."
+      footer={
+        <>
+          <p>처음 로그인하면 가입되고, 관리자가 승인하면 쓸 수 있습니다.</p>
+          <p>로그인할 때는 저장소에 접근하지 않습니다.</p>
+        </>
+      }
     >
       <title>로그인 | Liftoff</title>
-      <div className={css.action}>
-        {error && (
-          <div role="alert">
-            <Banner status="error" title={error.title} description={error.body} />
-          </div>
-        )}
-        <Button
-          label={leaving ? 'GitHub로 이동 중' : 'GitHub로 로그인'}
-          href={LOGIN_URL}
-          variant="primary"
-          size="lg"
-          icon={leaving ? <Spinner size="sm" shade="onMedia" aria-hidden="true" /> : <GitHubMark />}
-          aria-busy={leaving || undefined}
-          onClick={onClick}
-        />
-        <div className={css.note}>
-          <p>처음 로그인하면 가입되며, 관리자 승인 후 이용할 수 있습니다.</p>
-          <p>저장소 권한은 요청하지 않습니다.</p>
+      {error && (
+        <div className={css.error} role="alert">
+          <Banner status="error" title={error.title} description={error.body} />
         </div>
-      </div>
+      )}
+      <Button
+        label={leaving ? 'GitHub로 이동 중' : 'GitHub로 로그인'}
+        href={LOGIN_URL}
+        size="lg"
+        icon={leaving ? <Spinner size="sm" aria-hidden="true" /> : <GitHubMark />}
+        aria-busy={leaving || undefined}
+        onClick={onClick}
+      />
     </EntryPage>
   );
 }

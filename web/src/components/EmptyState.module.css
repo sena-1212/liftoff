@@ -5,18 +5,15 @@
   justify-items: center;
   min-height: 240px;
   padding: var(--spacing-8) var(--spacing-4);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--lift-edge);
   border-radius: var(--radius-container);
+  background: var(--color-background-card);
   text-align: center;
 }
 
 .empty h2 {
   font-size: 14px;
   font-weight: 600;
-}
-
-.empty p {
-  color: var(--color-text-secondary);
 }
 
 .empty button {

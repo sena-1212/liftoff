@@ -2,7 +2,7 @@ import { Avatar } from '@astryxdesign/core/Avatar';
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import { useToast } from '@astryxdesign/core/Toast';
 import type { ReactNode, Ref } from 'react';
-import { NavLink, useNavigate } from 'react-router';
+import { Link, NavLink, useNavigate } from 'react-router';
 import type { Me } from '../api';
 import { useLogout } from '../queries';
 import css from './AppFrame.module.css';
@@ -17,41 +17,40 @@ interface AppFrameProps {
   children: ReactNode;
 }
 
-/** 로그인한 화면의 틀: 위 막대, 메뉴, 화면 제목. */
+/** 로그인한 화면의 틀: 위 막대, 탭, 화면 제목. 승인 전에는 쓸 수 있는 탭이 없다. */
 export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: AppFrameProps) {
   return (
-    <div className={css.frame}>
-      <header className={css.bar}>
-        <Logo />
-        <AccountMenu me={me} />
-      </header>
-      <nav className={css.nav} aria-label="메뉴">
-        <NavLink to="/" end>
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <rect x="2" y="2" width="5" height="5" rx="1" />
-            <rect x="9" y="2" width="5" height="5" rx="1" />
-            <rect x="2" y="9" width="5" height="5" rx="1" />
-            <rect x="9" y="9" width="5" height="5" rx="1" />
-          </svg>
-          앱
-        </NavLink>
-        {me.admin && (
-          <NavLink to="/admin/users">
-            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-              <circle cx="6" cy="5" r="2.75" />
-              <path d="M1 13.5c0-2.5 2.2-4 5-4s5 1.5 5 4M10.5 2.5a2.75 2.75 0 0 1 0 5M12.5 9.9c1.5.6 2.5 1.8 2.5 3.6" />
-            </svg>
-            사용자
-          </NavLink>
+    <>
+      <header className={css.header}>
+        <div className={css.bar}>
+          <Link to="/" className={css.logo} aria-label="Liftoff">
+            <Logo size={22} />
+          </Link>
+          <span className={css.slash} aria-hidden="true">
+            /
+          </span>
+          <span className={css.who}>
+            <Avatar src={me.avatar_url} name={me.login} alt="" size={20} tooltip={false} />
+            <span title={me.login}>{me.login}</span>
+          </span>
+          <AccountMenu me={me} />
+        </div>
+        {me.status === 'approved' && (
+          <nav className={css.tabs} aria-label="메뉴" lang="en">
+            <NavLink to="/" end>
+              Apps
+            </NavLink>
+            {me.admin && <NavLink to="/admin/users">Users</NavLink>}
+          </nav>
         )}
-      </nav>
+      </header>
       <main className={css.main}>
         <h1 ref={titleRef} tabIndex={-1} aria-describedby={titleDescribedBy}>
           {title}
         </h1>
         {children}
       </main>
-    </div>
+    </>
   );
 }
 

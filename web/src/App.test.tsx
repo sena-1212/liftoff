@@ -26,6 +26,10 @@ const heading = (name: string | RegExp) => screen.findByRole('heading', { level:
 const button = (name: string | RegExp) => screen.findByRole('button', { name });
 const click = async (name: string | RegExp) => fireEvent.click(await button(name));
 const currentStep = () => document.querySelector('[aria-current="step"]')?.textContent;
+const tabs = () =>
+  within(screen.getByRole('navigation'))
+    .getAllByRole('link')
+    .map((link) => [link.textContent, link.getAttribute('href')]);
 const status = (name: string) =>
   waitFor(() =>
     expect(
@@ -55,6 +59,7 @@ describe('상태별 화면', () => {
     expect(main.getByText('haneul-dev')).toBeTruthy();
     expect(main.getByText('마지막 확인').nextSibling?.textContent).toMatch(/\d:\d\d/);
     expect(currentStep()).toBe('승인');
+    expect(screen.queryByRole('navigation')).toBeNull();
     await button('새로고침');
     await click('계정 메뉴');
     await screen.findByRole('menuitem', { name: '로그아웃' });
@@ -65,6 +70,7 @@ describe('상태별 화면', () => {
     open();
     await status('승인 취소됨 승인이 취소되어 이용할 수 없습니다. 관리자에게 문의해 주세요.');
     expect(currentStep()).toBe('승인');
+    expect(screen.queryByRole('navigation')).toBeNull();
     await click('계정 메뉴');
     await screen.findByRole('menuitem', { name: '로그아웃' });
   });
@@ -73,16 +79,31 @@ describe('상태별 화면', () => {
     server.me = me('approved');
     open();
     await heading('앱');
-    expect(screen.getByRole('heading', { name: '앱이 없습니다' })).toBeTruthy();
+    expect(screen.getByText(/^아직 앱이 없습니다\./)).toBeTruthy();
     expect(screen.getAllByRole('button')).toEqual([screen.getByLabelText('계정 메뉴')]);
-    expect(screen.queryByRole('link', { name: '사용자' })).toBeNull();
+    expect(tabs()).toEqual([['Apps', '/']]);
   });
 
-  test('관리자에게는 사용자 메뉴가 보인다', async () => {
+  test('앱 그림은 예시라고 알리고, 로그인한 이름의 저장소를 보인다', async () => {
+    server.me = me('approved');
+    open();
+    const example = within(await screen.findByRole('figure', { name: /^예시 / }));
+    expect(example.getByText('haneul-dev/my-app')).toBeTruthy();
+    expect(example.getByText('my-app.example.com')).toBeTruthy();
+    expect(example.queryByRole('link')).toBeNull();
+    expect(example.queryByRole('button')).toBeNull();
+    // 예시 값은 그림 밖에 나오지 않는다.
+    expect(screen.getAllByText(/my-app/)).toEqual(example.getAllByText(/my-app/));
+  });
+
+  test('관리자에게는 Users 탭이 보인다', async () => {
     server.me = me('approved', true);
     open();
-    const link = await screen.findByRole('link', { name: '사용자' });
-    expect(link.getAttribute('href')).toBe('/admin/users');
+    await heading('앱');
+    expect(tabs()).toEqual([
+      ['Apps', '/'],
+      ['Users', '/admin/users'],
+    ]);
   });
 
   test('서버에 연결하지 못하면 다시 시도할 수 있다', async () => {

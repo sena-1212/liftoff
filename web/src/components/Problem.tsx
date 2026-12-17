@@ -1,5 +1,6 @@
 import { Button } from '@astryxdesign/core/Button';
-import { EntryPage } from './EntryPage';
+import { EntryPage, Tile } from './EntryPage';
+import { Logo } from './Logo';
 
 interface ProblemProps {
   title: string;
@@ -14,14 +15,16 @@ export function Problem({ title, body, actionLabel, isLoading, onAction }: Probl
   return (
     <div role="alert">
       <title>{`${title} | Liftoff`}</title>
-      <EntryPage title={title} body={body}>
-        <Button
-          label={actionLabel}
-          variant="primary"
-          size="lg"
-          isLoading={isLoading}
-          onClick={onAction}
-        />
+      <EntryPage
+        mark={
+          <Tile>
+            <Logo size={26} />
+          </Tile>
+        }
+        title={title}
+        body={body}
+      >
+        <Button label={actionLabel} size="lg" isLoading={isLoading} onClick={onAction} />
       </EntryPage>
     </div>
   );
