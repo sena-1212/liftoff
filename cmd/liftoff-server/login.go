@@ -1,18 +1,21 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/sena-1212/liftoff/internal/github"
+	"github.com/sena-1212/liftoff/internal/secretbox"
 )
 
-// loginConfig는 화면에서 하는 로그인과 사용자 관리의 설정이다. 모두 필수다.
+// loginConfig는 화면에서 하는 로그인, GitHub 연결, 사용자 관리의 설정이다. 모두 필수다.
 type loginConfig struct {
 	webURL         string
 	github         github.Login
+	secrets        *secretbox.Box
 	adminGitHubIDs []int64
 }
 
@@ -31,10 +34,41 @@ func readLoginConfig(getenv func(string) string) (loginConfig, error) {
 	if c.github.ClientSecret, err = requiredToken(getenv, "LIFTOFF_GITHUB_CLIENT_SECRET"); err != nil {
 		return loginConfig{}, err
 	}
+	if c.github.AppSlug, err = appSlug(getenv); err != nil {
+		return loginConfig{}, err
+	}
+	if c.secrets, err = encryptionKey(getenv); err != nil {
+		return loginConfig{}, err
+	}
 	if c.adminGitHubIDs, err = adminGitHubIDs(getenv); err != nil {
 		return loginConfig{}, err
 	}
 	return c, nil
+}
+
+// appSlug는 GitHub App 주소(github.com/apps/<이름>)의 이름(LIFTOFF_GITHUB_APP_SLUG)을 읽는다.
+func appSlug(getenv func(string) string) (string, error) {
+	v := getenv("LIFTOFF_GITHUB_APP_SLUG")
+	if v == "" {
+		return "", errors.New("LIFTOFF_GITHUB_APP_SLUG is required")
+	}
+	if !dnsLabel.MatchString(v) { // GitHub도 소문자, 숫자, -만 쓴다
+		return "", errors.New("LIFTOFF_GITHUB_APP_SLUG must be the name in the GitHub App URL (github.com/apps/<name>)")
+	}
+	return v, nil
+}
+
+// encryptionKey는 DB에 저장할 비밀값의 암호화 키(LIFTOFF_ENCRYPTION_KEY, base64로 쓴 32바이트)를 읽는다.
+func encryptionKey(getenv func(string) string) (*secretbox.Box, error) {
+	v, err := requiredToken(getenv, "LIFTOFF_ENCRYPTION_KEY")
+	if err != nil {
+		return nil, err
+	}
+	key, err := base64.StdEncoding.DecodeString(v)
+	if err != nil || len(key) != secretbox.KeySize {
+		return nil, errors.New("LIFTOFF_ENCRYPTION_KEY must be 32 bytes encoded in base64")
+	}
+	return secretbox.New(key)
 }
 
 // webURL은 화면의 주소(LIFTOFF_WEB_URL)를 읽는다. 브라우저가 보내는 Origin과 글자 그대로 비교하므로,

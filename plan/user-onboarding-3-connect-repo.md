@@ -57,7 +57,7 @@
   - 요청 한도는 403이나 429이면서 `x-ratelimit-remaining: 0`이거나 `retry-after`가 있을 때다. 다시 할 수 있는 시각은 `retry-after`, 없으면 `x-ratelimit-reset`으로 정한다. 두 헤더가 없는 429는 1분 뒤로, 그 밖의 403은 일시적인 오류로 답한다. 어느 쪽도 토큰은 지우지 않는다.
   - 파일: `internal/github/repositories.go`, `internal/github/repositories_test.go`, `internal/api/repositories.go`, `internal/api/repositories_test.go`, `internal/api/session.go`, `internal/api/api.go`
   - 확인: `make test PKG=./internal/github/`, `make test PKG=./internal/api/`(401·403일 때 GitHub를 부르지 않음, 101개와 1,001개, 일시 중지, 다른 사용자의 설치와 저장소, 이름에 `/`·`?`·`..`를 넣은 요청, 5xx·지연·한도, 이때 GitHub를 다시 부르지 않음, 응답과 로그에 토큰 없음)
-- [ ] 4. **서버 설정.**
+- [x] 4. **서버 설정.**
   - 필수 설정 두 개를 더한다. `LIFTOFF_ENCRYPTION_KEY`(base64로 쓴 32바이트), `LIFTOFF_GITHUB_APP_SLUG`(GitHub App 주소의 이름, 설치 링크에 쓴다). DB에 연결하기 전에 검사하고 오류에는 이름만 넣는다.
   - 파일: `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go`, `cmd/liftoff-server/main.go`, `test/e2e/system_test.go`
   - 확인: `make test`, `make lint`, `go vet -tags e2e ./test/e2e/`, e2e는 서버가 뜨는지만 보게 `make e2e RUN=TestDeployDirectPushAndMerge`
