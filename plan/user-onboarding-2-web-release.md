@@ -29,7 +29,7 @@ PR은 `liftoff-infra`와 `liftoff`에 하나씩이다. `liftoff-infra` 브랜치
     - URL Rewrite: 확장자가 없는 경로를 `/index.html`로 바꾼다.
     - Cloud Connector(`gcp_storage`): 버킷으로 보낸다.
   - 응답 헤더(이 호스트 전체): `Strict-Transport-Security: max-age=31536000`, `X-Content-Type-Options: nosniff`, CSP.
-    - CSP: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
+    - CSP: `default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
     - 스타일만 `'unsafe-inline'`을 허용한다. astryx가 실행 중에 `<style>`을 만든다.
   - 영역의 Browser Cache TTL을 원본 헤더를 따르게(0) 한다. 기본값 4시간이면 `theme.js`와 아이콘의 `no-cache`가 덮어써진다.
   - 기존 요청 수 제한 식에 `/api/*`를 더한다.
@@ -97,7 +97,7 @@ index.html, theme.js…  지금 공개 중인 화면. releases/<커밋>/에서 �
 main-ci는 `assets/`와 `releases/<커밋>/`에만 올린다. 공개는 `releases/<커밋>/`을 맨 위로 복사하는 일이고, 이전 커밋을 복사하면 되돌리기다.
 
 - Cloud Connector는 Tunnel 주소에서도 된다(2026-12-17 확인). 화면 파일은 GCS에서, `/api/`는 Tunnel에서 답해 Worker는 쓰지 않는다.
-- Cloudflare Web Analytics가 브라우저에 주는 HTML에 외부 스크립트를 넣고 CSP가 그것을 막는다. 쓰지 않는 기능이라 CSP를 넓히지 않고 대시보드에서 끈다.
+- 방문 통계는 Cloudflare Web Analytics로 본다(사용자 결정). Cloudflare가 HTML에 넣는 스크립트의 주소를 CSP에 허용한다.
 - 맨 위 파일은 몇 초에 걸쳐 바뀐다. `index.html`이 가리키는 `assets/` 파일은 이미 모두 올라가 있어 그 사이에 열어도 깨지지 않는다.
 - 공개 중간에 실패하면 워크플로가 실패로 끝난다. 같은 커밋으로 다시 실행하면 된다.
 - `/apps` 같은 경로를 공개 주소에서 열면 404가 아니라 화면이 열린다. 서버에는 닿지 않는다.
