@@ -3,7 +3,7 @@ import type { Status } from '../api';
 import css from './StatusText.module.css';
 
 interface StatusTextProps {
-  tone: 'ok' | 'waiting' | 'off';
+  tone: 'ok' | 'waiting' | 'off' | 'error';
   children: ReactNode;
 }
 

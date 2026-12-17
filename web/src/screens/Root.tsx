@@ -1,17 +1,22 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
+import { Navigate, useSearchParams } from 'react-router';
 import { Loading } from '../components/Loading';
-import { Problem } from '../components/Problem';
 import { meQuery } from '../queries';
 import { Home } from './Home';
-import { Login } from './Login';
+import { Landing } from './Landing';
 import { Waiting } from './Waiting';
 
-/** `/`. 내 상태에 따라 로그인, 승인 대기, 승인 취소, 첫 화면을 보여 준다. */
+/** `/`. 로그인 전에는 소개 화면을, 로그인한 뒤에는 내 상태에 맞는 화면을 보여 준다. */
 export function Root() {
   const me = useQuery(meQuery);
-  const stage = me.data === undefined ? undefined : (me.data?.status ?? 'login');
+  const [params] = useSearchParams();
   const title = useRef<HTMLHeadingElement>(null);
+
+  // 다시 확인하는 동안에는 isError가 풀리므로, 실패한 적이 있는지로 본다.
+  const failed = me.data === undefined && me.errorUpdatedAt > 0;
+  const isLoading = me.data === undefined && !failed;
+  const stage = isLoading ? undefined : (me.data?.status ?? 'out');
 
   // 보던 중에 상태가 바뀌면 누르던 버튼이 사라지므로, 새 제목으로 초점을 옮겨 바뀐 것을 알린다.
   const shown = useRef(stage);
@@ -20,19 +25,13 @@ export function Root() {
     shown.current = stage;
   }, [stage]);
 
-  if (me.data === undefined) {
-    if (!me.isError) return <Loading />;
-    return (
-      <Problem
-        title="Liftoff에 연결할 수 없습니다"
-        body="인터넷 연결을 확인한 뒤 다시 시도해 주세요."
-        actionLabel="다시 시도"
-        isLoading={me.isFetching}
-        onAction={() => me.refetch()}
-      />
-    );
+  // 서버는 GitHub 로그인이 실패하면 이유를 붙여 `/`로 보낸다.
+  if (params.has('login_error')) return <Navigate to={`/login?${params}`} replace />;
+
+  if (me.data) {
+    if (me.data.status === 'approved') return <Home me={me.data} titleRef={title} />;
+    return <Waiting key={me.data.status} me={me.data} titleRef={title} />;
   }
-  if (me.data === null) return <Login titleRef={title} />;
-  if (me.data.status === 'approved') return <Home me={me.data} titleRef={title} />;
-  return <Waiting key={me.data.status} me={me.data} titleRef={title} />;
+  if (isLoading) return <Loading />;
+  return <Landing titleRef={title} isDisconnected={failed} />;
 }

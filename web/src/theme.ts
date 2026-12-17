@@ -1,7 +1,7 @@
 import { defineTheme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral';
 
-// 바탕과 경계선은 무채색이다. 파랑은 연결선, 진행 단계, 초점 표시에만 쓴다.
+// 바탕과 경계선은 무채색에 가깝다. 라이트에서는 아주 옅은 푸른 회색이다. 파랑은 연결선, 진행 단계, 초점 표시와 소개 화면의 시작 버튼에만 쓴다.
 const FONT =
   '"Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif';
 
@@ -43,11 +43,11 @@ export const liftoffTheme = defineTheme({
     },
   },
   tokens: {
-    '--color-background-body': ['#fbfbfb', '#0e0f11'],
+    '--color-background-body': ['#fafbfc', '#0e0f11'],
     '--color-background-surface': ['#ffffff', '#141518'],
     '--color-background-card': ['#ffffff', '#141518'],
     '--color-background-popover': ['#ffffff', '#1a1c1f'],
-    '--color-background-muted': ['#f9f9fb', '#1b1d21'],
+    '--color-background-muted': ['#f7f8fa', '#1b1d21'],
 
     '--color-text-primary': ['#17181a', '#ededef'],
     '--color-text-secondary': ['#5f6169', '#a3a5ad'],
@@ -58,10 +58,10 @@ export const liftoffTheme = defineTheme({
     '--color-on-accent': ['#ffffff', '#0b1a33'],
     '--focus-outline-color': ['#006aff', '#8ab4f8'],
 
-    '--color-border': ['#e9e9ec', '#282a2f'],
-    '--color-border-emphasized': ['#d0d1d6', '#3d4047'],
+    '--color-border': ['#e8eaee', '#282a2f'],
+    '--color-border-emphasized': ['#d0d3d9', '#3d4047'],
 
-    '--color-background-gray': ['#f0f0f2', '#282a2f'],
+    '--color-background-gray': ['#eff1f4', '#282a2f'],
     '--color-text-gray': ['#4a4b52', '#c3c5cb'],
     '--color-text-green': ['#1c7a60', '#63c7a5'],
     '--color-text-yellow': ['#8a5a00', '#e5b84f'],

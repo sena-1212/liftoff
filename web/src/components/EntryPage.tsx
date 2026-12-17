@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from 'react';
+import type { ReactNode } from 'react';
 import css from './EntryPage.module.css';
 
 interface EntryPageProps {
@@ -6,20 +6,17 @@ interface EntryPageProps {
   mark: ReactNode;
   title: string;
   body: string;
-  titleRef?: Ref<HTMLHeadingElement>;
   footer?: ReactNode;
   children: ReactNode;
 }
 
 /** 앱 틀 밖의 화면(로그인, 전체 오류). 가운데 상자 하나로 둔다. */
-export function EntryPage({ mark, title, body, titleRef, footer, children }: EntryPageProps) {
+export function EntryPage({ mark, title, body, footer, children }: EntryPageProps) {
   return (
     <main className={css.page}>
       <div className={css.box}>
         <div className={css.mark}>{mark}</div>
-        <h1 ref={titleRef} tabIndex={-1}>
-          {title}
-        </h1>
+        <h1>{title}</h1>
         <p>{body}</p>
         <div className={css.action}>{children}</div>
       </div>

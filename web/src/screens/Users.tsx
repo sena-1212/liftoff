@@ -31,14 +31,15 @@ const MAX_PAGE = 2 ** 31 - 1;
 const pageParam = (value: string | null) =>
   value && /^[1-9]\d*$/.test(value) ? Math.min(Number(value), MAX_PAGE) : 1;
 
-/** `/admin/users`. 관리자가 아니면 `/`로 보낸다. */
+/** `/admin/users`. 로그인하지 않았으면 `/login`으로, 관리자가 아니면 `/`로 보낸다. */
 export function Users() {
   const me = useQuery(meQuery);
   const [params, setParams] = useSearchParams();
   const status = ORDER.find((s) => s === params.get('status')) ?? 'pending';
 
+  if (me.data === null) return <Navigate to="/login" replace />;
   // 내 정보를 읽지 못했을 때의 안내도 `/`에 있다.
-  if (me.data === undefined ? me.isError : !me.data?.admin) return <Navigate to="/" replace />;
+  if (me.data === undefined ? me.isError : !me.data.admin) return <Navigate to="/" replace />;
   // 관리자인지 알기 전에는 관리 화면의 틀을 보이지 않는다.
   if (!me.data) return <Loading />;
   return (

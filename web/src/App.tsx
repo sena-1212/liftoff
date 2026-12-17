@@ -8,6 +8,7 @@ import { RouterProvider } from 'react-router/dom';
 import { ColorMode } from './components/ColorMode';
 import { Loading, LoadingOver } from './components/Loading';
 import { Problem } from './components/Problem';
+import { Login } from './screens/Login';
 import { Root } from './screens/Root';
 
 function Crashed() {
@@ -40,6 +41,7 @@ export const routes: RouteObject[] = [
     errorElement: <Crashed />,
     children: [
       { path: '/', element: <Root /> },
+      { path: '/login', element: <Login /> },
       {
         path: '/admin/users',
         // 관리자만 쓰므로 따로 받는다.
