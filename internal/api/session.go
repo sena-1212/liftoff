@@ -75,6 +75,17 @@ func (s *Server) requireAdmin(h userHandler) http.HandlerFunc {
 	})
 }
 
+// requireApproved는 승인된 사용자나 관리자의 세션일 때만 h를 부른다.
+func (s *Server) requireApproved(h userHandler) http.HandlerFunc {
+	return s.requireUser(func(w http.ResponseWriter, r *http.Request, user store.User) {
+		if s.userStatus(user) != store.UserApproved {
+			writeError(w, http.StatusForbidden, "approval_required", "the user has not been approved")
+			return
+		}
+		h(w, r, user)
+	})
+}
+
 func (s *Server) isAdmin(user store.User) bool {
 	return slices.Contains(s.AdminGitHubIDs, user.GitHubID)
 }

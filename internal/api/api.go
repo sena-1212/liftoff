@@ -46,7 +46,8 @@ type Server struct {
 
 	// webTimeout은 webRequestTimeout이다. 시험에서만 줄인다.
 	webTimeout time.Duration
-	// refreshTimeout은 tokenRefreshTimeout이다. 시험에서만 줄인다.
+	// githubTimeout과 refreshTimeout은 githubReadTimeout과 tokenRefreshTimeout이다. 시험에서만 줄인다.
+	githubTimeout  time.Duration
 	refreshTimeout time.Duration
 }
 
@@ -60,6 +61,7 @@ func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *sl
 		operatorTokenHash: hashOperatorToken(operatorToken),
 		log:               logger,
 		webTimeout:        webRequestTimeout,
+		githubTimeout:     githubReadTimeout,
 		refreshTimeout:    tokenRefreshTimeout,
 	}
 }
@@ -94,6 +96,9 @@ func (s *Server) webAPI() http.Handler {
 	mux.HandleFunc("GET "+loginCallbackPath, s.requireLoginConfig(s.handleLoginCallback))
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
+	mux.HandleFunc("GET /api/github/installations", s.requireLoginConfig(s.requireApproved(s.handleListInstallations)))
+	mux.HandleFunc("GET /api/github/installations/{id}/repositories", s.requireLoginConfig(s.requireApproved(s.handleListRepositories)))
+	mux.HandleFunc("GET /api/github/repositories/{owner}/{repo}/branches", s.requireLoginConfig(s.requireApproved(s.handleListBranches)))
 	mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleListUsers))
 	mux.HandleFunc("POST /api/admin/users/{id}/approve", s.requireAdmin(s.handleApproveUser))
 	mux.HandleFunc("POST /api/admin/users/{id}/revoke", s.requireAdmin(s.handleRevokeUser))

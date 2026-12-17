@@ -42,14 +42,20 @@ func (s *Server) sealGitHubToken(userID int64, t github.Token) store.SealedGitHu
 
 // withGitHubToken은 사용자의 GitHub 토큰으로 call을 부른다. 토큰이 만료됐으면 먼저 갱신한다.
 // GitHub가 토큰을 거절하면 지우고 errGitHubReconnect를, 그사이 토큰이 바뀌었으면 새 토큰으로 한 번 더 부른 결과를 돌려준다.
+// call의 다른 오류 중 github.ErrNotFound와 *github.RateLimitError는 그대로, 나머지는 errGitHubUnavailable로 돌려준다.
 func (s *Server) withGitHubToken(ctx context.Context, userID int64, call func(ctx context.Context, token string) error) error {
 	for range 2 {
 		stored, token, err := s.githubToken(ctx, userID)
 		if err != nil {
 			return err
 		}
-		if err := call(ctx, token); !errors.Is(err, github.ErrUnauthorized) {
+		err = call(ctx, token)
+		var limited *github.RateLimitError
+		switch {
+		case err == nil, errors.Is(err, github.ErrNotFound), errors.As(err, &limited):
 			return err
+		case !errors.Is(err, github.ErrUnauthorized):
+			return fmt.Errorf("%w: %w", errGitHubUnavailable, err)
 		}
 		deleted, err := s.store.DeleteGitHubToken(ctx, userID, stored.AccessToken)
 		if err != nil {

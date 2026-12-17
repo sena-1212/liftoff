@@ -1,13 +1,10 @@
-// Package github는 GitHub App의 사용자 로그인과 토큰 갱신을 처리한다.
+// Package github는 GitHub App의 사용자 로그인과, 로그인한 사용자가 볼 수 있는 저장소의 조회를 처리한다.
 package github
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"time"
 
@@ -18,8 +15,6 @@ const (
 	defaultWebURL  = "https://github.com"
 	defaultAPIURL  = "https://api.github.com"
 	defaultTimeout = 10 * time.Second
-
-	maxUserBody = 1 << 20
 )
 
 var (
@@ -29,10 +24,12 @@ var (
 	ErrRefreshRejected = errors.New("github: refresh token was rejected")
 )
 
-// Login은 GitHub App 하나의 사용자 로그인 설정이다.
+// Login은 사용자가 로그인하고 저장소를 열어 주는 GitHub App 하나의 설정이다.
 type Login struct {
 	ClientID     string
 	ClientSecret string
+	// AppSlug는 GitHub App 주소(github.com/apps/<이름>)의 이름이다.
+	AppSlug string
 
 	// WebURL과 APIURL은 GitHub의 주소이고, Timeout은 로그인 하나에서 GitHub를 기다리는 시간이다.
 	// 비어 있으면 기본값을 쓴다. 시험이 가짜 GitHub로 바꾼다.
@@ -108,10 +105,7 @@ func newToken(t *oauth2.Token) Token {
 }
 
 func (l Login) config(redirectURL string) *oauth2.Config {
-	base := l.WebURL
-	if base == "" {
-		base = defaultWebURL
-	}
+	base := l.webURL()
 	return &oauth2.Config{
 		ClientID:     l.ClientID,
 		ClientSecret: l.ClientSecret,
@@ -125,32 +119,17 @@ func (l Login) config(redirectURL string) *oauth2.Config {
 	}
 }
 
+func (l Login) webURL() string {
+	if l.WebURL == "" {
+		return defaultWebURL
+	}
+	return l.WebURL
+}
+
 func (l Login) user(ctx context.Context, token string) (User, error) {
-	base := l.APIURL
-	if base == "" {
-		base = defaultAPIURL
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/user", nil)
-	if err != nil {
-		return User{}, fmt.Errorf("github: get user: %w", err)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return User{}, fmt.Errorf("github: get user: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return User{}, fmt.Errorf("github: get user: status %d", resp.StatusCode)
-	}
 	var u User
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUserBody)).Decode(&u); err != nil {
-		if ctx.Err() != nil {
-			return User{}, fmt.Errorf("github: get user: %w", ctx.Err())
-		}
-		return User{}, errors.New("github: get user: unexpected response body")
+	if _, err := l.get(ctx, token, "get user", "/user", &u); err != nil {
+		return User{}, err
 	}
 	if u.ID <= 0 || u.Login == "" {
 		return User{}, errors.New("github: get user: response has no id or login")

@@ -50,6 +50,8 @@ type fakeGitHub struct {
 	// refreshTokens는 아직 쓰지 않은 refresh token과 그것으로 갱신할 access token이고, refreshes는 갱신 요청의 수다.
 	refreshTokens map[string]string
 	refreshes     int
+	// installations는 GitHub 사용자 ID마다 그 사용자가 볼 수 있는 설치와 저장소다.
+	installations map[int64][]fakeInstallation
 	// breakage가 있으면 그 경로의 요청을 대신 처리한다.
 	breakage map[string]http.HandlerFunc
 }
@@ -115,7 +117,7 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(account)
 	default:
-		w.WriteHeader(http.StatusNotFound)
+		g.handleLists(w, r, g.tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")])
 	}
 }
 
@@ -208,7 +210,7 @@ func startWebServer(t *testing.T, dsn string, gh *fakeGitHub, configure func(*Se
 	}
 	s := New(st, []byte("webhook-secret"), testOperator, logger)
 	s.WebURL = testWebURL
-	s.GitHubLogin = github.Login{ClientID: testClientID, ClientSecret: testClientSecret, WebURL: gh.URL, APIURL: gh.URL}
+	s.GitHubLogin = github.Login{ClientID: testClientID, ClientSecret: testClientSecret, AppSlug: "liftoff-test", WebURL: gh.URL, APIURL: gh.URL}
 	s.Secrets = testSecrets(t, 1)
 	if configure != nil {
 		configure(s)
