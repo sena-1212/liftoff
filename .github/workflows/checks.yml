@@ -86,8 +86,8 @@ jobs:
           GOOS: linux
           GOARCH: amd64
 
-  unit-test:
-    name: unit-test
+  tests:
+    name: tests
     needs: changes
     if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
