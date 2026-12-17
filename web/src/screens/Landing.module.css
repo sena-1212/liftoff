@@ -110,7 +110,7 @@
 
 .canvas {
   padding: 40px;
-  background: var(--lift-dots) var(--lift-canvas);
+  background: var(--lift-canvas);
 }
 
 .steps {
@@ -275,16 +275,8 @@
 
 .end {
   padding: var(--gap) var(--side);
-  background: var(--lift-dots) var(--lift-canvas);
-  text-align: center;
-}
-
-/* 점무늬가 글자 뒤로 지나가지 않게 한다. */
-.end > div {
-  width: fit-content;
-  margin-inline: auto;
   background: var(--lift-canvas);
-  box-shadow: 0 0 24px 24px var(--lift-canvas);
+  text-align: center;
 }
 
 .end .lead {

@@ -6,7 +6,7 @@
   min-height: 100dvh;
   /* 눈에 보이는 가운데는 실제 가운데보다 조금 위다. */
   padding: var(--spacing-6) var(--spacing-4) calc(var(--spacing-6) + 64px);
-  background: var(--lift-dots) var(--lift-canvas);
+  background: var(--lift-canvas);
   text-align: center;
 }
 
@@ -61,12 +61,6 @@
   display: grid;
   gap: var(--spacing-3);
   margin-top: 28px;
-}
-
-/* 점무늬가 글자 뒤로 지나가지 않게 한다. */
-.footer {
-  background: var(--lift-canvas);
-  box-shadow: 0 0 0 8px var(--lift-canvas);
 }
 
 .footer p {

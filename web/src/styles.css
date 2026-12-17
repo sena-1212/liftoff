@@ -1,15 +1,14 @@
 :root {
-  /* 점무늬 바탕과 그 위의 그림. astryx 토큰에 없는 색이다. */
-  --lift-canvas: light-dark(#f9f9fb, #111215);
-  --lift-dots: radial-gradient(light-dark(#e1e1e5, #282a30) 1px, transparent 1.2px) 0 0 / 16px 16px;
-  --lift-edge: light-dark(#dcdcdf, #2f3238);
-  --lift-group: light-dark(#f1f1f3, #1b1d21);
+  /* 옅은 바탕과 그 위의 그림. astryx 토큰에 없는 색이다. */
+  --lift-canvas: light-dark(#f7f8fa, #111215);
+  --lift-edge: light-dark(#e2e4e9, #2f3238);
+  --lift-group: light-dark(#eef0f4, #1b1d21);
   --lift-icon: light-dark(#8d8f98, #7f828b);
-  --lift-line: light-dark(#5a8fdf, #4a78bf);
+  --lift-line: light-dark(#a3c0ec, #4a78bf);
 }
 
 html {
-  background: light-dark(#fbfbfb, #0e0f11);
+  background: light-dark(#fafbfc, #0e0f11);
   word-break: keep-all;
   overflow-wrap: anywhere;
 }

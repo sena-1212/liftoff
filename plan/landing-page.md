@@ -23,7 +23,8 @@
 - `web/src/components/EntryPage.tsx` — 쓰는 곳이 없어진 `titleRef`를 뺀다
 - `web/src/components/AppExample.tsx`(새 파일), `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css` — 앱 구성 예시 그림을 옮겨 두 화면이 함께 쓴다. 앱 화면에서 준비 중이라는 문장과 시계 아이콘을 뺀다
 - `web/src/components/StatusText.tsx`, `web/src/components/StatusText.module.css` — 배포 실패에 쓰는 색
-- `web/src/theme.ts` — 파랑을 쓰는 곳을 적은 주석
+- `web/src/theme.ts` — 라이트 모드의 회색 톤, 파랑을 쓰는 곳을 적은 주석
+- `web/src/styles.css`, `web/src/components/EntryPage.module.css` — 바탕의 점무늬를 없애고 라이트 모드의 바탕과 선 색을 바꾼다
 - `web/index.html` — `description`, `og:title`, `og:description`. 미리보기 이미지는 넣지 않는다
 - `web/src/App.test.tsx`
 - `units/user-onboarding.md` — 3단위에서 할 일이 있는 곳
@@ -44,8 +45,8 @@
   로그인 오류(취소, 만료, GitHub 연결 실패, 그 밖)와 서버 연결 실패는 이유를 구분해 짧게 알린다.
   - 파일: `web/src/screens/Landing.tsx`, `web/src/screens/Landing.module.css`, `web/src/screens/Root.tsx`, `web/src/screens/Login.tsx`, `web/src/screens/Login.module.css`, `web/src/components/AppExample.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/components/StatusText.tsx`, `web/src/components/StatusText.module.css`, `web/src/theme.ts`, `web/index.html`, `web/src/App.test.tsx`
   - 확인: `web/src/App.test.tsx`에서 버튼의 주소, 그림의 이름, 오류마다 문구, 다시 연결됐을 때의 화면. 1440px·390px·320px에서 라이트와 다크 캡처
-- [ ] 3. **실제 확인과 리뷰.** 새 세션의 코드 리뷰를 받고 PR을 올린다.
-  - 파일: `units/user-onboarding.md`, `plan/landing-page.md`
+- [ ] 3. **실제 확인과 리뷰.** 화면을 본 사용자의 지적대로 점무늬와 라이트 모드 색을 고친다. 새 세션의 코드 리뷰를 받고 PR을 올린다.
+  - 파일: `web/src/styles.css`, `web/src/theme.ts`, `web/src/components/EntryPage.module.css`, `web/src/screens/Landing.module.css`, `web/src/screens/Home.module.css`, `units/user-onboarding.md`, `plan/landing-page.md`
   - 확인: `make web-check`, 아래의 브라우저 확인, PR 검사
 
 ## 테스트
@@ -60,6 +61,7 @@
 - React Query는 다시 확인하는 동안 `isError`를 푼다. 보던 화면을 지키려고 실패한 적이 있는지(`errorUpdatedAt`)로 판단한다.
 - 메인 화면에는 준비 중, 관리자 승인 안내와 눈에 보이는 `예시` 표시를 두지 않는다(사용자 결정). 이 화면은 저장소 연결과 앱 만들기까지 되는 서비스를 소개하고, 승인 안내는 로그인 화면에 있다. 앱 화면의 준비 중 문장도 같은 이유로 뺐다.
 - 메인 화면의 연결 안내에는 `다시 시도` 버튼을 두지 않는다(사용자 지적). 소개는 연결 없이도 읽을 수 있고, `시작하기`를 누르면 `/login`에서 다시 시도할 수 있다.
+- 바탕에 점무늬를 두지 않는다(사용자 결정). 라이트 모드에서만 눈에 띄어서 빼기로 했고, 다크 모드에도 옅게 있던 것을 함께 뺐다.
 - 메인 화면은 해요체, 로그인 화면과 앱 화면은 합니다체다.
 
 남은 일
