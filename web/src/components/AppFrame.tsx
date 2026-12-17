@@ -7,7 +7,7 @@ import {
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { useToast } from '@astryxdesign/core/Toast';
 import type { ReactNode, Ref } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router';
 import type { Me } from '../api';
 import { useLogout } from '../queries';
 import css from './AppFrame.module.css';
@@ -26,6 +26,7 @@ interface AppFrameProps {
 
 /** 로그인한 화면의 틀: 위 막대, 탭, 화면 제목. 승인 전에는 쓸 수 있는 탭이 없다. */
 export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: AppFrameProps) {
+  const { pathname } = useLocation();
   return (
     <>
       <header className={css.header}>
@@ -47,9 +48,14 @@ export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: Ap
         </div>
         {me.status === 'approved' && (
           <nav className={css.tabs} aria-label="메뉴" lang="en">
-            <NavLink to="/" end>
+            <Link
+              to="/"
+              aria-current={
+                pathname === '/' ? 'page' : pathname.startsWith('/apps/') ? 'true' : undefined
+              }
+            >
               Apps
-            </NavLink>
+            </Link>
             {me.admin && <NavLink to="/admin/users">Users</NavLink>}
           </nav>
         )}

@@ -1,0 +1,158 @@
+.about {
+  margin-top: var(--spacing-1);
+  color: var(--color-text-secondary);
+}
+
+.panel {
+  display: grid;
+  gap: var(--spacing-4);
+  max-width: 720px;
+  margin-top: var(--spacing-6);
+}
+
+.section {
+  display: grid;
+  gap: var(--spacing-3);
+}
+
+.panel,
+.section {
+  outline: none;
+}
+
+/* 긴 이름이 칸을 넓히지 않게 한다. */
+.panel > *,
+.section > * {
+  min-width: 0;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: var(--spacing-3);
+}
+
+.filters > * {
+  min-width: 0;
+}
+
+/* 저장소가 많아도 아래의 브랜치가 멀어지지 않게 목록 안에서 스크롤한다.
+   마지막 줄이 반만 보여, 스크롤 막대가 숨어 있어도 더 있는 것을 알 수 있다. */
+.list {
+  max-height: 316px;
+  overflow-y: auto;
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.list [role="radiogroup"] {
+  gap: 0;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: var(--spacing-2) var(--spacing-4);
+  border-radius: 0;
+}
+
+.row + .row {
+  border-top: 1px solid var(--color-border);
+}
+
+.row:hover {
+  background: var(--color-background-muted);
+}
+
+.row:has(input:checked) {
+  background: var(--color-background-gray);
+}
+
+.name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--spacing-3);
+  font-weight: 500;
+}
+
+.private {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.private svg {
+  width: 14px;
+  height: 14px;
+}
+
+.avatar {
+  display: grid;
+}
+
+.icon {
+  display: grid;
+  color: var(--lift-icon);
+}
+
+.help {
+  display: grid;
+  gap: var(--spacing-1);
+}
+
+.help p {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-4);
+}
+
+.action {
+  display: grid;
+  gap: var(--spacing-4);
+  justify-items: center;
+}
+
+.action p {
+  color: var(--color-text-secondary);
+}
+
+.small {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.loading {
+  animation: appear 200ms 300ms both;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .filters {
+    grid-template-columns: 1fr;
+  }
+}

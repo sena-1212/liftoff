@@ -13,6 +13,8 @@ export interface User extends Me {
 }
 
 export const LOGIN_URL = '/api/auth/github/login';
+/** 로그인이나 다시 연결이 끝나면 `/apps/new`로 돌아온다. */
+export const NEW_APP_LOGIN_URL = `${LOGIN_URL}?to=new-app`;
 /** 사용자 목록 한 페이지의 인원. */
 export const PAGE_SIZE = 10;
 
@@ -20,12 +22,29 @@ const TIMEOUT_MS = 15_000;
 
 export class ApiError extends Error {
   readonly status: number;
+  /** 서버가 답한 `error.code`. 서버의 답이 아니면 없다. */
+  readonly code?: string;
+  /** 요청 한도를 넘었을 때 다시 할 수 있는 시각. */
+  readonly retryAt?: Date;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string, retryAt?: Date) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
+    this.retryAt = retryAt;
   }
+}
+
+async function toApiError(res: Response, request: string): Promise<ApiError> {
+  const body = await res.json().catch(() => null);
+  const seconds = Number(res.headers.get('Retry-After'));
+  return new ApiError(
+    res.status,
+    `${request}: ${res.status}`,
+    body?.error?.code,
+    seconds > 0 ? new Date(Date.now() + seconds * 1000) : undefined,
+  );
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
@@ -35,9 +54,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     headers: { Accept: 'application/json' },
     signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
   });
-  if (!res.ok) {
-    throw new ApiError(res.status, `${init.method ?? 'GET'} ${path}: ${res.status}`);
-  }
+  if (!res.ok) throw await toApiError(res, `${init.method ?? 'GET'} ${path}`);
   return res;
 }
 
@@ -79,4 +96,54 @@ export type StatusAction = 'approve' | 'revoke';
 
 export async function changeStatus(id: number, action: StatusAction): Promise<User> {
   return (await request(`/api/admin/users/${id}/${action}`, { method: 'POST' })).json();
+}
+
+export interface Installation {
+  id: number;
+  account: { login: string; avatar_url: string };
+  /** 이 계정에서 접근할 저장소를 바꾸는 GitHub 화면. */
+  manage_url: string;
+}
+
+export interface Installations {
+  installations: Installation[];
+  /** 계정을 골라 처음 연결하는 GitHub 화면. */
+  install_url: string;
+}
+
+export async function listInstallations(signal?: AbortSignal): Promise<Installations> {
+  return (await request('/api/github/installations', { signal })).json();
+}
+
+export interface Repository {
+  id: number;
+  name: string;
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+}
+
+export interface Repositories {
+  repositories: Repository[];
+  /** 상한을 넘어 일부만 왔는지. */
+  truncated: boolean;
+}
+
+export async function listRepositories(
+  installationId: number,
+  signal?: AbortSignal,
+): Promise<Repositories> {
+  return (
+    await request(`/api/github/installations/${installationId}/repositories`, { signal })
+  ).json();
+}
+
+export interface Branches {
+  branches: string[];
+  truncated: boolean;
+}
+
+export async function listBranches(fullName: string, signal?: AbortSignal): Promise<Branches> {
+  const path = fullName.split('/').map(encodeURIComponent).join('/');
+  return (await request(`/api/github/repositories/${path}/branches`, { signal })).json();
 }

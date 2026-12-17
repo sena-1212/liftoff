@@ -7,7 +7,7 @@ import html from '../index.html?raw';
 import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
 import { createQueryClient, refetchOnWindowReturn } from './queries';
-import { FakeServer, me, user } from './test/server';
+import { FakeServer, INSTALL_URL, installation, me, repository, user } from './test/server';
 
 let server: FakeServer;
 beforeEach(() => {
@@ -141,13 +141,16 @@ describe('상태별 화면', () => {
     await screen.findByRole('menuitem', { name: '로그아웃' });
   });
 
-  test('승인됐으면 앱이 없다고 알리고, 위 막대 말고는 버튼이 없다', async () => {
+  test('승인됐으면 앱이 없다고 알리고, 저장소를 고르러 갈 수 있다', async () => {
     server.me = me('approved');
-    open();
+    const router = open();
     await heading('앱');
     expect(screen.getByText('아직 앱이 없습니다.')).toBeTruthy();
-    expect(within(screen.getByRole('main')).queryByRole('button')).toBeNull();
     expect(tabs()).toEqual([['Apps', '/']]);
+    fireEvent.click(screen.getByRole('link', { name: '저장소 선택' }));
+    await heading('저장소 선택');
+    expect(router.state.location.pathname).toBe('/apps/new');
+    expect(screen.getByRole('link', { name: 'Apps' }).ariaCurrent).toBe('true');
   });
 
   test('앱 그림은 예시라고 알리고, 로그인한 이름의 저장소를 보인다', async () => {
@@ -903,5 +906,413 @@ describe('사용자 페이지', () => {
     expect(names()).toEqual(range(11, 2));
     expect(document.activeElement).toBe(screen.getByRole('tabpanel'));
     expect(openDialogs).toEqual([0]);
+  });
+});
+
+describe('저장소 선택', () => {
+  const INSTALLATIONS = 'GET /api/github/installations';
+  const REPOSITORIES = 'GET /api/github/installations/1/repositories';
+  const BRANCHES = 'GET /api/github/repositories/haneul-dev/my-app/branches';
+  const RECONNECT = '/api/auth/github/login?to=new-app';
+
+  const count = (request: string) => server.requests.filter((each) => each === request).length;
+  const repo = (name: string | RegExp) => screen.findByRole('radio', { name });
+  const pick = async (name: string | RegExp) => fireEvent.click(await repo(name));
+  const search = async (word: string) =>
+    fireEvent.change(await screen.findByRole('searchbox', { name: '저장소 검색' }), {
+      target: { value: word },
+    });
+  const link = (name: string) => screen.findByRole('link', { name });
+  const alert = async (text: string | RegExp) => (await screen.findByText(text)).closest('[role]');
+  /** 브랜치 칸. 고른 브랜치가 그 글자다. */
+  const branch = () => screen.findByRole('button', { name: /^브랜치/ });
+  const account = () => screen.findByRole('combobox', { name: /^GitHub 계정/ });
+  const chooseAccount = async (login: string) => {
+    fireEvent.click(await account());
+    // jsdom은 배치를 계산하지 못해, 자리를 잡기 전의 목록이 숨은 것으로 남는다.
+    fireEvent.click(await screen.findByRole('option', { name: login, hidden: true }));
+  };
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    refetchOnWindowReturn();
+    server.me = me('approved');
+    server.installations = [installation(1, 'haneul-dev')];
+    server.repositories = {
+      1: {
+        repositories: [
+          repository(11, 'haneul-dev/blog'),
+          repository(12, 'haneul-dev/my-app'),
+          repository(13, 'haneul-dev/secret', true),
+        ],
+        truncated: false,
+      },
+    };
+    server.branches = {
+      'haneul-dev/blog': { branches: ['main'], truncated: false },
+      'haneul-dev/my-app': { branches: ['develop', 'feat/login', 'main'], truncated: false },
+    };
+    return () => focusManager.setEventListener(() => undefined);
+  });
+
+  test.each([
+    ['승인 대기', me('pending'), '/', '', '가입 상태'],
+    ['승인 취소', me('revoked'), '/', '', '가입 상태'],
+    ['로그인 전', null, '/login', '?to=new-app', 'Liftoff에 로그인'],
+  ])(
+    '%s이면 다른 화면으로 보내고 GitHub 목록을 요청하지 않는다',
+    async (_, who, path, query, title) => {
+      server.me = who;
+      const router = open('/apps/new?installation_id=1&setup_action=install');
+      await heading(title);
+      expect(router.state.location).toMatchObject({ pathname: path, search: query });
+      expect(server.requests.some((each) => each.includes('/api/github/'))).toBe(false);
+    },
+  );
+
+  test('로그인 화면은 로그인한 뒤 돌아올 곳을 넘기고, 이미 로그인했으면 바로 보낸다', async () => {
+    server.me = null;
+    open('/login?to=new-app');
+    expect((await loginLink()).getAttribute('href')).toBe(RECONNECT);
+    cleanup();
+    server.me = me('approved');
+    const router = open('/login?to=new-app');
+    await heading('저장소 선택');
+    expect(router.state.location.pathname).toBe('/apps/new');
+  });
+
+  test('로그인 화면은 모르는 돌아올 곳을 쓰지 않는다', async () => {
+    server.me = null;
+    open('/login?to=https://evil.example');
+    expect((await loginLink()).getAttribute('href')).toBe('/api/auth/github/login');
+  });
+
+  test('로그인 전에 온 로그인 오류는 로그인 화면에서 알린다', async () => {
+    server.me = null;
+    const router = open('/apps/new?login_error=cancelled');
+    expect((await alert('로그인을 취소했습니다.'))?.role).toBe('alert');
+    expect(router.state.location.search).toBe('?to=new-app&login_error=cancelled');
+    expect((await loginLink()).getAttribute('href')).toBe(RECONNECT);
+  });
+
+  test.each([
+    ['cancelled', 'GitHub 연결을 취소했습니다.'],
+    ['expired', '연결 요청이 만료되었습니다. 다시 시도해 주세요.'],
+    ['github', 'GitHub에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.'],
+    ['constructor', 'GitHub에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.'],
+  ])('로그인한 채 온 오류(%s)는 이유를 보이고 주소에서 지운다', async (code, text) => {
+    const router = open(`/apps/new?login_error=${code}`);
+    expect((await alert(text))?.role).toBe('alert');
+    await waitFor(() => expect(router.state.location.search).toBe(''));
+    await repo('blog');
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  test('연결한 저장소가 없으면 연결하러 가는 버튼과 조직 승인 안내를 보인다', async () => {
+    server.installations = [];
+    open('/apps/new');
+    await screen.findByRole('heading', { name: '연결한 저장소가 없습니다' });
+    expect((await link('GitHub 저장소 연결')).getAttribute('href')).toBe(INSTALL_URL);
+    expect(screen.getByText('조직 저장소는 조직 관리자의 승인이 필요할 수 있습니다.')).toBeTruthy();
+  });
+
+  test('GitHub에서 돌아온 주소의 설치 ID는 쓰지 않고 지운다', async () => {
+    const router = open('/apps/new?installation_id=999&setup_action=install');
+    await repo('blog');
+    expect(router.state.location).toMatchObject({ pathname: '/apps/new', search: '' });
+    expect(router.state.historyAction).toBe('REPLACE');
+    expect(server.requests.some((each) => each.includes('999'))).toBe(false);
+    expect(screen.queryByText('조직 관리자에게 승인을 요청했습니다')).toBeNull();
+  });
+
+  test.each([0, 1])(
+    '승인을 요청하고 돌아오면(연결한 계정 %i개) 승인 뒤에 보인다고 알린다',
+    async (n) => {
+      server.installations = server.installations.slice(0, n);
+      const router = open('/apps/new?setup_action=request');
+      expect((await alert('조직 관리자에게 승인을 요청했습니다'))?.textContent).toContain(
+        '승인되면 여기에 저장소가 표시됩니다.',
+      );
+      await waitFor(() => expect(router.state.location.search).toBe(''));
+      expect(screen.getByText('조직 관리자에게 승인을 요청했습니다')).toBeTruthy();
+    },
+  );
+
+  test('저장소를 보이고, 비공개는 표시하고, 저장소와 계정을 바꾸러 갈 수 있다', async () => {
+    open('/apps/new');
+    await repo('blog');
+    expect(screen.getAllByRole('radio')).toHaveLength(3);
+    await repo(/^secret\s*비공개$/);
+    expect(screen.queryByRole('button', { name: /^브랜치/ })).toBeNull();
+    expect((await link('GitHub에서 저장소 추가·제외')).getAttribute('href')).toBe(
+      'https://github.com/settings/installations/1',
+    );
+    expect((await link('다른 계정 연결')).getAttribute('href')).toBe(INSTALL_URL);
+  });
+
+  test('저장소를 고르면 기본 브랜치가 골라져 있고, 다른 브랜치를 찾아 고를 수 있다', async () => {
+    open('/apps/new');
+    await pick('my-app');
+    await waitFor(async () => expect((await branch()).textContent).toContain('main'));
+    await waitFor(() => expect(count(BRANCHES)).toBe(1));
+    fireEvent.click(await branch());
+    await screen.findByRole('option', { name: 'develop' });
+    fireEvent.change(await screen.findByPlaceholderText('브랜치 검색'), {
+      target: { value: 'login' },
+    });
+    expect(screen.getAllByRole('option').map((each) => each.textContent)).toEqual(['feat/login']);
+    fireEvent.click(screen.getByRole('option', { name: 'feat/login' }));
+    await waitFor(async () => expect((await branch()).textContent).toContain('feat/login'));
+
+    // 다른 저장소를 고르면 그 저장소의 기본 브랜치부터 시작한다.
+    await pick('blog');
+    await waitFor(async () => expect((await branch()).textContent).toContain('main'));
+  });
+
+  test('101번째 저장소와 브랜치를 찾아 고를 수 있다', async () => {
+    const numbers = Array.from({ length: 101 }, (_, i) => i + 1);
+    server.repositories[1] = {
+      repositories: numbers.map((n) => repository(n, `haneul-dev/repo-${n}`)),
+      truncated: false,
+    };
+    server.branches['haneul-dev/repo-101'] = {
+      branches: ['main', ...numbers.map((n) => `branch-${n}`)],
+      truncated: false,
+    };
+    open('/apps/new');
+    await search(' REPO-101 ');
+    await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(1));
+    await pick('repo-101');
+    fireEvent.click(await branch());
+    fireEvent.click(await screen.findByRole('option', { name: 'branch-101' }));
+    await waitFor(async () => expect((await branch()).textContent).toContain('branch-101'));
+    expect(screen.queryByText(/1,000개만 표시합니다/)).toBeNull();
+  });
+
+  test('찾는 이름이 없으면 알리고, 지우면 다시 모두 보인다', async () => {
+    open('/apps/new');
+    await search('없는-이름');
+    await screen.findByRole('heading', { name: '검색 결과가 없습니다' });
+    await search('');
+    await repo('blog');
+    expect(screen.getAllByRole('radio')).toHaveLength(3);
+  });
+
+  test('볼 수 있는 저장소가 없는 계정이면 없다고 알린다', async () => {
+    server.repositories[1] = { repositories: [], truncated: false };
+    open('/apps/new');
+    await screen.findByRole('heading', { name: '표시할 저장소가 없습니다' });
+    await link('GitHub에서 저장소 추가·제외');
+  });
+
+  test('1,000개를 넘으면 일부만 보인다고 알리고, 빠진 기본 브랜치도 고를 수 있다', async () => {
+    server.repositories[1] = {
+      repositories: [repository(12, 'haneul-dev/my-app')],
+      truncated: true,
+    };
+    server.branches['haneul-dev/my-app'] = { branches: ['a-first'], truncated: true };
+    open('/apps/new');
+    await screen.findByText(/^저장소가 많아 1,000개만 표시합니다/);
+    await pick('my-app');
+    await screen.findByText('브랜치가 많아 1,000개만 표시합니다.');
+    expect((await branch()).textContent).toContain('main');
+  });
+
+  test('브랜치가 없는 저장소면 할 일을 알리고, 푸시하고 돌아오면 브랜치가 보인다', async () => {
+    server.branches['haneul-dev/my-app'] = { branches: [], truncated: false };
+    open('/apps/new');
+    await pick('my-app');
+    await screen.findByText('브랜치가 없습니다');
+    expect(screen.queryByRole('button', { name: /^브랜치/ })).toBeNull();
+    server.branches['haneul-dev/my-app'] = { branches: ['main'], truncated: false };
+    comeBack();
+    expect((await branch()).textContent).toContain('main');
+  });
+
+  describe('계정이 여럿이면', () => {
+    beforeEach(() => {
+      server.installations.push(installation(2, 'moonlight-labs'));
+      server.repositories[2] = {
+        repositories: [repository(21, 'moonlight-labs/site')],
+        truncated: false,
+      };
+      server.branches['moonlight-labs/site'] = { branches: ['main'], truncated: false };
+    });
+
+    test('계정을 바꾸면 그 계정의 저장소만 보이고, 고른 것과 찾던 말은 지워진다', async () => {
+      open('/apps/new');
+      await pick('my-app');
+      await branch();
+      await search('my');
+      await chooseAccount('moonlight-labs');
+      await repo('site');
+      expect(screen.getAllByRole('radio')).toHaveLength(1);
+      expect(screen.queryByRole('button', { name: /^브랜치/ })).toBeNull();
+      expect(screen.queryByText('선택한 저장소에 접근할 수 없습니다')).toBeNull();
+    });
+
+    test('GitHub에 다녀오면 보던 계정이 보인다', async () => {
+      open('/apps/new');
+      await chooseAccount('moonlight-labs');
+      await repo('site');
+      cleanup();
+      open('/apps/new?setup_action=update');
+      await repo('site');
+    });
+
+    test('GitHub에서 새로 연결한 계정이 있으면 그 계정이 보인다', async () => {
+      const added = server.installations.pop();
+      open('/apps/new');
+      await repo('blog');
+      cleanup();
+      if (added) server.installations.push(added);
+      open('/apps/new?installation_id=2&setup_action=install');
+      await repo('site');
+    });
+
+    test('보던 계정의 연결이 끊기면 남은 계정을 보인다', async () => {
+      open('/apps/new');
+      await repo('blog');
+      server.installations.shift();
+      delete server.repositories[1];
+      comeBack();
+      await repo('site');
+      expect(screen.queryByRole('radio', { name: 'blog' })).toBeNull();
+    });
+  });
+
+  test('창으로 돌아오면 다시 읽고, 고른 저장소가 없어졌으면 알린다', async () => {
+    open('/apps/new');
+    await pick('my-app');
+    await branch();
+    server.repositories[1]?.repositories.splice(1, 1, repository(14, 'haneul-dev/new-one'));
+    comeBack();
+    await repo('new-one');
+    await screen.findByText('선택한 저장소에 접근할 수 없습니다');
+    expect(screen.queryByRole('button', { name: /^브랜치/ })).toBeNull();
+    await pick('new-one');
+    expect(screen.queryByText('선택한 저장소에 접근할 수 없습니다')).toBeNull();
+  });
+
+  test('저장소를 고르는 사이 접근이 끊기면 목록을 다시 읽는다', async () => {
+    open('/apps/new');
+    await repo('my-app');
+    server.repositories[1]?.repositories.splice(1, 1);
+    delete server.branches['haneul-dev/my-app'];
+    await pick('my-app');
+    await screen.findByText('선택한 저장소에 접근할 수 없습니다');
+    expect(count(REPOSITORIES)).toBe(2);
+  });
+
+  test('설치가 없어졌는데 목록에 계속 있어도 되풀이해 부르지 않는다', async () => {
+    delete server.repositories[1];
+    open('/apps/new');
+    await screen.findByText('저장소를 불러오지 못했습니다');
+    await waitFor(() => expect(count(INSTALLATIONS)).toBe(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect([count(INSTALLATIONS), count(REPOSITORIES)]).toEqual([2, 1]);
+  });
+
+  test.each([INSTALLATIONS, REPOSITORIES, BRANCHES])(
+    '%s: 다시 연결해야 하면 로그인은 둔 채 연결 버튼만 보인다',
+    async (request) => {
+      server.fail(request, 409, 'github_reconnect_required');
+      open('/apps/new');
+      if (request === BRANCHES) await pick('my-app');
+      await screen.findByRole('heading', { name: 'GitHub에 다시 연결해 주세요' });
+      expect((await link('GitHub에 다시 연결')).getAttribute('href')).toBe(RECONNECT);
+      expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+      expect(screen.queryByRole('radio')).toBeNull();
+      await heading('저장소 선택');
+    },
+  );
+
+  describe.each([
+    [INSTALLATIONS, '저장소를 불러오지 못했습니다'],
+    [REPOSITORIES, '저장소를 불러오지 못했습니다'],
+    [BRANCHES, '브랜치를 불러오지 못했습니다'],
+  ])('%s가 실패하면', (request, other) => {
+    const show = async () => {
+      open('/apps/new');
+      if (request === BRANCHES) await pick('my-app');
+    };
+    const shown = () => (request === BRANCHES ? branch() : repo('blog'));
+
+    test.each([
+      [503, 'github_unavailable', 'GitHub에 연결할 수 없습니다'],
+      [500, 'internal', other],
+    ])('%i: 이유를 알리고, 누를 때만 다시 부른다', async (status, code, text) => {
+      server.fail(request, status, code);
+      await show();
+      expect((await alert(text))?.textContent).toContain('잠시 후 다시 시도해 주세요.');
+      comeBack();
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(count(request)).toBe(1);
+
+      server.override.clear();
+      await click('다시 시도');
+      await shown();
+      expect(count(request)).toBe(2);
+      expect(screen.queryByText(text)).toBeNull();
+    });
+
+    test('다시 시도하는 동안 이유와 버튼을 그대로 둔다', async () => {
+      server.fail(request, 503, 'github_unavailable');
+      await show();
+      await button('다시 시도');
+      server.override.set(request, () => new Promise(() => undefined));
+      await click('다시 시도');
+      await waitFor(() => expect(count(request)).toBe(2));
+      expect(screen.getByText('GitHub에 연결할 수 없습니다')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /다시 시도/ })).toBeTruthy();
+    });
+
+    test('한도를 넘었으면 다시 할 수 있는 시각을 분 단위로 올려 알린다', async () => {
+      const now = new Date(2026, 11, 18, 15, 0, 30).getTime();
+      const time = vi.spyOn(Date, 'now').mockReturnValue(now);
+      server.fail(request, 429, 'github_rate_limited', { 'Retry-After': '1200' });
+      await show();
+      expect((await alert('GitHub 요청 한도를 초과했습니다'))?.textContent).toContain(
+        '오후 3:21 이후에 다시 시도해 주세요.',
+      );
+      await button('다시 시도');
+      time.mockRestore();
+    });
+  });
+
+  test('다시 읽다가 실패하면 보던 목록을 두고 알린다', async () => {
+    open('/apps/new');
+    await repo('blog');
+    server.fail(REPOSITORIES, 503, 'github_unavailable');
+    comeBack();
+    await screen.findByText('GitHub에 연결할 수 없습니다');
+    expect(screen.getAllByRole('radio')).toHaveLength(3);
+  });
+
+  test.each([
+    ['로그인이 끝나면', null, '/login', 'Liftoff에 로그인'],
+    ['승인이 취소되면', me('revoked'), '/', '가입 상태'],
+  ])('보던 중에 %s 맞는 화면으로 보낸다', async (_, who, path, title) => {
+    const router = open('/apps/new');
+    await repo('my-app');
+    server.me = who;
+    await pick('my-app');
+    await heading(title);
+    expect(router.state.location.pathname).toBe(path);
+  });
+
+  test('로그아웃하면 소개 화면으로 가고, 읽은 저장소는 남지 않는다', async () => {
+    const router = open('/apps/new');
+    await repo('blog');
+    await clickLogout();
+    await landing();
+    expect(router.state.location.pathname).toBe('/');
+    server.me = me('approved');
+    server.override.set(INSTALLATIONS, () => new Promise(() => undefined));
+    comeBack();
+    await heading('앱');
+    await act(() => router.navigate('/apps/new'));
+    await heading('저장소 선택');
+    expect(screen.queryByRole('radio')).toBeNull();
   });
 });
