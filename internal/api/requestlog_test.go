@@ -243,7 +243,8 @@ func TestRequestLogClientIP(t *testing.T) {
 		{"IPv6", header, []string{"2001:db8::1"}, "2001:db8::1"},
 		{"configured name in another case", "cf-connecting-ip", []string{"203.0.113.7"}, "203.0.113.7"},
 		// 설정한 이름의 헤더만 읽는다. 다른 프록시 헤더에 IP가 있어도 따르지 않는다.
-		{"another header is configured", "X-Real-IP", []string{"203.0.113.7"}, peer},
+		{"another header is configured", "X-Forwarded-For", []string{"203.0.113.7"}, peer},
+		{"configured header wins", "X-Real-IP", []string{"203.0.113.7"}, "203.0.113.9"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var buf bytes.Buffer
@@ -256,6 +257,7 @@ func TestRequestLogClientIP(t *testing.T) {
 			for _, v := range c.values {
 				req.Header.Add(header, v)
 			}
+			req.Header.Set("X-Real-IP", "203.0.113.9")
 			s.logRequests(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), req)
 
 			var line map[string]any

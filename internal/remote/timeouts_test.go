@@ -25,12 +25,12 @@ func payloadOf[T any](t *testing.T, cmd queue.Command) T {
 func TestRunnerSendsAppTimeoutsToTheAgent(t *testing.T) {
 	f := startRunner(t, func(r *Runner) {})
 	app := f.app("tuned")
-	deploySeconds, stopSeconds := 45, 20
-	if _, err := f.st.UpdateApp(context.Background(), app.Name,
-		store.AppUpdate{DeployTimeoutSeconds: &deploySeconds, StopTimeoutSeconds: &stopSeconds}); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 { // 두 번째 배포가 첫 배포의 컨테이너를 지운다.
+	deploySeconds := 45
+	for _, stopSeconds := range []int{20, 3} { // 두 번째 배포가 첫 컨테이너를 지울 때는 20초를 쓴다.
+		if _, err := f.st.UpdateApp(context.Background(), app.Name,
+			store.AppUpdate{DeployTimeoutSeconds: &deploySeconds, StopTimeoutSeconds: &stopSeconds}); err != nil {
+			t.Fatal(err)
+		}
 		id := f.push(app)
 		f.eventually("deployment succeeds", func() bool { return f.status(id) == "succeeded" })
 	}

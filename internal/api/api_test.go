@@ -450,6 +450,20 @@ var managementRoutes = []struct {
 	{"resume", http.MethodPost, "/apps/blog/auto-deploy/resume", `{"deploy_latest":true}`},
 }
 
+func TestResumeWithoutDeployingLatest(t *testing.T) {
+	srv, dsn, _ := newAuthServer(t)
+	execSQL(t, dsn, actionSetup["resume"])
+
+	status, body := postJSON(t, srv.URL+"/apps/blog/auto-deploy/resume", `{"deploy_latest":false}`)
+	if _, created := body["deployment_id"]; status != http.StatusOK || created || body["auto_deploy_paused"] != false {
+		t.Fatalf("resume without deployment = %d %v", status, body)
+	}
+	_, app := get(t, srv.URL+"/apps/blog")
+	if app["auto_deploy_paused"] != false || len(history(t, srv, "blog")) != 1 {
+		t.Fatal("resume should unpause the app without adding a deployment")
+	}
+}
+
 func TestDeployLatestAPIWhilePaused(t *testing.T) {
 	srv, dsn, _ := newAuthServer(t)
 	execSQL(t, dsn, `

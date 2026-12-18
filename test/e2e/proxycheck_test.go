@@ -178,9 +178,9 @@ func TestProxyRepairSurvivesServerKill(t *testing.T) {
 	wantContainers(t, app, id)
 	var registeredFirst bool
 	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT (SELECT max(finished_at) FROM commands WHERE app_id = sw.app_id AND kind = 'register') <= sw.created_at
-		FROM commands sw WHERE sw.deployment_id = $1 AND sw.kind = 'switch'`, id).Scan(&registeredFirst); err != nil || !registeredFirst {
-		t.Fatalf("the deployment switched before the registration had finished (%v)", err)
+		SELECT (SELECT max(finished_at) FROM commands WHERE app_id = b.app_id AND kind = 'register') <= b.created_at
+		FROM commands b WHERE b.deployment_id = $1 AND b.kind = 'build'`, id).Scan(&registeredFirst); err != nil || !registeredFirst {
+		t.Fatalf("the build was created before the registration had finished (%v)", err)
 	}
 	if got := s.appCommandStatuses(app, "register"); !slices.Equal(got, []string{"finished"}) {
 		t.Fatalf("register commands = %v, want one finished", got)

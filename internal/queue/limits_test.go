@@ -1077,6 +1077,7 @@ func TestPollSubtractsEachStartedBuildOnce(t *testing.T) {
 			t.Fatalf("free_builds is not %d", want)
 		}
 	}
+	freeBuilds(1) // 다음 폴링이 잔여량을 다시 계산하기 전에 예약량을 확인한다.
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
 		t.Fatal(err)
 	}
