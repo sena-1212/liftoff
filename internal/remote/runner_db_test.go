@@ -620,7 +620,10 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 
 // 남은 자리가 없다고 알린 머신의 앱은 차례를 잡지 않는다. 자리가 생기면 다시 점검한다.
 func TestRunnerSkipsMachineWithoutFreeSlots(t *testing.T) {
-	f := startRunner(t, func(r *Runner) { r.CheckInterval = 200 * time.Millisecond })
+	f := startRunner(t, func(r *Runner) {
+		r.CheckInterval = 200 * time.Millisecond
+		r.deliverWithin = time.Second // 보고 직전 잡은 점검 명령도 시험 기한 안에 만료시킨다.
+	})
 	c := f.app("c")
 	id := f.push(c)
 	f.eventually("c serves", func() bool { return f.status(id) == "succeeded" })
@@ -628,14 +631,22 @@ func TestRunnerSkipsMachineWithoutFreeSlots(t *testing.T) {
 	f.eventually("the machine reports no free slots", func() bool {
 		return f.query(`SELECT COALESCE(free_commands = 0, false) FROM machines WHERE id = $1`, f.agent.machine)
 	})
-	// 그 순간 잡혀 있던 차례가 끝날 시간을 준 뒤부터 센다.
-	time.Sleep(time.Second)
+	// 보고 전에 잡은 차례가 끝난 뒤 점검을 즉시 만기로 만들고 직접 차례를 요청한다.
+	f.eventually("the previous turn ends", func() bool {
+		return f.query("SELECT turn_holder IS NULL FROM apps WHERE id = $1", c.ID)
+	})
 	var since time.Time
-	if err := f.st.Pool().QueryRow(context.Background(), `SELECT now()`).Scan(&since); err != nil {
+	var generation int64
+	if err := f.st.Pool().QueryRow(t.Context(), `
+		UPDATE apps SET next_check_at = now() - interval '1 second', retry_after = NULL
+		WHERE id = $1 RETURNING now(), generation`, c.ID).Scan(&since, &generation); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second)
-	if f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND created_at > $2)`, c.ID, since) {
+	turn, err := f.agent.q.ClaimTurn(t.Context(), queue.ClaimFilter{Work: true, Maintenance: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn != nil || !f.query("SELECT generation = $2 AND turn_holder IS NULL FROM apps WHERE id = $1", c.ID, generation) {
 		t.Fatal("a turn was claimed for an app whose machine has no free slots")
 	}
 	f.agent.setCapacity(nil, false)
