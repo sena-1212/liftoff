@@ -315,9 +315,17 @@ func (s *system) startServers() {
 // startServer는 새 주소에 서버 한 대를 띄운다.
 func (s *system) startServer(i int) *server {
 	s.t.Helper()
-	addr := freeAddr(s.t)
 	id := fmt.Sprintf("server-%d-%d", s.starts, i+1)
-	return &server{proc: s.startServerAt(id, addr), id: id, addr: addr, url: "http://" + addr}
+	// 별도 프로세스가 주소를 바인딩하기 전에 포트를 빼앗긴 경우에만 다시 고른다.
+	for attempt := 1; ; attempt++ {
+		addr := freeAddr(s.t)
+		if p := s.tryStartServerAt(id, addr); p != nil {
+			return &server{proc: p, id: id, addr: addr, url: "http://" + addr}
+		}
+		if attempt == 3 {
+			s.t.Fatalf("%s: address already in use on three attempts", id)
+		}
+	}
 }
 
 // holder는 앱의 작업 차례를 잡고 있는 서버다. 아무도 잡고 있지 않으면 nil이다.
@@ -554,6 +562,15 @@ func dockerHost(t *testing.T) string {
 
 func (s *system) startServerAt(name, addr string) *process {
 	s.t.Helper()
+	p := s.tryStartServerAt(name, addr)
+	if p == nil {
+		s.t.Fatalf("restart %s: address %s already in use", name, addr)
+	}
+	return p
+}
+
+func (s *system) tryStartServerAt(name, addr string) *process {
+	s.t.Helper()
 	env := []string{
 		"LIFTOFF_DATABASE_URL=" + s.dsn,
 		"LIFTOFF_CONTAINER_RESTART_ENABLED=true",
@@ -590,14 +607,36 @@ func (s *system) startServerAt(name, addr string) *process {
 	}
 	p := startProcess(s.t, name, "liftoff-server", env...)
 	url := "http://" + addr
+	client := &http.Client{Timeout: time.Second}
+	probe := "/" + uniqueName("startup")
+	var conflict bool
 	eventually(s.t, 20*time.Second, name+" to answer /healthz", func() bool {
-		resp, err := http.Get(url + "/healthz")
+		if strings.Contains(tailFile(p.log, 10), "bind: address already in use") {
+			conflict = true
+			return true
+		}
+		// 같은 포트를 다른 시험 서버가 선점해도 그 서버의 /healthz를 믿지 않는다.
+		if !strings.Contains(tailFile(p.log, 20), probe) {
+			resp, err := client.Get(url + probe)
+			if err != nil {
+				return false
+			}
+			resp.Body.Close()
+			if !strings.Contains(tailFile(p.log, 20), probe) {
+				return false
+			}
+		}
+		resp, err := client.Get(url + "/healthz")
 		if err != nil {
 			return false
 		}
 		resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	})
+	if conflict {
+		p.kill()
+		return nil
+	}
 	return p
 }
 

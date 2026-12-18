@@ -47,9 +47,9 @@ func TestSwitchWithoutResultKeepsPreviousContainerUntilDrained(t *testing.T) {
 }
 
 // /slow는 헤더를 즉시 내보낸다. 헤더를 받으면 이전 대상에 요청이 도착했다.
-func holdSlowRequest(t *testing.T, base, host string) {
+func holdSlowRequest(t *testing.T, base, host string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequestWithContext(testContext(t), http.MethodGet, base+"/slow?ms=20000", nil)
+	req, err := http.NewRequestWithContext(testContext(t), http.MethodGet, base+"/slow?hold", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,4 +62,5 @@ func holdSlowRequest(t *testing.T, base, host string) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("slow request: %s", resp.Status)
 	}
+	return resp
 }

@@ -107,6 +107,7 @@ func splitFields(s string) []string {
 // sampler는 앱 주소에 짧은 요청을 계속 보내며 응답을 적는다.
 type sampler struct {
 	stop    chan struct{}
+	once    sync.Once
 	done    chan struct{}
 	mu      sync.Mutex
 	samples []sample
@@ -120,7 +121,7 @@ type sample struct {
 	err    error
 }
 
-func startSampler(host string, every time.Duration) *sampler {
+func startSampler(t *testing.T, host string, every time.Duration) *sampler {
 	s := &sampler{stop: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
@@ -151,6 +152,7 @@ func startSampler(host string, every time.Duration) *sampler {
 			time.Sleep(every)
 		}
 	}()
+	t.Cleanup(func() { s.finish() })
 	return s
 }
 
@@ -170,7 +172,7 @@ func (s *sampler) waitSamples(t *testing.T, since time.Time, n int, sha string) 
 }
 
 func (s *sampler) finish() []sample {
-	close(s.stop)
+	s.once.Do(func() { close(s.stop) })
 	<-s.done
 	return s.samples
 }
@@ -187,7 +189,7 @@ func TestDeploySwitchesOnlyAfterHealthCheck(t *testing.T) {
 	s.waitStatus(app, s.push(repo, v1), "succeeded", 90*time.Second)
 
 	v2 := repo.commitApp(sampleConfig{Port: port, HealthPath: healthPath, HealthHeld: true})
-	smp := startSampler(host, 100*time.Millisecond)
+	smp := startSampler(t, host, 100*time.Millisecond)
 	id := s.push(repo, v2)
 	eventually(t, 60*time.Second, "the new container to start", func() bool { return len(containers(t, app)) == 2 })
 	name := deploy.ContainerName(app, id)
@@ -239,64 +241,29 @@ func TestDrainFinishesRequestsDuringDeploy(t *testing.T) {
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
 	host := app + ".localhost"
-	s.waitStatus(app, s.push(repo, v1), "succeeded", 90*time.Second)
+	oldID := s.deployed(app, repo, v1)
 
 	// 이전 대상이 긴 요청을 받으면 새 버전의 헬스체크를 허용한다.
 	v2 := repo.commitApp(sampleConfig{HealthHeld: true})
-	smp := startSampler(host, 50*time.Millisecond)
+	smp := startSampler(t, host, 50*time.Millisecond)
 	id := s.push(repo, v2)
 	eventually(t, 60*time.Second, "the new container to start", func() bool { return len(containers(t, app)) == 2 })
 
-	type slowResult struct {
-		headersAt time.Time
-		doneAt    time.Time
-		body      map[string]string
-		err       error
-	}
-	req, err := http.NewRequestWithContext(testContext(t), http.MethodGet, proxyURL+"/slow?ms=8000", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Host = host
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	slow := make(chan slowResult, 1)
+	resp := holdSlowRequest(t, proxyURL, host)
 	headersAt := time.Now()
-	go func() {
-		defer resp.Body.Close()
-		res := slowResult{headersAt: headersAt}
-		res.err = json.NewDecoder(resp.Body).Decode(&res.body)
-		res.doneAt = time.Now()
-		slow <- res
-	}()
 	sampleControl(t, deploy.ContainerName(app, id), appPort, "ready-now")
+	// 새 버전의 응답 본문까지 받은 뒤에만 이전 버전이 긴 응답을 끝낼 수 있다.
+	smp.waitSamples(t, headersAt, 1, v2)
+	sampleControl(t, deploy.ContainerName(app, oldID), appPort, "finish-slow")
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body["end"] != "done" || body["sha"] != v1 {
+		t.Fatalf("long request: body %v, error %v, want a complete answer from %s", body, err, v1)
+	}
 	s.waitStatus(app, id, "succeeded", 90*time.Second)
-	long := <-slow
-	samples := smp.finish()
-
-	if long.err != nil || long.body["end"] != "done" {
-		t.Fatalf("long request did not complete: body %v, error %v", long.body, long.err)
-	}
-	if long.body["sha"] != v1 {
-		t.Fatalf("long request was served by %s, want the old version %s", long.body["sha"], v1)
-	}
-	var firstNew, firstNewGot time.Time
-	for _, x := range samples {
+	for _, x := range smp.finish() {
 		if x.err != nil || x.status != http.StatusOK {
 			t.Fatalf("short request at %s failed: status %d, error %v", x.at.Format(time.StampMilli), x.status, x.err)
 		}
-		if x.sha == v2 && firstNew.IsZero() {
-			firstNew, firstNewGot = x.at, x.gotAt
-		}
-	}
-	if firstNew.IsZero() || !long.headersAt.Before(firstNew) {
-		t.Fatalf("long request reached the app at %s, not before the switch at %s", long.headersAt, firstNew)
-	}
-	// 새 버전이 처음 응답한 때 긴 요청이 이미 끝났다면, 이전 대상을 드레인 없이 내리는 구현도 여기까지 통과한다.
-	if !long.doneAt.After(firstNewGot) {
-		t.Fatalf("long request finished at %s, before the first new response arrived at %s; the drain was not exercised", long.doneAt, firstNewGot)
 	}
 	eventually(t, 30*time.Second, "the previous container to be removed", func() bool {
 		return len(containers(t, app)) == 1

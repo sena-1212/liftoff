@@ -12,13 +12,15 @@ import (
 func TestProxyFactsPausedTargetIsNotInstalled(t *testing.T) {
 	f := newProxyFacts(t)
 	a := f.container("aaa", sampleConfig{})
-	slow := f.container("slow", sampleConfig{HealthDelayMS: 4000})
+	slow := f.container("slow", sampleConfig{HealthHeld: true})
 	f.deployNow(a)
 
 	execID, cmdID := f.startDeploy(slow, "15s", "2s")
-	f.waitDeploying(slow)
+	sampleControl(t, slow, appPort, "checked")
 	docker(t, "pause", slow)
-	time.Sleep(8 * time.Second) // 정지하지 않았다면 헬스체크가 통과했을 시간이다
+	// 정지하지 않았다면 다음 헬스체크에서 통과한다.
+	docker(t, "cp", "testdata/sampleapp/Dockerfile", slow+":/ready-now")
+	time.Sleep(8 * time.Second)
 	f.wantTarget(a)
 
 	docker(t, "rm", "-f", slow)

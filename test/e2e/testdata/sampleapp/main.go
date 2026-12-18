@@ -120,21 +120,40 @@ func main() {
 	})
 	mux.HandleFunc(cfg.HealthPath, func(w http.ResponseWriter, r *http.Request) {
 		checked.Store(true)
+		// 일시 정지한 컨테이너에는 HTTP 요청 대신 Docker로 파일을 넣는다.
+		if cfg.HealthHeld && !ready.Load() {
+			if _, err := os.Stat("/ready-now"); err == nil {
+				ready.Store(true)
+			}
+		}
 		if cfg.HealthFail || (cfg.HealthHeld && !ready.Load()) || time.Since(started) < time.Duration(cfg.HealthDelayMS)*time.Millisecond {
 			http.Error(w, "not ready", http.StatusServiceUnavailable)
 			return
 		}
 		fmt.Fprintln(w, "ok")
 	})
+	// /slow?hold는 시험이 전환을 확인한 뒤 명시적으로 끝낸다.
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	mux.HandleFunc("/finish-slow", func(w http.ResponseWriter, r *http.Request) { finish() })
 	// /slow?ms=N 은 N밀리초 뒤에 응답한다. 본문 끝까지 받았는지 볼 수 있게 마지막 줄에 표식을 쓴다.
 	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
 		ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Sample-SHA", info["sha"])
 		w.WriteHeader(http.StatusOK)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		time.Sleep(time.Duration(ms) * time.Millisecond)
+		if r.URL.Query().Has("hold") {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		} else {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+		}
 		json.NewEncoder(w).Encode(map[string]string{"sha": info["sha"], "deployment": info["deployment"], "end": "done"})
 	})
 	// /crash 는 프로세스를 비정상 종료시킨다.

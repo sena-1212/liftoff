@@ -83,33 +83,19 @@ func TestRollbackToEarlierImage(t *testing.T) {
 	buildsBefore := s.buildCommands(app)
 
 	// 긴 요청은 B가 받은 것을 확인한 뒤에 롤백을 요청한다.
-	type slowResult struct {
-		body map[string]string
-		err  error
-	}
-	reached := make(chan struct{})
-	slow := make(chan slowResult, 1)
-	go func() {
-		req, _ := http.NewRequest(http.MethodGet, proxyURL+"/slow?ms=5000", nil)
-		req.Host = host
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			close(reached)
-			slow <- slowResult{err: err}
-			return
-		}
-		defer resp.Body.Close()
-		close(reached)
-		var res slowResult
-		res.err = json.NewDecoder(resp.Body).Decode(&res.body)
-		slow <- res
-	}()
-	<-reached
-	smp := startSampler(host, 50*time.Millisecond)
-
+	resp := holdSlowRequest(t, proxyURL, host)
+	smp := startSampler(t, host, 50*time.Millisecond)
+	s.hold("switch")
 	rb := s.mustRollback(app, a)
+	smp.waitSamples(t, time.Now(), 10, "")
+	s.release("switch")
+	eventuallyAnswers(t, app, sha, a)
+	sampleControl(t, deploy.ContainerName(app, b), appPort, "finish-slow")
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
 	rec := s.waitStatus(app, rb, "succeeded", deployWait)
-	long := <-slow
 	samples := smp.finish()
 
 	if rec.Kind != "rollback" || !rec.Serving || rec.CommitSHA != sha {
@@ -124,8 +110,8 @@ func TestRollbackToEarlierImage(t *testing.T) {
 		t.Fatal("auto deploy is not paused after a rollback")
 	}
 
-	if long.err != nil || long.body["end"] != "done" || long.body["deployment"] != strconv.FormatInt(b, 10) {
-		t.Fatalf("long request: body %v, error %v; want a complete answer from deployment %d", long.body, long.err, b)
+	if body["end"] != "done" || body["deployment"] != strconv.FormatInt(b, 10) {
+		t.Fatalf("long request: body %v, want a complete answer from deployment %d", body, b)
 	}
 	if len(samples) < 10 {
 		t.Fatalf("only %d short requests crossed the rollback", len(samples))

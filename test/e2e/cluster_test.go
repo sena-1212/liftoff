@@ -83,8 +83,11 @@ func TestTwoServersAgentOnOne(t *testing.T) {
 	sha := repo.commitApp(sampleConfig{HealthDelayMS: 2000})
 	app := s.registerApp(repo, appPort, appHealthPath)
 
-	smp := startSampler(other+".localhost", 100*time.Millisecond)
+	s.hold("switch")
+	smp := startSampler(t, other+".localhost", 100*time.Millisecond)
 	id := s.pushVia(serverB, repo, sha)
+	smp.waitSamples(t, time.Now(), 10, "")
+	s.release("switch")
 	s.waitStatus(app, id, "succeeded", 90*time.Second)
 	samples := smp.finish()
 
@@ -235,11 +238,13 @@ func TestServersDownAppKeepsServing(t *testing.T) {
 		return rec.Status == "queued" && rec.WaitingReason != nil
 	})
 
-	smp := startSampler(host, 100*time.Millisecond)
+	smp := startSampler(t, host, 100*time.Millisecond)
 	for _, srv := range s.servers {
 		srv.proc.kill()
 	}
-	time.Sleep(4 * time.Second)
+	down := time.Now()
+	smp.waitSamples(t, down, 20, "")
+	smp.waitSamples(t, down.Add(4*time.Second), 1, "")
 	samples := smp.finish()
 	if len(samples) < 20 {
 		t.Fatalf("only %d samples while the servers were down", len(samples))

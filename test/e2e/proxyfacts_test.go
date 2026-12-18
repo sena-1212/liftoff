@@ -404,7 +404,7 @@ func TestProxyFactsOverlappingDeploysLastInstallWins(t *testing.T) {
 func TestProxyFactsRestartDuringHealthWait(t *testing.T) {
 	f := newProxyFactsOwnProxy(t)
 	a := f.container("aaa", sampleConfig{})
-	slow := f.container("slow", sampleConfig{HealthDelayMS: 8000})
+	slow := f.container("slow", sampleConfig{HealthHeld: true})
 	f.deployNow(a)
 	startedBefore := f.proxyStartedAt()
 
@@ -416,7 +416,7 @@ func TestProxyFactsRestartDuringHealthWait(t *testing.T) {
 	}
 
 	execID, cmdID := f.startDeploy(slow, "30s", "2s")
-	f.waitDeploying(slow) // 프록시가 요청을 받아 헬스체크를 기다리는 중이다
+	sampleControl(t, slow, appPort, "checked")
 	restartProxyContainer(t, f.proxy)
 
 	if res := f.waitExecDone(execID); res.ExitCode != 137 {
@@ -435,6 +435,7 @@ func TestProxyFactsRestartDuringHealthWait(t *testing.T) {
 		t.Fatalf("proxy StartedAt did not change: %s", after)
 	}
 	f.wantTarget(a)
+	sampleControl(t, slow, appPort, "ready-now")
 	time.Sleep(10 * time.Second) // 새 대상의 헬스체크가 통과할 시간이 지나도 전환되지 않는다
 	f.wantTarget(a)
 	if got := f.requestApp("/"); got.SHA != "aaa" {
