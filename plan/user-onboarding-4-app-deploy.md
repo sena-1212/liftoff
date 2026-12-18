@@ -90,7 +90,7 @@ e2e
     - 공개 키로 JWT 서명을 검증한다.
     - 가짜 GitHub로 404·일시 중지·422·429·5xx·지연을 시험한다.
     - 오류 문구에 비밀값이 없다.
-- [ ] 3. **사용자 앱 API.**
+- [x] 3. **사용자 앱 API.**
   - 경로: `GET /api/apps`, `POST /api/apps`, `GET /api/apps/{name}`. 모두 `requireApproved` 뒤에 둔다.
   - 다른 사람의 앱은 404 `app_not_found`로 답한다. 관리자도 같다.
   - 만들 때 확인하는 순서:

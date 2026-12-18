@@ -43,6 +43,8 @@ type Server struct {
 	Secrets *secretbox.Box
 	// AdminGitHubIDs는 관리자의 GitHub 숫자 ID다. 모든 인스턴스에 같은 값을 넣는다.
 	AdminGitHubIDs []int64
+	GitHubApp      github.App
+	UserAppLimit   int
 
 	// webTimeout은 webRequestTimeout이다. 시험에서만 줄인다.
 	webTimeout time.Duration
@@ -61,6 +63,7 @@ func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *sl
 		operatorTokenHash: hashOperatorToken(operatorToken),
 		log:               logger,
 		webTimeout:        webRequestTimeout,
+		UserAppLimit:      3,
 		githubTimeout:     githubReadTimeout,
 		refreshTimeout:    tokenRefreshTimeout,
 	}
@@ -96,6 +99,9 @@ func (s *Server) webAPI() http.Handler {
 	mux.HandleFunc("GET "+loginCallbackPath, s.requireLoginConfig(s.handleLoginCallback))
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
+	mux.HandleFunc("GET /api/apps", s.requireApproved(s.listUserApps))
+	mux.HandleFunc("GET /api/apps/{name}", s.requireApproved(s.getUserApp))
+	mux.HandleFunc("POST /api/apps", s.requireApproved(s.createUserApp))
 	mux.HandleFunc("GET /api/github/installations", s.requireLoginConfig(s.requireApproved(s.handleListInstallations)))
 	mux.HandleFunc("GET /api/github/installations/{id}/repositories", s.requireLoginConfig(s.requireApproved(s.handleListRepositories)))
 	mux.HandleFunc("GET /api/github/repositories/{owner}/{repo}/branches", s.requireLoginConfig(s.requireApproved(s.handleListBranches)))
