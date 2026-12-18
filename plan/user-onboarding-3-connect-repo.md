@@ -29,12 +29,12 @@
 - `web/src/components/AppFrame.tsx`, `web/src/components/AppFrame.module.css`, `web/src/components/Icon.tsx`, `web/src/theme.ts` — `/apps/new`에서도 Apps 탭 선택, 검색 아이콘, 안내 상자의 색
 
 문서
-- `docs/operations.md`, `docs/design.md`, `units/user-onboarding.md`, `plan/user-onboarding-3-connect-repo.md`
+- `docs/operations.md`, `docs/design.md`, `units/user-onboarding.md`, `plan/user-onboarding-3-connect-repo.md`, `plan/user-onboarding-2-web-release.md`, `plan/landing-page.md`
 
 `liftoff-infra`(별도 PR)
-- `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/server.tf`, `liftoff-infra/control-plane/gcp/variables.tf`, `liftoff-infra/control-plane/gcp/terraform.tfvars.example`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars` — 암호화 키의 비밀, App 이름 설정, 서버 이미지
+- `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/server.tf`, `liftoff-infra/control-plane/gcp/variables.tf`, `liftoff-infra/control-plane/gcp/terraform.tfvars.example`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars` — 암호화 키의 비밀, App 이름 설정, 서버 이미지
 - `liftoff-infra/app-runtime/aws/` — 에이전트 이미지
-- `liftoff-infra/docs/` — 비밀 등록 절차
+- `liftoff-infra/docs/`, `liftoff-infra/README.md` — 비밀 등록과 회전 절차
 
 ## 작업 순서
 - [x] 1. **암호화와 토큰 저장.**
@@ -81,14 +81,14 @@
   - 새 세션의 코드 리뷰를 받는다.
   - 파일: `docs/operations.md`, `docs/design.md`, `plan/user-onboarding-3-connect-repo.md`, `internal/remote/containers_db_test.go`
   - 확인: `make test`, `make lint`, `make web-check`, 위의 브라우저 확인
-- [ ] 7. **운영 적용.** PR이 머지된 뒤 순서대로 한다. 켜기, apply, 공개는 사용자 승인을 받는다.
+- [x] 7. **운영 적용.** PR이 머지된 뒤 순서대로 한다. 켜기, apply, 공개는 사용자 승인을 받는다.
   1. Cloud SQL과 서버 VM을 켜고, 지금 이미지로 2단위의 남은 확인 1·2를 한다(`plan/user-onboarding-2-web-release.md`).
   2. `liftoff-infra` PR: 암호화 키의 비밀과 App 이름 설정. 키는 만들어 화면에 찍지 않고 바로 Secret Manager에 넣는다.
   3. 사용자가 운영용 GitHub App에서 사용자 토큰 만료를 켜고 권한을 6번과 같게 바꾼다. 지금 서버는 토큰을 저장하지 않아 먼저 바꿔도 영향이 없다.
   4. 새 서버와 에이전트 이미지를 적용하고, 배포와 롤백을 한 번씩 해 앱 조회의 컨테이너가 `running`인지 본다(앱 실행 구조 변경의 남은 확인).
   5. 관리자 탭을 열어 둔 채 화면을 공개한다. 소개용 메인 화면도 이때 함께 공개된다. 열어 둔 탭의 `Users`, `/login` 직접 열기, CSP 위반을 본다. 그다음 사용자가 운영용 App의 Setup URL을 `https://app.mainship.cloud/apps/new`로 바꾼다.
-  6. 운영 주소에서 연결, 브랜치 고르기, 접근 끊기를 확인한다. `check-spec`을 돌린 뒤 서버와 DB를 끈다.
-  - 파일: `units/user-onboarding.md`, `plan/user-onboarding-3-connect-repo.md`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/server.tf`, `liftoff-infra/control-plane/gcp/variables.tf`, `liftoff-infra/control-plane/gcp/terraform.tfvars.example`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/`, `liftoff-infra/docs/`
+  6. 운영 주소에서 연결, 브랜치 고르기, 접근 끊기를 확인한다. `check-spec`을 돌린다. 서버와 DB는 끄지 않는다(사용자 결정, user-onboarding 작업이 끝날 때까지 켜 둔다).
+  - 파일: `units/user-onboarding.md`, `plan/user-onboarding-3-connect-repo.md`, `plan/user-onboarding-2-web-release.md`, `plan/landing-page.md`, `liftoff-infra/README.md`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/server.tf`, `liftoff-infra/control-plane/gcp/variables.tf`, `liftoff-infra/control-plane/gcp/terraform.tfvars.example`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/`, `liftoff-infra/docs/`
   - 확인: 아래 표 전체, `check-spec`
 
 ## 테스트
@@ -128,6 +128,7 @@
 - 암호화 키를 잃거나 바꾸면 모든 사용자가 GitHub에 다시 연결해야 한다. 로그인은 유지된다.
 - 새 테이블만 더하므로 서버를 이전 이미지로 되돌려도 DB는 호환된다. 화면은 새 API를 쓰므로 서버를 먼저 적용하고 화면을 나중에 공개한다.
 - 새 설정이 필수라서, 이 PR이 들어간 이미지는 7번의 2 없이 운영에 올리지 않는다.
+- 2026-12-18 운영 적용(liftoff-infra #17, #18): 서버·에이전트 이미지 `29b63e9`, 화면 공개. 운영용 App으로 연결, 브랜치 고르기, 접근 끊기를 확인했다. 이 단위 전에 로그인한 계정은 409(다시 연결) 뒤 목록을 봤다. 서버 로그에 토큰이 없다.
 - 1~4는 Fable 5.2, 5는 Opus 5.5 별도 세션에 맡기고, 리뷰는 작성자와 다른 새 세션이 한다. 클라우드 적용은 이 세션에서 한다.
 
 ### API 계약
