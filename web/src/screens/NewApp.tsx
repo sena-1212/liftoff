@@ -1,13 +1,14 @@
 import { Avatar } from '@astryxdesign/core/Avatar';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
+import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Selector } from '@astryxdesign/core/Selector';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { type UseQueryResult, useQuery } from '@tanstack/react-query';
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
-import { Navigate, useSearchParams } from 'react-router';
+import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import {
   ApiError,
   type Branches,
@@ -22,7 +23,14 @@ import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
-import { branchesQuery, installationsQuery, meQuery, repositoriesQuery } from '../queries';
+import {
+  appsQuery,
+  branchesQuery,
+  installationsQuery,
+  meQuery,
+  repositoriesQuery,
+  useCreateApp,
+} from '../queries';
 import css from './NewApp.module.css';
 
 const LOGIN_ERRORS: Record<string, string> = {
@@ -65,7 +73,7 @@ function Source({ me }: { me: Me }) {
   const repository = repositories.data?.repositories.find(({ id }) => id === repositoryId);
   const branches = useQuery({
     ...branchesQuery(repository?.full_name ?? ''),
-    enabled: repository !== undefined,
+    enabled: repository !== undefined && !repository.private,
   });
 
   const installationsError = useFailure(installations, 'installations');
@@ -75,8 +83,8 @@ function Source({ me }: { me: Me }) {
   const panel = useRef<HTMLDivElement>(null);
 
   return (
-    <AppFrame me={me} title="저장소 선택">
-      <title>저장소 선택 | Liftoff</title>
+    <AppFrame me={me} title="새 앱">
+      <title>새 앱 | Liftoff</title>
       <p className={css.about}>배포할 GitHub 저장소와 브랜치를 선택해 주세요.</p>
       <div className={css.panel} ref={panel} tabIndex={-1}>
         {notice}
@@ -107,8 +115,18 @@ function Source({ me }: { me: Me }) {
                   onChange={setRepositoryId}
                 />
                 <Help url={installations.data.install_url} />
-                {repository && (
-                  <BranchPicker key={repository.id} repository={repository} query={branches} />
+                {repository?.private ? (
+                  <div role="status">
+                    <Banner
+                      status="info"
+                      title="비공개 저장소는 배포할 수 없습니다"
+                      description="공개 저장소를 선택해 주세요."
+                    />
+                  </div>
+                ) : (
+                  repository && (
+                    <CreateForm key={repository.id} repository={repository} query={branches} />
+                  )
                 )}
               </>
             ) : installations.data ? (
@@ -415,24 +433,240 @@ function RepositoryPicker({
   );
 }
 
-interface BranchPickerProps {
+/** 저장소 이름을 앱 이름 규칙(영문 소문자·숫자·하이픈 32자, 양끝 하이픈 없음)에 맞춘다. */
+export function toAppName(repository: string): string {
+  return repository
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 32)
+    .replace(/-+$/, '');
+}
+
+type Field = 'name' | 'port' | 'path';
+
+const FIELD_ERRORS: Record<string, [Field, string]> = {
+  invalid_name: [
+    'name',
+    '영문 소문자, 숫자, 하이픈만 쓸 수 있고 하이픈으로 시작하거나 끝날 수 없습니다.',
+  ],
+  name_taken: ['name', '이미 사용 중인 이름입니다.'],
+  invalid_port: ['port', '1~65535 사이의 숫자를 입력해 주세요.'],
+  invalid_health_path: ['path', '/로 시작하는 경로를 입력해 주세요.'],
+};
+
+/** 입력 칸 밖에서 알릴 만들기 오류. */
+function explainCreate(
+  error: Error,
+  branch: string,
+  limit: number | undefined,
+): { title: string; description?: ReactNode } {
+  const later = '잠시 후 다시 시도해 주세요.';
+  switch (error instanceof ApiError && error.code) {
+    case 'private_repository':
+      return {
+        title: '비공개 저장소는 배포할 수 없습니다',
+        description: '공개 저장소를 선택해 주세요.',
+      };
+    case 'dockerfile_missing':
+      return {
+        title: '저장소 루트에 Dockerfile이 없습니다',
+        description: `${branch} 브랜치에 Dockerfile을 추가한 뒤 다시 시도해 주세요.`,
+      };
+    case 'app_limit_reached':
+      return {
+        title: limit ? `앱은 ${limit}개까지 만들 수 있습니다` : '만들 수 있는 앱 수를 넘었습니다',
+        description: '더 만들려면 관리자에게 문의해 주세요.',
+      };
+    case 'repository_not_found':
+      return { title: '저장소에 접근할 수 없습니다', description: '다른 저장소를 선택해 주세요.' };
+    case 'branch_not_found':
+      return { title: '브랜치를 찾을 수 없습니다', description: '다른 브랜치를 선택해 주세요.' };
+    case 'github_reconnect_required':
+      return {
+        title: 'GitHub에 다시 연결해 주세요',
+        description: '저장소를 확인하려면 GitHub 연결이 필요합니다.',
+      };
+    case 'github_rate_limited':
+    case 'github_unavailable':
+      return explain(error, '');
+    default:
+      return { title: '앱을 만들지 못했습니다', description: later };
+  }
+}
+
+interface CreateFormProps {
   repository: Repository;
   query: UseQueryResult<Branches>;
 }
 
-function BranchPicker({ repository, query }: BranchPickerProps) {
-  const { full_name: fullName, default_branch: defaultBranch } = repository;
+/** 고른 저장소로 앱을 만드는 폼. 만들면 첫 화면으로 간다. */
+function CreateForm({ repository, query }: CreateFormProps) {
+  const navigate = useNavigate();
+  const apps = useQuery(appsQuery);
+  const create = useCreateApp();
   const [chosen, setChosen] = useState<string>();
+  const [name, setName] = useState(() => toAppName(repository.name));
+  const [port, setPort] = useState('8080');
+  const [path, setPath] = useState('/');
+  const [isAdvancedOpen, setAdvancedOpen] = useState(false);
+  const [isPortNumber, setPortNumber] = useState(true);
+
+  const options = branchOptions(repository, query.data);
+  const branch = [chosen, repository.default_branch].find((each) => each && options.includes(each));
+  // 브랜치가 없거나 읽지 못했으면 고를 브랜치가 없어 만들 수 없다.
+  const canCreate = query.data ? query.data.branches.length > 0 : query.errorUpdatedAt === 0;
+
+  const error = create.error;
+  const code = error instanceof ApiError ? error.code : undefined;
+  const [field, message] = (code && Object.hasOwn(FIELD_ERRORS, code) && FIELD_ERRORS[code]) || [];
+  const fieldError = (which: Field) =>
+    which === 'port' && !isPortNumber
+      ? { type: 'error' as const, message: FIELD_ERRORS.invalid_port?.[1] }
+      : field === which
+        ? { type: 'error' as const, message }
+        : undefined;
+
+  // 고치기 시작하면 지난 오류를 지운다.
+  const edit = (set: (value: string) => void) => (value: string) => {
+    set(value);
+    setPortNumber(true);
+    create.reset();
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!branch) return;
+    if (!/^\d+$/.test(port.trim())) {
+      setPortNumber(false);
+      setAdvancedOpen(true);
+      return;
+    }
+    const slash = repository.full_name.indexOf('/');
+    create.mutate(
+      {
+        name: name.trim(),
+        owner: repository.full_name.slice(0, slash),
+        repo: repository.full_name.slice(slash + 1),
+        branch,
+        port: Number(port),
+        health_path: path.trim(),
+      },
+      {
+        onSuccess: () => navigate('/'),
+        onError: (failed) => {
+          const failedCode = failed instanceof ApiError ? failed.code : undefined;
+          if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
+            setAdvancedOpen(true);
+          }
+        },
+      },
+    );
+  };
+
+  return (
+    <form className={css.form} onSubmit={submit} noValidate aria-labelledby="app-settings">
+      <div className={css.formHead}>
+        <h2 id="app-settings">앱 설정</h2>
+        <p>저장소 루트의 Dockerfile로 빌드합니다.</p>
+      </div>
+      <BranchPicker repository={repository} query={query} value={branch} onChange={setChosen} />
+      {canCreate && branch && (
+        <>
+          <TextInput
+            label="앱 이름"
+            description="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 입력해 주세요."
+            width="100%"
+            autoComplete="off"
+            hasSpellCheck={false}
+            autoCapitalize="none"
+            value={name}
+            onChange={edit(setName)}
+            status={fieldError('name')}
+            statusVariant="detached"
+          />
+          <div className={css.advanced}>
+            <Collapsible
+              trigger={<span className={css.trigger}>고급 설정</span>}
+              chevronPosition="start"
+              isOpen={isAdvancedOpen}
+              onOpenChange={setAdvancedOpen}
+            >
+              <div className={css.advancedFields}>
+                <TextInput
+                  label="포트"
+                  description="앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다."
+                  width="100%"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={port}
+                  onChange={edit(setPort)}
+                  status={fieldError('port')}
+                  statusVariant="detached"
+                />
+                <TextInput
+                  label="준비 확인 경로"
+                  description="새 버전이 이 경로에서 정상 응답하면 주소를 새 버전으로 바꿉니다."
+                  width="100%"
+                  autoComplete="off"
+                  hasSpellCheck={false}
+                  autoCapitalize="none"
+                  value={path}
+                  onChange={edit(setPath)}
+                  status={fieldError('path')}
+                  statusVariant="detached"
+                />
+              </div>
+            </Collapsible>
+          </div>
+          {error && !field && (
+            <div role="alert">
+              <Banner
+                status="error"
+                {...explainCreate(error, branch, apps.data?.limit)}
+                endContent={
+                  code === 'github_reconnect_required' && (
+                    <Button label="GitHub에 다시 연결" size="sm" href={NEW_APP_LOGIN_URL} />
+                  )
+                }
+              />
+            </div>
+          )}
+          <div className={css.submit}>
+            <Button
+              type="submit"
+              label="앱 만들기"
+              variant="primary"
+              isLoading={create.isPending}
+            />
+            <p>{branch} 브랜치의 최신 커밋을 바로 배포하고, 이후 push할 때마다 다시 배포합니다.</p>
+          </div>
+        </>
+      )}
+    </form>
+  );
+}
+
+/** 고를 수 있는 브랜치. 읽는 동안과, 일부만 읽어 기본 브랜치가 빠졌을 때도 기본 브랜치는 고를 수 있다. */
+function branchOptions(repository: Repository, data: Branches | undefined): string[] {
+  const { branches, truncated } = data ?? { branches: [], truncated: false };
+  return (data && !truncated) || branches.includes(repository.default_branch)
+    ? branches
+    : [repository.default_branch, ...branches];
+}
+
+interface BranchPickerProps {
+  repository: Repository;
+  query: UseQueryResult<Branches>;
+  value: string | undefined;
+  onChange: (branch: string) => void;
+}
+
+function BranchPicker({ repository, query, value, onChange }: BranchPickerProps) {
+  const { full_name: fullName } = repository;
   const error = useFailure(query, fullName);
   const region = useRef<HTMLDivElement>(null);
-
   const { branches, truncated } = query.data ?? { branches: [], truncated: false };
-  // 읽는 동안과, 일부만 읽어 기본 브랜치가 빠졌을 때도 기본 브랜치는 고를 수 있다.
-  const options =
-    (query.data && !truncated) || branches.includes(defaultBranch)
-      ? branches
-      : [defaultBranch, ...branches];
-  const value = [chosen, defaultBranch].find((name) => name && options.includes(name));
 
   return (
     <div className={css.section} ref={region} tabIndex={-1}>
@@ -457,9 +691,9 @@ function BranchPicker({ repository, query }: BranchPickerProps) {
             searchPlaceholder="브랜치 검색"
             emptySearchText="검색 결과가 없습니다"
             isLoading={query.data === undefined}
-            options={options}
+            options={branchOptions(repository, query.data)}
             value={value}
-            onChange={setChosen}
+            onChange={onChange}
           />
         )
       )}

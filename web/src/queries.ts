@@ -11,13 +11,17 @@ import {
 } from '@tanstack/react-query';
 import {
   ApiError,
+  type Apps,
   changeStatus,
+  createApp,
   getMe,
+  listApps,
   listBranches,
   listInstallations,
   listRepositories,
   listUsers,
   logout,
+  type NewApp,
   type Status,
   type StatusAction,
   type User,
@@ -34,6 +38,17 @@ export const usersQuery = (status: Status, page: number) =>
     queryFn: ({ signal }) => listUsers(status, page, signal),
     placeholderData: keepPreviousData,
   });
+
+/** 배포가 끝나지 않은 앱이 있으면 결과가 나올 때까지 다시 읽는다. */
+const IN_PROGRESS = new Set(['queued', 'running', 'verifying']);
+export const isDeploying = (apps: Apps | undefined) =>
+  apps?.apps.some(({ last_deployment: last }) => last && IN_PROGRESS.has(last.status)) ?? false;
+
+export const appsQuery = queryOptions({
+  queryKey: ['apps'],
+  queryFn: ({ signal }) => listApps(signal),
+  refetchInterval: (query) => (isDeploying(query.state.data) ? 5_000 : false),
+});
 
 // 실패하면 사용자가 다시 시도할 때까지 GitHub를 부르지 않는다.
 const GITHUB = {
@@ -76,6 +91,8 @@ export function createQueryClient(): QueryClient {
     if (error.code === 'repository_not_found') {
       client.invalidateQueries({ queryKey: ['github', 'repositories'] });
     }
+    if (error.code === 'branch_not_found')
+      client.invalidateQueries({ queryKey: ['github', 'branches'] });
   };
   const client: QueryClient = new QueryClient({
     queryCache: new QueryCache({
@@ -84,7 +101,12 @@ export function createQueryClient(): QueryClient {
         rereadParent(error);
       },
     }),
-    mutationCache: new MutationCache({ onError: recheckMe }),
+    mutationCache: new MutationCache({
+      onError: (error) => {
+        recheckMe(error);
+        rereadParent(error);
+      },
+    }),
     defaultOptions: {
       queries: {
         retry: (count, error) => count < 1 && !(error instanceof ApiError && error.status < 500),
@@ -115,6 +137,7 @@ export function useLogout(onLoggedOut: () => void) {
       // 늦게 도착한 이전 응답이 로그인한 화면을 되살리지 않게 한다.
       await client.cancelQueries();
       client.removeQueries({ queryKey: ['users'] });
+      client.removeQueries(appsQuery);
       client.removeQueries({ queryKey: ['github'] });
       client.setQueryData(meQuery.queryKey, null);
       onLoggedOut();
@@ -134,5 +157,19 @@ export function useChangeStatus(
     onError: callbacks.onError,
     // 목록을 다시 읽을 때까지 진행 중으로 두어, 처리한 사용자의 버튼을 다시 누르지 못하게 한다.
     onSettled: () => client.invalidateQueries({ queryKey: ['users'] }),
+  });
+}
+
+export function useCreateApp() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (app: NewApp) => createApp(app),
+    // 목록을 다 읽은 뒤에 끝나, 첫 화면에 새 앱이 바로 보인다.
+    onSuccess: () => client.invalidateQueries({ ...appsQuery, refetchType: 'all' }),
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === 'app_limit_reached') {
+        client.invalidateQueries(appsQuery);
+      }
+    },
   });
 }

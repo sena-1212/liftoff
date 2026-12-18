@@ -7,7 +7,8 @@ import html from '../index.html?raw';
 import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
 import { createQueryClient, refetchOnWindowReturn } from './queries';
-import { FakeServer, INSTALL_URL, installation, me, repository, user } from './test/server';
+import { toAppName } from './screens/NewApp';
+import { app, FakeServer, INSTALL_URL, installation, me, repository, user } from './test/server';
 
 let server: FakeServer;
 beforeEach(() => {
@@ -134,7 +135,10 @@ describe('상태별 화면', () => {
   test('승인이 취소됐으면 취소됐다고 알린다', async () => {
     server.me = me('revoked');
     open();
-    await status('승인 취소됨 승인이 취소되어 이용할 수 없습니다. 관리자에게 문의해 주세요.');
+    await status(
+      '승인 취소됨 승인이 취소되어 이용할 수 없습니다. 관리자에게 문의해 주세요. ' +
+        '새 배포는 중지되고, 서비스 중인 앱은 계속 응답합니다.',
+    );
     expect(currentStep()).toBe('승인');
     expect(screen.queryByRole('navigation')).toBeNull();
     await click('계정 메뉴');
@@ -145,10 +149,10 @@ describe('상태별 화면', () => {
     server.me = me('approved');
     const router = open();
     await heading('앱');
-    expect(screen.getByText('아직 앱이 없습니다.')).toBeTruthy();
+    await screen.findByText('아직 앱이 없습니다.');
     expect(tabs()).toEqual([['Apps', '/']]);
     fireEvent.click(screen.getByRole('link', { name: '저장소 선택' }));
-    await heading('저장소 선택');
+    await heading('새 앱');
     expect(router.state.location.pathname).toBe('/apps/new');
     expect(screen.getByRole('link', { name: 'Apps' }).ariaCurrent).toBe('true');
   });
@@ -531,7 +535,7 @@ describe('사용자 화면의 파일', () => {
           }),
       ),
     );
-    await heading('앱');
+    await screen.findByText('아직 앱이 없습니다.');
     expect(screen.queryByText('불러오는 중')).toBeNull();
     fireEvent.click(screen.getByRole('link', { name: 'Users' }));
     await screen.findByText('불러오는 중');
@@ -977,7 +981,7 @@ describe('저장소 선택', () => {
     cleanup();
     server.me = me('approved');
     const router = open('/login?to=new-app');
-    await heading('저장소 선택');
+    await heading('새 앱');
     expect(router.state.location.pathname).toBe('/apps/new');
   });
 
@@ -1126,6 +1130,168 @@ describe('저장소 선택', () => {
     expect((await branch()).textContent).toContain('main');
   });
 
+  describe('앱 만들기', () => {
+    const nameInput = () => screen.findByRole('textbox', { name: '앱 이름' });
+    const type = async (name: string, value: string) =>
+      fireEvent.change(await screen.findByRole('textbox', { name }), { target: { value } });
+    const create = () => click('앱 만들기');
+    const posted = (more = {}) => ({
+      name: 'my-app',
+      owner: 'haneul-dev',
+      repo: 'my-app',
+      branch: 'main',
+      port: 8080,
+      health_path: '/',
+      ...more,
+    });
+
+    test('저장소 이름으로 채운 앱 이름을 고쳐 만들면, 첫 화면에 배포 중인 앱이 보인다', async () => {
+      const router = open('/apps/new');
+      await pick('my-app');
+      expect(((await nameInput()) as HTMLInputElement).value).toBe('my-app');
+      expect(screen.getByText(/main 브랜치의 최신 커밋을 바로 배포/)).toBeTruthy();
+      await type('앱 이름', 'my-site');
+      await create();
+      await screen.findByRole('heading', { level: 2, name: 'my-site' });
+      expect(router.state.location.pathname).toBe('/');
+      expect(server.posted).toEqual([posted({ name: 'my-site' })]);
+      expect(screen.getByText('대기 중')).toBeTruthy();
+    });
+
+    test.each([
+      ['My_Blog.v2', 'my-blog-v2'],
+      ['--Hello--World--', 'hello-world'],
+      ['한글', ''],
+      [`${'a'.repeat(31)}-b`, 'a'.repeat(31)],
+    ])('저장소 이름 %s는 앱 이름 %s로 채운다', (name, expected) => {
+      expect(toAppName(name)).toBe(expected);
+    });
+
+    test('고른 브랜치와 고급 설정의 포트·경로로 만든다', async () => {
+      open('/apps/new');
+      await pick('my-app');
+      fireEvent.click(await branch());
+      fireEvent.click(await screen.findByRole('option', { name: 'develop' }));
+      await waitFor(async () => expect((await branch()).textContent).toContain('develop'));
+      expect(screen.getByRole('button', { name: '고급 설정' }).ariaExpanded).toBe('false');
+      await click('고급 설정');
+      expect(
+        ((await screen.findByRole('textbox', { name: '포트' })) as HTMLInputElement).value,
+      ).toBe('8080');
+      await type('포트', '3000');
+      await type('준비 확인 경로', '/healthz');
+      await create();
+      await heading('앱');
+      expect(server.posted).toEqual([
+        posted({ branch: 'develop', port: 3000, health_path: '/healthz' }),
+      ]);
+    });
+
+    test('비공개 저장소를 고르면 만들기 대신 배포할 수 없다고 알린다', async () => {
+      open('/apps/new');
+      await pick(/^secret/);
+      await screen.findByText('비공개 저장소는 배포할 수 없습니다');
+      expect(screen.queryByRole('button', { name: '앱 만들기' })).toBeNull();
+      expect(server.requests.some((each) => each.includes('secret'))).toBe(false);
+    });
+
+    test.each([
+      [400, 'invalid_name', '앱 이름', /하이픈으로 시작하거나 끝날 수 없습니다/],
+      [409, 'name_taken', '앱 이름', '이미 사용 중인 이름입니다.'],
+      [400, 'invalid_port', '포트', '1~65535 사이의 숫자를 입력해 주세요.'],
+      [400, 'invalid_health_path', '준비 확인 경로', '/로 시작하는 경로를 입력해 주세요.'],
+    ])('%i %s: 그 칸에 이유를 보이고, 고치면 지운다', async (status, code, field, text) => {
+      server.fail('POST /api/apps', status, code);
+      open('/apps/new');
+      await pick('my-app');
+      await create();
+      await screen.findByText(text);
+      const input = screen.getByRole('textbox', { name: field });
+      expect(input.ariaInvalid).toBe('true');
+      expect(screen.queryByText('앱을 만들지 못했습니다')).toBeNull();
+      await type(field, 'x');
+      expect(input.ariaInvalid).not.toBe('true');
+    });
+
+    test('포트가 숫자가 아니면 보내지 않고 이유를 보인다', async () => {
+      open('/apps/new');
+      await pick('my-app');
+      await click('고급 설정');
+      await type('포트', '80a');
+      await create();
+      await screen.findByText('1~65535 사이의 숫자를 입력해 주세요.');
+      expect(server.posted).toEqual([]);
+    });
+
+    test.each([
+      [
+        400,
+        'dockerfile_missing',
+        '저장소 루트에 Dockerfile이 없습니다',
+        'main 브랜치에 Dockerfile을 추가한 뒤',
+      ],
+      [
+        400,
+        'private_repository',
+        '비공개 저장소는 배포할 수 없습니다',
+        '공개 저장소를 선택해 주세요.',
+      ],
+      [404, 'branch_not_found', '브랜치를 찾을 수 없습니다', '다른 브랜치를 선택해 주세요.'],
+      [503, 'github_unavailable', 'GitHub에 연결할 수 없습니다', '잠시 후 다시 시도해 주세요.'],
+      [500, 'internal', '앱을 만들지 못했습니다', '잠시 후 다시 시도해 주세요.'],
+    ])('%i %s: 이유를 알리고, 다시 만들 수 있다', async (status, code, title, body) => {
+      server.fail('POST /api/apps', status, code);
+      open('/apps/new');
+      await pick('my-app');
+      await create();
+      expect((await alert(title))?.textContent).toContain(body);
+      server.override.clear();
+      await create();
+      await heading('앱');
+      expect(server.posted).toHaveLength(2);
+    });
+
+    test('GitHub 요청 한도를 넘었으면 다시 할 수 있는 시각을 알린다', async () => {
+      const now = new Date(2026, 11, 18, 15, 0, 30).getTime();
+      const time = vi.spyOn(Date, 'now').mockReturnValue(now);
+      server.fail('POST /api/apps', 429, 'github_rate_limited', { 'Retry-After': '60' });
+      open('/apps/new');
+      await pick('my-app');
+      await create();
+      expect((await alert('GitHub 요청 한도를 초과했습니다'))?.textContent).toContain(
+        '오후 3:02 이후에 다시 시도해 주세요.',
+      );
+      time.mockRestore();
+    });
+
+    test('다시 연결해야 하면 연결 버튼을 보인다', async () => {
+      server.fail('POST /api/apps', 409, 'github_reconnect_required');
+      open('/apps/new');
+      await pick('my-app');
+      await create();
+      await alert('GitHub에 다시 연결해 주세요');
+      expect((await link('GitHub에 다시 연결')).getAttribute('href')).toBe(RECONNECT);
+    });
+
+    test('상한을 넘으면 몇 개까지 만들 수 있는지 알린다', async () => {
+      server.appLimit = 1;
+      open('/apps/new');
+      await pick('my-app');
+      server.apps.push(app('blog', 'haneul-dev/blog'));
+      await create();
+      await alert('앱은 1개까지 만들 수 있습니다');
+      expect(screen.getByText('더 만들려면 관리자에게 문의해 주세요.')).toBeTruthy();
+    });
+
+    test('만드는 동안 승인이 취소되면 가입 상태 화면으로 보낸다', async () => {
+      open('/apps/new');
+      await pick('my-app');
+      server.me = me('revoked');
+      await create();
+      await heading('가입 상태');
+    });
+  });
+
   describe('계정이 여럿이면', () => {
     beforeEach(() => {
       server.installations.push(installation(2, 'moonlight-labs'));
@@ -1220,7 +1386,7 @@ describe('저장소 선택', () => {
       expect((await link('GitHub에 다시 연결')).getAttribute('href')).toBe(RECONNECT);
       expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
       expect(screen.queryByRole('radio')).toBeNull();
-      await heading('저장소 선택');
+      await heading('새 앱');
     },
   );
 
@@ -1309,7 +1475,141 @@ describe('저장소 선택', () => {
     comeBack();
     await heading('앱');
     await act(() => router.navigate('/apps/new'));
-    await heading('저장소 선택');
+    await heading('새 앱');
     expect(screen.queryByRole('radio')).toBeNull();
+  });
+});
+
+describe('앱 목록', () => {
+  const card = async (name: string) => within(await screen.findByRole('article', { name }));
+  const count = () => server.requests.filter((each) => each === 'GET /api/apps').length;
+
+  beforeEach(() => {
+    server.me = me('approved');
+    server.apps = [
+      app('my-app', 'haneul-dev/my-app'),
+      app('blog', 'haneul-dev/blog', 'develop', {
+        serving: false,
+        last_deployment: {
+          status: 'failed',
+          commit_sha: '9d1e0c7aa1',
+          created_at: '2026-12-18T05:00:00Z',
+          failure_reason: 'build failed',
+        },
+      }),
+    ];
+  });
+
+  test('주소·저장소·브랜치와 서비스 여부, 마지막 배포를 따로 보인다', async () => {
+    open();
+    const live = await card('my-app');
+    expect(live.getByRole('link', { name: /^my-app\.apps\.example/ }).getAttribute('href')).toBe(
+      'https://my-app.apps.example',
+    );
+    expect(live.getByRole('link', { name: /^haneul-dev\/my-app/ }).getAttribute('href')).toBe(
+      'https://github.com/haneul-dev/my-app',
+    );
+    expect(live.getByText('main')).toBeTruthy();
+    expect(live.getByText('서비스 중')).toBeTruthy();
+    expect(live.getByText('성공')).toBeTruthy();
+    expect(live.getByText('3f9c1ab')).toBeTruthy();
+
+    const failed = await card('blog');
+    expect(failed.getByText('develop')).toBeTruthy();
+    expect(failed.getByText('서비스 전')).toBeTruthy();
+    expect(failed.getByText('실패')).toBeTruthy();
+    expect(failed.queryByText('build failed')).toBeNull();
+
+    expect(screen.getByText('2 / 3개 사용 중')).toBeTruthy();
+    expect((await screen.findByRole('link', { name: '새 앱' })).getAttribute('href')).toBe(
+      '/apps/new',
+    );
+    expect(screen.queryByRole('figure')).toBeNull();
+  });
+
+  test('상한까지 만들었으면 상한을 알리고 새 앱을 막는다', async () => {
+    server.appLimit = 2;
+    open();
+    await screen.findByText('앱은 2개까지 만들 수 있습니다.');
+    const full = await button('새 앱');
+    expect(full.ariaDisabled === 'true' || (full as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('link', { name: '새 앱' })).toBeNull();
+  });
+
+  test('접근이 끊긴 앱에만 이유와 다시 연결 링크를 보인다', async () => {
+    const reconnect = 'https://github.com/settings/installations/7';
+    server.apps[1] = {
+      ...app('blog', 'haneul-dev/blog'),
+      access: { lost: true, reason: 'installation_suspended', reconnect_url: reconnect },
+    };
+    open();
+    const lost = await card('blog');
+    expect(lost.getByText('저장소에 접근할 수 없어 배포가 중지되었습니다')).toBeTruthy();
+    expect(lost.getByText(/GitHub에서 Liftoff가 일시 중지되었습니다/)).toBeTruthy();
+    expect(lost.getByRole('link', { name: '다시 연결' }).getAttribute('href')).toBe(reconnect);
+    expect((await card('my-app')).queryByRole('link', { name: '다시 연결' })).toBeNull();
+  });
+
+  test('비공개로 바뀐 앱은 배포할 수 없다고 알리고 다시 연결 링크는 두지 않는다', async () => {
+    server.apps[1] = {
+      ...app('blog', 'haneul-dev/blog'),
+      access: { lost: true, reason: 'private_repository' },
+    };
+    open();
+    const lost = await card('blog');
+    expect(lost.getByText('비공개 저장소는 배포할 수 없습니다')).toBeTruthy();
+    expect(lost.queryByRole('link', { name: '다시 연결' })).toBeNull();
+  });
+
+  test('진행 중인 배포가 있을 때만 5초마다 다시 읽는다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const deploying = app('my-app', 'haneul-dev/my-app', 'main', {
+        last_deployment: {
+          status: 'running',
+          commit_sha: 'abcdef1234',
+          created_at: '2026-12-18T06:00:00Z',
+        },
+      });
+      server.apps = [deploying];
+      open();
+      await (await card('my-app')).findByText('배포 중');
+      expect(count()).toBe(1);
+      deploying.last_deployment = {
+        status: 'succeeded',
+        commit_sha: 'abcdef1234',
+        created_at: '2026-12-18T06:00:00Z',
+      };
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await (await card('my-app')).findByText('성공');
+      expect(count()).toBe(2);
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(count()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('목록을 불러오지 못하면 다시 시도할 수 있다', async () => {
+    server.fail('GET /api/apps', 500);
+    server.apps = [];
+    open();
+    await screen.findByText('앱 목록을 불러오지 못했습니다');
+    server.override.clear();
+    await click('다시 시도');
+    await screen.findByText('아직 앱이 없습니다.');
+  });
+
+  test('로그아웃하면 읽은 앱 목록이 남지 않는다', async () => {
+    const router = open();
+    await card('my-app');
+    await clickLogout();
+    await landing();
+    server.me = me('approved');
+    server.override.set('GET /api/apps', () => new Promise(() => undefined));
+    await act(() => router.navigate('/login'));
+    await act(() => router.navigate('/'));
+    await heading('앱');
+    expect(screen.queryByRole('article')).toBeNull();
   });
 });

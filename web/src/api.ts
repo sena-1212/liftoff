@@ -51,7 +51,9 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const res = await fetch(path, {
     ...init,
-    headers: { Accept: 'application/json' },
+    headers: init.body
+      ? { Accept: 'application/json', 'Content-Type': 'application/json' }
+      : { Accept: 'application/json' },
     signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
   });
   if (!res.ok) throw await toApiError(res, `${init.method ?? 'GET'} ${path}`);
@@ -144,4 +146,54 @@ export interface Branches {
 export async function listBranches(fullName: string, signal?: AbortSignal): Promise<Branches> {
   const path = fullName.split('/').map(encodeURIComponent).join('/');
   return (await request(`/api/github/repositories/${path}/branches`, { signal })).json();
+}
+
+export type DeploymentStatus =
+  'queued' | 'running' | 'verifying' | 'succeeded' | 'failed' | 'skipped' | 'canceled';
+
+export interface App {
+  name: string;
+  url: string;
+  repository: { full_name: string; html_url: string };
+  branch: string;
+  port: number;
+  health_path: string;
+  /** 주소에서 응답하는 버전이 있는지. 마지막 배포의 결과와 따로 본다. */
+  serving: boolean;
+  last_deployment: {
+    status: DeploymentStatus;
+    commit_sha: string;
+    created_at: string;
+    failure_reason?: string;
+  } | null;
+  access: { lost: boolean; reason?: string; reconnect_url?: string };
+}
+
+export interface Apps {
+  apps: App[];
+  /** 만들 수 있는 앱 수. */
+  limit: number;
+  count: number;
+}
+
+export async function listApps(signal?: AbortSignal): Promise<Apps> {
+  return (await request('/api/apps', { signal })).json();
+}
+
+export interface NewApp {
+  name: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  port: number;
+  health_path: string;
+}
+
+export async function createApp(app: NewApp): Promise<App> {
+  return (
+    await request('/api/apps', {
+      method: 'POST',
+      body: JSON.stringify(app),
+    })
+  ).json();
 }
