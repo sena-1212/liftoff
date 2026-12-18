@@ -43,9 +43,15 @@ func TestAccess(t *testing.T) {
 				http.NotFound(w, r)
 			case "lookup-error":
 				w.WriteHeader(http.StatusInternalServerError)
-			case "reused":
+			case "reinstalled-suspended":
+				fmt.Fprint(w, `{"id":4,"suspended_at":"today"}`)
+			case "reused", "different-installation":
 				if r.URL.Path == "/repos/o/new/installation" {
-					http.NotFound(w, r)
+					if mode == "different-installation" {
+						fmt.Fprint(w, `{"id":7}`)
+					} else {
+						http.NotFound(w, r)
+					}
 					return
 				}
 				fmt.Fprint(w, `{"id":9}`)
@@ -79,7 +85,7 @@ func TestAccess(t *testing.T) {
 				w.Header().Set("Retry-After", after)
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
-			case "delete", "ok", "reused":
+			case "delete", "ok", "reused", "different-installation", "reinstalled-suspended":
 				if r.URL.Path == "/app/installations/3/access_tokens" {
 					http.NotFound(w, r)
 					return
@@ -88,7 +94,7 @@ func TestAccess(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprint(w, `{"token":"SECRET"}`)
 		case "/repositories/2":
-			if mode == "remove" || mode == "excluded" {
+			if mode == "remove" || mode == "excluded" || mode == "same-installation" {
 				http.NotFound(w, r)
 				return
 			}
@@ -128,6 +134,20 @@ func TestAccess(t *testing.T) {
 		t.Fatal("pending")
 	}
 	worker.AdminIDs = []int64{1}
+	// 이름으로 설치를 찾아도 원래 저장소의 접근을 확인하기 전에는 연결을 바꾸지 않는다.
+	for _, tc := range []struct{ mode, want string }{
+		{"same-installation", removed},
+		{"different-installation", removed},
+		{"reinstalled-suspended", suspended},
+	} {
+		if d := check(tc.mode); d.Failure == "" || d.SHA != "" {
+			t.Fatal(tc.mode, d)
+		}
+		got, err := st.UserAppByName(ctx, user.ID, a.Name)
+		if err != nil || got.AccessLostReason != tc.want || got.FullName != p.FullName || got.InstallationID != p.InstallationID {
+			t.Fatal(tc.mode, got.AccessLostReason, got.FullName, got.InstallationID, err)
+		}
+	}
 	if check("ok").SHA != "latest" {
 		t.Fatal("admin")
 	}
