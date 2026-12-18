@@ -135,7 +135,7 @@ func TestProxyUnreadableHoldsQueuedWork(t *testing.T) {
 // 기준 21: 대기 중인 작업이 있으면 그 작업보다 먼저 복구되고, 복구가 뒤이은 배포의 대상을 덮어쓰지 않는다.
 // 복구 등록을 허락받은 직후 그 서버가 죽어도, 대기 중이던 배포는 그 등록이 끝난 뒤에 시작하고 대상은 그 배포의 것이 된다.
 func TestProxyRepairSurvivesServerKill(t *testing.T) {
-	s := newSystem(t, systemOptions{servers: 2, relay: true, lease: "3s", checkInterval: "60s", proxy: newOwnProxy(t)})
+	s := newSystem(t, systemOptions{servers: 2, lease: "3s", checkInterval: "60s", proxy: newOwnProxy(t)})
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)

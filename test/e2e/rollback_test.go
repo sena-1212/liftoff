@@ -304,7 +304,7 @@ func TestRollbackSurvivesServerRestart(t *testing.T) {
 		t.Fatalf("after the restart the rollback is %s and paused is %t; want queued and paused", got, s.paused(app))
 	}
 	wantAnswer(t, app, v2, b)
-	s.agent = s.startAgent("agent-restarted", s.serverURL, s.token)
+	s.agent = s.startAgent("agent-restarted", s.agentURL, s.token)
 	s.waitStatus(app, rb, "succeeded", deployWait)
 	wantAnswer(t, app, v1, a)
 	if !s.paused(app) {

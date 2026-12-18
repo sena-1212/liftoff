@@ -135,8 +135,8 @@ type system struct {
 	serverURL string // 시험이 요청을 보내는 서버. 처음에는 첫 서버다
 	servers   []*server
 	agent     *process // 기본 머신의 에이전트. noAgent면 nil
-	agentURL  string   // 에이전트가 연결하는 주소. 중계기가 있으면 중계기다
-	relay     *relay   // 서버와 에이전트 사이의 중계기. opts.relay일 때만 있다
+	agentURL  string   // 에이전트가 연결하는 주소. 중계기의 주소다
+	relay     *relay   // 서버와 에이전트 사이의 중계기. 서버를 다시 띄워도 에이전트는 이 주소로 다시 연결한다
 	agents    int      // 에이전트를 띄운 횟수. 로그 이름에 쓴다
 	token     string   // 기본 머신의 에이전트 토큰
 	holdDir   string
@@ -151,7 +151,6 @@ type system struct {
 type server struct {
 	proc *process
 	id   string // 작업 차례를 잡을 때 쓰는 서버 ID
-	addr string
 	url  string
 }
 
@@ -161,7 +160,6 @@ type systemOptions struct {
 	servers       int    // 서버 수. 기본 1
 	noAgent       bool   // 에이전트를 띄우지 않는다
 	lease         string // 작업 차례의 임대 시간. 비우면 서버 기본값
-	relay         bool   // 에이전트가 중계기를 거쳐 서버에 연결한다
 	checkInterval string // 프록시 점검 주기. 비우면 서버 기본값
 	silence       string // 에이전트가 명령을 실행 중이라고 알리지 않아도 기다리는 시간. 비우면 서버 기본값
 	grace         string // 종료 신호 뒤 진행 중인 작업을 기다리는 한도. 비우면 서버 기본값
@@ -277,11 +275,10 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	t.Cleanup(s.cleanupApps)
 	s.startServers()
 	s.token = s.machineToken("default")
-	s.agentURL = s.serverURL
-	if opts.relay {
-		s.relay = newRelay(t, s.serverURL)
-		s.agentURL = s.relay.url
-	}
+	// 운영에서 에이전트가 서버 앞의 고정 주소로 연결하듯, 에이전트는 시험이 가진 중계기 주소로 연결한다.
+	// 서버는 띄울 때마다 새 포트를 받고, 중계기는 그 서버로 넘긴다.
+	s.relay = newRelay(t, s.serverURL)
+	s.agentURL = s.relay.url
 	if !opts.noAgent {
 		s.agent = s.startAgent("agent", s.agentURL, s.token)
 	}
@@ -299,12 +296,20 @@ func (s *system) startServers() {
 	s.serverURL = s.servers[0].url
 }
 
+// useServer는 시험의 요청과 에이전트의 연결을 srv로 보낸다.
+func (s *system) useServer(srv *server) {
+	s.serverURL = srv.url
+	if s.relay != nil {
+		s.relay.setUpstream(srv.url)
+	}
+}
+
 // startServer는 서버 한 대를 OS가 고른 빈 포트에 띄운다.
 func (s *system) startServer(i int) *server {
 	s.t.Helper()
 	id := fmt.Sprintf("server-%d-%d", s.starts, i+1)
-	p, addr := s.startServerAt(id, "127.0.0.1:0")
-	return &server{proc: p, id: id, addr: addr, url: "http://" + addr}
+	p, url := s.startServerProcess(id)
+	return &server{proc: p, id: id, url: url}
 }
 
 // holder는 앱의 작업 차례를 잡고 있는 서버다. 아무도 잡고 있지 않으면 nil이다.
@@ -336,10 +341,7 @@ func (s *system) killHolder(app string) {
 	held.proc.kill()
 	for _, srv := range s.servers {
 		if srv != held {
-			s.serverURL = srv.url
-			if s.relay != nil {
-				s.relay.setUpstream(srv.url)
-			}
+			s.useServer(srv)
 			return
 		}
 	}
@@ -438,7 +440,7 @@ func (s *system) proxyMismatch(app string) bool {
 	return mismatch
 }
 
-// restartServers는 서버를 모두 강제로 멈춘 뒤 같은 주소로 다시 띄운다. 에이전트는 그대로 다시 연결한다.
+// restartServers는 서버를 모두 강제로 멈춘 뒤 다시 띄운다. 에이전트는 그대로 중계기를 거쳐 다시 연결한다.
 func (s *system) restartServers() {
 	s.t.Helper()
 	s.starts++
@@ -446,8 +448,19 @@ func (s *system) restartServers() {
 		srv.proc.kill()
 	}
 	for i, srv := range s.servers {
-		srv.id = fmt.Sprintf("server-%d-%d", s.starts, i+1)
-		srv.proc, _ = s.startServerAt(srv.id, srv.addr)
+		s.restartServer(srv, fmt.Sprintf("server-%d-%d", s.starts, i+1))
+	}
+}
+
+// restartServer는 멈춘 서버 srv를 id로 새 포트에 다시 띄운다. 시험이 그 서버를 쓰고 있었으면 요청과
+// 에이전트의 연결도 새 포트로 보낸다.
+func (s *system) restartServer(srv *server, id string) {
+	s.t.Helper()
+	current := s.serverURL == srv.url
+	srv.id = id
+	srv.proc, srv.url = s.startServerProcess(id)
+	if current {
+		s.useServer(srv)
 	}
 }
 
@@ -539,10 +552,9 @@ func dockerHost(t *testing.T) string {
 	return docker(t, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
 }
 
-// startServerAt은 서버를 addr에 띄우고, 연결을 받기 시작하면 실제로 받는 주소와 함께 돌려준다.
-// addr의 포트가 0이면 서버가 OS가 고른 포트로 연다(httptest.NewServer와 같은 방식). 재시작처럼 정해진 주소를
-// 다시 쓸 때는 그 주소를 그대로 넘긴다.
-func (s *system) startServerAt(name, addr string) (*process, string) {
+// startServerProcess는 서버를 OS가 고른 빈 포트에 띄우고(httptest.NewServer와 같은 방식), 연결을 받기
+// 시작하면 서버가 LIFTOFF_LISTEN_ADDR_FILE에 쓴 실제 주소의 URL과 함께 돌려준다.
+func (s *system) startServerProcess(name string) (*process, string) {
 	s.t.Helper()
 	addrFile := filepath.Join(s.t.TempDir(), name+".addr")
 	env := []string{
@@ -560,7 +572,7 @@ func (s *system) startServerAt(name, addr string) (*process, string) {
 		"LIFTOFF_GITHUB_APP_WEBHOOK_SECRET=e2e-app-secret",
 		"LIFTOFF_ENCRYPTION_KEY=" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		"LIFTOFF_ADMIN_GITHUB_IDS=1",
-		"LIFTOFF_LISTEN_ADDR=" + addr,
+		"LIFTOFF_LISTEN_ADDR=127.0.0.1:0",
 		"LIFTOFF_LISTEN_ADDR_FILE=" + addrFile,
 		"LIFTOFF_SERVER_ID=" + name,
 		"LIFTOFF_APP_DOMAIN=" + s.opts.appDomain,
@@ -586,7 +598,7 @@ func (s *system) startServerAt(name, addr string) (*process, string) {
 	eventually(s.t, 20*time.Second, name+" to listen", func() bool {
 		select {
 		case <-p.done:
-			s.t.Fatalf("%s exited before listening on %s:\n%s", name, addr, tailFile(p.log, 20))
+			s.t.Fatalf("%s exited before listening:\n%s", name, tailFile(p.log, 20))
 		default:
 		}
 		data, err := os.ReadFile(addrFile)
@@ -602,7 +614,7 @@ func (s *system) startServerAt(name, addr string) (*process, string) {
 		resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	})
-	return p, listening
+	return p, "http://" + listening
 }
 
 // rollback은 target 기록으로 롤백을 요청한다.

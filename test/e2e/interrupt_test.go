@@ -67,7 +67,7 @@ func TestInterruptedWorkIsSettledNotRerun(t *testing.T) {
 
 func runInterruption(t *testing.T, point interruption, fault string, first bool) {
 	s := newSystem(t, systemOptions{
-		servers: 2, relay: true, lease: "3s", silence: "4s", checkInterval: "2s",
+		servers: 2, lease: "3s", silence: "4s", checkInterval: "2s",
 		deployTimeout: "10s", drainTimeout: "2s",
 	})
 	repo := newRepo(t)
