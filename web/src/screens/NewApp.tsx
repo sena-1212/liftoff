@@ -6,7 +6,7 @@ import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Selector } from '@astryxdesign/core/Selector';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { type UseQueryResult, useQuery } from '@tanstack/react-query';
+import { type UseQueryResult, useIsMutating, useQuery } from '@tanstack/react-query';
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -26,6 +26,7 @@ import { Loading } from '../components/Loading';
 import {
   appsQuery,
   branchesQuery,
+  CREATE_APP_KEY,
   installationsQuery,
   meQuery,
   repositoriesQuery,
@@ -81,6 +82,8 @@ function Source({ me }: { me: Me }) {
     ({ error }) => error instanceof ApiError && error.code === 'github_reconnect_required',
   );
   const panel = useRef<HTMLDivElement>(null);
+  // 앱을 만드는 동안 다른 저장소를 고르면 새 폼이 열려 앱을 하나 더 만들 수 있다.
+  const isCreating = useIsMutating({ mutationKey: CREATE_APP_KEY }) > 0;
 
   return (
     <AppFrame me={me} title="새 앱">
@@ -113,6 +116,7 @@ function Source({ me }: { me: Me }) {
                   query={repositories}
                   value={repositoryId}
                   onChange={setRepositoryId}
+                  isDisabled={isCreating}
                 />
                 <Help url={installations.data.install_url} />
                 {repository?.private ? (
@@ -324,6 +328,7 @@ interface RepositoryPickerProps {
   query: UseQueryResult<Repositories>;
   value: number | undefined;
   onChange: (id: number) => void;
+  isDisabled: boolean;
 }
 
 function RepositoryPicker({
@@ -333,6 +338,7 @@ function RepositoryPicker({
   query,
   value,
   onChange,
+  isDisabled,
 }: RepositoryPickerProps) {
   const [search, setSearch] = useState('');
   const error = useFailure(query, String(account.id));
@@ -362,6 +368,7 @@ function RepositoryPicker({
           }))}
           value={String(account.id)}
           onChange={(id) => onAccount(Number(id))}
+          isDisabled={isDisabled}
         />
         <TextInput
           type="search"
@@ -376,6 +383,7 @@ function RepositoryPicker({
           hasClear
           value={search}
           onChange={setSearch}
+          isDisabled={isDisabled}
         />
       </div>
       {error && <Failure error={error} what="저장소를" query={query} region={region} />}
@@ -398,6 +406,7 @@ function RepositoryPicker({
             size="sm"
             value={String(value ?? '')}
             onChange={(id) => onChange(Number(id))}
+            isDisabled={isDisabled}
           >
             {found.map(({ id, name, private: isPrivate }) => (
               <RadioListItem

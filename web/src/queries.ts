@@ -160,9 +160,13 @@ export function useChangeStatus(
   });
 }
 
+/** 앱 만들기 요청. 진행 중인지는 `useIsMutating({ mutationKey })`로 다른 곳에서도 본다. */
+export const CREATE_APP_KEY = ['apps', 'create'];
+
 export function useCreateApp() {
   const client = useQueryClient();
   return useMutation({
+    mutationKey: CREATE_APP_KEY,
     mutationFn: (app: NewApp) => createApp(app),
     // 목록을 다 읽은 뒤에 끝나, 첫 화면에 새 앱이 바로 보인다.
     onSuccess: () => client.invalidateQueries({ ...appsQuery, refetchType: 'all' }),

@@ -1255,6 +1255,38 @@ describe('저장소 선택', () => {
       expect(router.state.location.pathname).toBe('/');
     });
 
+    test('만드는 동안에는 계정·검색·저장소 목록도 막아 다른 저장소의 폼이 열리지 않는다', async () => {
+      let finish = () => {};
+      server.override.set(
+        'POST /api/apps',
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve({ status: 201, body: app('my-app', 'haneul-dev/my-app') });
+          }),
+      );
+      open('/apps/new');
+      await pick('my-app');
+      await create();
+      await waitFor(() => expect(server.posted).toHaveLength(1));
+      const disabled = (element: HTMLElement) =>
+        element.ariaDisabled === 'true' || (element as HTMLInputElement).disabled;
+      expect(disabled(await account())).toBe(true);
+      expect(disabled(await screen.findByRole('searchbox', { name: '저장소 검색' }))).toBe(true);
+      for (const radio of screen.getAllByRole('radio')) expect(disabled(radio)).toBe(true);
+
+      await pick('blog');
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(((await repo('my-app')) as HTMLInputElement).checked).toBe(true);
+      expect(((await repo('blog')) as HTMLInputElement).checked).toBe(false);
+      expect(((await nameInput()) as HTMLInputElement).value).toBe('my-app');
+      expect(server.requests).not.toContain(
+        'GET /api/github/repositories/haneul-dev/blog/branches',
+      );
+      finish();
+      await heading('앱');
+      expect(server.posted).toHaveLength(1);
+    });
+
     test('고른 브랜치가 다시 읽은 뒤 없어지면 기본 브랜치로 바꾸지 않고 다시 고르게 한다', async () => {
       open('/apps/new');
       await pick('my-app');
