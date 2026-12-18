@@ -40,8 +40,12 @@ func TestAccess(t *testing.T) {
 				http.NotFound(w, r)
 			case "error":
 				http.Error(w, "SECRET", 500)
-			case "limit":
-				w.Header().Set("Retry-After", "601")
+			case "limit", "minute":
+				after := "61"
+				if mode == "minute" {
+					after = "60"
+				}
+				w.Header().Set("Retry-After", after)
 				w.WriteHeader(429)
 			default:
 				fmt.Fprint(w, `{"id":4}`)
@@ -138,10 +142,13 @@ func TestAccess(t *testing.T) {
 	if check("branch").Failure == "" || check("limit").Failure == "" {
 		t.Fatal("missing failure")
 	}
-	for i := 0; i < 5; i++ {
+	if d := check("minute"); d.RetryAfter != time.Minute || d.Failure != "" {
+		t.Fatal("one minute", d)
+	}
+	for i, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, 0} {
 		p.Attempts = i
 		d := check("error")
-		if i < 4 && d.RetryAfter != 10*time.Second<<i || i == 4 && d.Failure == "" {
+		if d.RetryAfter != want || (d.Failure != "") != (i == 4) {
 			t.Fatal(i, d)
 		}
 	}

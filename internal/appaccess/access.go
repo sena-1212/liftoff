@@ -25,12 +25,12 @@ const (
 	private   = "private_repository"
 )
 
-func retryDelay(attempts int, err error) time.Duration {
+func retryDelay(attempts int, err error, maxDelay time.Duration) time.Duration {
 	var limit *github.RateLimitError
 	if errors.As(err, &limit) {
 		return limit.RetryAfter
 	}
-	return min(10*time.Second<<min(attempts, 5), 5*time.Minute)
+	return min(10*time.Second<<min(attempts, 5), maxDelay)
 }
 
 // check는 확인이 끝난 경우에만 접근 상태를 저장한다. 설치 토큰은 이 확인에서만 쓴다.
@@ -100,8 +100,10 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 		}
 		err = branchErr
 	}
-	delay := retryDelay(p.Attempts, err)
-	if p.Attempts >= 4 || delay > 10*time.Minute {
+	// 앱의 다음 차례를 미루면 프록시 점검과 확정도 함께 미뤄진다.
+	const maxWait = time.Minute
+	delay := retryDelay(p.Attempts, err, maxWait)
+	if p.Attempts >= 4 || delay > maxWait {
 		return queue.Decision{Failure: "GitHub에서 배포할 저장소를 확인하지 못했습니다."}, nil
 	}
 	return queue.Decision{RetryAfter: delay}, nil
@@ -116,7 +118,7 @@ func (w Worker) process(ctx context.Context) error {
 	defer cancel()
 	_, _, _, err = w.check(ctx, read, c)
 	if err != nil {
-		return w.Store.RetryAccessCheck(ctx, c, retryDelay(c.Attempts, err))
+		return w.Store.RetryAccessCheck(ctx, c, retryDelay(c.Attempts, err, 5*time.Minute))
 	}
 	return nil
 }
