@@ -5,7 +5,6 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -79,43 +78,25 @@ func newProxyFactsOwnProxy(t *testing.T) *proxyFacts {
 	docker(t, "volume", "create", name)
 	t.Cleanup(func() { tryDocker("volume", "rm", "-f", name) })
 	t.Cleanup(func() { tryDocker("rm", "-f", name) })
-	addr := startOwnProxy(t, name, name, "")
+	addr := startOwnProxy(t, name, name)
 	return newProxyFactsOn(t, name, "http://"+addr)
 }
 
 // startOwnProxy는 name 프록시를 공용 프록시와 같은 이미지·네트워크로 띄우고 호스트에 열린 주소를 돌려준다. 상태 볼륨은 volume이다.
-// fixedAddr가 비어 있지 않으면 그 주소에 연다(같은 주소로 프록시를 다시 만들 때).
-func startOwnProxy(t *testing.T, name, volume, fixedAddr string) string {
+// 호스트 포트는 Docker가 빈 포트로 고른다. 재시작하면 바뀌므로 쓰는 쪽은 재시작 뒤 주소를 다시 받는다(restartProxyContainer).
+func startOwnProxy(t *testing.T, name, volume string) string {
 	t.Helper()
 	image := docker(t, "inspect", proxyContainer, "--format", "{{.Config.Image}}")
-	// Docker가 고르는 포트(-p 127.0.0.1::80)는 컨테이너를 재시작하면 바뀌므로 빈 포트를 골라 고정한다.
-	// 고른 뒤 Docker가 바인딩하기 전에 다른 프로세스가 그 포트를 잡을 수 있어, 바인딩에 실패하면 새 포트로 다시 띄운다.
-	var addr string
-	for attempt := 1; ; attempt++ {
-		addr = fixedAddr
-		if addr == "" {
-			l, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			addr = l.Addr().String()
-			l.Close()
-		}
-		out, err := tryDocker("run", "-d", "--name", name, "--network", proxyNetwork, "--restart", "unless-stopped",
-			"-p", addr+":80", "-v", volume+":/home/kamal-proxy/.config/kamal-proxy", image)
-		if err == nil {
-			break
-		}
-		tryDocker("rm", "-f", name) // 바인딩에 실패한 컨테이너도 만들어진 채로 이름을 잡고 있다
-		portTaken := strings.Contains(out, "address already in use") || strings.Contains(out, "port is already allocated")
-		if !portTaken || attempt == 3 {
-			t.Fatalf("docker run proxy on %s (attempt %d): %v\n%s", addr, attempt, err, out)
-		}
-		if fixedAddr != "" {
-			time.Sleep(time.Second) // 방금 지운 프록시의 포트가 풀리기를 기다린다
-		}
-	}
+	docker(t, "run", "-d", "--name", name, "--network", proxyNetwork, "--restart", "unless-stopped",
+		"-p", "127.0.0.1::80", "-v", volume+":/home/kamal-proxy/.config/kamal-proxy", image)
 	waitProxyAnswers(t, name, "proxy to answer after start")
+	return proxyAddr(t, name)
+}
+
+// proxyAddr는 프록시의 80 포트가 호스트에 열린 주소다.
+func proxyAddr(t *testing.T, proxy string) string {
+	t.Helper()
+	addr, _, _ := strings.Cut(docker(t, "port", proxy, "80/tcp"), "\n")
 	return addr
 }
 
@@ -296,10 +277,25 @@ func (f *proxyFacts) proxyStartedAt() string {
 	return docker(f.t, "inspect", f.proxy, "--format", "{{.State.StartedAt}}")
 }
 
-func restartProxyContainer(t *testing.T, proxy string) {
+// restartProxyContainer는 프록시 컨테이너를 재시작하고 새로 열린 호스트 주소를 돌려준다.
+func restartProxyContainer(t *testing.T, proxy string) string {
 	t.Helper()
-	docker(t, "restart", proxy)
-	waitProxyAnswers(t, proxy, "proxy to answer after restart")
+	return proxyLifecycle(t, proxy, "restart")
+}
+
+// proxyLifecycle은 프록시 컨테이너를 action(restart, start)으로 다시 띄우고, 응답하면 새로 열린 호스트 주소를 돌려준다.
+// Docker가 호스트 포트를 새로 고르므로 이전 주소는 쓰지 않는다.
+func proxyLifecycle(t *testing.T, proxy, action string) string {
+	t.Helper()
+	docker(t, action, proxy)
+	waitProxyAnswers(t, proxy, "proxy to answer after "+action)
+	return proxyAddr(t, proxy)
+}
+
+// restartProxy는 이 시험 전용 프록시를 재시작하고 요청을 새 주소로 보낸다.
+func (f *proxyFacts) restartProxy() {
+	f.t.Helper()
+	f.url = "http://" + restartProxyContainer(f.t, f.proxy)
 }
 
 func waitProxyAnswers(t *testing.T, proxy, what string) {
@@ -417,7 +413,7 @@ func TestProxyFactsRestartDuringHealthWait(t *testing.T) {
 
 	execID, cmdID := f.startDeploy(slow, "30s", "2s")
 	sampleControl(t, slow, appPort, "checked")
-	restartProxyContainer(t, f.proxy)
+	f.restartProxy()
 
 	if res := f.waitExecDone(execID); res.ExitCode != 137 {
 		t.Fatalf("exec after proxy restart = %+v, want exit code 137", res)
@@ -459,7 +455,7 @@ func TestProxyFactsRestartDuringDrain(t *testing.T) {
 	if res := f.inspectExec(execID); !res.Running {
 		t.Fatalf("exec = %+v, want still running while the old target drains", res)
 	}
-	restartProxyContainer(t, f.proxy)
+	f.restartProxy()
 
 	if res := f.waitExecDone(execID); res.ExitCode != 137 {
 		t.Fatalf("exec after proxy restart = %+v, want exit code 137", res)

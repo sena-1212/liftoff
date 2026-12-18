@@ -188,8 +188,7 @@ type systemOptions struct {
 type ownProxy struct {
 	t       *testing.T
 	name    string
-	addr    string
-	url     string
+	url     string // 호스트에 열린 주소. 재시작·재생성 때마다 바뀐다
 	volumes []string
 }
 
@@ -203,25 +202,24 @@ func newOwnProxy(t *testing.T) *ownProxy {
 			tryDocker("volume", "rm", "-f", v)
 		}
 	})
-	p.start("")
+	p.start()
 	return p
 }
 
-// start는 새 상태 볼륨으로 프록시를 띄운다. addr이 있으면 그 주소로 연다.
-func (p *ownProxy) start(addr string) {
+// start는 새 상태 볼륨으로 프록시를 띄운다.
+func (p *ownProxy) start() {
 	p.t.Helper()
 	volume := fmt.Sprintf("%s-%d", p.name, len(p.volumes))
 	docker(p.t, "volume", "create", volume)
 	p.volumes = append(p.volumes, volume)
-	p.addr = startOwnProxy(p.t, p.name, volume, addr)
-	p.url = "http://" + p.addr
+	p.url = "http://" + startOwnProxy(p.t, p.name, volume)
 }
 
 // recreate는 프록시 컨테이너를 지우고 새 볼륨으로 다시 만든다. 앱 네트워크 연결과 대상 등록이 모두 사라진다.
 func (p *ownProxy) recreate() {
 	p.t.Helper()
 	docker(p.t, "rm", "-f", p.name)
-	p.start(p.addr)
+	p.start()
 }
 
 // proxyBase는 이 시스템이 쓰는 프록시의 HTTP 주소다.
@@ -246,7 +244,13 @@ func (s *system) restartProxy() {
 	if s.opts.proxy == nil {
 		s.t.Fatal("restartProxy needs a test-only proxy (systemOptions.proxy)")
 	}
-	restartProxyContainer(s.t, s.opts.proxy.name)
+	s.opts.proxy.url = "http://" + restartProxyContainer(s.t, s.opts.proxy.name)
+}
+
+// startStoppedProxy는 멈춰 둔 시험 전용 프록시를 다시 시작하고 요청을 새 주소로 보낸다.
+func (s *system) startStoppedProxy() {
+	s.t.Helper()
+	s.opts.proxy.url = "http://" + proxyLifecycle(s.t, s.opts.proxy.name, "start")
 }
 
 // proxyName은 이 시스템이 쓰는 프록시 컨테이너의 이름이다.

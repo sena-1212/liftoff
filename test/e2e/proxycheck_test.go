@@ -19,7 +19,7 @@ import (
 func (s *system) loseApp(app string) {
 	s.t.Helper()
 	docker(s.t, "exec", s.proxyName(), "kamal-proxy", "remove", app)
-	restartProxyContainer(s.t, s.proxyName())
+	s.restartProxy()
 	if got := requestAppAt(s.t, s.proxyBase(), s.appHost(app), "/"); got.Status != http.StatusNotFound {
 		s.t.Fatalf("app answered %+v after the proxy lost it, want 404", got)
 	}
@@ -124,7 +124,7 @@ func TestProxyUnreadableHoldsQueuedWork(t *testing.T) {
 	}
 	wantContainers(t, app, a)
 
-	docker(t, "start", s.proxyName())
+	s.startStoppedProxy()
 	s.waitStatus(app, id, "succeeded", deployWait)
 	s.wantAnswer(app, v2, id)
 	if n := s.appCommands(app, "register"); n != 0 || s.proxyMismatch(app) {
