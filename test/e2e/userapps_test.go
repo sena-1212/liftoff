@@ -43,6 +43,8 @@ func testUserApp(t *testing.T, custom bool) {
 	var lost atomic.Bool
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/user/installations":
+			fmt.Fprint(w, `{"installations":[{"id":3}]}`)
 		case "/repos/o/r", "/repositories/2":
 			fmt.Fprint(w, `{"id":2,"full_name":"o/r"}`)
 		case "/repos/o/r/installation":

@@ -28,12 +28,24 @@ func TestUserApps(t *testing.T) {
 	newBrowser(t).wantError(login, "/api/apps", 401, "not_logged_in")
 	user.wantError(login, "/api/apps", 403, "approval_required")
 	admin.send(login, "POST", approvePath(userID(t, login, 2)), nil)
+	other := newBrowser(t)
+	other.login(login, gh, account(3, "other"))
+	admin.send(login, "POST", approvePath(userID(t, login, 3)), nil)
+	gh.mu.Lock()
+	gh.installations = map[int64][]fakeInstallation{
+		1: {{id: 3, login: "o"}},
+		2: {{id: 3, login: "o"}},
+		3: {{id: 4, login: "other"}},
+	}
+	gh.mu.Unlock()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/user/installations":
+			gh.handle(w, r)
 		case "/repos/o/r":
 			fmt.Fprint(w, `{"id":7,"full_name":"o/r"}`)
 		case "/repos/o/private":
@@ -66,6 +78,10 @@ func TestUserApps(t *testing.T) {
 	}
 	a, b := startWebServer(t, dsn, gh, configure), startWebServer(t, dsn, gh, configure)
 	const body = `{"name":"blog","owner":"o","repo":"r","branch":"main"}`
+	// 공개 저장소와 App 설치가 모두 조회돼도 요청자의 설치 목록에 없으면 만들 수 없다.
+	if w := other.postApp(a, body); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "repository_not_found") {
+		t.Errorf("another user's installation: %d %s", w.Code, w.Body)
+	}
 	for _, tc := range []struct {
 		from, to, code string
 		status         int

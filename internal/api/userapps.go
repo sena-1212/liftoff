@@ -141,7 +141,11 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		}
 		missing = "repository_not_found"
 		installation, err = s.GitHubApp.InstallationID(ctx, repo.FullName)
-		return err
+		if err != nil {
+			return err
+		}
+		// App JWT로는 다른 사용자의 설치도 찾을 수 있다.
+		return s.checkUserInstallation(ctx, token, installation)
 	})
 	if errors.Is(err, github.ErrNotFound) {
 		if missing == "dockerfile_missing" {
