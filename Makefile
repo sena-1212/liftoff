@@ -3,6 +3,7 @@ export LIFTOFF_TEST_DATABASE_URL ?= postgres://liftoff:liftoff@127.0.0.1:15432/l
 
 # CI(.github/workflows/checks.yml의 lint job)와 같은 golangci-lint 버전.
 GOLANGCI_LINT_VERSION ?= v2.15.0
+E2E_BIN_DIR := $(CURDIR)/bin/e2e
 
 .PHONY: dev-up dev-down build test e2e lint image web-dev web-check
 
@@ -21,7 +22,9 @@ test: ## go vet과 단위 테스트. 테스트 하나: make test RUN=TestName PK
 
 e2e: ## 실제 Docker와 kamal-proxy를 쓰는 시험. 일부만: make e2e RUN='ProxyFacts'
 	go vet -tags e2e ./test/e2e/
-	go test -tags e2e -count=1 -timeout 30m $(if $(RUN),-run '$(RUN)') ./test/e2e/
+	mkdir -p "$(E2E_BIN_DIR)"
+	go build -o "$(E2E_BIN_DIR)/" ./cmd/...
+	LIFTOFF_E2E_BIN_DIR="$(E2E_BIN_DIR)" go test -tags e2e -count=1 -timeout 30m $(if $(RUN),-run '$(RUN)') ./test/e2e/
 
 lint: ## CI와 같은 버전의 golangci-lint를 Docker로 실행한다(.golangci.yml)
 	docker run --rm -v "$(CURDIR)":/app -w /app -v liftoff-golangci-cache:/root/.cache \
