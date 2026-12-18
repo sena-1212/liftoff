@@ -1,0 +1,33 @@
+# go-test-cleanup
+
+## 바뀌는 파일
+- `internal/queue/queue.go`, `internal/queue/queue_test.go`, `internal/queue/timeouts_test.go`, `internal/queue/limits_test.go`
+- `internal/remote/timeouts_test.go`, `internal/remote/` 아래 `*_test.go`(잠금 헬퍼)
+- `internal/api/users_test.go`, `internal/api/api_test.go`, `internal/api/apps_internal_test.go`, `internal/api/requestlog_test.go`, `internal/api/timeouts_test.go`, `internal/api/auth_internal_test.go`
+- `internal/store/timeouts_test.go`, `internal/agent/switch_test.go`, `internal/agent/grant_test.go`, `internal/deploy/deploy_test.go`, `internal/dockerrt/` 아래 `*_test.go`
+- `cmd/liftoff-server/main_test.go`, `cmd/liftoff-agent/main_test.go`
+- `test/e2e/history_test.go`, `test/e2e/rollback_test.go`, `test/e2e/cluster_test.go`, `test/e2e/proxycheck_test.go`, `test/e2e/proxyfacts_test.go`
+- `plan/go-test-cleanup.md`
+
+## 작업 순서
+- [ ] 1. **빠진 시험 보강.** 앱별 동시성 시험(`TestClaimConcurrently` 등)을 실제 운영 경로인 `ClaimTurn`+`StartNext`로 바꾸고, 시험에서만 쓰는 `ClaimNext`를 지운다. 파일: `internal/queue/queue.go`, `internal/queue/queue_test.go`. 확인: `make test PKG=./internal/queue/`를 `-race`로 돌리고, 차례 잡기의 잠금을 일부러 빼면 실패하는지 본다.
+- [ ] 2. **잘못된 단언과 타임아웃 중복.** queue·remote·e2e 세 층에 겹친 "시작 때 고정한 타임아웃" 시험을 한 층만 남긴다. 항상 참인 단언은 동작이 깨지면 실패하는 단언으로 바꾼다. 파일: `internal/queue/timeouts_test.go`, `internal/remote/timeouts_test.go`. 확인: 같은 명령에 더해, 타임아웃 고정을 일부러 깨면 남긴 시험이 실패하는지 본다.
+- [ ] 3. **e2e 층 중복 정리.** 아래 층이 같은 분기를 이미 확인하는 e2e를 지우거나 합친다(`TestHistoryShowsEveryState`, `TestResumePicksCanceledAutoButNotRedeploy`, `TestAgentOfflineQueuesWithReason`, rollback·redeploy 거절 목록, proxycheck·proxyfacts 일부). 거절 목록은 api에 "오류 → HTTP 코드" 표 시험 하나로 옮긴다. 시험 주석에 적힌 spec "기준 N"은 남는 시험으로 옮겨 적는다. 파일: `test/e2e/` 다섯 파일, `internal/api/` 시험 하나. 확인: `go vet -tags e2e ./test/e2e/`, 바뀐 파일의 `make e2e RUN=...`.
+- [ ] 4. **부분집합·구현 세부 시험 정리.** 다른 시험과 완전히 겹치거나, 컴파일만으로 보장되거나, 표준 라이브러리를 다시 확인하는 시험을 지우거나 table 행으로 합친다(점검 목록의 api·store·queue limits·agent·deploy·cmd 항목). 파일: 위 `internal/api/`·`internal/store/`·`internal/queue/limits_test.go`·`internal/agent/switch_test.go`·`internal/deploy/deploy_test.go`·`cmd/` 시험. 확인: `make test`, `make lint`.
+- [ ] 5. **반복 준비 코드 헬퍼.** agent의 Run 실행 틀(헬퍼 둘을 하나로), remote의 잠금 반복, dockerrt 빌더 준비를 헬퍼로 묶는다. 시험의 뜻은 바꾸지 않는다. 파일: `internal/agent/grant_test.go`, `internal/remote/` 아래 `*_test.go`, `internal/dockerrt/` 아래 `*_test.go`. 확인: `make test`, `make lint`.
+- [ ] 6. **전체 확인과 리뷰.** `make test`, `make lint`, `make e2e` 전체(한 번에 하나), 시험 줄 수 비교. 다른 회사 모델로 로컬 리뷰를 받고 PR을 올린다. 확인: 위 명령의 결과.
+
+## 테스트
+| 완료 기준 | 확인 |
+|---|---|
+| 운영 경로의 앱별 동시성이 시험된다 | 1번의 `-race` 시험, 잠금을 뺐을 때 실패 |
+| 남긴 시험이 동작이 깨지면 실패한다 | 2번 시험, 지운 시험이 맡던 분기를 깨뜨렸을 때 남은 시험의 실패 |
+| 시험이 줄어도 기존 동작은 그대로다 | `make test`, `make lint`, `make e2e` 전체 |
+
+## 결정·메모
+- Fable 점검(2026-12-18) 기준으로 줄인다. 예상 감소는 시험 약 1,650줄(6~7%)이다.
+- 줄이지 않는 것: 동시성·임대, 보안(인증·서명·비밀값), 데이터·트래픽 손실 관련 시험.
+- `TestSlowWebhookBodyIsCutOff`는 지운다. 운영 설정 값은 `TestHTTPServerReadTimeouts`가 계속 확인한다.
+- 이번 범위 밖: 오류 문구 전체 비교를 뜻 비교로 바꾸는 일, 5.2초 기다리는 agent 시험의 `synctest` 전환. 효과에 비해 바뀌는 곳이 많아 따로 한다.
+- PR #40과 겹치는 파일이 있어, PR #40이 머지되면 이 브랜치를 main 위로 rebase한다.
+- 구현은 16:00까지 Fable, 그 뒤 모델은 사용자가 정한다. 로컬 리뷰는 다른 회사 모델로 한다.
