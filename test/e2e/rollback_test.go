@@ -510,32 +510,25 @@ func TestRedeployFailedDeployment(t *testing.T) {
 }
 
 // imageBuilt는 since 뒤에 Docker가 그 배포의 이미지에 태그를 붙이면(빌드가 끝나면) nil을 보내는 채널을 돌려준다.
-// 뒤에 이미지가 지워져도 이벤트는 남는다.
+// since부터 다시 받으므로 구독이 연결되기 전에 생긴 이벤트도 놓치지 않고, 뒤에 이미지가 지워져도 이벤트는 남는다.
+// Docker 엔진의 시계가 조금 달라도 놓치지 않게 since보다 1분 앞부터 받는다. 그 배포의 이미지는 since 전에 생기지 않는다.
 func imageBuilt(t *testing.T, app string, deployment int64, since time.Time) <-chan error {
-	t.Helper()
-	return dockerEvent(t, since, make(client.Filters).Add("type", "image").Add("event", "tag").
-		Add("label", "dev.liftoff.app="+app, fmt.Sprintf("dev.liftoff.deployment-id=%d", deployment)))
-}
-
-// dockerEvent는 since 뒤에 filters에 맞는 Docker 이벤트가 생기면 nil을 보내는 채널을 돌려준다.
-// since부터 다시 받으므로 구독이 연결되기 전에 생긴 이벤트도 놓치지 않는다. Docker 엔진의 시계가 조금 달라도
-// 놓치지 않게 since보다 1분 앞부터 받으므로, filters는 since 전에 생길 수 없는 이벤트만 고르게 쓴다.
-func dockerEvent(t *testing.T, since time.Time, filters client.Filters) <-chan error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	res := dockerClient(t).Events(ctx, client.EventsListOptions{
-		Since:   strconv.FormatInt(since.Add(-time.Minute).Unix(), 10),
-		Filters: filters,
+		Since: strconv.FormatInt(since.Add(-time.Minute).Unix(), 10),
+		Filters: make(client.Filters).Add("type", "image").Add("event", "tag").
+			Add("label", "dev.liftoff.app="+app, fmt.Sprintf("dev.liftoff.deployment-id=%d", deployment)),
 	})
-	seen := make(chan error, 1)
+	built := make(chan error, 1)
 	go func() {
 		select {
 		case <-res.Messages:
-			seen <- nil
+			built <- nil
 		case err := <-res.Err:
-			seen <- fmt.Errorf("docker events: %w", err)
+			built <- fmt.Errorf("docker events: %w", err)
 		}
 	}()
-	return seen
+	return built
 }

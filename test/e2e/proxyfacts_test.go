@@ -49,16 +49,6 @@ kill_all "kamal-proxy deploy $2 *"
 sleep 1
 [ -z "$(find_procs "kamal-proxy deploy $2 *")" ] || { echo "kamal-proxy deploy for $2 is still running" >&2; exit 1; }`
 
-// stopDeployScript는 전환 명령을 실행 중인 셸($1 = 명령 ID)과 CLI($2 = 서비스 이름)를 멈춘다(SIGSTOP). 멈춘 동안에는
-// 호출이 끝나도 결과 파일을 쓰지 못하므로, 시험이 언제 죽이든 결과 없이 죽은 호출이 된다. 죽일 때는 killDeployScript를 쓴다.
-const stopDeployScript = findProcs + `stop_all() {
-	pids="$(find_procs "$1")"
-	[ -n "$pids" ] || { echo "no process matches: $1" >&2; exit 1; }
-	kill -STOP $pids || exit 1
-}
-stop_all "sh -c mkdir -p /tmp/liftoff* sh $1 *"
-stop_all "kamal-proxy deploy $2 *"`
-
 // killCLIScript는 전환 명령의 CLI($1 = 서비스 이름)만 죽인다. 결과 파일을 쓰는 셸은 남긴다.
 const killCLIScript = findProcs + `kill_all "kamal-proxy deploy $1 *"
 sleep 1
