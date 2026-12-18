@@ -36,7 +36,7 @@ func TestAccess(t *testing.T) {
 			switch mode {
 			case "suspend":
 				fmt.Fprint(w, `{"id":4,"suspended_at":"today"}`)
-			case "delete":
+			case "delete", "excluded":
 				http.NotFound(w, r)
 			case "error":
 				http.Error(w, "SECRET", 500)
@@ -46,6 +46,12 @@ func TestAccess(t *testing.T) {
 			default:
 				fmt.Fprint(w, `{"id":4}`)
 			}
+		case "/app/installations/3":
+			if mode == "delete" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, `{"id":3}`)
 		case "/app/installations/4/access_tokens":
 			if r.Method != "POST" {
 				t.Error("method")
@@ -109,12 +115,12 @@ func TestAccess(t *testing.T) {
 	if _, err = st.ApproveUser(ctx, user.ID, user.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"delete", "suspend", "remove", "private"} {
+	for mode, want := range map[string]string{"delete": deleted, "suspend": suspended, "remove": removed, "excluded": removed, "private": private} {
 		if check(mode).Failure == "" {
 			t.Fatal(mode)
 		}
 		got, err := st.UserAppByName(ctx, user.ID, a.Name)
-		if err != nil || got.AccessLostReason == "" {
+		if err != nil || got.AccessLostReason != want {
 			t.Fatal(got, err)
 		}
 		state.Store("ok")

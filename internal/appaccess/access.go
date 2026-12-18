@@ -19,8 +19,10 @@ type Worker struct {
 }
 
 const (
-	lost    = "저장소 접근이 끊겼습니다."
-	private = "비공개 저장소는 지원하지 않습니다."
+	removed   = "repository_removed"
+	deleted   = "installation_deleted"
+	suspended = "installation_suspended"
+	private   = "private_repository"
 )
 
 func retryDelay(attempts int, err error) time.Duration {
@@ -34,7 +36,15 @@ func retryDelay(attempts int, err error) time.Duration {
 // check는 확인이 끝난 경우에만 접근 상태를 저장한다. 설치 토큰은 이 확인에서만 쓴다.
 func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (name, token, reason string, err error) {
 	id, err := w.App.InstallationID(read, c.FullName)
-	if err == nil {
+	if errors.Is(err, github.ErrNotFound) && !errors.Is(err, github.ErrSuspended) {
+		// 저장소 제외와 설치 삭제는 모두 404다. 이전 설치가 남아 있는지 확인한다.
+		_, err = w.App.PreviousInstallation(read, c.InstallationID)
+		if errors.Is(err, github.ErrNotFound) {
+			reason = deleted
+		} else if err == nil {
+			reason = removed
+		}
+	} else if err == nil {
 		var repo github.Repository
 		repo, token, err = w.App.InstalledRepository(read, id, c.RepoID)
 		if err == nil {
@@ -44,8 +54,12 @@ func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (name, tok
 			}
 		}
 	}
-	if errors.Is(err, github.ErrNotFound) {
-		reason = lost
+	if errors.Is(err, github.ErrSuspended) {
+		reason = suspended
+	} else if errors.Is(err, github.ErrNotFound) {
+		if reason == "" {
+			reason = removed
+		}
 	} else if err != nil {
 		return "", "", "", err
 	}
@@ -64,7 +78,10 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 	defer cancel()
 	name, token, reason, err := w.check(ctx, read, p.AccessCheck)
 	if err == nil && reason != "" {
-		return queue.Decision{Failure: reason}, nil
+		if reason == private {
+			return queue.Decision{Failure: "비공개 저장소는 지원하지 않습니다."}, nil
+		}
+		return queue.Decision{Failure: "저장소 접근이 끊겼습니다."}, nil
 	}
 	if err == nil {
 		sha, branchErr := w.App.BranchHead(read, token, name, p.Branch)
@@ -73,6 +90,9 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 		}
 		if errors.Is(branchErr, github.ErrNotFound) {
 			return queue.Decision{Failure: "브랜치를 찾을 수 없습니다."}, nil
+		}
+		if errors.Is(branchErr, github.ErrUnauthorized) {
+			slog.Error("GitHub App 설치 토큰 인증 실패")
 		}
 		err = branchErr
 	}

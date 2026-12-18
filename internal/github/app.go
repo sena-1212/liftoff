@@ -44,7 +44,17 @@ func appError(err error) error {
 	return err
 }
 
+var ErrSuspended = fmt.Errorf("github: installation suspended: %w", ErrNotFound)
+
 func (a App) InstallationID(ctx context.Context, fullName string) (int64, error) {
+	return a.installation(ctx, "/repos/"+fullName+"/installation")
+}
+
+func (a App) PreviousInstallation(ctx context.Context, id int64) (int64, error) {
+	return a.installation(ctx, fmt.Sprintf("/app/installations/%d", id))
+}
+
+func (a App) installation(ctx context.Context, path string) (int64, error) {
 	jwt, err := a.jwt(time.Now())
 	if err != nil {
 		return 0, err
@@ -53,12 +63,12 @@ func (a App) InstallationID(ctx context.Context, fullName string) (int64, error)
 		ID          int64
 		SuspendedAt *string `json:"suspended_at"`
 	}
-	_, err = a.get(ctx, jwt, "find installation", "/repos/"+fullName+"/installation", &result)
+	_, err = a.get(ctx, jwt, "find installation", path, &result)
 	if err != nil {
 		return 0, appError(err)
 	}
 	if result.SuspendedAt != nil {
-		return 0, ErrNotFound
+		return 0, ErrSuspended
 	}
 	if result.ID <= 0 {
 		return 0, errors.New("github: invalid installation")

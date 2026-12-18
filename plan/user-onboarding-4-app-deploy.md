@@ -11,7 +11,7 @@
 경로 앞에 `liftoff-infra/`가 없으면 `liftoff`의 파일이다.
 
 서버
-- `internal/github/app.go`, `internal/github/app_test.go`(새 파일) — GitHub App으로 인증하는 호출
+- `internal/github/app.go`, `internal/github/app_test.go`(새 파일) — GitHub App으로 인증하는 호출과 기존 설치 확인
 - `internal/github/repositories.go`, `internal/github/repositories_test.go` — 사용자 토큰으로 하는 조회 추가와 POST 도우미
 - `internal/webhook/webhook.go`, `internal/webhook/webhook_test.go` — push의 저장소·설치 ID, 설치 이벤트 읽기
 - `internal/store/migrations/0014_user_apps.sql`(새 파일, 접근 확인 재시도 횟수 포함)
@@ -217,6 +217,7 @@ e2e
 | 26, 30 App 권한과 운영 확인 | 8번의 App 설정 화면과 운영 확인 |
 
 ## 결정·메모
+- 저장소 설치 조회의 404만으로는 설치 삭제와 저장소 제외를 구분할 수 없어 기존 설치 ID로 한 번 더 확인한다.
 - 기존 호출은 §StartNext§를 유지하고 사용자 앱만 §StartChecked§로 확인한 배포를 시작한다. 확인을 미룰 때는 서버가 중간에 멈춰도 대기 시각과 횟수가 일치하도록 §DeferOrFinish§에서 차례까지 함께 놓는다.
 - 서버가 바뀌어도 접근 확인의 재시도 간격을 이어 가도록 `access_check_attempts`를 앱에 둔다. 첫 배포에는 생성 때 확인한 커밋을 적어 같은 push를 걸러 내고, 시작할 때 최신 커밋을 다시 고정한다. 이름 중복은 기존 `ErrAppNameTaken`을 쓴다.
 - 빌드 전 확인은 빌더를 감싸지 않고 `Runner.Gate`로 둔다. 빌더를 감싸면 배포가 이미 `running`이라 미룰 수 없다. `Gate`를 빌더나 배포 대상과 같은 방식의 교체 가능한 필드로 두면, 배포 흐름을 고치지 않고 확인 규칙을 바꿀 수 있다.
@@ -249,3 +250,8 @@ e2e
 | 404 | `app_not_found`, `repository_not_found`, `branch_not_found` |
 | 409 | `name_taken`, `app_limit_reached`, `github_reconnect_required` |
 | 429 / 503 | `github_rate_limited`(`Retry-After`) / `github_unavailable` |
+
+- `access.reason`은 `installation_deleted`, `installation_suspended`, `repository_removed`, `private_repository` 중 하나다. 비공개 전환도 접근 끊김으로 표시하고 다시 공개되면 다음 확인에서 지운다.
+- `app_limit_reached`에는 숫자를 넣지 않는다. 화면은 `GET /api/apps`의 `limit`을 쓴다.
+- `last_deployment.status`는 `store.Status` 그대로 `queued`, `running`, `verifying`, `succeeded`, `failed`, `skipped`, `canceled` 중 하나다.
+- 화면은 `POST /api/apps`에 `Content-Type: application/json`으로 `port`와 `health_path`를 채워 보낸다. 생략하면 서버가 8080과 `/`를 쓴다.
