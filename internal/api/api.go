@@ -21,9 +21,10 @@ const webRequestTimeout = 15 * time.Second
 
 // Server는 HTTP 요청을 처리한다. 상태는 모두 DB에 있어 여러 인스턴스를 함께 띄울 수 있다.
 type Server struct {
-	store         *store.Store
-	queue         *queue.Queue
-	webhookSecret []byte
+	store            *store.Store
+	queue            *queue.Queue
+	webhookSecret    []byte
+	AppWebhookSecret []byte
 	// operatorTokenHash는 관리 경로가 받는 운영자 토큰의 SHA-256 값이다. 토큰 값 자체는 두지 않는다.
 	operatorTokenHash []byte
 	log               *slog.Logger
@@ -85,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /apps/{name}/auto-deploy/resume", s.requireOperator(s.handleResumeAutoDeploy))
 	mux.HandleFunc("POST /apps/{name}/deployments/{id}/redeploy", s.requireOperator(s.handleRedeploy))
 	mux.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
+	mux.HandleFunc("POST /webhooks/github-app", s.handleAppWebhook)
 	mux.HandleFunc("POST /agent/v1/poll", s.handleAgentPoll)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", s.handleAgentGrant)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)

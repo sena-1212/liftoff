@@ -107,7 +107,7 @@ e2e
     - 401·403과 관리자, 다른 사용자의 앱
     - 서버 두 개에서 같은 이름과 상한
     - 생성 중 GitHub 오류가 나면 앱과 배포가 생기지 않는다.
-- [ ] 4. **App 웹훅.**
+- [x] 4. **App 웹훅.**
   - 경로는 `POST /webhooks/github-app`이다. 운영자 웹훅(`/webhooks/github`) 옆에 둔다. 서명은 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`으로 검사하고, 틀리면 401이다.
   - 이벤트별 처리:
     - `push`: 브랜치 push만 받고 태그와 브랜치 삭제는 무시한다. 같은 전달 ID는 한 번만 처리하고, 배포 생성은 1번의 `CreateAutoDeployments`로 한다.
