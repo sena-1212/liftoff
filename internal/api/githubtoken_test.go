@@ -211,6 +211,12 @@ func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
 		<-release
 		w.WriteHeader(http.StatusInternalServerError)
 	})
+	// 임대를 얻지 못한 UPDATE도 문장 단위 트리거는 한 번씩 실행한다.
+	execSQL(t, one, `CREATE TABLE refresh_attempts (attempt bool);
+		CREATE FUNCTION record_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN INSERT INTO refresh_attempts VALUES (true); RETURN NULL; END $$;
+		CREATE TRIGGER count_attempts AFTER UPDATE ON github_tokens
+		FOR EACH STATEMENT EXECUTE FUNCTION record_attempt()`)
 	errs := make([]error, 4)
 	var wg sync.WaitGroup
 	use := func(i int, srv *webServer) {
@@ -226,7 +232,14 @@ func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
 	for i := 1; i < len(errs); i++ {
 		use(i, []*webServer{one, two}[i%2])
 	}
-	time.Sleep(3 * tokenPollInterval) // 나머지 요청이 기다리기 시작한다
+	deadline := time.Now().Add(5 * time.Second)
+	for countRows(t, one, "SELECT count(*) FROM refresh_attempts") < len(errs) {
+		if time.Now().After(deadline) {
+			t.Error("not all requests attempted to claim the refresh lease")
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	close(release)
 	wg.Wait()
 	for i, err := range errs {
