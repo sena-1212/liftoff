@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,19 +31,6 @@ func authOnlyServer() http.Handler {
 	return s.Handler()
 }
 
-// badAuthorizations는 관리 경로가 거부해야 하는 Authorization 헤더다. 빈 값은 헤더를 보내지 않는다.
-var badAuthorizations = map[string]string{
-	"no token":        "",
-	"not bearer":      "Basic " + internalOperatorToken,
-	"lowercase":       "bearer " + internalOperatorToken,
-	"empty bearer":    "Bearer ",
-	"wrong token":     "Bearer wrong-token",
-	"token prefix":    "Bearer " + internalOperatorToken[:len(internalOperatorToken)-1],
-	"token and more":  "Bearer " + internalOperatorToken + "x",
-	"agent-like":      "Bearer 0123456789abcdef0123456789abcdef",
-	"space in prefix": "Bearer  " + internalOperatorToken,
-}
-
 // 요구 3: 인증에 실패하면 경로 값·쿼리·본문을 검사하거나 앱을 조회하기 전에 401로 거부한다.
 // 그래서 잘못된 입력이어도 404·400·413이 아니라 401이고, 본문은 한 번도 읽지 않는다.
 func TestOperatorAuthRejectsBeforeValidation(t *testing.T) {
@@ -65,12 +53,24 @@ func TestOperatorAuthRejectsBeforeValidation(t *testing.T) {
 		{"HEAD app", http.MethodHead, "/apps/blog", ""},
 		{"HEAD history", http.MethodHead, "/apps/blog/deployments", ""},
 	}
+	common := map[string]string{"no token": "", "wrong token": "Bearer wrong-token"}
+	all := map[string]string{
+		"not bearer":      "Basic " + internalOperatorToken,
+		"lowercase":       "bearer " + internalOperatorToken,
+		"empty bearer":    "Bearer ",
+		"token prefix":    "Bearer " + internalOperatorToken[:len(internalOperatorToken)-1],
+		"token and more":  "Bearer " + internalOperatorToken + "x",
+		"agent-like":      "Bearer 0123456789abcdef0123456789abcdef",
+		"space in prefix": "Bearer  " + internalOperatorToken,
+	}
+
+	maps.Copy(all, common)
 	for i, c := range cases {
 		// 토큰 검사는 경로와 상관없는 한 곳(requireOperator)에서 한다. 헤더 모양은 첫 경로에서 모두 보고,
 		// 나머지 경로는 토큰이 없을 때와 틀렸을 때 검사를 거치는지 본다.
-		auths := map[string]string{"no token": badAuthorizations["no token"], "wrong token": badAuthorizations["wrong token"]}
+		auths := common
 		if i == 0 {
-			auths = badAuthorizations
+			auths = all
 		}
 		for authName, auth := range auths {
 			t.Run(c.name+"/"+authName, func(t *testing.T) {
