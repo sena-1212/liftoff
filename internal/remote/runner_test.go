@@ -1,11 +1,14 @@
 package remote
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
 // 요구 7: 자리는 상한만큼만 차지할 수 있고, 돌려준 만큼 다시 차지할 수 있다. 차지하지 않은 자리를 돌려주면 프로그램 오류다.
@@ -44,5 +47,46 @@ func TestSwitchToSeveralContainersFailsBeforeACommand(t *testing.T) {
 	}
 	if _, err := exec.Register(t.Context(), req); !errors.As(err, &failure) {
 		t.Errorf("Register error = %v, want a deploy.Failure", err)
+	}
+}
+
+type rejectGate struct{}
+
+func (rejectGate) BeforeBuild(context.Context, queue.Pending) (queue.Decision, error) {
+	return queue.Decision{Failure: "승인 취소"}, nil
+}
+
+func TestGateBeforeStart(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := t.Context()
+	u, err := st.SignInUser(ctx, 1, "user", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: "user", Branch: "main", Port: 8080}, OwnerID: u.ID, RepoID: 1, InstallationID: 2, FullName: "o/r"}, "first", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(st.Pool(), "other")
+	var machine int64
+	if err = st.Pool().QueryRow(ctx, "SELECT machine_id FROM apps WHERE id=$1", a.ID).Scan(&machine); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = q.Poll(ctx, machine, "agent", nil, &queue.Capacity{Commands: 1, Builds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	q.ExternalBuilds = true
+	turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil {
+		t.Fatal(turn, err)
+	}
+	r := Runner{Queue: q, Gate: rejectGate{}}
+	job, released, err := r.startNext(ctx, *turn)
+	if err != nil || job != nil || !released {
+		t.Fatal(job, released, err)
+	}
+	ds, err := st.ListDeployments(ctx, a.ID, 0, 1)
+	if err != nil || ds[0].Status != store.StatusFailed || *ds[0].FailureStage != "check" || ds[0].StartedAt != nil {
+		t.Fatal(ds, err)
 	}
 }

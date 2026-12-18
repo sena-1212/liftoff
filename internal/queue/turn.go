@@ -78,6 +78,7 @@ const (
 
 // Turn은 잡은 작업 차례다. 차례를 잡은 동안 그 앱의 배포, 롤백, 확정, 프록시 점검은 이 서버만 한다.
 type Turn struct {
+	OwnerID    int64
 	AppID      int64
 	MachineID  int64
 	Generation int64
@@ -121,9 +122,9 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 		UPDATE apps
 		SET generation = generation + 1, turn_holder = $2, turn_expires_at = now() + make_interval(secs => $3)
 		WHERE id = $1
-		RETURNING generation, machine_id, name, health_path, port, serving_deployment_id`,
+		RETURNING generation, machine_id, name, health_path, port, serving_deployment_id, COALESCE(owner_id,0)`,
 		appID, q.owner, q.Lease.Seconds()).Scan(&turn.Generation, &turn.MachineID, &turn.AppName,
-		&turn.HealthPath, &turn.Port, &servingID); err != nil {
+		&turn.HealthPath, &turn.Port, &servingID, &turn.OwnerID); err != nil {
 		return Turn{}, err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -148,7 +149,7 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 }
 
 // startNext는 차례를 잡은 앱에서 가장 오래 기다린 기록을 진행 중으로 바꾼다. 대기 중인 기록이 없으면 nil이다.
-func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, error) {
+func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha string) (*Job, error) {
 	job := turn.Job()
 	// 롤백은 대상 기록이 서비스했던 이미지를 갖고 있다. 다른 종류는 대기 중일 때 이미지가 없다.
 	err := tx.QueryRow(ctx, `
@@ -164,18 +165,24 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn) (*Job, erro
 	if err != nil {
 		return nil, err
 	}
+	if checkedID != 0 && job.DeploymentID != checkedID {
+		return nil, nil
+	}
+	if sha != "" {
+		job.CommitSHA = sha
+	}
 	// 시작하는 이 문장에서 앱의 헬스체크 대기와 종료 대기를 읽어 기록에 고정한다. 차례를 잡은 뒤 재등록 등으로 오래
 	// 걸렸더라도 그 사이에 성공한 수정이 이 배포에 반영되고, 시작한 뒤의 수정은 이 배포에 영향이 없다.
 	var deploySeconds, stopSeconds int
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments d
 		SET status = 'running', started_at = now(), generation = $2, waiting_reason = NULL,
-		    agent_build = $3,
+		    agent_build = $3, commit_sha=$4,
 		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
 		FROM apps a
 		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
 		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0)`,
-		job.DeploymentID, job.Generation, !q.ExternalBuilds).Scan(&deploySeconds, &stopSeconds)
+		job.DeploymentID, job.Generation, !q.ExternalBuilds, job.CommitSHA).Scan(&deploySeconds, &stopSeconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
 	}
@@ -277,6 +284,11 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 // StartNext는 잡고 있는 차례로 가장 오래 기다린 기록을 진행 중으로 바꿔 돌려준다. 대기 중인 기록이 없거나
 // 그 앱에 확정할 것이 남아 있거나 필요한 빌드 자리가 없으면 nil이다. 차례를 잃었으면 ErrLost를 돌려준다.
 func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
+	return q.StartChecked(ctx, turn, 0, "")
+}
+
+// StartChecked는 확인하는 동안 다음 배포가 바뀌었으면 아무것도 시작하지 않는다.
+func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sha string) (*Job, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	tx, err := q.pool.Begin(ctx)
@@ -297,7 +309,7 @@ func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
 	if !ready {
 		return nil, nil
 	}
-	job, err := q.startNext(ctx, tx, turn)
+	job, err := q.startNext(ctx, tx, turn, checkedID, sha)
 	if err != nil || job == nil {
 		return nil, err
 	}
@@ -834,4 +846,75 @@ func (q *Queue) MarkPruned(ctx context.Context, turn Turn) error {
 		return ErrLost
 	}
 	return nil
+}
+
+type Pending struct {
+	store.AccessCheck
+	OwnerID, DeploymentID int64
+	Branch, ServingSHA    string
+}
+
+func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	p := Pending{OwnerID: turn.OwnerID}
+	err := q.pool.QueryRow(ctx, `SELECT a.id,a.github_repo_id,a.github_installation_id,a.repo_full_name,
+ clock_timestamp(),a.branch,d.id,d.check_attempts,COALESCE(serving.commit_sha,'')
+ FROM apps a JOIN deployments d ON d.app_id=a.id
+ LEFT JOIN deployments serving ON serving.id=a.serving_deployment_id
+ WHERE a.id=$1 AND a.generation=$2 AND a.turn_holder=$3 AND d.status='queued'
+ ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Attempts, &p.ServingSHA)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &p, err
+}
+
+type Decision struct {
+	SHA, Failure string
+	Skip         bool
+	RetryAfter   time.Duration
+}
+
+// DeferOrFinish는 확인한 기록이 아직 대기 중일 때만 미루거나 끝낸다.
+// 재시도 횟수와 다음 차례의 시각을 함께 저장하고 차례를 놓는다.
+func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decision) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err = q.lockTurn(ctx, tx, turn); err != nil {
+		return err
+	}
+	var delay time.Duration
+	var waiting string
+	if d.RetryAfter > 0 {
+		tag, err := tx.Exec(ctx, `UPDATE deployments SET check_attempts=check_attempts+1
+ WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > 0 {
+			delay = d.RetryAfter
+			waiting = "GitHub 확인 대기"
+		}
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE deployments SET status=CASE WHEN $3 THEN 'skipped' ELSE 'failed' END,
+ commit_sha=COALESCE(NULLIF($4,''),commit_sha),failure_stage=CASE WHEN NOT $3 THEN 'check' END,
+ failure_reason=NULLIF($5,''),finished_at=now(),waiting_reason=NULL
+ WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID, d.Skip, d.SHA, d.Failure)
+		if err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE apps SET turn_holder=NULL,turn_expires_at=NULL,
+ retry_after=CASE WHEN $2::float8>0 THEN now()+make_interval(secs=>$2) END,wait_reason=NULLIF($3,'')
+ WHERE id=$1`, turn.AppID, delay.Seconds(), waiting)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

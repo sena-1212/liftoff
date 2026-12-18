@@ -50,6 +50,7 @@ const (
 // 프록시가 기록대로인지 점검하고, 쓰지 않는 이미지를 정리한다. 앱이 다르면 동시에 하되, 이 서버 인스턴스에서
 // 동시에 하는 배포와 확정·점검·정리의 수는 각 상한을 넘지 않는다.
 type Runner struct {
+	Gate  Gate
 	Queue *queue.Queue
 	Log   *slog.Logger
 	// AppDomain은 전환과 재등록에 쓰는 앱 도메인이다. 비어 있으면 localhost를 쓴다.
@@ -330,7 +331,10 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		holdsDeploy = r.deploys.tryAcquire()
 	}
 	if stop.Err() == nil && holdsDeploy {
-		job, err := r.Queue.StartNext(quick, turn)
+		job, released, err := r.startNext(quick, turn)
+		if released {
+			return
+		}
 		switch {
 		case errors.Is(err, queue.ErrLost):
 			return
@@ -1067,4 +1071,29 @@ func stageAfter(completed deploy.Stage) deploy.Stage {
 	default:
 		return deploy.StageSwitch
 	}
+}
+
+type Gate interface {
+	BeforeBuild(context.Context, queue.Pending) (queue.Decision, error)
+}
+
+func (r *Runner) startNext(ctx context.Context, turn queue.Turn) (*queue.Job, bool, error) {
+	if r.Gate == nil || turn.OwnerID == 0 {
+		job, err := r.Queue.StartNext(ctx, turn)
+		return job, false, err
+	}
+	p, err := r.Queue.Pending(ctx, turn)
+	if err != nil || p == nil {
+		return nil, false, err
+	}
+	d, err := r.Gate.BeforeBuild(ctx, *p)
+	if err != nil {
+		return nil, false, err
+	}
+	if d.RetryAfter > 0 || d.Failure != "" || d.Skip {
+		err = r.Queue.DeferOrFinish(ctx, turn, p.DeploymentID, d)
+		return nil, err == nil, err
+	}
+	job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, d.SHA)
+	return job, false, err
 }

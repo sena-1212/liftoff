@@ -17,7 +17,7 @@
 - `internal/store/migrations/0014_user_apps.sql`(새 파일, 접근 확인 재시도 횟수 포함)
 - `internal/store/apps.go`, `internal/store/deployments.go`, `internal/store/users.go`, `internal/store/*_test.go`
 - `internal/appaccess/`(새 패키지) — 저장소 접근 확인. 빌드 전 확인과 알림 뒤 다시 확인이 함께 쓴다.
-- `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go` — 대기 중인 다음 배포를 시작하지 않고 읽기, 그 배포를 커밋 고정·건너뜀·실패로 끝내기
+- `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go` — 대기 중인 다음 배포를 시작하지 않고 읽기, 그 배포를 커밋 고정·건너뜀·실패로 끝내기, 재시도와 차례 반납
 - `internal/remote/runner.go`, `internal/remote/runner_test.go` — `Runner.Gate`(nil이면 통과)
 - `internal/api/userapps.go`, `internal/api/userapps_test.go`(새 파일) — 사용자 앱 API
 - `internal/api/appwebhook.go`, `internal/api/appwebhook_test.go`(새 파일) — App 웹훅
@@ -122,7 +122,7 @@ e2e
     - 이름 바꾼 저장소
     - 운영자 웹훅과의 구분
     - 설치 이벤트가 요청만 남기고 GitHub를 부르지 않는다.
-- [ ] 5. **빌드 전 확인과 접근 확인.**
+- [x] 5. **빌드 전 확인과 접근 확인.**
   - `remote.Runner.Gate`(인터페이스)는 `runner.go`의 `StartNext` 바로 앞, 프록시 확인 뒤에서 부른다. 이때 차례는 잡혀 있고 배포는 아직 `queued`이며 빌드 자리도 잡지 않았다. 운영자 앱(`owner_id` NULL)은 바로 통과한다.
   - 사용자 앱은 아래 순서로 판단한다.
     1. 주인 승인: `EffectiveStatus`가 승인이 아니면 `failed`(단계 `check`, 이유 승인 취소)다.
@@ -217,6 +217,7 @@ e2e
 | 26, 30 App 권한과 운영 확인 | 8번의 App 설정 화면과 운영 확인 |
 
 ## 결정·메모
+- 기존 호출은 §StartNext§를 유지하고 사용자 앱만 §StartChecked§로 확인한 배포를 시작한다. 확인을 미룰 때는 서버가 중간에 멈춰도 대기 시각과 횟수가 일치하도록 §DeferOrFinish§에서 차례까지 함께 놓는다.
 - 서버가 바뀌어도 접근 확인의 재시도 간격을 이어 가도록 `access_check_attempts`를 앱에 둔다. 첫 배포에는 생성 때 확인한 커밋을 적어 같은 push를 걸러 내고, 시작할 때 최신 커밋을 다시 고정한다. 이름 중복은 기존 `ErrAppNameTaken`을 쓴다.
 - 빌드 전 확인은 빌더를 감싸지 않고 `Runner.Gate`로 둔다. 빌더를 감싸면 배포가 이미 `running`이라 미룰 수 없다. `Gate`를 빌더나 배포 대상과 같은 방식의 교체 가능한 필드로 두면, 배포 흐름을 고치지 않고 확인 규칙을 바꿀 수 있다.
 - 사용자 앱은 빌드 직전에 브랜치 최신 커밋으로 고정한다. push 순서와 관계없이 최신 커밋이 이긴다(기준 13). 배포 기록에는 실제로 빌드한 커밋이 남는다.

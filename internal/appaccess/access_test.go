@@ -1,0 +1,149 @@
+package appaccess
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/github"
+	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
+)
+
+func TestAccess(t *testing.T) {
+	st, _ := storetest.New(t)
+	ctx := t.Context()
+	user, err := st.SignInUser(ctx, 1, "owner", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: "sample", Branch: "main", Port: 8080}, OwnerID: user.ID, RepoID: 2, InstallationID: 3, FullName: "o/r"}, "first", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state atomic.Value
+	state.Store("ok")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mode := state.Load().(string)
+		switch r.URL.Path {
+		case "/repos/o/r/installation", "/repos/o/new/installation":
+			switch mode {
+			case "suspend":
+				fmt.Fprint(w, `{"id":4,"suspended_at":"today"}`)
+			case "delete":
+				http.NotFound(w, r)
+			case "error":
+				http.Error(w, "SECRET", 500)
+			case "limit":
+				w.Header().Set("Retry-After", "601")
+				w.WriteHeader(429)
+			default:
+				fmt.Fprint(w, `{"id":4}`)
+			}
+		case "/app/installations/4/access_tokens":
+			if r.Method != "POST" {
+				t.Error("method")
+			}
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"token":"SECRET"}`)
+		case "/repositories/2":
+			if mode == "remove" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprintf(w, `{"id":2,"full_name":"o/new","private":%t}`, mode == "private")
+		case "/repos/o/new/branches/main":
+			if mode == "branch" {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer SECRET" {
+				t.Error("installation token")
+			}
+			fmt.Fprint(w, `{"commit":{"sha":"latest"}}`)
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := Worker{Store: st, App: github.App{Login: github.Login{APIURL: srv.URL}, PrivateKey: key}}
+	p := queue.Pending{OwnerID: user.ID, Branch: "main", AccessCheck: store.AccessCheck{AppID: a.ID, RepoID: 2, InstallationID: 3, FullName: "o/r"}}
+	check := func(mode string) queue.Decision {
+		state.Store(mode)
+		if err := st.Pool().QueryRow(ctx, "SELECT clock_timestamp()").Scan(&p.Started); err != nil {
+			t.Fatal(err)
+		}
+		d, err := worker.BeforeBuild(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if check("ok").Failure == "" {
+		t.Fatal("pending")
+	}
+	worker.AdminIDs = []int64{1}
+	if check("ok").SHA != "latest" {
+		t.Fatal("admin")
+	}
+	worker.AdminIDs = nil
+	if _, err = st.ApproveUser(ctx, user.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.RevokeUser(ctx, user.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if check("ok").Failure == "" {
+		t.Fatal("revoked")
+	}
+	if _, err = st.ApproveUser(ctx, user.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"delete", "suspend", "remove", "private"} {
+		if check(mode).Failure == "" {
+			t.Fatal(mode)
+		}
+		got, err := st.UserAppByName(ctx, user.ID, a.Name)
+		if err != nil || got.AccessLostReason == "" {
+			t.Fatal(got, err)
+		}
+		state.Store("ok")
+		if err = st.RequestAccessCheck(ctx, 0, []int64{2}); err != nil {
+			t.Fatal(err)
+		}
+		if err = worker.process(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got, err = st.UserAppByName(ctx, user.ID, a.Name)
+		if err != nil || got.FullName != "o/new" || got.InstallationID != 4 || got.AccessLostReason != "" {
+			t.Fatal(got, err)
+		}
+	}
+	if check("branch").Failure == "" || check("limit").Failure == "" {
+		t.Fatal("missing failure")
+	}
+	for i := 0; i < 5; i++ {
+		p.Attempts = i
+		d := check("error")
+		if i < 4 && d.RetryAfter != 10*time.Second<<i || i == 4 && d.Failure == "" {
+			t.Fatal(i, d)
+		}
+	}
+	if check("ok").SHA != "latest" {
+		t.Fatal("recovery")
+	}
+	p.ServingSHA = "latest"
+	if !check("ok").Skip {
+		t.Fatal("older push")
+	}
+}
