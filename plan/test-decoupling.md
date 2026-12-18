@@ -1,0 +1,40 @@
+# test-decoupling
+
+## 바뀌는 파일
+PR1(시각)
+- `internal/store/`(`Clock` 타입과 `Store`의 시계 필드, `apps.go`, `deliveries.go`, `deployments.go`, `github_tokens.go`, `sessions.go`, `users.go`)
+- `internal/store/storetest/`(시험용 시계)
+- `internal/queue/queue.go`, `internal/queue/requests.go`, `internal/queue/turn.go`(`queue.New`가 Store를 받음, 정렬에 `id` 추가)
+- `internal/api/api.go`, `cmd/liftoff-server/main.go`(`queue.New` 호출)
+- 시각 열을 UPDATE하는 시험: `internal/queue/*_test.go`, `internal/remote/*_db_test.go`, `internal/api/*_test.go`, `internal/store/*_test.go`
+
+PR2(나머지 내부 의존)
+- 0번 점검표에 나오는 시험 파일(`internal/api/`, `internal/remote/`, `test/e2e/` 등)
+
+공통
+- `plan/test-decoupling.md`
+
+## 작업 순서
+- [ ] 0. **점검표.** 시험 전체(`internal/`, `cmd/`, `test/e2e/`의 `_test.go`)에서 판정·준비·동기화가 내부(DB 표·열·SQL·트리거·잠금·`pg_*` 뷰, 서버 로그 문구)에 기대는 곳을 유형별로 묶고, 유형마다 파일:줄 목록과 일반적 대안을 적는다. 사용자에게 보이고 확정한 뒤 `## 바뀌는 파일`의 PR2 목록을 고친다. 파일: `plan/test-decoupling.md`. 확인: 유형마다 파일:줄 근거가 있다.
+- [ ] 1. **시계 타입과 연결.** `store`에 `Clock` 인터페이스(`Now() *time.Time`, nil이면 DB 시각)를 두고 `Store`에 필드를 둔다. `storetest`에 시험용 시계(`Set`, `Advance`, 동시 사용 안전, 값은 마이크로초로 자름, `Set` 전에 `Advance`하면 시험 실패)를 둔다. `queue.New`가 pool 대신 `*store.Store`를 받아 시계를 꺼내게 바꿔, 서버 여러 대 시험에서도 시계가 빠지지 않게 한다. 파일: `internal/store/`, `internal/store/storetest/`, `internal/queue/queue.go`, `internal/api/api.go`, `cmd/liftoff-server/main.go`, `queue.New`를 부르는 시험. 확인: `go build ./...`, `make test PKG=./internal/store/`.
+- [ ] 2. **store 표부터 SQL 바꾸기.** `github_tokens`·`sessions`·`webhook_deliveries`·`apps`(접근 확인)의 시각 함수를 `coalesce($n::timestamptz, <지금 함수>)`로 바꾼다. `now()`·`statement_timestamp()`·`clock_timestamp()`는 각각 그대로 NULL 분기에 둔다. `DEFAULT now()`로 들어가 나중에 비교하는 `sessions.created_at`, `sessions.last_used_at`, `webhook_deliveries.received_at`은 INSERT에서 값을 명시한다. 이 표들을 다루는 시험의 시각 열 UPDATE를 시계로 옮긴다. 파일: `internal/store/`, `internal/store/*_test.go`, `internal/api/*_test.go`. 확인: `GOFLAGS=-count=1 make test PKG='./internal/store/ ./internal/api/'`.
+- [ ] 3. **queue SQL 바꾸기.** 2번과 같은 방식으로 `internal/queue/`의 시각 함수를 바꾸고 `commands.created_at`을 INSERT에서 명시한다. `ORDER BY created_at`만 쓰는 곳(`internal/queue/turn.go:433,479,698`)은 `created_at, id`로 바꾼다. 파일: `internal/queue/queue.go`, `internal/queue/requests.go`, `internal/queue/turn.go`. 확인: `GOFLAGS=-count=1 make test PKG=./internal/queue/`.
+- [ ] 4. **queue·remote 시험을 시계로.** 시각 열을 UPDATE하던 시험을 `Advance`로 바꾸고 판정은 공개 동작(반환값·오류·가짜 에이전트가 받은 명령)으로 한다. 시계를 쓰는 시험은 첫 행을 만들기 전에 `Set`한다. 열 하나만 옮기던 시험은 시계 전체가 흐르면 다른 기한(예: 에이전트 연결 5초, `internal/queue/queue.go:43-45`)도 지나므로, 결과가 의도한 조건 때문인지 확인한다. 예외로 `Renew`의 잠금 뒤 시각 판정 시험(`internal/queue/renew_test.go:13-81`)만 실제 시계로 둔다. 파일: `internal/queue/*_test.go`, `internal/remote/*_db_test.go`. 확인: `git grep`으로 시험의 시각 열 UPDATE가 예외 하나 말고 없는지, 바뀐 시험 `GOFLAGS='-count=20' make test PKG='./internal/queue/ ./internal/remote/'`, PR1 전체 `GOFLAGS=-count=1 make test`, `make lint`, 대표 e2e(배포·롤백·재시작·서버 두 대를 `flock /tmp/liftoff-e2e.lock make e2e RUN='^이름$'`로 하나씩), 새 세션 로컬 리뷰 뒤 PR.
+- [ ] 5. **(PR2) 나머지 내부 의존.** 0번 표에서 고치기로 한 곳을 고친다. 대안 순서: 공개 API·HTTP 응답으로 판정 → 시험이 소유한 가짜·시험용 앱에서 신호 → store 공개 메서드로 읽기. 제품 코드에 시험용 훅은 넣지 않는다. SQL을 소유한 `store`·`queue` 패키지의 저장 계약·잠금 대기 시험은 남기되 대기 확인은 도우미 하나(`internal/queue/limits_test.go`의 `waitBlocked`)로 모은다. `api`·`remote`·e2e의 직접 SQL은 고친다(예: `test/e2e/system_test.go:724`의 `agent_seen_at`은 API 응답으로). 파일: 0번 표의 파일. 확인: 바뀐 시험 `GOFLAGS='-count=20' make test PKG=...`, 바뀐 e2e는 정확한 이름으로 하나씩, `make lint`, 새 세션 로컬 리뷰 뒤 PR.
+
+## 테스트
+| 완료 기준 | 확인 |
+|---|---|
+| 운영 동작이 같다 | `make test` 전체, 대표 e2e |
+| 시험이 시각 열을 직접 고치지 않는다 | 4번 `git grep`(예외 `renew_test.go` 하나) |
+| 기능이 깨지면 시험이 잡는다 | /tmp 사본에서 만료·간격 조건을 틀리게 하면 바뀐 시험이 실패 |
+| 타이밍에 기대지 않는다 | 바뀐 시험 `-count=20` |
+
+## 결정·메모
+- 운영 시각은 그대로 DB 하나다. 서버 여러 대가 임대·차례를 같은 기준으로 판단해야 해서다(`internal/queue/queue.go:7`). ShedLock `usingDbTime()`, Quartz 클러스터링도 같은 이유로 DB 시각을 쓴다. 시험에서만 시각을 넣는 방식은 River 작성자의 방식이다(https://brandur.org/fragments/postgres-clocks).
+- 앱 시각을 항상 SQL 인자로 넘기는 방식(gue, clockwork)이 Go에서 더 흔하지만, 서버 시계가 어긋나면 임대 판단이 갈리고 운영 동작이 바뀌어 쓰지 않는다.
+- 실제 시계로 남기는 시험은 `Renew`의 잠금 뒤 시각 판정 하나다. DB 잠금과 실제 시각 자체가 시험 대상이라 대안이 없다.
+- 경쟁 순서를 강제하는 잠금 대기 시험은 store·queue 패키지 안에서 남긴다. 순차 시험과 동시 불변 조건 시험으로 바꾸면 확률에 기대게 되어 약해진다(Fable 검토). PR #43에서 이미 바꾼 두 시험(`RollbackAndSwitchCommandRace`, `ResumeAndPushConcurrently`)은 0번에서 다시 본다.
+- Go의 `time.Now()`(경과 시간 측정)와 e2e(별도 프로세스)는 시계 주입 범위가 아니다.
+- 실제 PostgreSQL로 시험하는 것은 그대로다. 기대지 않을 것은 DB의 내부다.
+- PR #43 머지 뒤 main에서 시작한다. 구현은 Paseo 별도 세션, 리뷰는 다른 새 세션이 한다.
