@@ -199,10 +199,30 @@ func TestGitHubTokenRefreshFailures(t *testing.T) {
 	}
 }
 
+// refreshWaits는 요청이 다른 요청의 토큰 갱신을 기다리기 시작할 때마다 신호를 받는 채널과 서버 설정을 돌려준다.
+func refreshWaits() (<-chan struct{}, func(*Server)) {
+	waits := make(chan struct{}, 16)
+	return waits, func(s *Server) { s.refreshWaitStarted = func() { waits <- struct{}{} } }
+}
+
+// awaitRefreshWaits는 요청 n개가 갱신을 기다리기 시작할 때까지 기다린다.
+func awaitRefreshWaits(t *testing.T, waits <-chan struct{}, n int) {
+	t.Helper()
+	for i := range n {
+		select {
+		case <-waits:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%d of %d requests started waiting for the refresh", i, n)
+			return
+		}
+	}
+}
+
 // 기다리던 갱신이 실패하면 기다린 요청은 GitHub를 다시 부르지 않고 일시적인 오류로 끝난다.
 func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
-	one, gh, dsn, id := loggedIn(t, nil)
-	two := startWebServer(t, dsn, gh, nil)
+	waits, configure := refreshWaits()
+	one, gh, dsn, id := loggedIn(t, configure)
+	two := startWebServer(t, dsn, gh, configure)
 	expireTokens(t, one)
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -211,12 +231,6 @@ func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
 		<-release
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-	// 임대를 얻지 못한 UPDATE도 문장 단위 트리거는 한 번씩 실행한다.
-	execSQL(t, one, `CREATE TABLE refresh_attempts (attempt bool);
-		CREATE FUNCTION record_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN INSERT INTO refresh_attempts VALUES (true); RETURN NULL; END $$;
-		CREATE TRIGGER count_attempts AFTER UPDATE ON github_tokens
-		FOR EACH STATEMENT EXECUTE FUNCTION record_attempt()`)
 	errs := make([]error, 4)
 	var wg sync.WaitGroup
 	use := func(i int, srv *webServer) {
@@ -232,14 +246,7 @@ func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
 	for i := 1; i < len(errs); i++ {
 		use(i, []*webServer{one, two}[i%2])
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for countRows(t, one, "SELECT count(*) FROM refresh_attempts") < len(errs) {
-		if time.Now().After(deadline) {
-			t.Error("not all requests attempted to claim the refresh lease")
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitRefreshWaits(t, waits, len(errs)-1)
 	close(release)
 	wg.Wait()
 	for i, err := range errs {
@@ -341,7 +348,8 @@ func TestLoginDuringGitHubTokenRefresh(t *testing.T) {
 // GitHub가 access token을 거절하면 지우고 다시 연결하게 한다. 그사이 토큰이 바뀌었으면 새 토큰을 쓰고,
 // 다른 서버가 갱신하고 있으면 지우지 않고 기다린다.
 func TestRejectedGitHubToken(t *testing.T) {
-	srv, gh, dsn, id := loggedIn(t, nil)
+	waits, configure := refreshWaits()
+	srv, gh, dsn, id := loggedIn(t, configure)
 	other := startWebServer(t, dsn, gh, nil)
 
 	old := usedToken(t, srv, gh, id, "octo")
@@ -361,7 +369,10 @@ func TestRejectedGitHubToken(t *testing.T) {
 			}()
 			select {
 			case <-started:
-				time.AfterFunc(3*tokenPollInterval, release)
+				go func() { // 이 서버의 요청이 갱신을 기다리기 시작하면 갱신을 끝낸다
+					awaitRefreshWaits(t, waits, 1)
+					release()
+				}()
 			case err := <-refreshDone:
 				release()
 				t.Fatalf("refreshing request ended before reaching GitHub: %v", err)
