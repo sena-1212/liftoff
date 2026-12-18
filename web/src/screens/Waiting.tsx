@@ -58,7 +58,7 @@ export function Waiting({ me, titleRef }: WaitingProps) {
             가입
           </li>
           <li aria-current="step">승인</li>
-          <li>앱 만들기</li>
+          <li>배포</li>
         </ol>
         <dl className={css.details}>
           <div>
