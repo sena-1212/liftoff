@@ -115,3 +115,147 @@ func (s *Store) UpdateApp(ctx context.Context, name string, in AppUpdate) (App, 
 		RETURNING `+appColumns,
 		name, in.DeployTimeoutSeconds, in.StopTimeoutSeconds))
 }
+
+var ErrAppLimit = errors.New("store: app limit reached")
+
+type UserApp struct {
+	NewApp
+	ID, OwnerID, RepoID, InstallationID int64
+	FullName, AccessLostReason          string
+	Serving                             bool
+	Last                                *Deployment
+}
+
+func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit int) (UserApp, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return UserApp{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err = tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, a.OwnerID).Scan(&a.OwnerID); err != nil {
+		return UserApp{}, err
+	}
+	var count int
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM apps WHERE owner_id=$1`, a.OwnerID).Scan(&count); err != nil {
+		return UserApp{}, err
+	}
+	if count >= limit {
+		return UserApp{}, ErrAppLimit
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO apps (name,repo_url,repo_key,branch,health_path,port,machine_id,
+ owner_id,github_repo_id,github_installation_id,repo_full_name)
+ VALUES ($1,$2,$3,$4,$5,$6,(SELECT id FROM machines WHERE name='default'),$7,$8,$9,$10) RETURNING id`,
+		a.Name, a.RepoURL, a.RepoKey, a.Branch, a.HealthPath, a.Port, a.OwnerID, a.RepoID, a.InstallationID, a.FullName).Scan(&a.ID)
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.ConstraintName == "apps_name_key" {
+		return UserApp{}, ErrAppNameTaken
+	}
+	if err != nil {
+		return UserApp{}, err
+	}
+	d, err := scanDeployment(tx.QueryRow(ctx, `INSERT INTO deployments(app_id,commit_sha,kind,status)
+ VALUES ($1,$2,'deploy_latest','queued') RETURNING `+deploymentColumns, a.ID, sha))
+	if err != nil {
+		return UserApp{}, err
+	}
+	a.Last = &d
+	return a, tx.Commit(ctx)
+}
+
+func (s *Store) ListUserApps(ctx context.Context, owner int64) ([]UserApp, error) {
+	rows, err := s.pool.Query(ctx, `SELECT a.id,a.name,a.repo_url,a.repo_key,a.branch,a.health_path,a.port,
+ a.github_repo_id,a.github_installation_id,a.repo_full_name,COALESCE(a.access_lost_reason,''),
+ a.serving_deployment_id IS NOT NULL AND NOT a.proxy_mismatch,d.id,d.status,d.commit_sha,d.created_at,d.failure_reason
+ FROM apps a LEFT JOIN LATERAL (SELECT * FROM deployments WHERE app_id=a.id ORDER BY id DESC LIMIT 1) d ON true
+ WHERE a.owner_id=$1 ORDER BY a.id DESC`, owner)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (UserApp, error) {
+		a := UserApp{OwnerID: owner}
+		var id *int64
+		var status *Status
+		var sha *string
+		var at *time.Time
+		var reason *string
+		err := row.Scan(&a.ID, &a.Name, &a.RepoURL, &a.RepoKey, &a.Branch, &a.HealthPath, &a.Port, &a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &id, &status, &sha, &at, &reason)
+		if err == nil && id != nil {
+			a.Last = &Deployment{ID: *id, AppID: a.ID, Status: *status, CommitSHA: *sha, CreatedAt: *at, FailureReason: reason}
+		}
+		return a, err
+	})
+}
+
+func (s *Store) UserAppByName(ctx context.Context, owner int64, name string) (UserApp, error) {
+	apps, err := s.ListUserApps(ctx, owner)
+	if err != nil {
+		return UserApp{}, err
+	}
+	for _, a := range apps {
+		if a.Name == name {
+			return a, nil
+		}
+	}
+	return UserApp{}, ErrNotFound
+}
+
+type AccessCheck struct {
+	AppID, RepoID, InstallationID int64
+	FullName                      string
+	Started                       time.Time
+	Requested                     *time.Time
+	Attempts                      int
+}
+
+func (s *Store) RequestAccessCheck(ctx context.Context, installation int64, repos []int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET access_check_requested_at=clock_timestamp(),
+ access_check_after=NULL,access_check_attempts=0
+ WHERE owner_id IS NOT NULL AND (github_installation_id=$1 OR github_repo_id=ANY($2::bigint[]))`, installation, repos)
+	return err
+}
+
+func (s *Store) ClaimAccessCheck(ctx context.Context) (AccessCheck, error) {
+	var c AccessCheck
+	err := s.pool.QueryRow(ctx, `UPDATE apps SET access_check_lease_until=now()+interval '30 seconds'
+ WHERE id=(SELECT id FROM apps WHERE access_check_requested_at IS NOT NULL
+ AND (access_check_after IS NULL OR access_check_after<=now())
+ AND (access_check_lease_until IS NULL OR access_check_lease_until<=now())
+ ORDER BY access_check_requested_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+ RETURNING id,github_repo_id,github_installation_id,repo_full_name,clock_timestamp(),access_check_requested_at,access_check_attempts`).Scan(
+		&c.AppID, &c.RepoID, &c.InstallationID, &c.FullName, &c.Started, &c.Requested, &c.Attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+func (s *Store) RetryAccessCheck(ctx context.Context, c AccessCheck, delay time.Duration) error {
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET access_check_after=now()+make_interval(secs=>$3),
+ access_check_attempts=access_check_attempts+1,access_check_lease_until=NULL
+ WHERE id=$1 AND access_check_requested_at=$2`, c.AppID, c.Requested, delay.Seconds())
+	return err
+}
+
+// SaveAccess는 확인을 시작한 순서로 결과를 반영한다. 새 요청은 남겨 둔다.
+func (s *Store) SaveAccess(ctx context.Context, c AccessCheck, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `UPDATE apps SET access_checked_at=$2,access_lost_reason=NULLIF($3,''),
+ github_installation_id=$4,repo_full_name=$5,repo_url='https://github.com/'||$5,
+ repo_key=lower('https://github.com/'||$5)
+ WHERE id=$1 AND (access_checked_at IS NULL OR access_checked_at<$2)`, c.AppID, c.Started, reason, c.InstallationID, c.FullName)
+	if err != nil {
+		return err
+	}
+	if c.Requested != nil {
+		_, err = tx.Exec(ctx, `UPDATE apps SET access_check_requested_at=CASE WHEN access_check_requested_at=$2 THEN NULL ELSE access_check_requested_at END,
+ access_check_lease_until=NULL WHERE id=$1`, c.AppID, c.Requested)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}

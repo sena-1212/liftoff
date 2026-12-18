@@ -60,6 +60,7 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 
 // Push는 웹훅에서 읽은, 배포를 만들 push다.
 type Push struct {
+	RepoID     int64
 	DeliveryID string
 	RepoKey    string
 	Branch     string
@@ -103,8 +104,9 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT id, auto_deploy_paused FROM apps
-		WHERE repo_key = $1 AND branch = $2 ORDER BY id FOR NO KEY UPDATE`,
-		push.RepoKey, push.Branch)
+		WHERE branch = $2 AND (($3::bigint = 0 AND owner_id IS NULL AND repo_key = $1) OR
+            (owner_id IS NOT NULL AND github_repo_id = $3)) ORDER BY id FOR NO KEY UPDATE`,
+		push.RepoKey, push.Branch, push.RepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +120,17 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 
 	created := make([]Deployment, 0, len(targets))
 	for _, app := range targets {
+		if push.RepoID != 0 {
+			var active bool
+			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM deployments WHERE app_id=$1
+                AND commit_sha=$2 AND status IN ('queued','running','verifying'))`, app.ID, push.CommitSHA).Scan(&active)
+			if err != nil {
+				return nil, err
+			}
+			if active {
+				continue
+			}
+		}
 		var row pgx.Row
 		if app.Paused {
 			// 멈춘 동안의 push는 빌드하지 않는다. 재개 때 고를 수 있게 표시해 둔다.

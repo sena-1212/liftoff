@@ -41,25 +41,17 @@ func (s *Server) toUserResponse(u store.User) userResponse {
 		ID:        u.ID,
 		Login:     u.GitHubLogin,
 		AvatarURL: u.AvatarURL,
-		Status:    s.userStatus(u),
+		Status:    u.EffectiveStatus(s.AdminGitHubIDs),
 		Admin:     s.isAdmin(u),
 		CreatedAt: u.CreatedAt,
 	}
-}
-
-// userStatus는 화면에 보여 줄 상태다. 관리자는 승인 없이 쓸 수 있으므로 저장된 상태와 상관없이 승인이다.
-func (s *Server) userStatus(u store.User) store.UserStatus {
-	if s.isAdmin(u) {
-		return store.UserApproved
-	}
-	return u.Status
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, user store.User) {
 	writeJSON(w, http.StatusOK, meResponse{
 		Login:     user.GitHubLogin,
 		AvatarURL: user.AvatarURL,
-		Status:    s.userStatus(user),
+		Status:    user.EffectiveStatus(s.AdminGitHubIDs),
 		Admin:     s.isAdmin(user),
 	})
 }
