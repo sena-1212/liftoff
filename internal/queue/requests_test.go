@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -670,13 +671,16 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 		lastGen  int64
 		wg       sync.WaitGroup
 	)
+	// 4초가 지나고 기록 20건 이상이 끝날 때까지 돈다. 느린 환경에서도 건수를 채울 때까지 돌아 시간에 따라 실패하지 않는다.
+	const minFinished = 20
+	var finishedCount atomic.Int64
 	stop := time.Now().Add(4 * time.Second)
 	run := func(fn func(r *rand.Rand)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			r := rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
-			for time.Now().Before(stop) && !t.Failed() {
+			for (time.Now().Before(stop) || finishedCount.Load() < minFinished) && ctx.Err() == nil && !t.Failed() {
 				fn(r)
 			}
 		}()
@@ -697,8 +701,9 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		q := queue.New(pool, fmt.Sprintf("worker-%d", i))
 		run(func(r *rand.Rand) {
+			// 차례를 잡은 뒤 시작하기 전에 넘겨받기가 세대를 올리면 시작은 ErrLost다(공개 API가 약속한 결과).
 			job, err := startWork(ctx, q)
-			if err != nil {
+			if !allowed(err, queue.ErrLost) {
 				t.Errorf("claim: %v", err)
 				return
 			}
@@ -742,6 +747,7 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 					t.Errorf("deployment %d of generation %d finished after generation %d", job.DeploymentID, job.Generation, lastGen)
 				}
 				finished[job.DeploymentID], lastGen = job.Generation, job.Generation
+				finishedCount.Add(1)
 			}
 			mu.Unlock()
 			if err := q.Release(ctx, *job); err != nil {
@@ -818,7 +824,7 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(finished) < 20 {
+	if len(finished) < minFinished {
 		t.Fatalf("only %d deployments finished; the test did not exercise the queue", len(finished))
 	}
 	var byStatus string
