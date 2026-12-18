@@ -850,6 +850,7 @@ func (q *Queue) MarkPruned(ctx context.Context, turn Turn) error {
 
 type Pending struct {
 	store.AccessCheck
+	Kind                  store.Kind
 	OwnerID, DeploymentID int64
 	Branch, ServingSHA    string
 }
@@ -859,11 +860,11 @@ func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
 	defer cancel()
 	p := Pending{OwnerID: turn.OwnerID}
 	err := q.pool.QueryRow(ctx, `SELECT a.id,a.github_repo_id,a.github_installation_id,a.repo_full_name,
- clock_timestamp(),a.branch,d.id,d.check_attempts,COALESCE(serving.commit_sha,'')
+ clock_timestamp(),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,'')
  FROM apps a JOIN deployments d ON d.app_id=a.id
  LEFT JOIN deployments serving ON serving.id=a.serving_deployment_id
  WHERE a.id=$1 AND a.generation=$2 AND a.turn_holder=$3 AND d.status='queued'
- ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Attempts, &p.ServingSHA)
+ ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

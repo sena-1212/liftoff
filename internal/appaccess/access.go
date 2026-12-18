@@ -84,6 +84,10 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 		return queue.Decision{Failure: "저장소 접근이 끊겼습니다."}, nil
 	}
 	if err == nil {
+		// 롤백과 다시 배포는 접수할 때 고른 커밋을 그대로 쓴다.
+		if p.Kind != store.KindAuto && p.Kind != store.KindDeployLatest {
+			return queue.Decision{}, nil
+		}
 		sha, branchErr := w.App.BranchHead(read, token, name, p.Branch)
 		if branchErr == nil {
 			return queue.Decision{SHA: sha, Skip: sha == p.ServingSHA}, nil

@@ -83,7 +83,7 @@ func TestAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker := Worker{Store: st, App: github.App{Login: github.Login{APIURL: srv.URL}, PrivateKey: key}}
-	p := queue.Pending{OwnerID: user.ID, Branch: "main", AccessCheck: store.AccessCheck{AppID: a.ID, RepoID: 2, InstallationID: 3, FullName: "o/r"}}
+	p := queue.Pending{Kind: store.KindAuto, OwnerID: user.ID, Branch: "main", AccessCheck: store.AccessCheck{AppID: a.ID, RepoID: 2, InstallationID: 3, FullName: "o/r"}}
 	check := func(mode string) queue.Decision {
 		state.Store(mode)
 		if err := st.Pool().QueryRow(ctx, "SELECT clock_timestamp()").Scan(&p.Started); err != nil {
@@ -149,7 +149,19 @@ func TestAccess(t *testing.T) {
 		t.Fatal("recovery")
 	}
 	p.ServingSHA = "latest"
-	if !check("ok").Skip {
-		t.Fatal("older push")
+	for _, kind := range []store.Kind{store.KindAuto, store.KindDeployLatest} {
+		p.Kind = kind
+		if !check("ok").Skip {
+			t.Fatal(kind, "older push")
+		}
+	}
+	for _, kind := range []store.Kind{store.KindRollback, store.KindRedeploy} {
+		p.Kind = kind
+		if d := check("branch"); d != (queue.Decision{}) {
+			t.Fatal(kind, d)
+		}
+		if check("private").Failure == "" {
+			t.Fatal(kind, "private")
+		}
 	}
 }

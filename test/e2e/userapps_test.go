@@ -123,7 +123,7 @@ func testUserApp(t *testing.T, custom bool) {
 	if deleted, err := st.DeleteGitHubToken(ctx, user.ID, sealed); err != nil || !deleted {
 		t.Fatal("delete user token", err)
 	}
-	runner := remote.Runner{Queue: queue.New(st.Pool(), "worker"), Log: log, Gate: appaccess.Worker{Store: st, App: server.GitHubApp}, Interval: 100 * time.Millisecond}
+	runner := remote.Runner{Queue: queue.New(st.Pool(), "worker"), Log: log, Gate: appaccess.Worker{Store: st, App: server.GitHubApp}, Interval: 100 * time.Millisecond, ImageRetain: remote.DefaultImageRetain}
 	work, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); runner.Run(work) }()
@@ -135,6 +135,7 @@ func testUserApp(t *testing.T, custom bool) {
 		}
 	}
 	wait("succeeded", first)
+	firstID := s.history(app)[0].ID
 	var delivery int
 	push := func(sha string) {
 		delivery++
@@ -176,9 +177,31 @@ func testUserApp(t *testing.T, custom bool) {
 	lost.Store(true)
 	push(next)
 	wait("failed", latest)
+	failedID := s.history(app)[0].ID
 	lost.Store(false)
-	push(next)
-	wait("succeeded", next)
+	// 브랜치가 앞서가도 실패한 배포의 커밋으로 다시 배포한다.
+	newer := repo.commit("newer")
+	head.Store(newer)
+	push(newer)
+	wait("succeeded", newer)
+	status, result := s.redeploy(app, failedID)
+	if status != http.StatusAccepted {
+		t.Fatal(status, result)
+	}
+	redeployed := s.waitStatus(app, actionID(t, result), "succeeded", 90*time.Second)
+	if redeployed.CommitSHA != next {
+		t.Fatalf("redeploy = %+v", redeployed)
+	}
+	if got := requestApp(t, app+".localhost", "/version"); got.SHA != next {
+		t.Fatal(got)
+	}
+	// 브랜치와 서비스 중인 커밋이 같아도 고른 이미지로 롤백한다.
+	head.Store(next)
+	rollback := s.waitStatus(app, s.mustRollback(app, firstID), "succeeded", 90*time.Second)
+	if rollback.CommitSHA != first {
+		t.Fatalf("rollback = %+v", rollback)
+	}
+
 	cancel()
 	<-done
 	apiHost.Close()
@@ -191,7 +214,7 @@ func testUserApp(t *testing.T, custom bool) {
 			t.Fatal("secret in logs, response or deployment")
 		}
 	}
-	if got := requestApp(t, app+".localhost", "/version"); got.SHA != next {
+	if got := requestApp(t, app+".localhost", "/version"); got.SHA != first {
 		t.Fatal(got)
 	}
 }

@@ -17,7 +17,7 @@
 - `internal/store/migrations/0014_user_apps.sql`(새 파일, 접근 확인 재시도 횟수 포함)
 - `internal/store/apps.go`, `internal/store/deployments.go`, `internal/store/users.go`, `internal/store/*_test.go`
 - `internal/appaccess/`(새 패키지) — 저장소 접근 확인. 빌드 전 확인과 알림 뒤 다시 확인이 함께 쓴다.
-- `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go` — 대기 중인 다음 배포를 시작하지 않고 읽기, 그 배포를 커밋 고정·건너뜀·실패로 끝내기, 재시도와 차례 반납
+- `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go` — 대기 중인 다음 배포와 종류를 시작하지 않고 읽기, 그 배포를 커밋 고정·건너뜀·실패로 끝내기, 재시도와 차례 반납
 - `internal/remote/runner.go`, `internal/remote/runner_test.go` — `Runner.Gate`(nil이면 통과)
 - `internal/api/userapps.go`, `internal/api/userapps_test.go`(새 파일) — 사용자 앱 API와 상태 코드 시험
 - `internal/api/appwebhook.go`, `internal/api/appwebhook_test.go`(새 파일) — App 웹훅
@@ -130,7 +130,7 @@ e2e
        - 끊김이면 앱에 `access_lost_reason`을 적고 배포는 `failed`다.
        - 비공개면 `failed`(미지원)다.
        - 정상이면 `access_lost_reason`을 지운다. GitHub에서 읽은 현재 저장소 이름·주소·설치 ID도 저장한다.
-    3. 브랜치 최신 커밋을 읽어 그 배포의 커밋으로 고정한다.
+    3. `auto`와 `deploy_latest`만 브랜치 최신 커밋을 읽어 그 배포의 커밋으로 고정한다. 롤백과 다시 배포는 승인과 접근을 확인한 뒤 접수 때 고른 커밋을 그대로 쓴다.
        - 서비스 중인 배포와 같은 커밋이면 `skipped`(이미 배포됨)다.
        - 브랜치가 없으면 `failed`다.
     4. 일시 오류면 `release(retryAfter, "GitHub 확인 대기")`로 미루고 `check_attempts`를 올린다.
@@ -223,7 +223,7 @@ e2e
 - 기존 호출은 `StartNext`를 유지하고 사용자 앱만 `StartChecked`로 확인한 배포를 시작한다. 확인을 미룰 때는 서버가 중간에 멈춰도 대기 시각과 횟수가 일치하도록 `DeferOrFinish`에서 차례까지 함께 놓는다.
 - 서버가 바뀌어도 접근 확인의 재시도 간격을 이어 가도록 `access_check_attempts`를 앱에 둔다. 첫 배포에는 생성 때 확인한 커밋을 적어 같은 push를 걸러 내고, 시작할 때 최신 커밋을 다시 고정한다. 이름 중복은 기존 `ErrAppNameTaken`을 쓴다.
 - 빌드 전 확인은 빌더를 감싸지 않고 `Runner.Gate`로 둔다. 빌더를 감싸면 배포가 이미 `running`이라 미룰 수 없다. `Gate`를 빌더나 배포 대상과 같은 방식의 교체 가능한 필드로 두면, 배포 흐름을 고치지 않고 확인 규칙을 바꿀 수 있다.
-- 사용자 앱은 빌드 직전에 브랜치 최신 커밋으로 고정한다. push 순서와 관계없이 최신 커밋이 이긴다(기준 13). 배포 기록에는 실제로 빌드한 커밋이 남는다.
+- 사용자 앱의 자동 배포와 최신 배포는 빌드 직전에 브랜치 최신 커밋으로 고정한다. push 순서와 관계없이 최신 커밋이 이긴다(기준 13). 배포 기록에는 실제로 빌드한 커밋이 남는다.
 - 설치·저장소 알림은 상태를 직접 바꾸지 않고 다시 확인할 앱만 표시한다. 알림에는 순서 번호가 없고 GitHub는 실패한 전달을 다시 보내지 않는다. 그래서 현재 상태는 GitHub에서 읽고, 빌드 직전에 한 번 더 확인한다.
 - 저장소는 이름이 아니라 GitHub 저장소 ID로 찾는다. 이름을 바꾸거나 옛 이름을 다른 저장소가 써도 맞게 찾는다. 이름·주소·설치 ID는 push 내용이 아니라 빌드 전 확인에서 GitHub가 준 현재 값으로만 고친다.
 - 접근 상태는 확인을 시작한 시각이 더 늦은 결과만 남긴다. 알림 뒤 확인과 빌드 전 확인이 동시에 돌아도 옛 결과가 새 결과를 덮지 않는다.
