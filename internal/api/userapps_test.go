@@ -51,7 +51,7 @@ func TestUserApps(t *testing.T) {
 		case "/repos/o/error":
 			http.Error(w, "SECRET", 500)
 		case "/repos/o/limited":
-			http.Error(w, "SECRET", 429)
+			http.Error(w, "SECRET", http.StatusTooManyRequests)
 		default:
 			http.NotFound(w, r)
 		}

@@ -12,17 +12,17 @@
 
 서버
 - `internal/github/app.go`, `internal/github/app_test.go`(새 파일) — GitHub App으로 인증하는 호출과 기존 설치 확인
-- `internal/github/repositories.go`, `internal/github/repositories_test.go` — 사용자 토큰으로 하는 조회 추가와 POST 도우미
+- `internal/github/repositories.go`, `internal/github/repositories_test.go` — 사용자 토큰으로 하는 조회 추가와 POST 도우미, 응답 상태 검사
 - `internal/webhook/webhook.go`, `internal/webhook/webhook_test.go` — push의 저장소·설치 ID, 설치 이벤트 읽기
 - `internal/store/migrations/0014_user_apps.sql`(새 파일, 접근 확인 재시도 횟수 포함)
 - `internal/store/apps.go`, `internal/store/deployments.go`, `internal/store/users.go`, `internal/store/*_test.go`
 - `internal/appaccess/`(새 패키지) — 저장소 접근 확인. 빌드 전 확인과 알림 뒤 다시 확인이 함께 쓴다.
 - `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go` — 대기 중인 다음 배포를 시작하지 않고 읽기, 그 배포를 커밋 고정·건너뜀·실패로 끝내기, 재시도와 차례 반납
 - `internal/remote/runner.go`, `internal/remote/runner_test.go` — `Runner.Gate`(nil이면 통과)
-- `internal/api/userapps.go`, `internal/api/userapps_test.go`(새 파일) — 사용자 앱 API
+- `internal/api/userapps.go`, `internal/api/userapps_test.go`(새 파일) — 사용자 앱 API와 상태 코드 시험
 - `internal/api/appwebhook.go`, `internal/api/appwebhook_test.go`(새 파일) — App 웹훅
 - `internal/api/api.go`, `internal/api/users.go`, `internal/api/session.go`, `internal/api/webhook.go`
-- `internal/deploy/deploy.go`, `internal/deploy/fake.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go` — 컨테이너에 `PORT` 전달
+- `internal/deploy/deploy.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go` — 컨테이너에 `PORT` 전달
 - `cmd/liftoff-server/main.go`, `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go` — 새 설정
 - `Dockerfile` — CVE 수정(`f0708c7`, 이미 커밋함)
 
@@ -151,7 +151,7 @@ e2e
     - GitHub가 복구되는 경우와 끝까지 실패하는 경우
     - 역순 push에서 최신 커밋만 배포된다.
     - 사용자 토큰 없이 동작한다.
-- [ ] 6. **`PORT`와 설정.**
+- [x] 6. **`PORT`와 설정.**
   - `deploy.ContainerSpec`에 `Port`를 더하고 `dockerrt`가 `PORT=<port>`를 넣는다. 운영자 앱도 저장된 포트가 들어가므로 동작이 같다.
   - 옛 에이전트는 이 필드를 무시해 앱이 준비 확인에서 실패한다. 그래서 운영 적용은 에이전트를 먼저 올린다(8번).
   - 서버 설정
@@ -159,7 +159,7 @@ e2e
     - 선택: `LIFTOFF_USER_APP_LIMIT`.
     - DB에 연결하기 전에 키를 파싱한다. 오류 문구에는 설정 이름만 넣는다.
   - e2e 샘플 앱은 `PORT`가 있으면 그 포트에서 듣고, 설정으로 `/`를 `/login`으로 리다이렉트한다.
-  - 파일: `internal/deploy/deploy.go`, `internal/deploy/fake.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go`, `test/e2e/testdata/sampleapp/main.go`, `test/e2e/e2e_test.go`, `test/e2e/system_test.go`, `test/e2e/userapps_test.go`
+  - 파일: `internal/deploy/deploy.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go`, `test/e2e/testdata/sampleapp/main.go`, `test/e2e/e2e_test.go`, `test/e2e/system_test.go`, `test/e2e/userapps_test.go`
   - 확인:
     - `make test PKG=./cmd/liftoff-server/`(설정 누락·손상된 키). `make lint`, `go vet -tags e2e ./test/e2e/`.
     - `make e2e RUN=TestUserApp`: 기본 포트·경로, 바꾼 포트·경로, `/` 리다이렉트, 준비 확인 실패, 승인 취소·접근 끊김 중 기존 버전 응답. 가짜 GitHub를 쓴다.
@@ -217,8 +217,10 @@ e2e
 | 26, 30 App 권한과 운영 확인 | 8번의 App 설정 화면과 운영 확인 |
 
 ## 결정·메모
+- `FakeRuntime`은 `ContainerSpec` 전체를 저장하므로 포트 전달에 별도 수정이 필요 없다. 사용자 앱 e2e는 시험 프로세스에서 API와 Runner를 띄워 가짜 GitHub를 연결하고, 에이전트의 Git 주소만 시험 저장소로 바꾼다. 운영 서버에 시험용 설정을 두지 않는다.
+- 6번의 lint 검사에서 `internal/api/userapps_test.go`와 `internal/github/repositories.go`의 상태 코드 표기와 조건식도 정리했다.
 - 저장소 설치 조회의 404만으로는 설치 삭제와 저장소 제외를 구분할 수 없어 기존 설치 ID로 한 번 더 확인한다.
-- 기존 호출은 §StartNext§를 유지하고 사용자 앱만 §StartChecked§로 확인한 배포를 시작한다. 확인을 미룰 때는 서버가 중간에 멈춰도 대기 시각과 횟수가 일치하도록 §DeferOrFinish§에서 차례까지 함께 놓는다.
+- 기존 호출은 `StartNext`를 유지하고 사용자 앱만 `StartChecked`로 확인한 배포를 시작한다. 확인을 미룰 때는 서버가 중간에 멈춰도 대기 시각과 횟수가 일치하도록 `DeferOrFinish`에서 차례까지 함께 놓는다.
 - 서버가 바뀌어도 접근 확인의 재시도 간격을 이어 가도록 `access_check_attempts`를 앱에 둔다. 첫 배포에는 생성 때 확인한 커밋을 적어 같은 push를 걸러 내고, 시작할 때 최신 커밋을 다시 고정한다. 이름 중복은 기존 `ErrAppNameTaken`을 쓴다.
 - 빌드 전 확인은 빌더를 감싸지 않고 `Runner.Gate`로 둔다. 빌더를 감싸면 배포가 이미 `running`이라 미룰 수 없다. `Gate`를 빌더나 배포 대상과 같은 방식의 교체 가능한 필드로 두면, 배포 흐름을 고치지 않고 확인 규칙을 바꿀 수 있다.
 - 사용자 앱은 빌드 직전에 브랜치 최신 커밋으로 고정한다. push 순서와 관계없이 최신 커밋이 이긴다(기준 13). 배포 기록에는 실제로 빌드한 커밋이 남는다.

@@ -60,6 +60,7 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 		Name: spec.Name,
 		Config: &container.Config{
 			Image: spec.Image,
+			Env:   []string{"PORT=" + strconv.Itoa(spec.Port)},
 			Labels: map[string]string{
 				LabelAppID:        appID,
 				LabelApp:          spec.AppName,

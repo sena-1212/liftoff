@@ -138,6 +138,9 @@ func run(logger *slog.Logger) error {
 	apiServer.AppDomain = domain
 	apiServer.WebURL = login.webURL
 	apiServer.GitHubLogin = login.github
+	apiServer.GitHubApp = login.app
+	apiServer.AppWebhookSecret = []byte(login.webhookSecret)
+	apiServer.UserAppLimit = login.userAppLimit
 	apiServer.Secrets = login.secrets
 	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))

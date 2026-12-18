@@ -53,7 +53,7 @@ func TestStartNetworkFailureIsDefinite(t *testing.T) {
 		}
 	})
 	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	err := r.Start(t.Context(), deploy.ContainerSpec{AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"})
+	err := r.Start(t.Context(), deploy.ContainerSpec{Port: 8123, AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"})
 	var failure *deploy.Failure
 	if !errors.As(err, &failure) || !strings.Contains(failure.Reason, "address pools") {
 		t.Fatalf("Start() = %v, want deploy.Failure with the Docker error", err)
@@ -92,6 +92,9 @@ func TestStartUsesMatchingNetworkAfterConflictAndSetsLimits(t *testing.T) {
 			if err := json.NewDecoder(req.Body).Decode(&opts); err != nil {
 				t.Error(err)
 			}
+			if !slices.Contains(opts.Env, "PORT=8123") {
+				t.Errorf("env = %v", opts.Env)
+			}
 			host := opts.HostConfig
 			if host == nil || host.NetworkMode != "blog-net" || host.Memory != limits.Memory || host.MemorySwap != limits.Memory ||
 				host.NanoCPUs != limits.NanoCPUs || host.PidsLimit == nil || *host.PidsLimit != limits.Pids ||
@@ -107,7 +110,7 @@ func TestStartUsesMatchingNetworkAfterConflictAndSetsLimits(t *testing.T) {
 		}
 	})
 	r := NewRuntime(cli, "proxy", limits, slog.New(slog.NewTextHandler(&logs, nil)))
-	err := r.Start(t.Context(), deploy.ContainerSpec{AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"})
+	err := r.Start(t.Context(), deploy.ContainerSpec{Port: 8123, AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"})
 	if err != nil || lists != 2 || !strings.Contains(logs.String(), "example Docker warning") {
 		t.Fatalf("Start() = %v, network lists = %d, logs = %q", err, lists, logs.String())
 	}

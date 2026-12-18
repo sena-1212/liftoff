@@ -212,7 +212,7 @@ func (l Login) request(ctx context.Context, method, token, action, path string, 
 		return nil, fmt.Errorf("github: %s: %w", action, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && !(method == http.MethodPost && resp.StatusCode == http.StatusCreated) {
+	if resp.StatusCode != http.StatusOK && (method != http.MethodPost || resp.StatusCode != http.StatusCreated) {
 		return nil, statusError(action, resp)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(out); err != nil {

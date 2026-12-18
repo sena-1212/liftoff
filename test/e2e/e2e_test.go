@@ -34,6 +34,7 @@ const (
 
 // sampleConfig는 sampleapp의 app.json이다.
 type sampleConfig struct {
+	Redirect      bool   `json:"redirect,omitempty"`
 	Port          int    `json:"port"`
 	HealthPath    string `json:"health_path"`
 	HealthDelayMS int    `json:"health_delay_ms,omitempty"`

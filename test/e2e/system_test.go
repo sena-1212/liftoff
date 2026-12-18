@@ -5,8 +5,12 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -561,6 +565,8 @@ func (s *system) startServerAt(name, addr string) *process {
 		"LIFTOFF_GITHUB_CLIENT_ID=e2e-client-id",
 		"LIFTOFF_GITHUB_CLIENT_SECRET=e2e-client-secret",
 		"LIFTOFF_GITHUB_APP_SLUG=e2e-app",
+		"LIFTOFF_GITHUB_APP_PRIVATE_KEY=" + testKeyBase64(),
+		"LIFTOFF_GITHUB_APP_WEBHOOK_SECRET=e2e-app-secret",
 		"LIFTOFF_ENCRYPTION_KEY=" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		"LIFTOFF_ADMIN_GITHUB_IDS=1",
 		"LIFTOFF_LISTEN_ADDR=" + addr,
@@ -993,4 +999,16 @@ func (r *gitRepo) remove(name string) {
 	if err := os.Remove(filepath.Join(r.dir, name)); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+var testKey = sync.OnceValue(func() *rsa.PrivateKey {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return key
+})
+
+func testKeyBase64() string {
+	return base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(testKey())}))
 }
