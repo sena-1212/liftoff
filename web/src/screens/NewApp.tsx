@@ -510,35 +510,45 @@ function CreateForm({ repository, query }: CreateFormProps) {
   const [port, setPort] = useState('8080');
   const [path, setPath] = useState('/');
   const [isAdvancedOpen, setAdvancedOpen] = useState(false);
-  const [isPortNumber, setPortNumber] = useState(true);
+  const [isPortValid, setPortValid] = useState(true);
 
   const options = branchOptions(repository, query.data);
-  const branch = [chosen, repository.default_branch].find((each) => each && options.includes(each));
+  // 고른 브랜치가 다시 읽은 목록에서 없어졌으면 기본 브랜치로 바꾸지 않고 다시 고르게 한다.
+  const isBranchGone =
+    chosen !== undefined && query.data !== undefined && !options.includes(chosen);
+  const branch = isBranchGone
+    ? undefined
+    : [chosen, repository.default_branch].find((each) => each && options.includes(each));
   // 브랜치가 없거나 읽지 못했으면 고를 브랜치가 없어 만들 수 없다.
   const canCreate = query.data ? query.data.branches.length > 0 : query.errorUpdatedAt === 0;
+  // 보낸 요청이 끝나기 전에 고치거나 다시 보내면 앱이 둘 생길 수 있다.
+  const isSending = create.isPending;
 
   const error = create.error;
   const code = error instanceof ApiError ? error.code : undefined;
   const [field, message] = (code && Object.hasOwn(FIELD_ERRORS, code) && FIELD_ERRORS[code]) || [];
   const fieldError = (which: Field) =>
-    which === 'port' && !isPortNumber
+    which === 'port' && !isPortValid
       ? { type: 'error' as const, message: FIELD_ERRORS.invalid_port?.[1] }
       : field === which
         ? { type: 'error' as const, message }
         : undefined;
 
-  // 고치기 시작하면 지난 오류를 지운다.
+  // 고치기 시작하면 지난 오류를 지운다. 보내는 동안에는 칸이 막혀 있다.
   const edit = (set: (value: string) => void) => (value: string) => {
+    if (isSending) return;
     set(value);
-    setPortNumber(true);
+    setPortValid(true);
     create.reset();
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!branch) return;
-    if (!/^\d+$/.test(port.trim())) {
-      setPortNumber(false);
+    if (!branch || isSending) return;
+    // 아주 긴 숫자는 JSON에서 null이 되어 서버 기본값으로 만들어지므로 보내기 전에 막는다.
+    const portNumber = /^\d{1,5}$/.test(port.trim()) ? Number(port) : 0;
+    if (portNumber < 1 || portNumber > 65_535) {
+      setPortValid(false);
       setAdvancedOpen(true);
       return;
     }
@@ -549,7 +559,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
         owner: repository.full_name.slice(0, slash),
         repo: repository.full_name.slice(slash + 1),
         branch,
-        port: Number(port),
+        port: portNumber,
         health_path: path.trim(),
       },
       {
@@ -570,11 +580,22 @@ function CreateForm({ repository, query }: CreateFormProps) {
         <h2 id="app-settings">앱 설정</h2>
         <p>저장소 루트의 Dockerfile로 빌드합니다.</p>
       </div>
-      <BranchPicker repository={repository} query={query} value={branch} onChange={setChosen} />
-      {canCreate && branch && (
+      <BranchPicker
+        repository={repository}
+        query={query}
+        value={branch}
+        onChange={(each) => {
+          setChosen(each);
+          create.reset();
+        }}
+        isGone={isBranchGone}
+        isDisabled={isSending}
+      />
+      {canCreate && (
         <>
           <TextInput
             label="앱 이름"
+            isDisabled={isSending}
             description="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 입력해 주세요."
             width="100%"
             autoComplete="off"
@@ -595,6 +616,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
               <div className={css.advancedFields}>
                 <TextInput
                   label="포트"
+                  isDisabled={isSending}
                   description="앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다."
                   width="100%"
                   inputMode="numeric"
@@ -606,6 +628,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
                 />
                 <TextInput
                   label="준비 확인 경로"
+                  isDisabled={isSending}
                   description="새 버전이 이 경로에서 정상 응답하면 주소를 새 버전으로 바꿉니다."
                   width="100%"
                   autoComplete="off"
@@ -623,7 +646,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
             <div role="alert">
               <Banner
                 status="error"
-                {...explainCreate(error, branch, apps.data?.limit)}
+                {...explainCreate(error, create.variables?.branch ?? '', apps.data?.limit)}
                 endContent={
                   code === 'github_reconnect_required' && (
                     <Button label="GitHub에 다시 연결" size="sm" href={NEW_APP_LOGIN_URL} />
@@ -637,9 +660,14 @@ function CreateForm({ repository, query }: CreateFormProps) {
               type="submit"
               label="앱 만들기"
               variant="primary"
-              isLoading={create.isPending}
+              isLoading={isSending}
+              isDisabled={!branch}
             />
-            <p>{branch} 브랜치의 최신 커밋을 바로 배포하고, 이후 push할 때마다 다시 배포합니다.</p>
+            {branch && (
+              <p>
+                {branch} 브랜치의 최신 커밋을 바로 배포하고, 이후 push할 때마다 다시 배포합니다.
+              </p>
+            )}
           </div>
         </>
       )}
@@ -660,9 +688,19 @@ interface BranchPickerProps {
   query: UseQueryResult<Branches>;
   value: string | undefined;
   onChange: (branch: string) => void;
+  /** 고른 브랜치가 다시 읽은 목록에서 없어졌는지. */
+  isGone: boolean;
+  isDisabled: boolean;
 }
 
-function BranchPicker({ repository, query, value, onChange }: BranchPickerProps) {
+function BranchPicker({
+  repository,
+  query,
+  value,
+  onChange,
+  isGone,
+  isDisabled,
+}: BranchPickerProps) {
   const { full_name: fullName } = repository;
   const error = useFailure(query, fullName);
   const region = useRef<HTMLDivElement>(null);
@@ -694,6 +732,13 @@ function BranchPicker({ repository, query, value, onChange }: BranchPickerProps)
             options={branchOptions(repository, query.data)}
             value={value}
             onChange={onChange}
+            isDisabled={isDisabled}
+            status={
+              isGone
+                ? { type: 'error', message: '고른 브랜치가 없어졌습니다. 다시 골라 주세요.' }
+                : undefined
+            }
+            statusVariant="detached"
           />
         )
       )}

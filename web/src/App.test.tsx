@@ -1213,14 +1213,68 @@ describe('저장소 선택', () => {
       expect(input.ariaInvalid).not.toBe('true');
     });
 
-    test('포트가 숫자가 아니면 보내지 않고 이유를 보인다', async () => {
+    test.each(['80a', '0', '65536', '99999999999999999999', ''])(
+      '포트가 1~65535 정수가 아니면(%s) 보내지 않고 포트 칸에 이유를 보인다',
+      async (value) => {
+        open('/apps/new');
+        await pick('my-app');
+        await click('고급 설정');
+        await type('포트', value);
+        await create();
+        await screen.findByText('1~65535 사이의 숫자를 입력해 주세요.');
+        expect(screen.getByRole('textbox', { name: '포트' }).ariaInvalid).toBe('true');
+        expect(server.posted).toEqual([]);
+      },
+    );
+
+    test('만드는 동안에는 칸과 버튼을 막아, 이름을 고쳐 다시 보내지 못한다', async () => {
+      let finish = () => {};
+      server.override.set(
+        'POST /api/apps',
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve({ status: 201, body: app('my-app', 'haneul-dev/my-app') });
+          }),
+      );
+      const router = open('/apps/new');
+      await pick('my-app');
+      await create();
+      await waitFor(() => expect(server.posted).toHaveLength(1));
+      const disabled = (element: HTMLElement) =>
+        element.ariaDisabled === 'true' || (element as HTMLInputElement).disabled;
+      const nameField = await nameInput();
+      expect(disabled(nameField)).toBe(true);
+      expect(disabled(await branch())).toBe(true);
+      fireEvent.change(nameField, { target: { value: 'my-app-2' } });
+      expect((nameField as HTMLInputElement).value).toBe('my-app');
+      fireEvent.click(screen.getByRole('button', { name: /앱 만들기/ }));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(server.posted).toHaveLength(1);
+      finish();
+      await heading('앱');
+      expect(router.state.location.pathname).toBe('/');
+    });
+
+    test('고른 브랜치가 다시 읽은 뒤 없어지면 기본 브랜치로 바꾸지 않고 다시 고르게 한다', async () => {
       open('/apps/new');
       await pick('my-app');
-      await click('고급 설정');
-      await type('포트', '80a');
+      fireEvent.click(await branch());
+      fireEvent.click(await screen.findByRole('option', { name: 'develop' }));
+      await waitFor(async () => expect((await branch()).textContent).toContain('develop'));
+      server.branches['haneul-dev/my-app'] = { branches: ['feat/login', 'main'], truncated: false };
+      comeBack();
+      await screen.findByText('고른 브랜치가 없어졌습니다. 다시 골라 주세요.');
+      expect((await branch()).textContent).not.toMatch(/develop|main/);
+      expect(screen.queryByText(/브랜치의 최신 커밋을 바로 배포/)).toBeNull();
       await create();
-      await screen.findByText('1~65535 사이의 숫자를 입력해 주세요.');
       expect(server.posted).toEqual([]);
+
+      fireEvent.click(await branch());
+      fireEvent.click(await screen.findByRole('option', { name: 'feat/login' }));
+      await waitFor(async () => expect((await branch()).textContent).toContain('feat/login'));
+      await create();
+      await heading('앱');
+      expect(server.posted).toEqual([posted({ branch: 'feat/login' })]);
     });
 
     test.each([
