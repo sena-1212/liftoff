@@ -192,11 +192,15 @@ func lastPage(link string) int {
 
 // get은 GitHub API의 path를 사용자의 토큰으로 읽어 out에 담고 응답 헤더를 돌려준다.
 func (l Login) get(ctx context.Context, token, action, path string, out any) (http.Header, error) {
+	return l.request(ctx, http.MethodGet, token, action, path, out)
+}
+
+func (l Login) request(ctx context.Context, method, token, action, path string, out any) (http.Header, error) {
 	base := l.APIURL
 	if base == "" {
 		base = defaultAPIURL
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("github: %s: %w", action, err)
 	}
@@ -208,7 +212,7 @@ func (l Login) get(ctx context.Context, token, action, path string, out any) (ht
 		return nil, fmt.Errorf("github: %s: %w", action, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && !(method == http.MethodPost && resp.StatusCode == http.StatusCreated) {
 		return nil, statusError(action, resp)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(out); err != nil {
@@ -249,4 +253,47 @@ func rateLimit(resp *http.Response, now time.Time) (retryAfter time.Duration, li
 		return max(time.Unix(reset, 0).Sub(now), time.Second), true
 	}
 	return defaultRetryAfter, true
+}
+
+func (l Login) Repository(ctx context.Context, token, owner, repo string) (Repository, error) {
+	var result Repository
+	_, err := l.get(ctx, token, "read repository", "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo), &result)
+	if err == nil && (result.ID <= 0 || result.FullName == "") {
+		err = errors.New("github: invalid repository")
+	}
+	return result, err
+}
+
+func (l Login) BranchHead(ctx context.Context, token, fullName, branch string) (string, error) {
+	var result struct {
+		Name   string
+		Commit struct{ SHA string }
+	}
+	_, err := l.get(ctx, token, "read branch", "/repos/"+fullName+"/branches/"+url.PathEscape(branch), &result)
+	if err == nil && result.Name != "" && result.Name != branch {
+		return "", ErrNotFound
+	}
+	if err == nil && result.Commit.SHA == "" {
+		err = errors.New("github: missing commit")
+	}
+	return result.Commit.SHA, err
+}
+
+func (l Login) Dockerfile(ctx context.Context, token, fullName, sha string) error {
+	var result json.RawMessage
+	_, err := l.get(ctx, token, "read Dockerfile", "/repos/"+fullName+"/contents/Dockerfile?ref="+url.QueryEscape(sha), &result)
+	if err != nil {
+		return err
+	}
+	var file struct{ Type string }
+	if result[0] == '[' {
+		return ErrNotFound
+	}
+	if json.Unmarshal(result, &file) != nil || file.Type == "" {
+		return errors.New("github: invalid file")
+	}
+	if file.Type != "file" {
+		return ErrNotFound
+	}
+	return nil
 }
