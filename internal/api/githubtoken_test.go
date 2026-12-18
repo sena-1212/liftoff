@@ -333,17 +333,26 @@ func TestRejectedGitHubToken(t *testing.T) {
 
 	old := usedToken(t, srv, gh, id, "octo")
 	var login, used string
+	var refreshDone chan error
 	for name, between := range map[string]func(){
 		"refreshed": func() { expireTokens(t, srv); usedToken(t, other, gh, id, "octo") },
 		"refreshing": func() {
 			expireTokens(t, srv)
 			started, release := holdRefresh(gh)
+			refreshDone = make(chan error, 1)
 			go func() {
 				var login, used string
-				_ = other.api.withGitHubToken(context.Background(), id, whoAmI(gh, &login, &used))
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				refreshDone <- other.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used))
 			}()
-			<-started
-			time.AfterFunc(3*tokenPollInterval, release)
+			select {
+			case <-started:
+				time.AfterFunc(3*tokenPollInterval, release)
+			case err := <-refreshDone:
+				release()
+				t.Fatalf("refreshing request ended before reaching GitHub: %v", err)
+			}
 		},
 		"logged in again": func() { newBrowser(t).login(other, gh, account(101, "octo")) },
 	} {
@@ -359,6 +368,12 @@ func TestRejectedGitHubToken(t *testing.T) {
 			return whoAmI(gh, &login, &used)(ctx, token)
 		})
 		cancel()
+		if refreshDone != nil {
+			if err := <-refreshDone; err != nil {
+				t.Errorf("refreshing request: %v", err)
+			}
+			refreshDone = nil
+		}
 		if err != nil || calls != 2 || login != "octo" || used == old {
 			t.Errorf("%s: %d calls, used a new token = %t, %v", name, calls, used != old, err)
 		}
