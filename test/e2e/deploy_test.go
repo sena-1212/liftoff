@@ -180,7 +180,7 @@ func (s *sampler) finish() []sample {
 // 기준 6: 새 컨테이너가 헬스체크를 통과하기 전에는 기존 버전만 응답하고, 통과한 뒤에 새 버전이 응답한다.
 // 기본값이 아닌 포트와 헬스체크 경로를 등록한 앱으로 확인한다.
 func TestDeploySwitchesOnlyAfterHealthCheck(t *testing.T) {
-	s := newSystem(t, systemOptions{deployTimeout: "30s"})
+	s := newSystem(t, systemOptions{deployTimeout: heldLimit.String()})
 	repo := newRepo(t)
 	const port, healthPath = 9090, "/ready"
 	v1 := repo.commitApp(sampleConfig{Port: port, HealthPath: healthPath})
@@ -236,7 +236,7 @@ func TestDeploySwitchesOnlyAfterHealthCheck(t *testing.T) {
 // 기준 7(배포): 전환을 가로지른 짧은 요청은 모두 성공하고, 이전 대상이 받은 긴 요청은 드레인 시간 안에 끝까지 응답하며,
 // 드레인 뒤 이전 컨테이너는 종료된다.
 func TestDrainFinishesRequestsDuringDeploy(t *testing.T) {
-	s := newSystem(t, systemOptions{drainTimeout: "10s"})
+	s := newSystem(t, systemOptions{deployTimeout: heldLimit.String(), drainTimeout: heldLimit.String()})
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)

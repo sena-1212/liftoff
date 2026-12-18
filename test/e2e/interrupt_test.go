@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
@@ -272,17 +274,19 @@ func sameSet(a, b []string) bool {
 
 // 기준 19: 새 버전의 전환 명령 프로세스만 죽여 결과 파일이 남지 않으면 호출이 끝났다는 근거가 없다. 기한을 기다리지 않고
 // 새 컨테이너를 일시 정지해 더는 전환될 수 없게 한 뒤, 프록시의 대상이 그대로면 지우고 실패로 기록한다.
-// 헬스체크가 실패하는 버전과, 죽인 뒤에 헬스체크를 통과했을 버전 모두 같다.
+// 헬스체크가 실패하는 버전과, 죽인 뒤에(정지된 뒤에) 헬스체크를 통과할 수 있게 되는 버전 모두 같다.
 func TestSwitchWithoutResultIsSettledByStoppingTheNewContainer(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		cfg  sampleConfig
 	}{
 		{"unhealthy version", sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthFail: true}},
-		{"version that would have become healthy", sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthDelayMS: 12000}},
+		{"version that would have become healthy", sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthHeld: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newSystem(t, systemOptions{deployTimeout: "15s", drainTimeout: "2s", checkInterval: "2s"})
+			// 전환 호출은 시험이 죽일 때까지 끝나지 않아야 하므로 헬스체크 대기를 길게 둔다. 판정 기한(허락 + 10초 +
+			// 이 값 + 2초 + 여유 10초)도 그만큼 길어서, deployWait 안에 실패로 정해지면 기한을 기다리지 않은 것이다.
+			s := newSystem(t, systemOptions{deployTimeout: heldLimit.String(), drainTimeout: "2s", checkInterval: "2s"})
 			repo := newRepo(t)
 			v1 := repo.commitApp(sampleConfig{})
 			app := s.registerApp(repo, appPort, appHealthPath)
@@ -299,20 +303,29 @@ func TestSwitchWithoutResultIsSettledByStoppingTheNewContainer(t *testing.T) {
 				`SELECT id::text FROM commands WHERE deployment_id = $1 AND kind = 'switch'`, id).Scan(&commandID); err != nil {
 				t.Fatal(err)
 			}
-			sampleControl(t, deploy.ContainerName(app, id), appPort, "checked")
+			newContainer := deploy.ContainerName(app, id)
+			sampleControl(t, newContainer, appPort, "checked")
+			paused := dockerEvent(t, time.Now(), make(client.Filters).Add("type", "container").Add("event", "pause").
+				Add("container", newContainer))
 			docker(t, "exec", proxyContainer, "sh", "-c", killDeployScript, "sh", commandID, app)
-			killed := time.Now()
 
-			// 판정 기한은 허락 + 10초 + 15초 + 2초 + 여유 10초다. 그보다 훨씬 전에 실패로 정하고 새 컨테이너를 지운다.
-			rec := s.waitStatus(app, id, "failed", 30*time.Second)
-			if waited := time.Since(killed); waited > 20*time.Second {
-				t.Fatalf("settled as failed %s after the switch call was killed; it must not wait for the deadline", waited)
+			// 새 컨테이너가 정지되면 헬스체크를 통과할 수 있게 한다. 정지를 풀거나 정지 없이 대상으로 두면 프록시가
+			// 그 컨테이너로 전환한다. 정지된 컨테이너에는 HTTP 대신 파일로 알린다. 이미 지워졌으면 알릴 필요가 없다.
+			select {
+			case err := <-paused:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(deployWait):
+				t.Fatalf("the new container was not paused within %s after the switch call was killed", deployWait)
 			}
+			tryDocker("cp", "testdata/sampleapp/Dockerfile", newContainer+":/ready-now")
+
+			rec := s.waitStatus(app, id, "failed", deployWait)
 			if rec.Failure == nil || rec.Failure.Stage != "switch" {
 				t.Fatalf("failure = %+v, want stage switch", rec.Failure)
 			}
 			wantContainers(t, app, a)
-			time.Sleep(14 * time.Second) // 지우지 않았다면 두 번째 버전이 헬스체크를 통과해 전환됐을 시간이다
 			wantAnswer(t, app, v1, a)
 
 			// 다음 작업은 바로 실행된다.

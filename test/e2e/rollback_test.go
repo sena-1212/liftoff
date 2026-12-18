@@ -21,6 +21,10 @@ import (
 
 const deployWait = 90 * time.Second
 
+// heldLimit은 시험이 신호(ready-now, finish-slow, hold, 프로세스 정지)로 끝내는 단계에 주는 제품 쪽 제한 시간이다.
+// 시험이 늦어져도 그 단계가 제한 시간으로 먼저 끝나지 않게 길게 둔다. 신호를 주면 바로 끝나므로 시험 시간은 늘지 않는다.
+const heldLimit = 5 * time.Minute
+
 // deployed는 sha의 push를 보내고 성공할 때까지 기다린 뒤 그 기록의 ID를 돌려준다.
 func (s *system) deployed(app string, repo *gitRepo, sha string) int64 {
 	s.t.Helper()
@@ -71,7 +75,7 @@ func wantContainers(t *testing.T, app string, deploymentIDs ...int64) {
 // 기준 7(롤백): 전환을 가로지른 짧은 요청은 모두 성공하고, 이전 대상이 받은 긴 요청은 끝까지 응답하며,
 // 드레인 뒤 이전 컨테이너는 종료된다.
 func TestRollbackToEarlierImage(t *testing.T) {
-	s := newSystem(t, systemOptions{drainTimeout: "10s"})
+	s := newSystem(t, systemOptions{drainTimeout: heldLimit.String()})
 	repo := newRepo(t)
 	sha := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
@@ -132,7 +136,7 @@ func TestRollbackToEarlierImage(t *testing.T) {
 // 이력을 바꾸지 않는다. 대상 기록을 보고 거절하는 경우들은 queue의 TestRollbackTargetRules와 api의 TestActionRejections가 확인한다.
 // 기준 12: 롤백이 끝나기 전의 재개 요청은 거절되고 설정이 바뀌지 않는다.
 func TestRollbackRejections(t *testing.T) {
-	s := newSystem(t, systemOptions{deployTimeout: "12s"})
+	s := newSystem(t, systemOptions{deployTimeout: heldLimit.String()})
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
@@ -506,25 +510,32 @@ func TestRedeployFailedDeployment(t *testing.T) {
 }
 
 // imageBuilt는 since 뒤에 Docker가 그 배포의 이미지에 태그를 붙이면(빌드가 끝나면) nil을 보내는 채널을 돌려준다.
-// since부터 다시 받으므로 구독이 연결되기 전에 생긴 이벤트도 놓치지 않고, 뒤에 이미지가 지워져도 이벤트는 남는다.
-// Docker 엔진의 시계가 조금 달라도 놓치지 않게 since보다 1분 앞부터 받는다. 그 배포의 이미지는 since 전에 생기지 않는다.
+// 뒤에 이미지가 지워져도 이벤트는 남는다.
 func imageBuilt(t *testing.T, app string, deployment int64, since time.Time) <-chan error {
+	t.Helper()
+	return dockerEvent(t, since, make(client.Filters).Add("type", "image").Add("event", "tag").
+		Add("label", "dev.liftoff.app="+app, fmt.Sprintf("dev.liftoff.deployment-id=%d", deployment)))
+}
+
+// dockerEvent는 since 뒤에 filters에 맞는 Docker 이벤트가 생기면 nil을 보내는 채널을 돌려준다.
+// since부터 다시 받으므로 구독이 연결되기 전에 생긴 이벤트도 놓치지 않는다. Docker 엔진의 시계가 조금 달라도
+// 놓치지 않게 since보다 1분 앞부터 받으므로, filters는 since 전에 생길 수 없는 이벤트만 고르게 쓴다.
+func dockerEvent(t *testing.T, since time.Time, filters client.Filters) <-chan error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	res := dockerClient(t).Events(ctx, client.EventsListOptions{
-		Since: strconv.FormatInt(since.Add(-time.Minute).Unix(), 10),
-		Filters: make(client.Filters).Add("type", "image").Add("event", "tag").
-			Add("label", "dev.liftoff.app="+app, fmt.Sprintf("dev.liftoff.deployment-id=%d", deployment)),
+		Since:   strconv.FormatInt(since.Add(-time.Minute).Unix(), 10),
+		Filters: filters,
 	})
-	built := make(chan error, 1)
+	seen := make(chan error, 1)
 	go func() {
 		select {
 		case <-res.Messages:
-			built <- nil
+			seen <- nil
 		case err := <-res.Err:
-			built <- fmt.Errorf("docker events: %w", err)
+			seen <- fmt.Errorf("docker events: %w", err)
 		}
 	}()
-	return built
+	return seen
 }

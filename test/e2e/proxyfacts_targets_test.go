@@ -23,7 +23,7 @@ func (f *proxyFacts) startSwitch(deployTimeout time.Duration, containers ...stri
 	f.t.Helper()
 	ctx := testContext(f.t)
 	driver := kamalproxy.New(f.cli, f.proxy)
-	driver.DrainTimeout = 10 * time.Second
+	driver.DrainTimeout = heldLimit // 긴 요청은 시험이 finish-slow로 끝낸다
 	callID := uniqueName(f.service)
 	// DB를 거치지 않은 호출이라 결과 파일을 직접 지운다. 시험 ctx는 끝났을 수 있어 새로 만든다.
 	f.t.Cleanup(func() {
@@ -87,7 +87,7 @@ func TestProxyFactsTwoTargetsInstallWhenBothAreHealthy(t *testing.T) {
 	slow := f.container("slow", sampleConfig{HealthHeld: true})
 	f.deployNow(old)
 
-	finish := f.startSwitch(30*time.Second, a, slow)
+	finish := f.startSwitch(heldLimit, a, slow)
 	sampleControl(t, a, appPort, "checked")
 	sampleControl(t, slow, appPort, "checked")
 	f.wantTargets(old)
@@ -153,6 +153,17 @@ func TestProxyFactsReplaceOneOfTwoTargetsWithoutDroppingRequests(t *testing.T) {
 		}
 		answered[path+" "+res.SHA]++
 	}
+	var slow []*http.Response
+	reached := map[string]bool{}
+	for len(slow) < 10 || !reached["aaa"] || !reached["bbb"] {
+		if len(slow) >= 30 {
+			t.Fatalf("long requests reached only %v", reached)
+		}
+		resp := holdSlowRequest(t, f.url, f.host)
+		reached[resp.Header.Get("X-Sample-SHA")] = true
+		slow = append(slow, resp)
+	}
+	// 짧은 요청은 긴 요청이 두 대상에 모두 걸린 뒤에 시작한다. 그 전에 섞이면 긴 요청이 한 대상에만 갈 수 있다.
 	stop := make(chan struct{})
 	for range 4 {
 		wg.Go(func() {
@@ -169,16 +180,6 @@ func TestProxyFactsReplaceOneOfTwoTargetsWithoutDroppingRequests(t *testing.T) {
 	}
 	stopRequests := sync.OnceFunc(func() { close(stop); wg.Wait() })
 	t.Cleanup(stopRequests)
-	var slow []*http.Response
-	reached := map[string]bool{}
-	for len(slow) < 10 || !reached["aaa"] || !reached["bbb"] {
-		if len(slow) >= 30 {
-			t.Fatalf("long requests reached only %v", reached)
-		}
-		resp := holdSlowRequest(t, f.url, f.host)
-		reached[resp.Header.Get("X-Sample-SHA")] = true
-		slow = append(slow, resp)
-	}
 
 	finish := f.startSwitch(20*time.Second, c, b)
 	eventually(t, 20*time.Second, "the new target to answer", func() bool {
