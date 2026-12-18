@@ -75,8 +75,8 @@ func TestTwoServersShareSessionsAndStatus(t *testing.T) {
 
 // 7일 동안 쓰지 않았거나 로그인한 지 30일이 지난 세션은 401이다.
 func TestExpiredSessions(t *testing.T) {
-	srv, gh, _ := newWebServer(t, nil)
-	clock := storetest.Freeze(srv.store)
+	clock := storetest.NewClock()
+	srv, gh, _ := newWebServer(t, withClock(clock, nil))
 	const day = 24 * time.Hour
 	for _, c := range []struct {
 		age    time.Duration

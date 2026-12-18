@@ -78,8 +78,7 @@ func expireTokens(t *testing.T, srv *webServer) {
 // loggedIn은 로그인한 사용자 하나가 있는 서버를 띄운다.
 func loggedIn(t *testing.T, configure func(*Server)) (srv *webServer, gh *fakeGitHub, dsn string, id int64) {
 	t.Helper()
-	srv, gh, dsn = newWebServer(t, configure)
-	storetest.Freeze(srv.store)
+	srv, gh, dsn = newWebServer(t, withClock(storetest.NewClock(), configure))
 	newBrowser(t).login(srv, gh, account(101, "octo"))
 	return srv, gh, dsn, userID(t, srv, 101)
 }
@@ -119,8 +118,7 @@ func TestGitHubTokenIsUsedWithoutRefresh(t *testing.T) {
 // 서버 두 대의 여러 요청이 만료된 토큰을 동시에 써도 갱신은 한 번이고 모두 새 토큰으로 성공한다.
 func TestExpiredGitHubTokenIsRefreshedOnce(t *testing.T) {
 	one, gh, dsn, id := loggedIn(t, nil)
-	two := startWebServer(t, dsn, gh, nil)
-	two.store.Clock = one.store.Clock
+	two := startWebServer(t, dsn, gh, withClock(one.store.Clock, nil))
 	before := usedToken(t, one, gh, id, "octo")
 	for round := 1; round <= 2; round++ { // 갱신한 refresh token으로 다시 갱신할 수 있다
 		expireTokens(t, one)
@@ -225,8 +223,7 @@ func awaitRefreshWaits(t *testing.T, waits <-chan struct{}, n int) {
 func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
 	waits, configure := refreshWaits()
 	one, gh, dsn, id := loggedIn(t, configure)
-	two := startWebServer(t, dsn, gh, configure)
-	two.store.Clock = one.store.Clock
+	two := startWebServer(t, dsn, gh, withClock(one.store.Clock, configure))
 	expireTokens(t, one)
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -358,8 +355,7 @@ func TestLoginDuringGitHubTokenRefresh(t *testing.T) {
 func TestRejectedGitHubToken(t *testing.T) {
 	waits, configure := refreshWaits()
 	srv, gh, dsn, id := loggedIn(t, configure)
-	other := startWebServer(t, dsn, gh, nil)
-	other.store.Clock = srv.store.Clock
+	other := startWebServer(t, dsn, gh, withClock(srv.store.Clock, nil))
 
 	old := usedToken(t, srv, gh, id, "octo")
 	var login, used string
@@ -427,8 +423,7 @@ func TestRejectedGitHubToken(t *testing.T) {
 // 키가 맞는 서버에서는 그대로 쓴다.
 func TestUnreadableGitHubToken(t *testing.T) {
 	srv, gh, dsn, id := loggedIn(t, nil)
-	otherKey := startWebServer(t, dsn, gh, func(s *Server) { s.Secrets = testSecrets(t, 2) })
-	otherKey.store.Clock = srv.store.Clock
+	otherKey := startWebServer(t, dsn, gh, withClock(srv.store.Clock, func(s *Server) { s.Secrets = testSecrets(t, 2) }))
 	newBrowser(t).login(srv, gh, account(202, "other"))
 	otherID := userID(t, srv, 202)
 
