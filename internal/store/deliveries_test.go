@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
@@ -41,12 +42,15 @@ func TestRedeliveryAfterAppRegistration(t *testing.T) {
 func TestPruneDeliveries(t *testing.T) {
 	st, _ := storetest.New(t)
 	ctx := context.Background()
-	if _, err := st.Pool().Exec(ctx, `
-		INSERT INTO webhook_deliveries (delivery_id, received_at) VALUES
-			('d-old', now() - interval '7 days 1 hour'),
-			('d-recent', now() - interval '6 days 23 hours')`); err != nil {
+	clock := storetest.Freeze(st)
+	if _, err := st.CreateAutoDeployments(ctx, store.Push{DeliveryID: "d-old"}); err != nil {
 		t.Fatal(err)
 	}
+	clock.Advance(2 * time.Hour)
+	if _, err := st.CreateAutoDeployments(ctx, store.Push{DeliveryID: "d-recent"}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(store.DeliveryRetention - time.Hour)
 
 	if deleted, ran, err := st.PruneDeliveries(ctx, store.DeliveryRetention); err != nil || !ran || deleted != 1 {
 		t.Fatalf("prune = %d, %v, %v, want 1, true, nil", deleted, ran, err)
@@ -66,10 +70,11 @@ func TestPruneDeliveries(t *testing.T) {
 func TestPruneDeliveriesSkipsWhileAnotherServerPrunes(t *testing.T) {
 	st, _ := storetest.New(t)
 	ctx := context.Background()
-	if _, err := st.Pool().Exec(ctx, `
-		INSERT INTO webhook_deliveries (delivery_id, received_at) VALUES ('d-old', now() - interval '8 days')`); err != nil {
+	clock := storetest.Freeze(st)
+	if _, err := st.CreateAutoDeployments(ctx, store.Push{DeliveryID: "d-old"}); err != nil {
 		t.Fatal(err)
 	}
+	clock.Advance(store.DeliveryRetention + time.Hour)
 	other, err := st.Pool().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

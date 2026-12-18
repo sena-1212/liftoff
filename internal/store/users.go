@@ -47,10 +47,10 @@ func scanUser(row pgx.Row, extra ...any) (User, error) {
 // SignInUser는 GitHub 계정의 사용자를 돌려준다. 처음이면 대기 상태로 만들고, 있으면 이름과 사진만 갱신한다.
 func (s *Store) SignInUser(ctx context.Context, githubID int64, login, avatarURL string) (User, error) {
 	return scanUser(s.pool.QueryRow(ctx, `
-		INSERT INTO users (github_id, github_login, avatar_url) VALUES ($1, $2, $3)
+		INSERT INTO users (github_id, github_login, avatar_url, last_login_at) VALUES ($1, $2, $3, coalesce($4::timestamptz, now()))
 		ON CONFLICT (github_id) DO UPDATE
-		SET github_login = EXCLUDED.github_login, avatar_url = EXCLUDED.avatar_url, last_login_at = now()
-		RETURNING `+userColumns, githubID, login, avatarURL))
+		SET github_login = EXCLUDED.github_login, avatar_url = EXCLUDED.avatar_url, last_login_at = EXCLUDED.last_login_at
+		RETURNING `+userColumns, githubID, login, avatarURL, s.Now()))
 }
 
 // UserByID는 사용자를 찾는다. 없으면 ErrNotFound를 돌려준다.

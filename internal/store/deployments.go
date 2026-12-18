@@ -68,10 +68,10 @@ type Push struct {
 }
 
 // SkipQueuedBranchDeployments는 앱 행을 잠근 트랜잭션에서 이전 대기 배포를 건너뜀으로 바꾼다.
-func SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appID int64) error {
+func (s *Store) SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appID int64) error {
 	_, err := tx.Exec(ctx, `
-		UPDATE deployments SET status = 'skipped', finished_at = now(), waiting_reason = NULL
-		WHERE app_id = $1 AND kind IN ('auto', 'deploy_latest') AND status = 'queued'`, appID)
+		UPDATE deployments SET status = 'skipped', finished_at = coalesce($2::timestamptz, now()), waiting_reason = NULL
+		WHERE app_id = $1 AND kind IN ('auto', 'deploy_latest') AND status = 'queued'`, appID, s.Now())
 	return err
 }
 
@@ -89,7 +89,7 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 	defer tx.Rollback(ctx)
 
 	tag, err := tx.Exec(ctx,
-		`INSERT INTO webhook_deliveries (delivery_id) VALUES ($1) ON CONFLICT DO NOTHING`, push.DeliveryID)
+		`INSERT INTO webhook_deliveries (delivery_id, received_at) VALUES ($1, coalesce($2::timestamptz, now())) ON CONFLICT DO NOTHING`, push.DeliveryID, s.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -136,12 +136,12 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 			// 멈춘 동안의 push는 빌드하지 않는다. 재개 때 고를 수 있게 표시해 둔다.
 			row = tx.QueryRow(ctx, `
 				INSERT INTO deployments (app_id, commit_sha, kind, status, delivery_id, finished_at, held_by_pause)
-				VALUES ($1, $2, 'auto', 'skipped', $3, now(), true)
+				VALUES ($1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), true)
 				RETURNING `+deploymentColumns,
-				app.ID, push.CommitSHA, push.DeliveryID)
+				app.ID, push.CommitSHA, push.DeliveryID, s.Now())
 		} else {
 			// 앱 행을 잠근 상태이므로 가져가기와 겹치지 않는다: 이미 진행 중이 된 기록은 건너뛰지 않는다.
-			if err := SkipQueuedBranchDeployments(ctx, tx, app.ID); err != nil {
+			if err := s.SkipQueuedBranchDeployments(ctx, tx, app.ID); err != nil {
 				return nil, err
 			}
 			row = tx.QueryRow(ctx, `

@@ -7,8 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/store"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
 // userID는 로그인한 계정의 사용자 ID다.
@@ -74,20 +76,28 @@ func TestTwoServersShareSessionsAndStatus(t *testing.T) {
 // 7일 동안 쓰지 않았거나 로그인한 지 30일이 지난 세션은 401이다.
 func TestExpiredSessions(t *testing.T) {
 	srv, gh, _ := newWebServer(t, nil)
+	clock := storetest.Freeze(srv.store)
+	const day = 24 * time.Hour
 	for _, c := range []struct {
-		created, used, status string
+		age    time.Duration
+		active bool
+		status string
 	}{
-		{"6 days 23 hours", "6 days 23 hours", "pending"},
-		{"7 days", "7 days", ""},
-		{"29 days 23 hours", "1 hour", "pending"},
-		{"30 days", "1 hour", ""},
+		{7*day - time.Hour, false, "pending"},
+		{7 * day, false, ""},
+		{30*day - time.Hour, true, "pending"},
+		{30 * day, true, ""},
 	} {
 		b := newBrowser(t)
 		b.login(srv, gh, account(101, "octo"))
-		if _, err := srv.store.Pool().Exec(context.Background(), `
-			UPDATE sessions SET created_at = now() - $1::text::interval, last_used_at = now() - $2::text::interval`, c.created, c.used); err != nil {
-			t.Fatal(err)
+		if c.active {
+			for range 5 {
+				clock.Advance(5 * day)
+				b.wantMe(srv, "octo", "pending", false)
+			}
+			c.age -= 25 * day
 		}
+		clock.Advance(c.age)
 		b.wantMe(srv, "octo", c.status, false)
 	}
 }

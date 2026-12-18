@@ -13,7 +13,7 @@ import (
 // 요구 15: 에이전트가 명령을 가져가기 전에 연결이 끊겨도(그 머신에서 명령을 가져간 지 오래됨) 결과를 알 수 없는 것으로 본다.
 // 에이전트가 명령을 가져가고 있는 동안에는 기다린다.
 func TestWaitCommandDetectsAgentLostBeforeDelivery(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
 	f.push(blog)
@@ -24,17 +24,13 @@ func TestWaitCommandDetectsAgentLostBeforeDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now() - interval '2 seconds'`); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(2 * time.Second)
 	cmd, err := f.q.WaitCommand(ctx, id)
 	if !errors.Is(err, queue.ErrAgentLost) || cmd.Status != queue.CommandPending {
 		t.Fatalf("WaitCommand = %+v, %v; want ErrAgentLost for a pending command of a silent agent", cmd, err)
 	}
 
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now()`); err != nil {
-		t.Fatal(err)
-	}
+	f.connectAgent()
 	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
 	if _, err := f.q.WaitCommand(short, id); !errors.Is(err, context.DeadlineExceeded) {

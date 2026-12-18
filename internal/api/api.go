@@ -61,7 +61,7 @@ type Server struct {
 func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *slog.Logger) *Server {
 	return &Server{
 		store:             st,
-		queue:             queue.New(st.Pool(), "api"),
+		queue:             queue.New(st, "api"),
 		webhookSecret:     webhookSecret,
 		operatorTokenHash: hashOperatorToken(operatorToken),
 		log:               logger,

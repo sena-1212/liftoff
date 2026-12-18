@@ -642,17 +642,12 @@ func TestResumeAndPushConcurrently(t *testing.T) {
 // 여러 고루틴이 같은 앱에 접수, 가져가기, 롤백(취소), 재개, 다시 배포, 넘겨받기를 섞어 반복해도
 // DB 제약을 어기는 일이 없고, 한 기록이 두 번 끝나거나 뒤 세대보다 늦게 끝나지 않는다.
 func TestMixedOperationsKeepInvariants(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	blog := f.app("blog")
 	a, b := f.serve(blog), f.serve(blog)
 	pool := f.st.Pool()
-
-	// 시험이 도는 동안 에이전트가 연결된 것으로 둔다.
-	if _, err := pool.Exec(ctx, `UPDATE machines SET agent_seen_at = now() + interval '1 hour'`); err != nil {
-		t.Fatal(err)
-	}
 
 	allowed := func(err error, ok ...error) bool {
 		if err == nil {
@@ -699,7 +694,7 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 		})
 	}
 	for i := 0; i < 3; i++ {
-		q := queue.New(pool, fmt.Sprintf("worker-%d", i))
+		q := queue.New(f.st, fmt.Sprintf("worker-%d", i))
 		run(func(r *rand.Rand) {
 			// 차례를 잡은 뒤 시작하기 전에 넘겨받기가 세대를 올리면 시작은 ErrLost다(공개 API가 약속한 결과).
 			job, err := startWork(ctx, q)
@@ -789,14 +784,13 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 	// 서버가 죽은 것처럼 임대를 만료시키고 넘겨받는다. 확인 중이 된 기록은 5단계의 확정 대신 시험이 실패로 정한다.
 	run(func(r *rand.Rand) {
 		time.Sleep(time.Duration(20+r.IntN(40)) * time.Millisecond)
-		if _, err := pool.Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE turn_holder IS NOT NULL`); err != nil {
-			t.Errorf("expire: %v", err)
-		}
+		f.clock.Advance(f.q.Lease + time.Second)
+		f.connectAgent()
 		if _, err := f.q.TakeOverExpired(ctx); err != nil {
 			t.Errorf("takeover: %v", err)
 		}
 		if _, err := pool.Exec(ctx, `
-			UPDATE deployments SET status = 'failed', finished_at = now() WHERE app_id = $1 AND status = 'verifying'`, blog.ID); err != nil {
+			UPDATE deployments SET status = 'failed' WHERE app_id = $1 AND status = 'verifying'`, blog.ID); err != nil {
 			t.Errorf("settle: %v", err)
 		}
 	})

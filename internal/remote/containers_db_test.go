@@ -24,10 +24,11 @@ func (f *runnerFixture) checkTurn(app store.App) (*Runner, queue.Turn) {
 	})
 	f.stop()
 	<-f.done
-	if _, err := f.st.Pool().Exec(f.t.Context(), `UPDATE apps SET next_check_at = now() WHERE id = $1`, app.ID); err != nil {
+	f.clock.Advance(f.checkInterval)
+	if err := f.agent.pollAndHandle(f.t.Context(), f.t); err != nil {
 		f.t.Fatal(err)
 	}
-	r := &Runner{RestartEnabled: true, Queue: queue.New(f.st.Pool(), "server-2"), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	r := &Runner{RestartEnabled: true, Queue: queue.New(f.st, "server-2"), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	turn, err := r.Queue.ClaimTurn(f.t.Context(), queue.ClaimFilter{Maintenance: true})
 	if err != nil || turn == nil || turn.AppID != app.ID {
 		f.t.Fatalf("turn = %+v, %v", turn, err)
@@ -38,7 +39,7 @@ func (f *runnerFixture) checkTurn(app store.App) (*Runner, queue.Turn) {
 // 서비스 중인 컨테이너가 여럿이면 하나씩 상태를 읽어 적고, 멈춘 것만 다시 시작한다.
 func TestRunnerChecksEveryServingContainer(t *testing.T) {
 	setup := func(t *testing.T) (*runnerFixture, store.App, *Runner, queue.Turn, *Executor) {
-		f := startRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
+		f := startTimedRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
 		app := f.app("blog")
 		r, turn := f.checkTurn(app)
 		turn.ServingContainers = []string{"n1", "n2", "n3"}
@@ -102,7 +103,7 @@ func TestRunnerChecksEveryServingContainer(t *testing.T) {
 // 끝났는지 모르는 전환은 이 전환이 새로 넣는 컨테이너만 일시 정지한다. 함께 대상이 되는 이전 컨테이너는 서비스 중이다.
 // 앞선 abort가 있었는지도 새로 넣는 컨테이너로 본다.
 func TestConfirmSwitchAbortsOnlyAddedContainers(t *testing.T) {
-	f := startRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
+	f := startTimedRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
 	app := f.app("blog")
 	r, turn := f.checkTurn(app)
 	turn.ServingContainers = []string{"p1", "p2"}

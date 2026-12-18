@@ -17,7 +17,7 @@ func TestRunnerDeploymentSurvivesDBOutage(t *testing.T) {
 	f.stop()
 	<-f.done
 	st, proxy := storetest.OpenProxied(t, f.dsn)
-	stop, done := f.startServer(&Runner{Queue: queue.New(st.Pool(), "server-2"), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	stop, done := f.startServer(&Runner{Queue: queue.New(st, "server-2"), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Interval: 50 * time.Millisecond, CheckInterval: 300 * time.Millisecond, Grace: 2 * time.Second})
 	t.Cleanup(func() { stop(); <-done })
 

@@ -1,0 +1,48 @@
+package storetest
+
+import (
+	"sync"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/store"
+)
+
+// Clock은 PostgreSQL과 같은 마이크로초 정밀도로 시각을 고정한다.
+type Clock struct {
+	mu  sync.Mutex
+	now *time.Time
+}
+
+// Freeze는 시험 데이터를 만들기 전에 Store에 고정 시계를 연결한다.
+func Freeze(st *store.Store) *Clock {
+	c := new(Clock)
+	c.Set(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	st.Clock = c
+	return c
+}
+
+func (c *Clock) Now() *time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.now == nil {
+		return nil
+	}
+	t := *c.now
+	return &t
+}
+
+func (c *Clock) Set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t = t.Truncate(time.Microsecond)
+	c.now = &t
+}
+
+func (c *Clock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.now == nil {
+		panic("storetest: call Set before Advance")
+	}
+	*c.now = c.now.Add(d).Truncate(time.Microsecond)
+}

@@ -286,9 +286,9 @@ func (i *fakeImages) got() []pruneCall {
 }
 
 // startRunnerWithImages는 레지스트리 대역을 쓰는 Runner를 띄운다.
-func startRunnerWithImages(t *testing.T, configure func(*Runner)) (*runnerFixture, *fakeImages) {
+func startRunnerWithImages(t *testing.T, timed bool, configure func(*Runner)) (*runnerFixture, *fakeImages) {
 	images := &fakeImages{}
-	f := startRunner(t, func(r *Runner) {
+	f := setupRunner(t, timed, func(r *Runner) {
 		r.Builder, r.Images = &fakeBuilder{}, images
 		configure(r)
 	})
@@ -308,7 +308,7 @@ func (f *runnerFixture) pruned(app store.App) bool {
 func TestRunnerPrunesRegistryAfterAgent(t *testing.T) {
 	for _, agentFails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("agent prune fails=%t", agentFails), func(t *testing.T) {
-			f, images := startRunnerWithImages(t, func(r *Runner) { r.ImageRetain = 1 })
+			f, images := startRunnerWithImages(t, false, func(r *Runner) { r.ImageRetain = 1 })
 			f.agent.set(func(fa *fakeAgent) { fa.pruneFails = agentFails })
 			app := f.app("blog")
 			var ids []int64
@@ -344,19 +344,20 @@ func TestRunnerRetriesRegistryPruneAfterInterval(t *testing.T) {
 		block bool
 	}{{name: "error", err: errors.New("registry is down")}, {name: "timeout", block: true}} {
 		t.Run(c.name, func(t *testing.T) {
-			f, images := startRunnerWithImages(t, func(r *Runner) { r.pruneImagesWithin = 200 * time.Millisecond })
+			f, images := startRunnerWithImages(t, true, func(r *Runner) { r.pruneImagesWithin = 200 * time.Millisecond })
 			images.set(func() { images.err, images.block = c.err, c.block })
 			app := f.app("blog")
 			id := f.push(app)
 			f.eventually("the turn is released after the failed prune", func() bool { return f.status(id) == "succeeded" && f.pruned(app) })
-			time.Sleep(time.Second) // 점검은 몇 번 돌지만 정리 주기는 지나지 않았다
+			before := len(f.agent.commandsOf(queue.CommandObserve, app.Name))
+			f.checkNow(app)
+			f.eventually("a check before the prune interval", func() bool { return len(f.agent.commandsOf(queue.CommandObserve, app.Name)) > before })
+			f.waitReleased(app)
 			if got := len(images.got()); got != 1 {
 				t.Fatalf("%d registry prunes before the interval passed, want 1", got)
 			}
 			images.set(func() { images.err, images.block = nil, false })
-			if _, err := f.st.Pool().Exec(t.Context(), `UPDATE apps SET pruned_at = now() - interval '2 hours' WHERE id = $1`, app.ID); err != nil {
-				t.Fatal(err)
-			}
+			f.clock.Advance(f.agent.q.PruneInterval)
 			f.eventually("the registry is pruned again after the interval", func() bool { return len(images.got()) == 2 && f.pruned(app) })
 		})
 	}
@@ -365,7 +366,7 @@ func TestRunnerRetriesRegistryPruneAfterInterval(t *testing.T) {
 // 에이전트가 정리 명령을 가져가지 않았으면 레지스트리도 정리하지 않고, 정리한 것으로 적지 않는다.
 func TestRunnerSkipsRegistryPruneWhenAgentPruneIsNotDelivered(t *testing.T) {
 	b := &fakeBuilder{hold: map[string]chan struct{}{}}
-	f, images := startRunnerWithImages(t, func(r *Runner) {
+	f, images := startRunnerWithImages(t, false, func(r *Runner) {
 		r.Builder = b
 		r.deliverWithin = 300 * time.Millisecond
 		r.CheckInterval = time.Hour
@@ -396,17 +397,20 @@ func TestRunnerSkipsRegistryPruneWhenAgentPruneIsNotDelivered(t *testing.T) {
 
 // 에이전트 정리 중에 차례를 잃었으면 낡은 keep으로 레지스트리를 정리하지 않는다.
 func TestRunnerSkipsRegistryPruneAfterLosingTheTurn(t *testing.T) {
-	f, images := startRunnerWithImages(t, func(*Runner) {})
+	f, images := startRunnerWithImages(t, true, func(*Runner) {})
 	app := f.app("blog")
 	f.agent.mu.Lock()
 	f.agent.beforeGrant = func(cmd queue.Command) {
 		if cmd.Kind != queue.CommandPrune {
 			return
 		}
-		// 다른 서버가 넘겨받아 세대를 올렸다. 이 Runner가 새 차례로 다시 정리하지 않게 재시도 간격도 건다.
-		if _, err := f.st.Pool().Exec(context.Background(), `
-			UPDATE apps SET generation = generation + 1, turn_holder = NULL, turn_expires_at = NULL, retry_after = now() + interval '1 hour'
-			WHERE id = $1`, app.ID); err != nil {
+		// 임대가 끝난 뒤 새 점검 차례를 잡지 못하게 자리가 없다고 알린다.
+		if err := f.agent.starveNow(t.Context(), starveZero); err != nil {
+			t.Error(err)
+			return
+		}
+		f.clock.Advance(f.agent.q.Lease + time.Second)
+		if _, err := queue.New(f.st, "server-2").TakeOverExpired(t.Context()); err != nil {
 			t.Error(err)
 		}
 	}

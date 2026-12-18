@@ -64,6 +64,7 @@ var ErrAgentLost = errors.New("queue: the agent that took the command restarted 
 
 // Queue는 배포 기록과 명령을 다룬다. 여러 서버가 같은 DB로 함께 써도 된다.
 type Queue struct {
+	st    *store.Store
 	pool  *pgxpool.Pool
 	owner string
 	// Lease는 작업 차례의 임대 시간이다.
@@ -87,8 +88,8 @@ type Queue struct {
 }
 
 // New는 Queue를 만든다. owner는 이 서버 프로세스를 구별하는 값이며, 앱의 작업 차례를 잡을 때 적는다.
-func New(pool *pgxpool.Pool, owner string) *Queue {
-	return &Queue{pool: pool, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
+func New(st *store.Store, owner string) *Queue {
+	return &Queue{pool: st.Pool(), st: st, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
 		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry, Log: slog.Default(),
 		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout}
 }
@@ -185,9 +186,9 @@ func (q *Queue) Renew(ctx context.Context, job Job) error {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `
-		UPDATE apps SET turn_expires_at = clock_timestamp() + make_interval(secs => $4)
-		WHERE id = $1 AND generation = $2 AND turn_holder = $3 AND turn_expires_at >= clock_timestamp()`,
-		job.AppID, job.Generation, q.owner, q.Lease.Seconds())
+		UPDATE apps SET turn_expires_at = coalesce($5::timestamptz, clock_timestamp()) + make_interval(secs => $4)
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3 AND turn_expires_at >= coalesce($5::timestamptz, clock_timestamp())`,
+		job.AppID, job.Generation, q.owner, q.Lease.Seconds(), q.st.Now())
 	if err != nil {
 		return err
 	}
@@ -210,10 +211,10 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	var appID int64
 	err = tx.QueryRow(ctx, `
 		SELECT id FROM apps
-		WHERE turn_holder IS NOT NULL AND turn_expires_at < now()
+		WHERE turn_holder IS NOT NULL AND turn_expires_at < coalesce($1::timestamptz, now())
 		ORDER BY turn_expires_at
 		LIMIT 1
-		FOR NO KEY UPDATE SKIP LOCKED`).Scan(&appID)
+		FOR NO KEY UPDATE SKIP LOCKED`, q.st.Now()).Scan(&appID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -223,8 +224,8 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	// 잠금을 얻은 뒤 만료를 다시 확인한다. 그 사이에 갱신됐거나 놓였을 수 있다.
 	var expired bool
 	if err := tx.QueryRow(ctx, `
-		SELECT turn_holder IS NOT NULL AND turn_expires_at < now() FROM apps WHERE id = $1`,
-		appID).Scan(&expired); err != nil {
+		SELECT turn_holder IS NOT NULL AND turn_expires_at < coalesce($2::timestamptz, now()) FROM apps WHERE id = $1`,
+		appID, q.st.Now()).Scan(&expired); err != nil {
 		return false, err
 	}
 	if !expired {
@@ -236,7 +237,7 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 		WHERE app_id = $1 AND status = 'running'`, appID); err != nil {
 		return false, err
 	}
-	if err := bumpGeneration(ctx, tx, appID); err != nil {
+	if err := q.bumpGeneration(ctx, tx, appID); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -251,7 +252,7 @@ func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
 		SET waiting_reason = COALESCE(w.agent_reason, w.wait_reason)
 		FROM (
 			SELECT d2.id,
-			       CASE WHEN m.agent_seen_at > now() - make_interval(secs => $1) THEN NULL
+			       CASE WHEN m.agent_seen_at > coalesce($2::timestamptz, now()) - make_interval(secs => $1) THEN NULL
 			            ELSE 'the agent of machine ' || m.name || ' is not connected' END AS agent_reason,
 			       CASE WHEN `+sqlHasOpenRestart+` THEN 'waiting for the container restart result'
 			            ELSE a.wait_reason END AS wait_reason
@@ -262,7 +263,7 @@ func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
 		) w
 		WHERE d.id = w.id AND d.status = 'queued'
 		  AND d.waiting_reason IS DISTINCT FROM COALESCE(w.agent_reason, w.wait_reason)`,
-		AgentTimeout.Seconds())
+		AgentTimeout.Seconds(), q.st.Now())
 	return err
 }
 
@@ -328,14 +329,14 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = $3, finished_at = now(), failure_stage = $4, failure_reason = $5,
+		SET status = $3, finished_at = coalesce($10::timestamptz, now()), failure_stage = $4, failure_reason = $5,
 		    image = COALESCE(NULLIF($6, ''), image),
 		    container = COALESCE(NULLIF($7, ''), container),
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
 		    keep_container = $8,
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $9)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA)
+		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA, q.st.Now())
 	if err != nil {
 		return err
 	}
@@ -393,7 +394,7 @@ func (q *Queue) MarkVerifying(ctx context.Context, job Job, reason string) error
 	if tag.RowsAffected() != 1 {
 		return ErrLost
 	}
-	if err := bumpGeneration(ctx, tx, job.AppID); err != nil {
+	if err := q.bumpGeneration(ctx, tx, job.AppID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -401,15 +402,15 @@ func (q *Queue) MarkVerifying(ctx context.Context, job Job, reason string) error
 
 // bumpGeneration은 앱의 세대를 올리고 작업 차례를 비우며, 이전 세대의 실행 시작 전 명령을 무효로 한다.
 // 앱 행을 잠근 뒤에 부른다.
-func bumpGeneration(ctx context.Context, tx pgx.Tx, appID int64) error {
+func (q *Queue) bumpGeneration(ctx context.Context, tx pgx.Tx, appID int64) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE apps SET generation = generation + 1, turn_holder = NULL, turn_expires_at = NULL WHERE id = $1`, appID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `
-		UPDATE commands SET status = 'void', finished_at = now()
+		UPDATE commands SET status = 'void', finished_at = coalesce($2::timestamptz, now())
 		WHERE app_id = $1 AND status IN ('pending', 'delivered')
-		  AND generation < (SELECT generation FROM apps WHERE id = $1)`, appID)
+		  AND generation < (SELECT generation FROM apps WHERE id = $1)`, appID, q.st.Now())
 	return err
 }
 
@@ -526,10 +527,10 @@ func (q *Queue) CreateCommand(ctx context.Context, job Job, kind CommandKind, pa
 	}
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO commands (machine_id, app_id, deployment_id, generation, kind, payload)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO commands (machine_id, app_id, deployment_id, generation, kind, payload, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()))
 		RETURNING id::text`,
-		job.MachineID, job.AppID, deploymentID, job.Generation, string(kind), data).Scan(&id); err != nil {
+		job.MachineID, job.AppID, deploymentID, job.Generation, string(kind), data, q.st.Now()).Scan(&id); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -614,13 +615,13 @@ func (q *Queue) readCommand(ctx context.Context, id string, deliverWithin time.D
 		       status IN ('delivered', 'started') AND (
 		           agent_instance_id IS DISTINCT FROM
 		               (SELECT m.agent_instance_id FROM machines m WHERE m.id = commands.machine_id)
-		           OR reported_at < now() - make_interval(secs => $2)
+		           OR reported_at < coalesce($4::timestamptz, now()) - make_interval(secs => $2)
 		           OR outcome IS NOT NULL)
 		       OR status = 'pending' AND COALESCE(
 		           (SELECT m.agent_seen_at FROM machines m WHERE m.id = commands.machine_id)
-		               < now() - make_interval(secs => $2), true),
-		       status = 'pending' AND $3::float8 > 0 AND created_at < now() - make_interval(secs => $3::float8)
-		FROM commands WHERE id = $1`, id, q.CommandSilence.Seconds(), deliverWithin.Seconds()), &agentLost, &late)
+		               < coalesce($4::timestamptz, now()) - make_interval(secs => $2), true),
+		       status = 'pending' AND $3::float8 > 0 AND created_at < coalesce($4::timestamptz, now()) - make_interval(secs => $3::float8)
+		FROM commands WHERE id = $1`, id, q.CommandSilence.Seconds(), deliverWithin.Seconds(), q.st.Now()), &agentLost, &late)
 	return cmd, agentLost, late, err
 }
 
@@ -628,7 +629,7 @@ func (q *Queue) readCommand(ctx context.Context, id string, deliverWithin time.D
 // 폴링이 같은 행을 잠가 전달하는 중이면 그 뒤에 상태를 다시 보므로, 전달된 명령은 무효로 바뀌지 않는다.
 func (q *Queue) voidPending(ctx context.Context, id string) (bool, error) {
 	tag, err := q.pool.Exec(ctx, `
-		UPDATE commands SET status = 'void', finished_at = now() WHERE id = $1 AND status = 'pending'`, id)
+		UPDATE commands SET status = 'void', finished_at = coalesce($2::timestamptz, now()) WHERE id = $1 AND status = 'pending'`, id, q.st.Now())
 	return tag.RowsAffected() == 1, err
 }
 
@@ -668,16 +669,16 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
-		UPDATE machines SET agent_instance_id = $2, agent_seen_at = now() WHERE id = $1`,
-		machineID, instanceID); err != nil {
+		UPDATE machines SET agent_instance_id = $2, agent_seen_at = coalesce($3::timestamptz, now()) WHERE id = $1`,
+		machineID, instanceID, q.st.Now()); err != nil {
 		return nil, err
 	}
 	if len(running) > 0 {
 		if _, err := tx.Exec(ctx, `
-			UPDATE commands SET reported_at = now()
+			UPDATE commands SET reported_at = coalesce($4::timestamptz, now())
 			WHERE id = ANY($1::uuid[]) AND machine_id = $2 AND agent_instance_id = $3
 			  AND status IN ('delivered', 'started')`,
-			running, machineID, instanceID); err != nil {
+			running, machineID, instanceID, q.st.Now()); err != nil {
 			return nil, err
 		}
 	}
@@ -740,12 +741,12 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			ORDER BY created_at, id
 			LIMIT $3
 		), delivered AS (
-			UPDATE commands SET status = 'delivered', agent_instance_id = $2, delivered_at = now(), reported_at = now()
+			UPDATE commands SET status = 'delivered', agent_instance_id = $2, delivered_at = coalesce($5::timestamptz, now()), reported_at = coalesce($5::timestamptz, now())
 			WHERE id IN (SELECT id FROM picked)
 			RETURNING *
 		)
 		SELECT `+commandColumns+` FROM delivered ORDER BY delivered.created_at, delivered.id`,
-		machineID, instanceID, limit, builds)
+		machineID, instanceID, limit, builds, q.st.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -772,9 +773,9 @@ func (q *Queue) lostCommands(ctx context.Context, tx pgx.Tx, machineID int64, in
 	rows, err := tx.Query(ctx, `
 		SELECT `+commandColumns+` FROM commands
 		WHERE machine_id = $1 AND agent_instance_id = $2 AND status = 'delivered' AND granted_at IS NULL
-		  AND reported_at = delivered_at AND reported_at >= now() - make_interval(secs => $3)
+		  AND reported_at = delivered_at AND reported_at >= coalesce($4::timestamptz, now()) - make_interval(secs => $3)
 		ORDER BY created_at, id`,
-		machineID, instanceID, q.CommandSilence.Seconds())
+		machineID, instanceID, q.CommandSilence.Seconds(), q.st.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -851,9 +852,9 @@ func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceI
 	var current bool
 	var grantTime time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT generation = $2 AND turn_holder IS NOT NULL AND turn_expires_at >= statement_timestamp(),
-		       statement_timestamp()
-		FROM apps WHERE id = $1`, appID, generation).Scan(&current, &grantTime); err != nil {
+		SELECT generation = $2 AND turn_holder IS NOT NULL AND turn_expires_at >= coalesce($3::timestamptz, statement_timestamp()),
+		       coalesce($3::timestamptz, statement_timestamp())
+		FROM apps WHERE id = $1`, appID, generation, q.st.Now()).Scan(&current, &grantTime); err != nil {
 		return false, err
 	}
 	sameAgent := agent != nil && *agent == instanceID
@@ -879,7 +880,7 @@ func (q *Queue) Grant(ctx context.Context, machineID int64, commandID, instanceI
 	case status == CommandStarted && sameAgent && current && grantedAt != nil && grantedAt.After(grantTime.Add(-GrantTimeout)):
 		return true, nil
 	case status == CommandPending || status == CommandDelivered:
-		if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void', finished_at = now() WHERE id = $1`, commandID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void', finished_at = coalesce($2::timestamptz, now()) WHERE id = $1`, commandID, q.st.Now()); err != nil {
 			return false, err
 		}
 		return false, tx.Commit(ctx)
@@ -923,9 +924,9 @@ func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, i
 	}
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE commands
-		SET status = 'finished', outcome = $4, reason = NULLIF($5, ''), result = $6, finished_at = now()
+		SET status = 'finished', outcome = $4, reason = NULLIF($5, ''), result = $6, finished_at = coalesce($7::timestamptz, now())
 		WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3 AND status IN ('delivered', 'started')`,
-		commandID, machineID, instanceID, outcome, reason, result)
+		commandID, machineID, instanceID, outcome, reason, result, q.st.Now())
 	if err != nil {
 		return false, err
 	}

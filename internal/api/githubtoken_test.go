@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/github"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
 // whoAmI는 가짜 GitHub에 토큰의 사용자를 묻는 호출이다. 쓴 토큰을 used에 남긴다.
@@ -71,13 +72,14 @@ func execSQL(t *testing.T, srv *webServer, sql string, args ...any) {
 
 func expireTokens(t *testing.T, srv *webServer) {
 	t.Helper()
-	execSQL(t, srv, `UPDATE github_tokens SET expires_at = now() - interval '1 hour'`)
+	srv.store.Clock.(*storetest.Clock).Advance(9 * time.Hour)
 }
 
 // loggedIn은 로그인한 사용자 하나가 있는 서버를 띄운다.
 func loggedIn(t *testing.T, configure func(*Server)) (srv *webServer, gh *fakeGitHub, dsn string, id int64) {
 	t.Helper()
 	srv, gh, dsn = newWebServer(t, configure)
+	storetest.Freeze(srv.store)
 	newBrowser(t).login(srv, gh, account(101, "octo"))
 	return srv, gh, dsn, userID(t, srv, 101)
 }
@@ -118,6 +120,7 @@ func TestGitHubTokenIsUsedWithoutRefresh(t *testing.T) {
 func TestExpiredGitHubTokenIsRefreshedOnce(t *testing.T) {
 	one, gh, dsn, id := loggedIn(t, nil)
 	two := startWebServer(t, dsn, gh, nil)
+	two.store.Clock = one.store.Clock
 	before := usedToken(t, one, gh, id, "octo")
 	for round := 1; round <= 2; round++ { // 갱신한 refresh token으로 다시 갱신할 수 있다
 		expireTokens(t, one)
@@ -223,6 +226,7 @@ func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
 	waits, configure := refreshWaits()
 	one, gh, dsn, id := loggedIn(t, configure)
 	two := startWebServer(t, dsn, gh, configure)
+	two.store.Clock = one.store.Clock
 	expireTokens(t, one)
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -262,7 +266,14 @@ func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
 // 갱신하던 서버가 죽으면 다른 요청은 정한 시간까지만 기다리고, 임대가 끝나면 다음 요청이 이어받는다.
 func TestAbandonedGitHubTokenRefresh(t *testing.T) {
 	srv, gh, _, id := loggedIn(t, nil)
-	execSQL(t, srv, `UPDATE github_tokens SET expires_at = now() - interval '1 hour', refreshing_until = now() + interval '1 hour'`)
+	expireTokens(t, srv)
+	token, err := srv.store.GitHubToken(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := srv.store.ClaimGitHubTokenRefresh(t.Context(), id, token.AccessToken); err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	var login, used string
@@ -273,7 +284,7 @@ func TestAbandonedGitHubTokenRefresh(t *testing.T) {
 	if n := gh.refreshCount(); n != 0 {
 		t.Errorf("%d refreshes while another server held the lease", n)
 	}
-	execSQL(t, srv, `UPDATE github_tokens SET refreshing_until = now() - interval '1 second'`)
+	srv.store.Clock.(*storetest.Clock).Advance(20 * time.Second)
 	usedToken(t, srv, gh, id, "octo")
 }
 
@@ -293,9 +304,6 @@ func TestGitHubTokenRefreshSurvivesDisconnect(t *testing.T) {
 	release()
 	if err := <-done; err == nil {
 		t.Error("the disconnected request succeeded")
-	}
-	if n := countRows(t, srv, `SELECT count(*) FROM github_tokens WHERE expires_at > now() AND refreshing_until IS NULL`); n != 1 {
-		t.Fatal("the refreshed token was not saved")
 	}
 	usedToken(t, srv, gh, id, "octo")
 	if n := gh.refreshCount(); n != 1 {
@@ -351,6 +359,7 @@ func TestRejectedGitHubToken(t *testing.T) {
 	waits, configure := refreshWaits()
 	srv, gh, dsn, id := loggedIn(t, configure)
 	other := startWebServer(t, dsn, gh, nil)
+	other.store.Clock = srv.store.Clock
 
 	old := usedToken(t, srv, gh, id, "octo")
 	var login, used string
@@ -419,6 +428,7 @@ func TestRejectedGitHubToken(t *testing.T) {
 func TestUnreadableGitHubToken(t *testing.T) {
 	srv, gh, dsn, id := loggedIn(t, nil)
 	otherKey := startWebServer(t, dsn, gh, func(s *Server) { s.Secrets = testSecrets(t, 2) })
+	otherKey.store.Clock = srv.store.Clock
 	newBrowser(t).login(srv, gh, account(202, "other"))
 	otherID := userID(t, srv, 202)
 
@@ -433,7 +443,7 @@ func TestUnreadableGitHubToken(t *testing.T) {
 
 	// 다른 사용자의 행으로 옮긴 암호문은 풀리지 않는다.
 	execSQL(t, srv, `
-		UPDATE github_tokens SET access_token = o.access_token, refresh_token = o.refresh_token, expires_at = o.expires_at
+		UPDATE github_tokens SET access_token = o.access_token, refresh_token = o.refresh_token
 		FROM github_tokens o WHERE github_tokens.user_id = $1 AND o.user_id = $2`, otherID, id)
 	wantTokenError(t, srv, gh, otherID, errGitHubReconnect)
 	if n := countRows(t, srv, `SELECT count(*) FROM github_tokens`); n != 2 {

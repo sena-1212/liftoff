@@ -83,20 +83,19 @@ func TestRenewDoesNotExtendLeaseThatExpiredWhileWaiting(t *testing.T) {
 
 // 만료된 작업 차례를 여러 서버가 동시에 넘겨받으려 해도 한 서버만 넘겨받고, 세대는 한 번만 오른다.
 func TestConcurrentTakeoverHasOneWinner(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
 	f.push(blog)
 	job := f.claim()
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, blog.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(f.q.Lease + time.Second)
+	f.connectAgent()
 
 	const servers = 8
 	start := make(chan struct{})
 	took := make(chan bool, servers)
 	for i := 0; i < servers; i++ {
-		q := queue.New(f.st.Pool(), fmt.Sprintf("server-%d", i+2))
+		q := queue.New(f.st, fmt.Sprintf("server-%d", i+2))
 		go func() {
 			<-start
 			ok, err := q.TakeOverExpired(ctx)

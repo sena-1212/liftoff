@@ -38,7 +38,7 @@ const (
 	// 확정할 것이 있다: 확인 중인 기록, 끝났는지 모르는 프록시 호출이나 restart.
 	sqlUnsettled = `(` + sqlHasVerifying + ` OR ` + sqlHasOpenCall + ` OR ` + sqlHasOpenRestart + `)`
 	// 점검 기한이 됐다.
-	sqlNextCheckDue = `(a.next_check_at IS NULL OR a.next_check_at <= now())`
+	sqlNextCheckDue = `(a.next_check_at IS NULL OR a.next_check_at <= coalesce($3::timestamptz, now()))`
 	// 점검할 것이 있는 앱: 서비스 중인 버전이 있거나, 서비스한 적이 없어도 컨테이너를 만든 기록이 있다(남은 컨테이너 정리).
 	// 점검 기한을 먼저 본다. 기한이 안 된 앱에서 배포 이력을 읽지 않게 한다(sqlPruneDue도 같다).
 	sqlCheckDue = `(` + sqlNextCheckDue + `
@@ -50,7 +50,7 @@ const (
 	sqlPruneDue = `(` + sqlNextCheckDue + `
 	                AND EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.finished_at IS NOT NULL
 	                            AND (a.pruned_at IS NULL OR d.finished_at > a.pruned_at
-	                                 OR a.pruned_at < now() - make_interval(secs => $2))))`
+	                                 OR a.pruned_at < coalesce($3::timestamptz, now()) - make_interval(secs => $2))))`
 )
 
 // readyWork는 앱 a(머신 m)에 지금 시작할 수 있는 기록이 있는지 묻는 조건이다. 외부에서 빌드하면 빌드 자리와 상관없다.
@@ -120,16 +120,16 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 	var servingID *int64
 	if err := tx.QueryRow(ctx, `
 		UPDATE apps
-		SET generation = generation + 1, turn_holder = $2, turn_expires_at = now() + make_interval(secs => $3)
+		SET generation = generation + 1, turn_holder = $2, turn_expires_at = coalesce($4::timestamptz, now()) + make_interval(secs => $3)
 		WHERE id = $1
 		RETURNING generation, machine_id, name, health_path, port, serving_deployment_id, COALESCE(owner_id,0)`,
-		appID, q.owner, q.Lease.Seconds()).Scan(&turn.Generation, &turn.MachineID, &turn.AppName,
+		appID, q.owner, q.Lease.Seconds(), q.st.Now()).Scan(&turn.Generation, &turn.MachineID, &turn.AppName,
 		&turn.HealthPath, &turn.Port, &servingID, &turn.OwnerID); err != nil {
 		return Turn{}, err
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE commands SET status = 'void', finished_at = now()
-		WHERE app_id = $1 AND status IN ('pending', 'delivered') AND generation < $2`, appID, turn.Generation); err != nil {
+		UPDATE commands SET status = 'void', finished_at = coalesce($3::timestamptz, now())
+		WHERE app_id = $1 AND status IN ('pending', 'delivered') AND generation < $2`, appID, turn.Generation, q.st.Now()); err != nil {
 		return Turn{}, err
 	}
 	if servingID != nil {
@@ -176,13 +176,13 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	var deploySeconds, stopSeconds int
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments d
-		SET status = 'running', started_at = now(), generation = $2, waiting_reason = NULL,
+		SET status = 'running', started_at = coalesce($5::timestamptz, now()), generation = $2, waiting_reason = NULL,
 		    agent_build = $3, commit_sha=$4,
 		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
 		FROM apps a
 		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
 		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0)`,
-		job.DeploymentID, job.Generation, !q.ExternalBuilds, job.CommitSHA).Scan(&deploySeconds, &stopSeconds)
+		job.DeploymentID, job.Generation, !q.ExternalBuilds, job.CommitSHA, q.st.Now()).Scan(&deploySeconds, &stopSeconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
 	}
@@ -218,23 +218,23 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 
 	readyWork := q.readyWork()
 	// 후보 조건은 잠근 뒤 목적을 정하는 아래 switch와 같아야 한다. 다르면 고른 앱을 그냥 놓거나 자리 밖의 일을 잡는다.
-	// $3은 확정·점검·정리 자리, $4는 배포 자리가 있는지다.
+	// $3은 시험 시각, $4는 확정·점검·정리 자리, $5는 배포 자리가 있는지다.
 	var appID int64
 	err = tx.QueryRow(ctx, `
 		SELECT a.id
 		FROM apps a
 		JOIN machines m ON m.id = a.machine_id
 		WHERE a.turn_holder IS NULL
-		  AND m.agent_seen_at > now() - make_interval(secs => $1)
+		  AND m.agent_seen_at > coalesce($3::timestamptz, now()) - make_interval(secs => $1)
 		  AND (m.free_commands IS NULL OR m.free_commands > 0)
 		  AND NOT `+sqlHasRunning+`
-		  AND (a.retry_after IS NULL OR a.retry_after <= now())
-		  AND ($3 OR NOT `+sqlUnsettled+`)
-		  AND (($3 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($4 AND `+readyWork+`))
-		ORDER BY `+sqlUnsettled+` DESC, ($4 AND `+readyWork+`) DESC, a.next_check_at NULLS FIRST, a.id
+		  AND (a.retry_after IS NULL OR a.retry_after <= coalesce($3::timestamptz, now()))
+		  AND ($4 OR NOT `+sqlUnsettled+`)
+		  AND (($4 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($5 AND `+readyWork+`))
+		ORDER BY `+sqlUnsettled+` DESC, ($5 AND `+readyWork+`) DESC, a.next_check_at NULLS FIRST, a.id
 		LIMIT 1
 		FOR NO KEY UPDATE OF a SKIP LOCKED`,
-		AgentTimeout.Seconds(), q.PruneInterval.Seconds(), filter.Maintenance, filter.Work).Scan(&appID)
+		AgentTimeout.Seconds(), q.PruneInterval.Seconds(), q.st.Now(), filter.Maintenance, filter.Work).Scan(&appID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -248,10 +248,10 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	var free, unsettled, ready, checkDue, pruneDue bool
 	if err := tx.QueryRow(ctx, `
 		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+`
-		       AND (a.retry_after IS NULL OR a.retry_after <= now()),
+		       AND (a.retry_after IS NULL OR a.retry_after <= coalesce($3::timestamptz, now())),
 		       `+sqlUnsettled+`, `+readyWork+`, `+sqlCheckDue+`, `+sqlPruneDue+`
 		FROM apps a JOIN machines m ON m.id = a.machine_id
-		WHERE a.id = $1`, appID, q.PruneInterval.Seconds()).Scan(&free, &unsettled, &ready, &checkDue, &pruneDue); err != nil {
+		WHERE a.id = $1`, appID, q.PruneInterval.Seconds(), q.st.Now()).Scan(&free, &unsettled, &ready, &checkDue, &pruneDue); err != nil {
 		return nil, err
 	}
 	var purpose Purpose
@@ -357,11 +357,11 @@ func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfte
 	_, err := q.pool.Exec(ctx, `
 		UPDATE apps
 		SET turn_holder = NULL, turn_expires_at = NULL,
-		    next_check_at = CASE WHEN $4 >= 0 THEN now() + make_interval(secs => $4) ELSE next_check_at END,
-		    retry_after = CASE WHEN $5 > 0 THEN now() + make_interval(secs => $5) ELSE NULL END,
+		    next_check_at = CASE WHEN $4 >= 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $4) ELSE next_check_at END,
+		    retry_after = CASE WHEN $5 > 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $5) ELSE NULL END,
 		    wait_reason = NULLIF($6, '')
 		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
-		turn.AppID, turn.Generation, q.owner, nextCheck.Seconds(), retryAfter.Seconds(), waitReason)
+		turn.AppID, turn.Generation, q.owner, nextCheck.Seconds(), retryAfter.Seconds(), waitReason, q.st.Now())
 	return err
 }
 
@@ -373,7 +373,7 @@ func (q *Queue) PruneCheckCommands(ctx context.Context, turn Turn, olderThan tim
 	_, err := q.pool.Exec(ctx, `
 		DELETE FROM commands
 		WHERE app_id = $1 AND deployment_id IS NULL AND status IN ('finished', 'void')
-		  AND finished_at < now() - make_interval(secs => $2)`, turn.AppID, olderThan.Seconds())
+		  AND finished_at < coalesce($3::timestamptz, now()) - make_interval(secs => $2)`, turn.AppID, olderThan.Seconds(), q.st.Now())
 	return err
 }
 
@@ -430,7 +430,7 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 	rows, err := q.pool.Query(ctx, `
 		SELECT `+commandColumns+` FROM commands
 		WHERE app_id = $1 AND kind IN ('switch', 'register') AND status = 'started'
-		ORDER BY created_at`, turn.AppID)
+		ORDER BY created_at, id`, turn.AppID)
 	if err != nil {
 		return u, err
 	}
@@ -440,10 +440,10 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 	}
 	rows, err = q.pool.Query(ctx, `
 		SELECT `+commandColumns+`,
-		       GREATEST(extract(epoch FROM granted_at + make_interval(secs => $2) - now()), 0)::float8
+		       GREATEST(extract(epoch FROM granted_at + make_interval(secs => $2) - coalesce($3::timestamptz, now())), 0)::float8
 		FROM commands
 		WHERE app_id = $1 AND kind = 'restart' AND status = 'started'
-		ORDER BY granted_at`, turn.AppID, restartSettleAfter.Seconds())
+		ORDER BY granted_at`, turn.AppID, restartSettleAfter.Seconds(), q.st.Now())
 	if err != nil {
 		return u, err
 	}
@@ -476,7 +476,7 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 	cmd, err := scanCommand(q.pool.QueryRow(ctx, `
 		SELECT `+commandColumns+` FROM commands
 		WHERE deployment_id = $1 AND kind = 'switch'
-		ORDER BY created_at DESC LIMIT 1`, v.ID))
+		ORDER BY created_at DESC, id DESC LIMIT 1`, v.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, nil
 	}
@@ -505,14 +505,14 @@ func (q *Queue) SettleCommand(ctx context.Context, turn Turn, commandID string, 
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE commands
-		SET status = 'finished', outcome = 'unknown', result = $3, finished_at = now(),
+		SET status = 'finished', outcome = 'unknown', result = $3, finished_at = coalesce($5::timestamptz, now()),
 		    reason = CASE
 		        WHEN kind <> 'restart' THEN 'settled by observation after the run that issued it stopped'
 		        WHEN $3::jsonb IS NULL THEN 'settled after the restart result did not arrive in time; the container state could not be read'
 		        ELSE 'settled by reading the container state after the restart result did not arrive in time' END
 		WHERE id = $1 AND app_id = $2 AND status = 'started'
-		  AND (kind <> 'restart' OR granted_at <= now() - make_interval(secs => $4))`,
-		commandID, turn.AppID, observation, restartSettleAfter.Seconds())
+		  AND (kind <> 'restart' OR granted_at <= coalesce($5::timestamptz, now()) - make_interval(secs => $4))`,
+		commandID, turn.AppID, observation, restartSettleAfter.Seconds(), q.st.Now())
 	if err != nil {
 		return false, err
 	}
@@ -563,12 +563,12 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = $3, finished_at = now(), failure_stage = $4, failure_reason = $5, waiting_reason = NULL,
+		SET status = $3, finished_at = coalesce($8::timestamptz, now()), failure_stage = $4, failure_reason = $5, waiting_reason = NULL,
 		    container = COALESCE(NULLIF($6, ''), container),
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
 		    keep_container = $7
 		WHERE id = $1 AND app_id = $2 AND status = 'verifying'`,
-		deploymentID, turn.AppID, string(status), stage, reason, containerColumn(res.Containers), res.KeepContainer)
+		deploymentID, turn.AppID, string(status), stage, reason, containerColumn(res.Containers), res.KeepContainer, q.st.Now())
 	if err != nil {
 		return err
 	}
@@ -582,10 +582,10 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 			UPDATE apps
 			SET serving_deployment_id = $2, proxy_mismatch = false,
 			    sweep_after = CASE WHEN $3::float8 > 0
-			                       THEN GREATEST(sweep_after, clock_timestamp() + make_interval(secs => $3::float8))
+			                       THEN GREATEST(sweep_after, coalesce($4::timestamptz, clock_timestamp()) + make_interval(secs => $3::float8))
 			                       ELSE sweep_after END
 			WHERE id = $1`,
-			turn.AppID, deploymentID, drainGrace.Seconds()); err != nil {
+			turn.AppID, deploymentID, drainGrace.Seconds(), q.st.Now()); err != nil {
 			return err
 		}
 		if err := unretireServingImage(ctx, tx, turn.AppID, deploymentID); err != nil {
@@ -617,8 +617,8 @@ func (q *Queue) RecordContainerState(ctx context.Context, turn Turn, container, 
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	tag, err := q.pool.Exec(ctx, `
-		UPDATE apps SET container_name = $4, container_state = $5, container_checked_at = now()
-		WHERE id = $1 AND generation = $2 AND turn_holder = $3`, turn.AppID, turn.Generation, q.owner, container, state)
+		UPDATE apps SET container_name = $4, container_state = $5, container_checked_at = coalesce($6::timestamptz, now())
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3`, turn.AppID, turn.Generation, q.owner, container, state, q.st.Now())
 	if err != nil {
 		return err
 	}
@@ -636,8 +636,8 @@ func (q *Queue) RestartDue(ctx context.Context, turn Turn) (bool, error) {
 	defer cancel()
 	var due bool
 	err := q.pool.QueryRow(ctx, `
-		SELECT `+sqlRestartAllowed+` AND (a.container_restart_at IS NULL OR a.container_restart_at <= now() - make_interval(secs => $2))
-		FROM apps a WHERE a.id = $1`, turn.AppID, q.RestartRetry.Seconds()).Scan(&due)
+		SELECT `+sqlRestartAllowed+` AND (a.container_restart_at IS NULL OR a.container_restart_at <= coalesce($3::timestamptz, now()) - make_interval(secs => $2))
+		FROM apps a WHERE a.id = $1`, turn.AppID, q.RestartRetry.Seconds(), q.st.Now()).Scan(&due)
 	return due, err
 }
 
@@ -683,8 +683,8 @@ func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	var later bool
-	err := q.pool.QueryRow(ctx, `SELECT COALESCE(sweep_after > now(), false) FROM apps WHERE id = $1`,
-		turn.AppID).Scan(&later)
+	err := q.pool.QueryRow(ctx, `SELECT COALESCE(sweep_after > coalesce($2::timestamptz, now()), false) FROM apps WHERE id = $1`,
+		turn.AppID, q.st.Now()).Scan(&later)
 	if err != nil {
 		return Sweep{}, err
 	}
@@ -695,7 +695,7 @@ func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
 		SELECT d.id, `+sqlStartKnown+`, d.keep_container, CASE WHEN d.keep_container THEN COALESCE((
 			SELECT `+sqlCallProxy+` FROM commands c
 			WHERE c.deployment_id = d.id AND c.kind = 'switch' AND c.granted_at IS NOT NULL
-			ORDER BY c.created_at DESC LIMIT 1), '') ELSE '' END,
+			ORDER BY c.created_at DESC, c.id DESC LIMIT 1), '') ELSE '' END,
 		       COALESCE(d.stop_timeout_seconds, 0)
 		FROM deployments d JOIN apps a ON a.id = d.app_id
 		WHERE d.app_id = $1 AND d.status IN ('succeeded', 'failed', 'canceled') AND NOT d.container_removed
@@ -837,8 +837,8 @@ func (q *Queue) MarkPruned(ctx context.Context, turn Turn) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	tag, err := q.pool.Exec(ctx, `
-		UPDATE apps SET pruned_at = now()
-		WHERE id = $1 AND generation = $2 AND turn_holder = $3`, turn.AppID, turn.Generation, q.owner)
+		UPDATE apps SET pruned_at = coalesce($4::timestamptz, now())
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3`, turn.AppID, turn.Generation, q.owner, q.st.Now())
 	if err != nil {
 		return err
 	}
@@ -860,11 +860,11 @@ func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
 	defer cancel()
 	p := Pending{OwnerID: turn.OwnerID}
 	err := q.pool.QueryRow(ctx, `SELECT a.id,a.github_repo_id,a.github_installation_id,a.repo_full_name,
- clock_timestamp(),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,'')
+ coalesce($4::timestamptz, clock_timestamp()),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,'')
  FROM apps a JOIN deployments d ON d.app_id=a.id
  LEFT JOIN deployments serving ON serving.id=a.serving_deployment_id
  WHERE a.id=$1 AND a.generation=$2 AND a.turn_holder=$3 AND d.status='queued'
- ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA)
+ ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.owner, q.st.Now()).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -905,15 +905,15 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE deployments SET status=CASE WHEN $3 THEN 'skipped' ELSE 'failed' END,
  commit_sha=COALESCE(NULLIF($4,''),commit_sha),failure_stage=CASE WHEN NOT $3 THEN 'check' END,
- failure_reason=NULLIF($5,''),finished_at=now(),waiting_reason=NULL
- WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID, d.Skip, d.SHA, d.Failure)
+ failure_reason=NULLIF($5,''),finished_at=coalesce($6::timestamptz, now()),waiting_reason=NULL
+ WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID, d.Skip, d.SHA, d.Failure, q.st.Now())
 		if err != nil {
 			return err
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE apps SET turn_holder=NULL,turn_expires_at=NULL,
- retry_after=CASE WHEN $2::float8>0 THEN now()+make_interval(secs=>$2) END,wait_reason=NULLIF($3,'')
- WHERE id=$1`, turn.AppID, delay.Seconds(), waiting)
+ retry_after=CASE WHEN $2::float8>0 THEN coalesce($4::timestamptz, now())+make_interval(secs=>$2) END,wait_reason=NULLIF($3,'')
+ WHERE id=$1`, turn.AppID, delay.Seconds(), waiting, q.st.Now())
 	if err != nil {
 		return err
 	}

@@ -36,7 +36,7 @@ func TestMigrateOverStepTwoData(t *testing.T) {
 		RETURNING id`).Scan(&appID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, `UPDATE machines SET agent_instance_id = 'old-agent', agent_seen_at = now()`); err != nil {
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO machines (name, agent_instance_id, agent_seen_at) VALUES ('edge', 'old-agent', now())`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, `

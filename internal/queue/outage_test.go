@@ -18,7 +18,7 @@ import (
 func newProxiedFixture(t *testing.T) (*fixture, *storetest.Proxy) {
 	st, dsn := storetest.New(t)
 	proxied, proxy := storetest.OpenProxied(t, dsn)
-	f := &fixture{t: t, st: st, q: queue.New(proxied.Pool(), "server-1")}
+	f := &fixture{t: t, st: st, q: queue.New(proxied, "server-1")}
 	f.connectAgent()
 	return f, proxy
 }
@@ -75,7 +75,7 @@ func TestWaitCommandSurvivesDBOutage(t *testing.T) {
 	proxy.Cut()
 	time.Sleep(time.Second)
 	if _, err := f.st.Pool().Exec(context.Background(),
-		`UPDATE commands SET status = 'finished', outcome = 'ok', finished_at = now() WHERE id = $1`, id); err != nil {
+		`UPDATE commands SET status = 'finished', outcome = 'ok' WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -139,7 +139,7 @@ func TestWaitCommandReportsNotDeliveredWhenVoidingWasUnclear(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void', finished_at = now() WHERE id = $1`, id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void' WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
 	got := f.wait(id, time.Millisecond)
