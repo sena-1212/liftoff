@@ -648,6 +648,7 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 	blog := f.app("blog")
 	a, b := f.serve(blog), f.serve(blog)
 	pool := f.st.Pool()
+	machine := f.machine()
 
 	allowed := func(err error, ok ...error) bool {
 		if err == nil {
@@ -785,7 +786,15 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 	run(func(r *rand.Rand) {
 		time.Sleep(time.Duration(20+r.IntN(40)) * time.Millisecond)
 		f.clock.Advance(f.q.Lease + time.Second)
-		f.connectAgent()
+		// connectAgent와 같다. 시험 고루틴이 아니라 t.Fatal을 부르는 도우미를 쓰지 않는다.
+		if _, err := f.q.Poll(ctx, machine, "agent-1", nil, &queue.Capacity{}); err != nil {
+			t.Errorf("heartbeat: %v", err)
+			return
+		}
+		if _, err := pool.Exec(ctx, `UPDATE machines SET free_commands = NULL, free_builds = NULL WHERE id = $1`, machine); err != nil {
+			t.Errorf("heartbeat: %v", err)
+			return
+		}
 		if _, err := f.q.TakeOverExpired(ctx); err != nil {
 			t.Errorf("takeover: %v", err)
 		}
