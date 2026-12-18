@@ -157,17 +157,33 @@
   min-width: 0;
 }
 
+/* 저장소와 브랜치는 한 줄에 둔다. 좁으면 저장소 이름을 줄임표로 줄인다. */
 .source {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--spacing-3);
+  align-items: center;
+  gap: var(--spacing-3);
+}
+
+.source > a {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* 링크의 글자 부분. 바깥 링크 아이콘은 그대로 두고 글자만 줄인다. */
+.source > a > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .branch {
   display: inline-flex;
+  flex: none;
   align-items: center;
+  max-width: 45%;
   gap: var(--spacing-1);
   color: var(--color-text-secondary);
+  white-space: nowrap;
 }
 
 .source .branch svg {
