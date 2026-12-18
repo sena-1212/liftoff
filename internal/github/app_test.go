@@ -40,6 +40,12 @@ func TestAppAuth(t *testing.T) {
 		{404, "", true, false}, {200, `{"id":1,"suspended_at":"today"}`, true, false}, {429, "", false, true}, {500, "", false, false}, {401, "", false, false}, {422, "", false, false}, {403, "", false, false}, {0, "", false, false},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/repos/o/r/installation" {
+				auth := r.Header.Get("Authorization")
+				if r.Method != http.MethodGet || !strings.HasPrefix(auth, "Bearer ") || strings.Count(auth, ".") != 2 {
+					t.Error("expected repository installation lookup with App JWT")
+				}
+			}
 			if tc.status == 0 {
 				<-r.Context().Done()
 				return
@@ -62,7 +68,7 @@ func TestAppAuth(t *testing.T) {
 			t.Fatalf("%d: %v", tc.status, err)
 		}
 		if tc.status == 422 || tc.status == 403 {
-			_, _, err = app.InstalledRepository(ctx, 1, 2)
+			_, _, err = app.RepositoryByID(ctx, 1, 2)
 			if err == nil || errors.Is(err, ErrNotFound) || strings.Contains(err.Error(), "SECRET") {
 				t.Fatal(err)
 			}

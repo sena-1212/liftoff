@@ -44,12 +44,12 @@ func testUserApp(t *testing.T, custom bool) {
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/o/r", "/repositories/2":
+			fmt.Fprint(w, `{"id":2,"full_name":"o/r"}`)
+		case "/repos/o/r/installation":
 			if lost.Load() {
 				http.NotFound(w, r)
 				return
 			}
-			fmt.Fprint(w, `{"id":2,"full_name":"o/r"}`)
-		case "/repos/o/r/installation":
 			fmt.Fprint(w, `{"id":3}`)
 		case "/app/installations/3/access_tokens":
 			fmt.Fprint(w, `{"token":"test-installation-token"}`)

@@ -75,7 +75,9 @@ func (a App) installation(ctx context.Context, path string) (int64, error) {
 	return result.ID, nil
 }
 
-func (a App) InstalledRepository(ctx context.Context, installation, repo int64) (Repository, string, error) {
+// RepositoryByID는 설치 토큰으로 현재 이름을 읽는다. 공개 저장소는 설치에서 빠져도
+// 읽을 수 있으므로 접근을 허용하기 전에 현재 이름으로 InstallationID를 확인해야 한다.
+func (a App) RepositoryByID(ctx context.Context, installation, repo int64) (Repository, string, error) {
 	jwt, err := a.jwt(time.Now())
 	if err != nil {
 		return Repository{}, "", err

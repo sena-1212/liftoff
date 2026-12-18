@@ -33,24 +33,50 @@ func retryDelay(attempts int, err error, maxDelay time.Duration) time.Duration {
 	return min(10*time.Second<<min(attempts, 5), maxDelay)
 }
 
-// check는 확인이 끝난 경우에만 접근 상태를 저장한다. 설치 토큰은 이 확인에서만 쓴다.
-func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (name, token, reason string, err error) {
-	repo, token, err := w.App.InstalledRepository(read, c.InstallationID, c.RepoID)
-	if errors.Is(err, github.ErrNotFound) && !errors.Is(err, github.ErrSuspended) {
-		// 재설치로 설치 ID가 바뀌었을 때만 새 설치의 토큰으로 같은 저장소를 다시 읽는다.
-		id, lookupErr := w.App.InstallationID(read, c.FullName)
-		switch {
-		case errors.Is(lookupErr, github.ErrSuspended):
-			err = lookupErr
-		case lookupErr != nil && !errors.Is(lookupErr, github.ErrNotFound):
-			return "", "", "", lookupErr
-		case lookupErr == nil && id != c.InstallationID:
-			repo, token, err = w.App.InstalledRepository(read, id, c.RepoID)
-			if err == nil {
-				c.InstallationID = id
-			}
+func (w Worker) repository(ctx context.Context, c *store.AccessCheck) (github.Repository, string, error) {
+	repo, token, err := w.App.RepositoryByID(ctx, c.InstallationID, c.RepoID)
+	if err != nil && (!errors.Is(err, github.ErrNotFound) || errors.Is(err, github.ErrSuspended)) {
+		return github.Repository{}, "", err
+	}
+
+	// 공개 저장소는 설치에서 제외해도 읽힌다. ID로 찾은 현재 이름으로 설치를 확인하고,
+	// 기존 설치로 읽지 못한 경우에만 저장해 둔 이름으로 재설치를 찾는다.
+	name := c.FullName
+	if err == nil {
+		name = repo.FullName
+	}
+	id, lookupErr := w.App.InstallationID(ctx, name)
+	if lookupErr != nil {
+		if errors.Is(err, github.ErrInstallationNotFound) && errors.Is(lookupErr, github.ErrNotFound) && !errors.Is(lookupErr, github.ErrSuspended) {
+			return github.Repository{}, "", err
+		}
+		return github.Repository{}, "", lookupErr
+	}
+	if id == c.InstallationID {
+		return repo, token, err
+	}
+
+	repo, token, err = w.App.RepositoryByID(ctx, id, c.RepoID)
+	if err != nil {
+		return github.Repository{}, "", err
+	}
+	// 옛 이름을 다른 저장소가 쓰고 있다면 실제 저장소의 설치를 다시 확인한다.
+	if repo.FullName != name {
+		current, err := w.App.InstallationID(ctx, repo.FullName)
+		if err != nil {
+			return github.Repository{}, "", err
+		}
+		if current != id {
+			return github.Repository{}, "", github.ErrNotFound
 		}
 	}
+	c.InstallationID = id
+	return repo, token, nil
+}
+
+// check는 확인이 끝난 경우에만 접근 상태를 저장한다. 설치 토큰은 이 확인에서만 쓴다.
+func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (name, token, reason string, err error) {
+	repo, token, err := w.repository(read, &c)
 	switch {
 	case errors.Is(err, github.ErrSuspended):
 		reason = suspended

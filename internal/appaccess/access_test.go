@@ -34,13 +34,25 @@ func TestAccess(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/o/r/installation", "/repos/o/new/installation":
 			switch mode {
-			case "renamed":
-				t.Error("옛 이름을 다시 쓴 저장소의 설치를 조회함")
-				fmt.Fprint(w, `{"id":9}`)
-			case "delete", "excluded":
+			case "renamed", "readded":
+				if r.URL.Path != "/repos/o/new/installation" {
+					t.Error("옛 이름을 다시 쓴 저장소의 설치를 조회함")
+				}
+				fmt.Fprint(w, `{"id":3}`)
+			case "delete", "excluded", "public-removed":
 				http.NotFound(w, r)
-			default:
+			case "lookup-error":
+				w.WriteHeader(http.StatusInternalServerError)
+			case "reused":
+				if r.URL.Path == "/repos/o/new/installation" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, `{"id":9}`)
+			case "ok", "remove":
 				fmt.Fprint(w, `{"id":4}`)
+			default:
+				fmt.Fprint(w, `{"id":3}`)
 			}
 		case "/app/installations/3":
 			if mode == "suspend" {
@@ -48,7 +60,7 @@ func TestAccess(t *testing.T) {
 				return
 			}
 			fmt.Fprint(w, `{"id":3}`)
-		case "/app/installations/3/access_tokens", "/app/installations/4/access_tokens":
+		case "/app/installations/3/access_tokens", "/app/installations/4/access_tokens", "/app/installations/9/access_tokens":
 			if r.Method != "POST" {
 				t.Error("method")
 			}
@@ -67,7 +79,7 @@ func TestAccess(t *testing.T) {
 				w.Header().Set("Retry-After", after)
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
-			case "delete", "ok":
+			case "delete", "ok", "reused":
 				if r.URL.Path == "/app/installations/3/access_tokens" {
 					http.NotFound(w, r)
 					return
@@ -139,7 +151,30 @@ func TestAccess(t *testing.T) {
 	if err != nil || renamed.FullName != "o/new" || renamed.RepoURL != "https://github.com/o/new" || renamed.InstallationID != 3 || renamed.AccessLostReason != "" {
 		t.Fatal(renamed, err)
 	}
-	for mode, want := range map[string]string{"delete": deleted, "suspend": suspended, "remove": removed, "excluded": removed, "private": private} {
+	// 공개 저장소는 설치에서 빼도 /repositories/2가 계속 200을 돌려준다.
+	for _, tc := range []struct{ mode, want string }{{"public-removed", removed}, {"readded", ""}} {
+		state.Store(tc.mode)
+		if err = st.RequestAccessCheck(ctx, 0, []int64{2}); err != nil {
+			t.Fatal(err)
+		}
+		if err = worker.process(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.UserAppByName(ctx, user.ID, a.Name)
+		if err != nil || got.AccessLostReason != tc.want || got.InstallationID != 3 {
+			t.Fatal(tc.mode, got.AccessLostReason, got.InstallationID, err)
+		}
+	}
+	if d := check("public-removed"); d.Failure == "" || d.SHA != "" {
+		t.Fatal("public-removed", d)
+	}
+	if d := check("lookup-error"); d.RetryAfter == 0 || d.Failure != "" {
+		t.Fatal("lookup-error", d)
+	}
+	if d := check("readded"); d.SHA != "latest" {
+		t.Fatal("readded", d)
+	}
+	for mode, want := range map[string]string{"delete": deleted, "reused": removed, "suspend": suspended, "remove": removed, "excluded": removed, "private": private} {
 		if check(mode).Failure == "" {
 			t.Fatal(mode)
 		}
