@@ -13,11 +13,12 @@ import (
 func TestProxyFactsKilledCLILeavesResultFile(t *testing.T) {
 	f := newProxyFacts(t)
 	a := f.container("aaa", sampleConfig{})
-	slow := f.container("slow", sampleConfig{HealthDelayMS: 8000})
+	slow := f.container("slow", sampleConfig{HealthHeld: true})
 	f.deployNow(a)
 
-	execID, cmdID := f.startDeploy(slow, "30s", "2s")
-	f.waitDeploying(slow)
+	// 헬스체크는 시험이 허용할 때까지 통과하지 않으므로, CLI를 죽이고 결과를 확인하는 동안 전환이 끝나지 않는다.
+	execID, cmdID := f.startDeploy(slow, heldLimit.String(), "2s")
+	sampleControl(t, slow, appPort, "checked") // 프록시가 헬스체크를 시작했으면 전환 요청을 받은 것이다
 	docker(t, "exec", f.proxy, "sh", "-c", killCLIScript, "sh", f.service)
 
 	res := f.waitExecDone(execID)
@@ -26,7 +27,8 @@ func TestProxyFactsKilledCLILeavesResultFile(t *testing.T) {
 		t.Fatalf("exec = %+v, result file = rc %q, out %q, want exec exit code 0, rc 137 and no proxy error", res, rc, out)
 	}
 	f.wantTarget(a) // 아직 헬스체크 대기 중이다
-	f.waitTarget(slow, 20*time.Second)
+	sampleControl(t, slow, appPort, "ready-now")
+	f.waitTarget(slow, deployWait)
 	if got := requestApp(t, f.host, "/"); got.SHA != "slow" {
 		t.Fatalf("app answered %+v after the switch, want sha slow", got)
 	}
