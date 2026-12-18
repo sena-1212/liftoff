@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -144,9 +146,13 @@ func run(logger *slog.Logger) error {
 	apiServer.Secrets = login.secrets
 	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
+	ln, err := listen(listenAddr, os.Getenv("LIFTOFF_LISTEN_ADDR_FILE"))
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
 	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	logger.Info("liftoff-server listening", "addr", listenAddr)
+	go func() { errc <- srv.Serve(ln) }()
+	logger.Info("liftoff-server listening", "addr", ln.Addr().String())
 
 	// 앱마다 작업 차례를 잡아 배포 기록을 실행하고, 중단된 작업을 확정하고, 프록시를 점검한다.
 	// 서버 프로세스마다 다른 ID를 쓴다. 앱의 작업 차례를 누가 잡았는지 구별한다.
@@ -241,6 +247,37 @@ func newHTTPServer(listenAddr string, handler http.Handler, errorLog *log.Logger
 		ReadTimeout:       readTimeout,
 		ErrorLog:          errorLog,
 	}
+}
+
+// listen은 addr에서 연결을 받기 시작한다. addr의 포트가 0이면 OS가 빈 포트를 고른다.
+// addrFile이 있으면 실제로 받는 주소(host:port)를 그 파일에 쓴다. 다른 이름으로 쓴 뒤 바꿔 달아
+// 읽는 쪽이 덜 쓴 내용을 보지 않는다. 파일이 생기면 그 주소로 연결을 받고 있다는 뜻이다.
+func listen(addr, addrFile string) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if addrFile == "" {
+		return ln, nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(addrFile), filepath.Base(addrFile)+".*")
+	if err == nil {
+		_, err = tmp.WriteString(ln.Addr().String())
+		if cerr := tmp.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Rename(tmp.Name(), addrFile) // #nosec G703 -- 경로는 서버를 띄우는 쪽이 설정으로 정한다.
+		}
+		if err != nil {
+			_ = os.Remove(tmp.Name()) // #nosec G703 -- 위에서 만든 임시 파일이다.
+		}
+	}
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("write LIFTOFF_LISTEN_ADDR_FILE: %w", err)
+	}
+	return ln, nil
 }
 
 // operatorToken은 관리 API가 받는 운영자 토큰(LIFTOFF_OPERATOR_TOKEN)을 읽는다.

@@ -26,7 +26,7 @@ func TestShutdownFinishesOrHandsOver(t *testing.T) {
 		s.opts.grace = grace
 		s.starts++
 		srv.id = "server-restarted-" + string(rune('a'+s.starts))
-		srv.proc = s.startServerAt(srv.id, srv.addr)
+		srv.proc, _ = s.startServerAt(srv.id, srv.addr)
 	}
 
 	// 1. 한도 안에 성공으로 끝나는 작업: 결과를 기록한 뒤 종료하고, 그 뒤에 받은 작업은 가져가지 않는다.

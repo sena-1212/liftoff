@@ -13,7 +13,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -67,6 +66,7 @@ type process struct {
 	name string
 	cmd  *exec.Cmd
 	log  string
+	done chan struct{} // 프로세스가 끝나면 닫힌다
 }
 
 func startProcess(t *testing.T, name, bin string, env ...string) *process {
@@ -82,7 +82,8 @@ func startProcess(t *testing.T, name, bin string, env ...string) *process {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", name, err)
 	}
-	p := &process{name: name, cmd: cmd, log: logPath}
+	p := &process{name: name, cmd: cmd, log: logPath, done: make(chan struct{})}
+	go func() { cmd.Wait(); close(p.done) }()
 	t.Cleanup(func() {
 		p.kill()
 		logFile.Close()
@@ -95,10 +96,8 @@ func startProcess(t *testing.T, name, bin string, env ...string) *process {
 
 // kill은 프로세스를 강제로 끝낸다.
 func (p *process) kill() {
-	if p.cmd.Process != nil {
-		p.cmd.Process.Kill()
-		p.cmd.Wait()
-	}
+	p.cmd.Process.Kill()
+	<-p.done
 }
 
 // signal은 프로세스에 신호를 보낸다.
@@ -110,10 +109,8 @@ func (p *process) signal(sig syscall.Signal) {
 func (p *process) waitExit(t *testing.T, timeout time.Duration) time.Duration {
 	t.Helper()
 	started := time.Now()
-	done := make(chan struct{})
-	go func() { p.cmd.Wait(); close(done) }()
 	select {
-	case <-done:
+	case <-p.done:
 	case <-time.After(timeout):
 		t.Fatalf("%s did not exit within %s", p.name, timeout)
 	}
@@ -127,16 +124,6 @@ func tailFile(path string, lines int) string {
 		all = all[len(all)-lines:]
 	}
 	return strings.Join(all, "\n")
-}
-
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
 }
 
 // system은 시험 한 건이 쓰는 Liftoff다: 전용 DB 스키마, 서버 한 대 이상, 기본 머신의 에이전트 하나.
@@ -312,20 +299,12 @@ func (s *system) startServers() {
 	s.serverURL = s.servers[0].url
 }
 
-// startServer는 새 주소에 서버 한 대를 띄운다.
+// startServer는 서버 한 대를 OS가 고른 빈 포트에 띄운다.
 func (s *system) startServer(i int) *server {
 	s.t.Helper()
 	id := fmt.Sprintf("server-%d-%d", s.starts, i+1)
-	// 별도 프로세스가 주소를 바인딩하기 전에 포트를 빼앗긴 경우에만 다시 고른다.
-	for attempt := 1; ; attempt++ {
-		addr := freeAddr(s.t)
-		if p := s.tryStartServerAt(id, addr); p != nil {
-			return &server{proc: p, id: id, addr: addr, url: "http://" + addr}
-		}
-		if attempt == 3 {
-			s.t.Fatalf("%s: address already in use on three attempts", id)
-		}
-	}
+	p, addr := s.startServerAt(id, "127.0.0.1:0")
+	return &server{proc: p, id: id, addr: addr, url: "http://" + addr}
 }
 
 // holder는 앱의 작업 차례를 잡고 있는 서버다. 아무도 잡고 있지 않으면 nil이다.
@@ -468,7 +447,7 @@ func (s *system) restartServers() {
 	}
 	for i, srv := range s.servers {
 		srv.id = fmt.Sprintf("server-%d-%d", s.starts, i+1)
-		srv.proc = s.startServerAt(srv.id, srv.addr)
+		srv.proc, _ = s.startServerAt(srv.id, srv.addr)
 	}
 }
 
@@ -560,17 +539,12 @@ func dockerHost(t *testing.T) string {
 	return docker(t, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
 }
 
-func (s *system) startServerAt(name, addr string) *process {
+// startServerAt은 서버를 addr에 띄우고, 연결을 받기 시작하면 실제로 받는 주소와 함께 돌려준다.
+// addr의 포트가 0이면 서버가 OS가 고른 포트로 연다(httptest.NewServer와 같은 방식). 재시작처럼 정해진 주소를
+// 다시 쓸 때는 그 주소를 그대로 넘긴다.
+func (s *system) startServerAt(name, addr string) (*process, string) {
 	s.t.Helper()
-	p := s.tryStartServerAt(name, addr)
-	if p == nil {
-		s.t.Fatalf("restart %s: address %s already in use", name, addr)
-	}
-	return p
-}
-
-func (s *system) tryStartServerAt(name, addr string) *process {
-	s.t.Helper()
+	addrFile := filepath.Join(s.t.TempDir(), name+".addr")
 	env := []string{
 		"LIFTOFF_DATABASE_URL=" + s.dsn,
 		"LIFTOFF_CONTAINER_RESTART_ENABLED=true",
@@ -587,6 +561,7 @@ func (s *system) tryStartServerAt(name, addr string) *process {
 		"LIFTOFF_ENCRYPTION_KEY=" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		"LIFTOFF_ADMIN_GITHUB_IDS=1",
 		"LIFTOFF_LISTEN_ADDR=" + addr,
+		"LIFTOFF_LISTEN_ADDR_FILE=" + addrFile,
 		"LIFTOFF_SERVER_ID=" + name,
 		"LIFTOFF_APP_DOMAIN=" + s.opts.appDomain,
 	}
@@ -606,38 +581,28 @@ func (s *system) tryStartServerAt(name, addr string) *process {
 		}
 	}
 	p := startProcess(s.t, name, "liftoff-server", env...)
-	url := "http://" + addr
+	// 서버는 연결을 받기 시작한 뒤에 주소 파일을 만든다. 그 전에 끝나면 시작에 실패한 것이다.
+	var listening string
+	eventually(s.t, 20*time.Second, name+" to listen", func() bool {
+		select {
+		case <-p.done:
+			s.t.Fatalf("%s exited before listening on %s:\n%s", name, addr, tailFile(p.log, 20))
+		default:
+		}
+		data, err := os.ReadFile(addrFile)
+		listening = string(data)
+		return err == nil
+	})
 	client := &http.Client{Timeout: time.Second}
-	probe := "/" + uniqueName("startup")
-	var conflict bool
 	eventually(s.t, 20*time.Second, name+" to answer /healthz", func() bool {
-		if strings.Contains(tailFile(p.log, 10), "bind: address already in use") {
-			conflict = true
-			return true
-		}
-		// 같은 포트를 다른 시험 서버가 선점해도 그 서버의 /healthz를 믿지 않는다.
-		if !strings.Contains(tailFile(p.log, 20), probe) {
-			resp, err := client.Get(url + probe)
-			if err != nil {
-				return false
-			}
-			resp.Body.Close()
-			if !strings.Contains(tailFile(p.log, 20), probe) {
-				return false
-			}
-		}
-		resp, err := client.Get(url + "/healthz")
+		resp, err := client.Get("http://" + listening + "/healthz")
 		if err != nil {
 			return false
 		}
 		resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	})
-	if conflict {
-		p.kill()
-		return nil
-	}
-	return p
+	return p, listening
 }
 
 // rollback은 target 기록으로 롤백을 요청한다.
