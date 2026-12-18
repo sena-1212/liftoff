@@ -151,8 +151,8 @@ describe('상태별 화면', () => {
     await heading('앱');
     await screen.findByText('아직 앱이 없습니다.');
     expect(tabs()).toEqual([['Apps', '/']]);
-    fireEvent.click(screen.getByRole('link', { name: '저장소 선택' }));
-    await heading('새 앱');
+    fireEvent.click(screen.getByRole('link', { name: '저장소 가져오기' }));
+    await heading('저장소 가져오기');
     expect(router.state.location.pathname).toBe('/apps/new');
     expect(screen.getByRole('link', { name: 'Apps' }).ariaCurrent).toBe('true');
   });
@@ -981,7 +981,7 @@ describe('저장소 선택', () => {
     cleanup();
     server.me = me('approved');
     const router = open('/login?to=new-app');
-    await heading('새 앱');
+    await heading('저장소 가져오기');
     expect(router.state.location.pathname).toBe('/apps/new');
   });
 
@@ -1048,7 +1048,7 @@ describe('저장소 선택', () => {
     expect(screen.getAllByRole('radio')).toHaveLength(3);
     await repo(/^secret\s*비공개$/);
     expect(screen.queryByRole('button', { name: /^브랜치/ })).toBeNull();
-    expect((await link('GitHub에서 저장소 설정')).getAttribute('href')).toBe(INSTALL_URL);
+    expect((await link('GitHub에서 저장소 추가·제거')).getAttribute('href')).toBe(INSTALL_URL);
   });
 
   test('저장소를 고르면 기본 브랜치가 골라져 있고, 다른 브랜치를 찾아 고를 수 있다', async () => {
@@ -1103,7 +1103,7 @@ describe('저장소 선택', () => {
     server.repositories[1] = { repositories: [], truncated: false };
     open('/apps/new');
     await screen.findByRole('heading', { name: '표시할 저장소가 없습니다' });
-    await link('GitHub에서 저장소 설정');
+    await link('GitHub에서 저장소 추가·제거');
   });
 
   test('1,000개를 넘으면 일부만 보인다고 알리고, 빠진 기본 브랜치도 고를 수 있다', async () => {
@@ -1472,7 +1472,7 @@ describe('저장소 선택', () => {
       expect((await link('GitHub에 다시 연결')).getAttribute('href')).toBe(RECONNECT);
       expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
       expect(screen.queryByRole('radio')).toBeNull();
-      await heading('새 앱');
+      await heading('저장소 가져오기');
     },
   );
 
@@ -1561,7 +1561,7 @@ describe('저장소 선택', () => {
     comeBack();
     await heading('앱');
     await act(() => router.navigate('/apps/new'));
-    await heading('새 앱');
+    await heading('저장소 가져오기');
     expect(screen.queryByRole('radio')).toBeNull();
   });
 });
@@ -1607,9 +1607,9 @@ describe('앱 목록', () => {
     expect(failed.queryByText('build failed')).toBeNull();
 
     expect(screen.getByText('2 / 3개 사용 중')).toBeTruthy();
-    expect((await screen.findByRole('link', { name: '새 앱' })).getAttribute('href')).toBe(
-      '/apps/new',
-    );
+    expect(
+      (await screen.findByRole('link', { name: '저장소 가져오기' })).getAttribute('href'),
+    ).toBe('/apps/new');
     expect(screen.queryByRole('figure')).toBeNull();
   });
 
@@ -1617,9 +1617,9 @@ describe('앱 목록', () => {
     server.appLimit = 2;
     open();
     await screen.findByText('앱은 2개까지 만들 수 있습니다.');
-    const full = await button('새 앱');
+    const full = await button('저장소 가져오기');
     expect(full.ariaDisabled === 'true' || (full as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByRole('link', { name: '새 앱' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '저장소 가져오기' })).toBeNull();
   });
 
   test('접근이 끊긴 앱에만 이유와 다시 연결 링크를 보인다', async () => {

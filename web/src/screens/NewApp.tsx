@@ -86,8 +86,8 @@ function Source({ me }: { me: Me }) {
   const isCreating = useIsMutating({ mutationKey: CREATE_APP_KEY }) > 0;
 
   return (
-    <AppFrame me={me} title="새 앱">
-      <title>새 앱 | Liftoff</title>
+    <AppFrame me={me} title="저장소 가져오기">
+      <title>저장소 가져오기 | Liftoff</title>
       <p className={css.about}>배포할 GitHub 저장소와 브랜치를 선택해 주세요.</p>
       <div className={css.panel} ref={panel} tabIndex={-1}>
         {notice}
@@ -316,7 +316,7 @@ function Help({ url }: { url: string }) {
   return (
     <div className={css.help}>
       <p>찾는 저장소가 없나요? {ORGANIZATION_HELP}</p>
-      <Button label="GitHub에서 저장소 설정" size="sm" href={url} />
+      <Button label="GitHub에서 저장소 추가·제거" size="sm" href={url} />
     </div>
   );
 }

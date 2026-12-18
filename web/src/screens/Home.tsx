@@ -36,7 +36,7 @@ export function Home({ me, titleRef }: HomeProps) {
             <>
               <div className={css.start}>
                 <p>아직 앱이 없습니다.</p>
-                <Button label="저장소 선택" variant="primary" as={Link} href="/apps/new" />
+                <Button label="저장소 가져오기" variant="primary" as={Link} href="/apps/new" />
               </div>
               <Example login={me.login} />
             </>
@@ -78,9 +78,9 @@ function AppList({ apps, count, limit }: AppListProps) {
       <div className={css.toolbar}>
         <p>{isFull ? `앱은 ${limit}개까지 만들 수 있습니다.` : `${count} / ${limit}개 사용 중`}</p>
         {isFull ? (
-          <Button label="새 앱" variant="primary" isDisabled />
+          <Button label="저장소 가져오기" variant="primary" isDisabled />
         ) : (
-          <Button label="새 앱" variant="primary" as={Link} href="/apps/new" />
+          <Button label="저장소 가져오기" variant="primary" as={Link} href="/apps/new" />
         )}
       </div>
       <ul className={css.apps} aria-label="내 앱">
