@@ -974,6 +974,28 @@ describe('저장소 선택', () => {
     },
   );
 
+  test('저장소 가져오기 버튼에 마우스를 올리면 계정과 저장소 목록을 한 번만 미리 읽는다', async () => {
+    open();
+    const start = await screen.findByRole('link', { name: '저장소 가져오기' });
+    fireEvent.mouseEnter(start);
+    await waitFor(() => expect(count(REPOSITORIES)).toBe(1));
+    fireEvent.mouseLeave(start);
+    fireEvent.mouseEnter(start);
+    fireEvent.focus(start);
+    expect([count(INSTALLATIONS), count(REPOSITORIES)]).toEqual([1, 1]);
+    fireEvent.click(start);
+    await heading('저장소 가져오기');
+    expect(screen.getByRole('radio', { name: 'my-app' })).toBeTruthy();
+  });
+
+  test('연결한 계정이 없으면 계정 목록만 미리 읽는다', async () => {
+    server.installations = [];
+    open();
+    fireEvent.touchStart(await screen.findByRole('link', { name: '저장소 가져오기' }));
+    await waitFor(() => expect(count(INSTALLATIONS)).toBe(1));
+    expect(server.requests.some((each) => each.includes('/repositories'))).toBe(false);
+  });
+
   test('로그인 화면은 로그인한 뒤 돌아올 곳을 넘기고, 이미 로그인했으면 바로 보낸다', async () => {
     server.me = null;
     open('/login?to=new-app');

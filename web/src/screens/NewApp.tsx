@@ -23,6 +23,7 @@ import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
+import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import {
   appsQuery,
   branchesQuery,
@@ -179,32 +180,13 @@ function useArrival(): ReactNode {
   return null;
 }
 
-const SEEN_KEY = 'liftoff-github-accounts';
-
-interface Seen {
-  account: number;
-  all: number[];
-}
-
-function readSeen(): Seen | null {
-  try {
-    const seen = JSON.parse(sessionStorage.getItem(SEEN_KEY) ?? 'null');
-    return Array.isArray(seen?.all) ? seen : null;
-  } catch {
-    return null;
-  }
-}
-
-/** 보고 있는 계정. GitHub에 다녀오면 새로 연결한 계정을, 없으면 보던 계정을 먼저 보인다. */
+/** 보고 있는 계정. */
 function useAccount(list: Installation[] | undefined) {
   const [seen] = useState(readSeen);
   const [id, setId] = useState<number>();
   const account =
     list?.find((each) => each.id === id) ??
-    (id === undefined && seen
-      ? (list?.find((each) => !seen.all.includes(each.id)) ??
-        list?.find((each) => each.id === seen.account))
-      : undefined) ??
+    (id === undefined && list ? firstAccount(list, seen) : undefined) ??
     list?.[0];
   if (account && account.id !== id) setId(account.id);
 

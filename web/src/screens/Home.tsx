@@ -11,6 +11,7 @@ import { AppFrame } from '../components/AppFrame';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { StatusText } from '../components/StatusText';
+import { usePrefetchSource } from '../githubSource';
 import { appsQuery } from '../queries';
 import css from './Home.module.css';
 
@@ -36,7 +37,7 @@ export function Home({ me, titleRef }: HomeProps) {
             <>
               <div className={css.start}>
                 <p>아직 앱이 없습니다.</p>
-                <Button label="저장소 가져오기" variant="primary" as={Link} href="/apps/new" />
+                <ImportButton />
               </div>
               <Example login={me.login} />
             </>
@@ -80,7 +81,7 @@ function AppList({ apps, count, limit }: AppListProps) {
         {isFull ? (
           <Button label="저장소 가져오기" variant="primary" isDisabled />
         ) : (
-          <Button label="저장소 가져오기" variant="primary" as={Link} href="/apps/new" />
+          <ImportButton />
         )}
       </div>
       <ul className={css.apps} aria-label="내 앱">
@@ -91,6 +92,22 @@ function AppList({ apps, count, limit }: AppListProps) {
         ))}
       </ul>
     </>
+  );
+}
+
+/** 가져오기 화면으로 가는 버튼. 누르려는 순간 GitHub 목록을 미리 읽어, 들어가면 바로 보이게 한다. */
+function ImportButton() {
+  const prefetch = usePrefetchSource();
+  return (
+    <Button
+      label="저장소 가져오기"
+      variant="primary"
+      as={Link}
+      href="/apps/new"
+      onMouseEnter={prefetch}
+      onFocus={prefetch}
+      onTouchStart={prefetch}
+    />
   );
 }
 
