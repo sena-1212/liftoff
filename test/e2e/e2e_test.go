@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Package e2e는 실제 Docker Engine과 kamal-proxy로 Liftoff를 시험한다.
-// dev/compose.yaml의 PostgreSQL과 kamal-proxy가 떠 있어야 한다(make dev-up).
+// 실행마다 PostgreSQL과 kamal-proxy를 띄우고 시험끼리 공유한다.
 package e2e
 
 import (
@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,15 +22,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
+	dockernet "github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/network"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
 const (
-	proxyContainer = "liftoff-dev-proxy"
-	proxyNetwork   = "liftoff-dev"
-	proxyURL       = "http://127.0.0.1:18080"
-	appPort        = 8080
-	appHealthPath  = "/healthz"
+	proxyImage    = "basecamp/kamal-proxy:v0.10.4@sha256:8548fb21b6bd7297f64f8d4d618e0c138f00f61cd705acb2a59e2df74519889f"
+	appPort       = 8080
+	appHealthPath = "/healthz"
 )
 
 // sampleConfig는 sampleapp의 app.json이다.
@@ -45,6 +52,10 @@ type sampleConfig struct {
 }
 
 var (
+	proxyContainer = uniqueName("liftoff-e2e-proxy")
+	proxyNetwork   string
+	proxyURL       string
+
 	imageMu     sync.Mutex
 	builtImages = map[string]bool{}
 	// imageRun은 이 실행이 만든 이미지 태그에 넣는다. 다른 작업 폴더에서 동시에 도는 실행과 태그가 같으면
@@ -53,11 +64,62 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	// TestRegistry가 에이전트로 실행한 시험 바이너리에는 별도 환경이 필요 없다.
+	if os.Getenv("LIFTOFF_TEST_REGISTRY_AGENT") == "1" {
+		os.Exit(m.Run())
+	}
+	os.Exit(runTests(m))
+}
+
+// 개발 환경처럼 호스트의 루프백에만 공개하고 포트 번호는 Docker가 고른다.
+func localPort(port string) testcontainers.CustomizeRequestOption {
+	return testcontainers.WithHostConfigModifier(func(cfg *container.HostConfig) {
+		cfg.PortBindings = dockernet.PortMap{
+			dockernet.MustParsePort(port): {{HostIP: netip.MustParseAddr("127.0.0.1")}},
+		}
+	})
+}
+
+func runTests(m *testing.M) int {
+	ctx := context.Background()
+	db, err := postgres.Run(ctx, "postgres:17", localPort("5432/tcp"), postgres.BasicWaitStrategies())
+	defer testcontainers.TerminateContainer(db)
+	if err != nil {
+		panic(err)
+	}
+	dsn, err := db.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv(storetest.EnvDatabaseURL, dsn); err != nil {
+		panic(err)
+	}
+
+	nw, err := network.New(ctx)
+	if err != nil {
+		panic(err)
+	}
+	defer nw.Remove(ctx)
+	proxyNetwork = nw.Name
+	proxy, err := testcontainers.Run(ctx, proxyImage,
+		testcontainers.WithName(proxyContainer), network.WithNetwork(nil, nw),
+		testcontainers.WithExposedPorts("80/tcp"), localPort("80/tcp"),
+		testcontainers.WithWaitStrategy(wait.ForListeningPort("80/tcp")),
+	)
+	defer testcontainers.TerminateContainer(proxy)
+	if err != nil {
+		panic(err)
+	}
+	proxyURL, err = proxy.PortEndpoint(ctx, "80/tcp", "http")
+	if err != nil {
+		panic(err)
+	}
+
 	code := m.Run()
 	for tag := range builtImages {
 		exec.Command("docker", "rmi", "-f", tag).Run()
 	}
-	os.Exit(code)
+	return code
 }
 
 // docker는 docker CLI를 실행하고 출력을 돌려준다. 실패하면 시험을 멈춘다.

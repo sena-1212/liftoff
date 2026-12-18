@@ -35,28 +35,21 @@ const (
 	defaultOperatorToken = "e2e-operator-token"
 )
 
-var (
-	binOnce sync.Once
-	binDir  string
-	binErr  error
-)
-
-// binaries는 서버와 에이전트를 한 번만 빌드하고 그 폴더를 돌려준다.
+// binaries는 빌드된 서버와 에이전트가 있는 폴더를 돌려준다.
 func binaries(t *testing.T) string {
 	t.Helper()
-	binOnce.Do(func() {
-		binDir, binErr = os.MkdirTemp("", "liftoff-e2e-bin-")
-		if binErr != nil {
-			return
+	binDir := os.Getenv("LIFTOFF_E2E_BIN_DIR")
+	if binDir == "" {
+		binDir = filepath.Join("bin", "e2e")
+	}
+	if !filepath.IsAbs(binDir) {
+		binDir = filepath.Join(repoRoot(t), binDir)
+	}
+	for _, name := range []string{"liftoff-server", "liftoff-agent"} {
+		path := filepath.Join(binDir, name)
+		if _, err := exec.LookPath(path); err != nil {
+			t.Fatalf("cannot use e2e binary %s: %v; run make e2e", path, err)
 		}
-		cmd := exec.Command("go", "build", "-o", binDir+string(filepath.Separator), "./cmd/...")
-		cmd.Dir = repoRoot(t)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			binErr = fmt.Errorf("build binaries: %v\n%s", err, out)
-		}
-	})
-	if binErr != nil {
-		t.Fatal(binErr)
 	}
 	return binDir
 }
@@ -105,16 +98,17 @@ func (p *process) signal(sig syscall.Signal) {
 	p.cmd.Process.Signal(sig)
 }
 
-// waitExit는 프로세스가 스스로 끝나기를 기다리고 걸린 시간을 돌려준다.
-func (p *process) waitExit(t *testing.T, timeout time.Duration) time.Duration {
+// waitExit는 프로세스가 스스로 정상 종료했는지 확인한다.
+func (p *process) waitExit(t *testing.T, timeout time.Duration) {
 	t.Helper()
-	started := time.Now()
 	select {
 	case <-p.done:
 	case <-time.After(timeout):
 		t.Fatalf("%s did not exit within %s", p.name, timeout)
 	}
-	return time.Since(started)
+	if !p.cmd.ProcessState.Success() {
+		t.Fatalf("%s exited with %v, want exit code 0", p.name, p.cmd.ProcessState)
+	}
 }
 
 func tailFile(path string, lines int) string {

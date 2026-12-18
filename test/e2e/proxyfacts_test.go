@@ -64,14 +64,14 @@ type proxyFacts struct {
 	started time.Time
 }
 
-// newProxyFacts는 dev/compose.yaml이 띄운 공용 프록시를 쓴다.
+// newProxyFacts는 이번 실행의 공용 프록시를 쓴다.
 func newProxyFacts(t *testing.T) *proxyFacts {
 	t.Helper()
 	return newProxyFactsOn(t, proxyContainer, proxyURL)
 }
 
 // newProxyFactsOwnProxy는 이 시험만 쓰는 프록시를 공용 프록시와 같은 이미지·네트워크로 띄우고, 상태 볼륨은 새로 만든다.
-// 프록시를 재시작하는 시험이 공용 프록시를 쓰는 다른 실행이나 로컬 앱의 요청과 exec를 끊지 않게 한다.
+// 프록시를 재시작하는 시험이 다른 시험의 요청과 exec를 끊지 않게 한다.
 func newProxyFactsOwnProxy(t *testing.T) *proxyFacts {
 	t.Helper()
 	name := uniqueName("liftoff-e2e-proxy")
@@ -86,9 +86,8 @@ func newProxyFactsOwnProxy(t *testing.T) *proxyFacts {
 // 호스트 포트는 Docker가 빈 포트로 고른다. 재시작하면 바뀌므로 쓰는 쪽은 재시작 뒤 주소를 다시 받는다(restartProxyContainer).
 func startOwnProxy(t *testing.T, name, volume string) string {
 	t.Helper()
-	image := docker(t, "inspect", proxyContainer, "--format", "{{.Config.Image}}")
 	docker(t, "run", "-d", "--name", name, "--network", proxyNetwork, "--restart", "unless-stopped",
-		"-p", "127.0.0.1::80", "-v", volume+":/home/kamal-proxy/.config/kamal-proxy", image)
+		"-p", "127.0.0.1::80", "-v", volume+":/home/kamal-proxy/.config/kamal-proxy", proxyImage)
 	waitProxyAnswers(t, name, "proxy to answer after start")
 	return proxyAddr(t, name)
 }
@@ -309,7 +308,7 @@ func waitProxyAnswers(t *testing.T, proxy, what string) {
 func TestProxyFactsExecInspect(t *testing.T) {
 	f := newProxyFacts(t)
 	ctx := testContext(t)
-	slow := f.container("slow", sampleConfig{HealthDelayMS: 4000})
+	slow := f.container("slow", sampleConfig{HealthHeld: true})
 
 	// 시작하지 않은 exec: 실행 중이 아니고 PID가 0이다.
 	created, err := f.cli.ExecCreate(ctx, proxyContainer, client.ExecCreateOptions{Cmd: []string{"true"}})
@@ -321,12 +320,13 @@ func TestProxyFactsExecInspect(t *testing.T) {
 	}
 
 	// 실행 중: Running이고 PID가 있다. 분리해 시작했으므로 붙어 있는 연결이 없다.
-	execID, cmdID := f.startDeploy(slow, "20s", "2s")
+	execID, cmdID := f.startDeploy(slow, heldLimit.String(), "2s")
 	eventually(t, 5*time.Second, "exec to be running", func() bool {
 		res := f.inspectExec(execID)
 		return res.Running && res.PID != 0
 	})
 
+	sampleControl(t, slow, appPort, "ready-now")
 	// 정상 종료: 종료 코드 0이고 PID가 남아 있어 시작 전과 구별된다.
 	if res := f.waitExecDone(execID); res.ExitCode != 0 {
 		t.Fatalf("exec after success = %+v, want exit code 0", res)

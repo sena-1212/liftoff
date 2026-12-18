@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
 // registerAppWith는 registerApp과 같되 요청 본문에 필드를 더한다.
@@ -37,8 +39,8 @@ func TestAppDeployTimeoutIsPerApp(t *testing.T) {
 	host := app + ".localhost"
 	s.waitStatus(app, s.push(repo, v1), "succeeded", 90*time.Second)
 
-	// 컨테이너가 뜬 지 9초 뒤에야 헬스체크를 통과하는 버전이다.
-	v2 := repo.commitApp(sampleConfig{HealthDelayMS: 9000})
+	// 첫 시도에서는 헬스체크를 끝까지 통과시키지 않는다.
+	v2 := repo.commitApp(sampleConfig{HealthHeld: true})
 	failed := s.push(repo, v2)
 	rec := s.waitStatus(app, failed, "failed", 90*time.Second)
 	if rec.Failure == nil || rec.Failure.Stage != "switch" || !strings.Contains(rec.Failure.Reason, "healthy") {
@@ -49,15 +51,24 @@ func TestAppDeployTimeoutIsPerApp(t *testing.T) {
 	}
 
 	// 앱의 대기를 늘린다. 바뀐 값은 다음 배포부터 쓴다.
-	status, body := s.api(http.MethodPatch, "/apps/"+app, map[string]any{"deploy_timeout_seconds": 25})
-	if status != http.StatusOK || body["deploy_timeout_seconds"] != float64(25) {
+	seconds := int(heldLimit.Seconds())
+	status, body := s.api(http.MethodPatch, "/apps/"+app, map[string]any{"deploy_timeout_seconds": seconds})
+	if status != http.StatusOK || body["deploy_timeout_seconds"] != float64(seconds) {
 		t.Fatalf("update app: %d %v", status, body)
 	}
 	status, body = s.redeploy(app, failed)
 	if status != http.StatusAccepted {
 		t.Fatalf("redeploy: %d %v", status, body)
 	}
-	s.waitStatus(app, actionID(t, body), "succeeded", 90*time.Second)
+	id := actionID(t, body)
+	container := deploy.ContainerName(app, id)
+	sampleControl(t, container, appPort, "checked")
+	time.Sleep(10 * time.Second) // 기본 대기 4초를 충분히 넘긴 뒤에만 통과시킨다.
+	if got := s.record(app, id).Status; got != "running" {
+		t.Fatalf("redeploy while health is held = %s, want running", got)
+	}
+	sampleControl(t, container, appPort, "ready-now")
+	s.waitStatus(app, id, "succeeded", 90*time.Second)
 	if got := requestApp(t, host, "/"); got.Status != http.StatusOK || got.SHA != v2 {
 		t.Fatalf("app answered %+v after the redeploy, want %s", got, v2)
 	}
