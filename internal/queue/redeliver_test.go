@@ -97,31 +97,24 @@ func TestRedeliveryDoesNotDelayAgentLost(t *testing.T) {
 	defer cancel()
 	f.push(f.app("blog"))
 	id := f.create(*f.claim(), queue.CommandStart)[0]
-	f.q.CommandSilence = time.Second
+	f.q.CommandSilence = time.Hour
 	f.poll("agent-1", nil, nil)
-
-	waited := make(chan error, 1)
-	go func() {
-		_, err := f.q.WaitCommand(ctx, id)
-		waited <- err
-	}()
-	redelivered := 0
-	for {
-		select {
-		case err := <-waited:
-			if !errors.Is(err, queue.ErrAgentLost) {
-				t.Fatalf("WaitCommand = %v, want ErrAgentLost", err)
-			}
-			if redelivered == 0 {
-				t.Fatal("the command was not redelivered before the agent was declared lost")
-			}
-			if got := f.poll("agent-1", nil, nil); len(got) != 0 {
-				t.Fatalf("redelivered %v after CommandSilence", got)
-			}
-			return
-		case <-time.After(100 * time.Millisecond):
-			redelivered += len(f.poll("agent-1", nil, nil))
+	for range 2 {
+		if got := f.poll("agent-1", nil, nil); !slices.Equal(got, []string{id}) {
+			t.Fatalf("redelivery = %v, want [%s]", got, id)
 		}
+		if !f.query("SELECT reported_at = delivered_at FROM commands WHERE id = $1", id) {
+			t.Fatal("redelivery extended the silence deadline")
+		}
+	}
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE commands SET delivered_at = delivered_at - interval '2 hours', reported_at = reported_at - interval '2 hours' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.WaitCommand(ctx, id); !errors.Is(err, queue.ErrAgentLost) {
+		t.Fatalf("WaitCommand = %v, want ErrAgentLost", err)
+	}
+	if got := f.poll("agent-1", nil, nil); len(got) != 0 {
+		t.Fatalf("redelivered %v after CommandSilence", got)
 	}
 }
 

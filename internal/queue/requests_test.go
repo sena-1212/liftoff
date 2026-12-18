@@ -293,12 +293,55 @@ func TestRollbackRejectedOnceSwitchIsSent(t *testing.T) {
 	}
 }
 
+// 같은 앱 행을 먼저 잠그고, 두 요청이 차례로 잠금 대기열에 들어온 뒤 풀어 준다.
+// 두 번째 요청은 첫 번째 요청 뒤에서 기다릴 수도 있다.
+func (f *fixture) raceOnApp(appID int64, first, second func()) {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.t.Context(), 10*time.Second)
+	defer cancel()
+	tx, err := f.st.Pool().Begin(ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "SELECT id FROM apps WHERE id = $1 FOR UPDATE", appID); err != nil {
+		f.t.Fatal(err)
+	}
+	for i, run := range []func(){first, second} {
+		wg.Go(run)
+		for {
+			var waiting int
+			if _, err := tx.Exec(ctx, "SELECT pg_stat_clear_snapshot()"); err != nil {
+				f.t.Fatal(err)
+			}
+			if err := tx.QueryRow(ctx, `
+				WITH RECURSIVE blocked(pid) AS (
+					SELECT pg_backend_pid()
+					UNION
+					SELECT a.pid FROM pg_stat_activity a JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
+				)
+				SELECT count(*) - 1 FROM blocked`).Scan(&waiting); err != nil {
+				f.t.Fatal(err)
+			}
+			if waiting >= i+1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // 전환 명령 생성과 롤백의 취소가 동시에 오면 하나만 이긴다.
 func TestRollbackAndSwitchCommandRace(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	rollbackWon, switchWon := 0, 0
-	for i := 0; i < 24; i++ {
+	for i := 0; i < 2; i++ {
 		app := f.app(fmt.Sprintf("race-%d", i))
 		a := f.serve(app)
 		f.serve(app)
@@ -306,23 +349,18 @@ func TestRollbackAndSwitchCommandRace(t *testing.T) {
 		job := f.claim()
 
 		var (
-			wg                   sync.WaitGroup
 			switchErr, cancelErr error
 		)
-		start := make(chan struct{})
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			<-start
+		first := func() {
 			_, switchErr = f.q.CreateCommand(ctx, *job, queue.CommandSwitch, map[string]string{})
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
+		}
+		second := func() {
 			_, cancelErr = f.q.RequestRollback(ctx, app.ID, a.ID)
-		}()
-		close(start)
-		wg.Wait()
+		}
+		if i == 1 {
+			first, second = second, first
+		}
+		f.raceOnApp(app.ID, first, second)
 
 		switch {
 		case switchErr == nil && errors.Is(cancelErr, queue.ErrSwitchSent):
@@ -346,7 +384,9 @@ func TestRollbackAndSwitchCommandRace(t *testing.T) {
 			f.finish(*rest, deploy.Succeeded)
 		}
 	}
-	t.Logf("rollback won %d times, switch command won %d times", rollbackWon, switchWon)
+	if rollbackWon != 1 || switchWon != 1 {
+		t.Fatalf("rollback won %d times, switch command won %d times", rollbackWon, switchWon)
+	}
 }
 
 // 요구 12: 재개하면 그 뒤의 push부터 배포한다. 지정하면 멈춰서 배포하지 않은 자동 배포 가운데
@@ -554,32 +594,27 @@ func TestResumeAndPushConcurrently(t *testing.T) {
 	ctx := context.Background()
 	blog := f.app("blog")
 	skipped, queued := 0, 0
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 2; i++ {
 		if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET auto_deploy_paused = true WHERE id = $1`, blog.ID); err != nil {
 			t.Fatal(err)
 		}
 		var (
-			wg        sync.WaitGroup
 			pushed    []store.Deployment
 			pushErr   error
 			resumeErr error
 		)
-		start := make(chan struct{})
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			<-start
+		first := func() {
 			pushed, pushErr = f.st.CreateAutoDeployments(ctx, store.Push{
 				DeliveryID: fmt.Sprintf("race-%d", i), RepoKey: blog.RepoKey, Branch: "main", CommitSHA: fmt.Sprintf("sha-%d", i),
 			})
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
+		}
+		second := func() {
 			_, resumeErr = f.q.ResumeAutoDeploy(ctx, blog.ID, false)
-		}()
-		close(start)
-		wg.Wait()
+		}
+		if i == 1 {
+			first, second = second, first
+		}
+		f.raceOnApp(blog.ID, first, second)
 		if pushErr != nil || resumeErr != nil || len(pushed) != 1 {
 			t.Fatalf("push %v (%d records), resume %v", pushErr, len(pushed), resumeErr)
 		}
@@ -598,7 +633,9 @@ func TestResumeAndPushConcurrently(t *testing.T) {
 			t.Fatalf("push is %s, want skipped or queued", got)
 		}
 	}
-	t.Logf("%d pushes were skipped, %d were deployed", skipped, queued)
+	if skipped != 1 || queued != 1 {
+		t.Fatalf("%d pushes were skipped, %d were deployed", skipped, queued)
+	}
 }
 
 // 여러 고루틴이 같은 앱에 접수, 가져가기, 롤백(취소), 재개, 다시 배포, 넘겨받기를 섞어 반복해도
