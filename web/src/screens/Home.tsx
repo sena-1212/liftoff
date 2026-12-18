@@ -117,7 +117,7 @@ const DEPLOYMENT: Record<
 };
 
 const ACCESS_LOST: Record<string, string> = {
-  installation_deleted: 'GitHub에서 Liftoff 설치가 삭제되었습니다.',
+  installation_deleted: 'GitHub에서 Liftoff 설치가 삭제되었거나 이 저장소가 빠졌습니다.',
   installation_suspended: 'GitHub에서 Liftoff가 일시 중지되었습니다.',
   repository_removed: '저장소가 Liftoff 연결 목록에서 빠졌습니다.',
 };
