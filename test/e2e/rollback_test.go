@@ -234,7 +234,10 @@ func TestRollbackCancelsHeldBuild(t *testing.T) {
 	case <-time.After(deployWait):
 		t.Fatalf("the canceled build did not create an image within %s", deployWait)
 	}
-	time.Sleep(3 * time.Second)
+	// 서버가 그 빌드의 결과를 받아 처리한 뒤에 컨테이너와 기록을 본다.
+	eventually(t, deployWait, "the server to answer the result of the canceled build", func() bool {
+		return s.relay.buildResultAnswered(running, http.StatusOK)
+	})
 	wantContainers(t, app, rb)
 	wantAnswer(t, app, v1, a)
 	if got := s.record(app, running).Status; got != "canceled" {
@@ -323,8 +326,9 @@ func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	s := newSystem(t, systemOptions{deployTimeout: "4s"})
 	repo := newRepo(t)
 	// 첫 컨테이너만 헬스체크를 허용한다. 같은 이미지로 롤백하면 다시 대기 상태로 시작한다.
+	// 첫 배포는 시험이 허용할 때까지 기다리도록 앱의 헬스체크 대기를 길게 두고, 롤백 전에 기본값(4초)으로 되돌린다.
 	v1 := repo.commitApp(sampleConfig{HealthHeld: true})
-	app := s.registerApp(repo, appPort, appHealthPath)
+	app := s.registerAppWith(repo, map[string]any{"deploy_timeout_seconds": int(heldLimit.Seconds())})
 	a := s.push(repo, v1)
 	sampleControl(t, deploy.ContainerName(app, a), appPort, "ready-now")
 	s.waitStatus(app, a, "succeeded", deployWait)
@@ -334,6 +338,10 @@ func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	v3 := repo.commit("third")
 	c := s.deployed(app, repo, v3)
 	wantContainers(t, app, c)
+
+	if status, body := s.api(http.MethodPatch, "/apps/"+app, map[string]any{"deploy_timeout_seconds": 0}); status != http.StatusOK {
+		t.Fatalf("reset the deploy timeout of the app: %d %v", status, body)
+	}
 
 	// 대상 이미지가 없는 롤백.
 	docker(t, "rmi", "-f", s.image(b))

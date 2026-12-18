@@ -8,9 +8,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
 // relay는 에이전트와 서버 사이에 두는 HTTP 중계기다. 연결을 끊거나, 특정 명령이 담긴 전달 응답을 붙잡거나,
@@ -25,6 +28,8 @@ type relay struct {
 	captured []byte // 붙잡은 응답 본문
 	replay   bool   // 다음 전달 요청에 붙잡은 응답을 돌려준다
 	held     chan struct{}
+	builds   map[int64]string // 배포 ID → 전달 응답에서 본 빌드 명령 ID
+	results  map[string]int   // 명령 ID → 서버가 그 명령의 결과 요청에 답한 상태 코드
 }
 
 func newRelay(t *testing.T, upstream string) *relay {
@@ -33,7 +38,8 @@ func newRelay(t *testing.T, upstream string) *relay {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &relay{url: "http://" + listener.Addr().String(), upstream: upstream, held: make(chan struct{})}
+	r := &relay{url: "http://" + listener.Addr().String(), upstream: upstream, held: make(chan struct{}),
+		builds: map[int64]string{}, results: map[string]int{}}
 	srv := &http.Server{Handler: r}
 	go srv.Serve(listener)
 	t.Cleanup(func() {
@@ -95,6 +101,14 @@ func (r *relay) replayed() bool {
 	return !r.replay
 }
 
+// buildResultAnswered는 그 배포의 빌드 결과를 에이전트가 보냈고 서버가 status로 답했는지다.
+func (r *relay) buildResultAnswered(deploymentID int64, status int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.builds[deploymentID]
+	return ok && r.results[id] == status
+}
+
 func drop(w http.ResponseWriter) {
 	if hj, ok := w.(http.Hijacker); ok {
 		if conn, _, err := hj.Hijack(); err == nil {
@@ -136,15 +150,29 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
+	if strings.HasSuffix(req.URL.Path, "/result") {
+		id := path.Base(path.Dir(req.URL.Path))
+		r.mu.Lock()
+		r.results[id] = resp.StatusCode
+		r.mu.Unlock()
+	}
 
 	if isPoll && resp.StatusCode == http.StatusOK {
 		var parsed struct {
 			Commands []struct {
-				Kind string `json:"kind"`
+				ID      string          `json:"id"`
+				Kind    string          `json:"kind"`
+				Payload json.RawMessage `json:"payload"`
 			} `json:"commands"`
 		}
 		json.Unmarshal(data, &parsed)
 		r.mu.Lock()
+		for _, c := range parsed.Commands {
+			var build deploy.BuildRequest
+			if c.Kind == "build" && json.Unmarshal(c.Payload, &build) == nil {
+				r.builds[build.DeploymentID] = c.ID
+			}
+		}
 		capture := false
 		for _, c := range parsed.Commands {
 			if r.capture != "" && c.Kind == r.capture {
