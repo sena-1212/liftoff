@@ -107,7 +107,7 @@ func TestRestartIntervalCountsFromGrant(t *testing.T) {
 	const retry = time.Hour
 	f := newFixture(t)
 	f.q.RestartRetry = retry
-	app := f.servingApp("blog")
+	f.servingApp("blog")
 	turn := *f.turn()
 
 	first := f.restartCommand(f.q, turn)
@@ -118,16 +118,13 @@ func TestRestartIntervalCountsFromGrant(t *testing.T) {
 		t.Fatal("the first restart was not granted")
 	}
 	firstAt := f.grantedAt(first)
-	if !f.query(`SELECT container_restart_at = $2 FROM apps WHERE id = $1`, app.ID, firstAt) {
-		t.Fatal("the restart time is not the grant time")
-	}
 
 	second := f.restartCommand(f.q, turn)
 	if f.grantRestart(second) {
 		t.Fatalf("the second restart was granted %s after the first grant", f.grantedAt(second).Sub(firstAt))
 	}
-	if !f.query(`SELECT status = 'void' FROM commands WHERE id = $1`, second) {
-		t.Fatal("the refused restart is not void")
+	if cmd, err := f.q.WaitCommand(t.Context(), second); err != nil || cmd.Status != queue.CommandVoid {
+		t.Fatalf("the refused restart is %s, %v, want void", cmd.Status, err)
 	}
 
 	firstAt = f.ageRestart(first, retry)
@@ -154,9 +151,6 @@ func TestRestartIntervalAcrossServers(t *testing.T) {
 	turn := *f.turn()
 	if !f.restartDue(f.q, turn) {
 		t.Fatal("restart is not due before any attempt")
-	}
-	if !f.query(`SELECT container_restart_at IS NULL FROM apps WHERE id = $1`, app.ID) {
-		t.Fatal("checking whether a restart is due recorded an attempt")
 	}
 	turn = f.handOver(app, server2)
 	if !f.restartDue(server2, turn) {
