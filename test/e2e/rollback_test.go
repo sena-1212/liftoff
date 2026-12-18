@@ -230,7 +230,20 @@ func TestRollbackCancelsHeldBuild(t *testing.T) {
 	// 빌드를 풀면 이미 허락받은 빌드가 끝까지 돌아 이미지를 만든다. 그 결과는 버려지고 컨테이너는 생기지 않는다.
 	s.release("build")
 	eventually(t, deployWait, "the canceled build to finish", func() bool {
-		return len(deploymentImages(app, running)) != 0
+		// 취소된 배포의 이미지는 정리가 바로 지울 수 있으므로 빌드 명령에 남은 결과를 본다.
+		var status, outcome, image string
+		if err := s.st.Pool().QueryRow(t.Context(), `
+			SELECT status, COALESCE(outcome, ''), COALESCE(result->>'image', '')
+			FROM commands WHERE deployment_id = $1 AND kind = 'build'`, running).Scan(&status, &outcome, &image); err != nil {
+			t.Fatal(err)
+		}
+		if status != "finished" {
+			return false
+		}
+		if outcome != "ok" || image == "" {
+			t.Fatalf("canceled build finished with outcome %q and image %q, want ok and an image", outcome, image)
+		}
+		return true
 	})
 	time.Sleep(3 * time.Second)
 	wantContainers(t, app, rb)
