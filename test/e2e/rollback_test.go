@@ -224,16 +224,7 @@ func TestRollbackCancelsHeldBuild(t *testing.T) {
 
 	// 빌드를 풀면 이미 허락받은 빌드가 끝까지 돌아 이미지를 만든다. 그 결과는 버려지고 컨테이너는 생기지 않는다.
 	// 취소된 배포의 이미지는 정리가 바로 지울 수 있으므로 지금 남은 이미지가 아니라 Docker가 이미지를 만든 이벤트를 본다.
-	built := imageBuilt(t, app, running, time.Now())
-	s.release("build")
-	select {
-	case err := <-built:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(deployWait):
-		t.Fatalf("the canceled build did not create an image within %s", deployWait)
-	}
+	s.releaseCanceledBuild(app, running)
 	// 서버가 그 빌드의 결과를 받아 처리한 뒤에 컨테이너와 기록을 본다.
 	eventually(t, deployWait, "the server to answer the result of the canceled build", func() bool {
 		return s.relay.buildResultAnswered(running, http.StatusOK)
@@ -517,26 +508,29 @@ func TestRedeployFailedDeployment(t *testing.T) {
 	}
 }
 
-// imageBuilt는 since 뒤에 Docker가 그 배포의 이미지에 태그를 붙이면(빌드가 끝나면) nil을 보내는 채널을 돌려준다.
-// since부터 다시 받으므로 구독이 연결되기 전에 생긴 이벤트도 놓치지 않고, 뒤에 이미지가 지워져도 이벤트는 남는다.
-// Docker 엔진의 시계가 조금 달라도 놓치지 않게 since보다 1분 앞부터 받는다. 그 배포의 이미지는 since 전에 생기지 않는다.
-func imageBuilt(t *testing.T, app string, deployment int64, since time.Time) <-chan error {
+// releaseCanceledBuild는 붙잡은 빌드를 풀고 Docker의 태그 이벤트에서 이미지 ID를 읽는다.
+// 정리가 이미지를 바로 지워도 이벤트는 남는다. 구독이 늦게 연결될 수 있어 1분 전부터 이 배포의 이벤트만 받는다.
+func (s *system) releaseCanceledBuild(app string, deployment int64) string {
+	t := s.t
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	defer cancel()
 	res := dockerClient(t).Events(ctx, client.EventsListOptions{
-		Since: strconv.FormatInt(since.Add(-time.Minute).Unix(), 10),
+		Since: strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10),
 		Filters: make(client.Filters).Add("type", "image").Add("event", "tag").
 			Add("label", "dev.liftoff.app="+app, fmt.Sprintf("dev.liftoff.deployment-id=%d", deployment)),
 	})
-	built := make(chan error, 1)
-	go func() {
-		select {
-		case <-res.Messages:
-			built <- nil
-		case err := <-res.Err:
-			built <- fmt.Errorf("docker events: %w", err)
+	s.release("build")
+	select {
+	case event := <-res.Messages:
+		if event.Actor.ID == "" {
+			t.Fatal("missing image ID in tag event")
 		}
-	}()
-	return built
+		return event.Actor.ID
+	case err := <-res.Err:
+		t.Fatalf("docker events: %v", err)
+	case <-time.After(deployWait):
+		t.Fatalf("the canceled build did not create an image within %s", deployWait)
+	}
+	return ""
 }

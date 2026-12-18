@@ -98,16 +98,17 @@ func (p *process) signal(sig syscall.Signal) {
 	p.cmd.Process.Signal(sig)
 }
 
-// waitExit는 프로세스가 스스로 끝나기를 기다리고 걸린 시간을 돌려준다.
-func (p *process) waitExit(t *testing.T, timeout time.Duration) time.Duration {
+// waitExit는 프로세스가 스스로 정상 종료했는지 확인한다.
+func (p *process) waitExit(t *testing.T, timeout time.Duration) {
 	t.Helper()
-	started := time.Now()
 	select {
 	case <-p.done:
 	case <-time.After(timeout):
 		t.Fatalf("%s did not exit within %s", p.name, timeout)
 	}
-	return time.Since(started)
+	if !p.cmd.ProcessState.Success() {
+		t.Fatalf("%s exited with %v, want exit code 0", p.name, p.cmd.ProcessState)
+	}
 }
 
 func tailFile(path string, lines int) string {

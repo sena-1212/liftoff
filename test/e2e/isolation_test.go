@@ -571,15 +571,7 @@ func TestIsolationImageRetention(t *testing.T) {
 	rb := s.mustRollback(app, ids[6])
 	s.waitStatus(app, rb, "succeeded", deployWait)
 	wantAnswer(t, app, shas[6], ids[6])
-	s.release("build")
-	// 늦게 끝난 빌드의 이미지 ID는 정리되기 전에 붙잡는다.
-	var canceledImage string
-	eventually(t, deployWait, "the canceled build to finish", func() bool {
-		if images := deploymentImages(app, canceled); len(images) == 1 {
-			canceledImage = images[0]
-		}
-		return canceledImage != ""
-	})
+	canceledImage := s.releaseCanceledBuild(app, canceled)
 	if _, kept := seen[canceledImage]; kept {
 		t.Fatalf("the canceled build's image %s is the same as a served one", canceledImage)
 	}

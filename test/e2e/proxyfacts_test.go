@@ -309,7 +309,7 @@ func waitProxyAnswers(t *testing.T, proxy, what string) {
 func TestProxyFactsExecInspect(t *testing.T) {
 	f := newProxyFacts(t)
 	ctx := testContext(t)
-	slow := f.container("slow", sampleConfig{HealthDelayMS: 4000})
+	slow := f.container("slow", sampleConfig{HealthHeld: true})
 
 	// 시작하지 않은 exec: 실행 중이 아니고 PID가 0이다.
 	created, err := f.cli.ExecCreate(ctx, proxyContainer, client.ExecCreateOptions{Cmd: []string{"true"}})
@@ -321,12 +321,13 @@ func TestProxyFactsExecInspect(t *testing.T) {
 	}
 
 	// 실행 중: Running이고 PID가 있다. 분리해 시작했으므로 붙어 있는 연결이 없다.
-	execID, cmdID := f.startDeploy(slow, "20s", "2s")
+	execID, cmdID := f.startDeploy(slow, heldLimit.String(), "2s")
 	eventually(t, 5*time.Second, "exec to be running", func() bool {
 		res := f.inspectExec(execID)
 		return res.Running && res.PID != 0
 	})
 
+	sampleControl(t, slow, appPort, "ready-now")
 	// 정상 종료: 종료 코드 0이고 PID가 남아 있어 시작 전과 구별된다.
 	if res := f.waitExecDone(execID); res.ExitCode != 0 {
 		t.Fatalf("exec after success = %+v, want exit code 0", res)
