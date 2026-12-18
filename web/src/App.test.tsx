@@ -996,6 +996,52 @@ describe('저장소 선택', () => {
     expect(server.requests.some((each) => each.includes('/repositories'))).toBe(false);
   });
 
+  test('마우스가 버튼을 스치기만 하면 미리 읽지 않는다', async () => {
+    open();
+    const start = await screen.findByRole('link', { name: '저장소 가져오기' });
+    fireEvent.mouseEnter(start);
+    fireEvent.mouseLeave(start);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(count(INSTALLATIONS)).toBe(0);
+  });
+
+  test('키보드로 버튼에 가면 바로 미리 읽는다', async () => {
+    open();
+    fireEvent.focus(await screen.findByRole('link', { name: '저장소 가져오기' }));
+    await waitFor(() => expect(count(REPOSITORIES)).toBe(1));
+  });
+
+  test('앱 목록 위의 버튼도 미리 읽는다', async () => {
+    server.apps = [app('blog', 'haneul-dev/blog')];
+    open();
+    await screen.findByText('1 / 3개 사용 중');
+    fireEvent.focus(screen.getByRole('link', { name: '저장소 가져오기' }));
+    await waitFor(() => expect(count(REPOSITORIES)).toBe(1));
+  });
+
+  test('가져오기 화면에서 보던 계정의 저장소를 미리 읽는다', async () => {
+    server.installations = [installation(1, 'haneul-dev'), installation(2, 'moon-labs')];
+    server.repositories[2] = { repositories: [repository(21, 'moon-labs/site')], truncated: false };
+    sessionStorage.setItem('liftoff-github-accounts', '{"account":2,"all":[1,2]}');
+    open();
+    fireEvent.focus(await screen.findByRole('link', { name: '저장소 가져오기' }));
+    await waitFor(() => expect(count('GET /api/github/installations/2/repositories')).toBe(1));
+    expect(count(REPOSITORIES)).toBe(0);
+  });
+
+  test('GitHub가 실패하면 30초 동안 다시 미리 읽지 않는다', async () => {
+    server.fail(INSTALLATIONS, 503, 'github_unavailable');
+    open();
+    const start = await screen.findByRole('link', { name: '저장소 가져오기' });
+    fireEvent.focus(start);
+    await waitFor(() => expect(count(INSTALLATIONS)).toBe(1));
+    fireEvent.blur(start);
+    fireEvent.focus(start);
+    fireEvent.touchStart(start);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(count(INSTALLATIONS)).toBe(1);
+  });
+
   test('로그인 화면은 로그인한 뒤 돌아올 곳을 넘기고, 이미 로그인했으면 바로 보낸다', async () => {
     server.me = null;
     open('/login?to=new-app');

@@ -33,6 +33,7 @@ e2e
 
 화면
 - `web/src/screens/NewApp.tsx`, `web/src/screens/NewApp.module.css` — 만들기 폼
+- `web/src/githubSource.ts`(새 파일) — 처음 보일 계정 고르기와 미리 불러오기
 - `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css` — 앱 목록
 - `web/src/screens/Waiting.tsx` — 승인 취소 안내 한 줄
 - `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
@@ -177,7 +178,7 @@ e2e
   - 승인 취소 화면(`Waiting`): "새 배포는 중지되고, 서비스 중인 앱은 계속 응답합니다." 한 줄을 더한다. 기존 화면의 합니다체에 맞췄다.
   - 기존 공통 처리를 그대로 쓴다: 로그아웃할 때 앱 쿼리를 지우고, 401·403이면 `me`를 다시 읽는다. `FakeServer`의 관리자 검사 앞에 `/api/apps`를 더한다.
   - 사용자 원문 기준: "UI UX 디자인 잘해줘 그 미적으로도 사용자가 이용하고 싶어하는 디자인이어야하고 그 처음 사용하는 사용자도 자연스럽게 쉽게 이용하기 좋아야해". astryx를 쓰고 Render·Railway·Fly.io 방식을 따르며, "준비 중"이나 `예시` 표시 없이 오류 문구를 짧게 쓴다.
-  - 파일: `web/src/screens/NewApp.tsx`, `web/src/screens/NewApp.module.css`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/screens/Waiting.tsx`, `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
+  - 파일: `web/src/screens/NewApp.tsx`, `web/src/screens/NewApp.module.css`, `web/src/githubSource.ts`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/screens/Waiting.tsx`, `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
   - 확인:
     - `make web-check`: 위 상태마다, 이름 미리 채우기, 고급 설정, 접근 끊김 링크, 진행 중일 때만 다시 읽기.
     - 1440px·390px·320px에서 라이트와 다크를 캡처한다.
@@ -236,7 +237,9 @@ e2e
 - 범위 밖으로 남긴 것(Fable 검토 의견): 사용자별 배포 요청 수·동시 빌드 상한, HTTPS로 강제 리다이렉트하는 앱 안내, 리다이렉트를 따라간 GET의 외부 요청. 출시 준비나 6단위에서 다룬다.
 - CVE 수정 커밋 `f0708c7`을 이 PR에 함께 넣는다.
 - 화면은 `/apps/new`의 제목과 첫 화면 버튼을 "저장소 가져오기"로 하고(Vercel·Netlify의 Import 방식), 목록 아래 GitHub 버튼은 "GitHub에서 권한 설정"으로 하며, 첫 화면에 사용 중인 앱 수와 상한을 보이며 상한이면 그 버튼을 막는다. 배포 실패 이유(`failure_reason`)는 지금 서버의 영어 내부 문구라 보이지 않고 6단위에서 다룬다.
-- 화면 첫 번들이 1,098KB로 빌드 경고 한도(1,100KB)에 가깝다. 다음 화면 작업에서 경고가 나면 나눠 받는다.
+- "저장소 가져오기" 버튼에 마우스가 100ms 머물거나 포커스·터치하면, 처음 보일 계정의 저장소 목록과 가져오기 화면 코드를 미리 받는다(TanStack Query 문서의 이벤트 미리 읽기, React Router `prefetch="intent"`와 같은 방식). 버튼 위에서는 30초 안에 같은 목록을 다시 부르지 않고, 실패했어도 그동안은 다시 부르지 않는다. 다른 계정은 고를 때 읽는다(Vercel과 같음).
+- 앱 카드의 저장소와 브랜치는 한 줄에 두고, 좁으면 저장소 이름만 줄인다.
+- 화면 첫 번들이 1,099KB로 빌드 경고 한도(1,100KB)에 가깝다. 다음 화면 작업에서 경고가 나면 나눠 받는다.
 - 맡기는 방식: 1~6은 Astra 6.3, 7은 Opus 5.5가 각각 Paseo 별도 세션에서 구현한다. 리뷰는 구현한 세션과 다른 새 세션이 한다. 8번의 클라우드 적용은 구현 세션이 아니라 이 작업을 조율하는 메인 세션이 사용자 승인을 받아 한다.
 
 ### API 계약

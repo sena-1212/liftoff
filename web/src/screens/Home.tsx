@@ -99,15 +99,7 @@ function AppList({ apps, count, limit }: AppListProps) {
 function ImportButton() {
   const prefetch = usePrefetchSource();
   return (
-    <Button
-      label="저장소 가져오기"
-      variant="primary"
-      as={Link}
-      href="/apps/new"
-      onMouseEnter={prefetch}
-      onFocus={prefetch}
-      onTouchStart={prefetch}
-    />
+    <Button label="저장소 가져오기" variant="primary" as={Link} href="/apps/new" {...prefetch} />
   );
 }
 
