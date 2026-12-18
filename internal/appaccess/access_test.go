@@ -247,3 +247,12 @@ func TestAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryDelayIsNeverZero(t *testing.T) {
+	for _, after := range []time.Duration{0, -time.Second} {
+		err := fmt.Errorf("branch: %w", &github.RateLimitError{RetryAfter: after})
+		if d := retryDelay(0, err, time.Minute); d != time.Second {
+			t.Fatal(after, d)
+		}
+	}
+}

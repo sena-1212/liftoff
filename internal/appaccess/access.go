@@ -28,7 +28,8 @@ const (
 func retryDelay(attempts int, err error, maxDelay time.Duration) time.Duration {
 	var limit *github.RateLimitError
 	if errors.As(err, &limit) {
-		return limit.RetryAfter
+		// 0 이하를 돌려주면 빌드 전 확인이 통과로 읽힌다.
+		return max(limit.RetryAfter, time.Second)
 	}
 	return min(10*time.Second<<min(attempts, 5), maxDelay)
 }
