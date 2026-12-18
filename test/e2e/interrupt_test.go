@@ -299,7 +299,7 @@ func TestSwitchWithoutResultIsSettledByStoppingTheNewContainer(t *testing.T) {
 				`SELECT id::text FROM commands WHERE deployment_id = $1 AND kind = 'switch'`, id).Scan(&commandID); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(time.Second) // 호출이 프록시 안에서 헬스체크를 기다리는 중이다
+			sampleControl(t, deploy.ContainerName(app, id), appPort, "checked")
 			docker(t, "exec", proxyContainer, "sh", "-c", killDeployScript, "sh", commandID, app)
 			killed := time.Now()
 

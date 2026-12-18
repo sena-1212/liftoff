@@ -5,6 +5,9 @@ package e2e
 import (
 	"encoding/json"
 	"net/http"
+	"sync"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
 	"testing"
 	"time"
 )
@@ -105,6 +108,7 @@ func splitFields(s string) []string {
 type sampler struct {
 	stop    chan struct{}
 	done    chan struct{}
+	mu      sync.Mutex
 	samples []sample
 }
 
@@ -141,11 +145,28 @@ func startSampler(host string, every time.Duration) *sampler {
 				smp.status, smp.sha = resp.StatusCode, body.SHA
 			}
 			smp.gotAt = time.Now()
+			s.mu.Lock()
 			s.samples = append(s.samples, smp)
+			s.mu.Unlock()
 			time.Sleep(every)
 		}
 	}()
 	return s
+}
+
+func (s *sampler) waitSamples(t *testing.T, since time.Time, n int, sha string) {
+	t.Helper()
+	eventually(t, 30*time.Second, "app responses during the test", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		count := 0
+		for _, x := range s.samples {
+			if x.at.After(since) && (sha == "" || x.sha == sha) {
+				count++
+			}
+		}
+		return count >= n
+	})
 }
 
 func (s *sampler) finish() []sample {
@@ -165,13 +186,18 @@ func TestDeploySwitchesOnlyAfterHealthCheck(t *testing.T) {
 	host := app + ".localhost"
 	s.waitStatus(app, s.push(repo, v1), "succeeded", 90*time.Second)
 
-	v2 := repo.commitApp(sampleConfig{Port: port, HealthPath: healthPath, HealthDelayMS: 6000})
+	v2 := repo.commitApp(sampleConfig{Port: port, HealthPath: healthPath, HealthHeld: true})
 	smp := startSampler(host, 100*time.Millisecond)
 	id := s.push(repo, v2)
 	eventually(t, 60*time.Second, "the new container to start", func() bool { return len(containers(t, app)) == 2 })
+	name := deploy.ContainerName(app, id)
+	sampleControl(t, name, port, "checked")
 	newContainerAt := time.Now()
+	smp.waitSamples(t, newContainerAt, 20, "")
+	released := time.Now()
+	sampleControl(t, name, port, "ready-now")
 	s.waitStatus(app, id, "succeeded", 90*time.Second)
-	time.Sleep(500 * time.Millisecond)
+	smp.waitSamples(t, released, 1, v2)
 	samples := smp.finish()
 
 	oldAfterNewStarted, seenNew := 0, false
@@ -188,16 +214,15 @@ func TestDeploySwitchesOnlyAfterHealthCheck(t *testing.T) {
 				oldAfterNewStarted++
 			}
 		case v2:
-			// 헬스체크는 새 컨테이너가 뜬 지 6초 뒤에야 통과한다. 그보다 훨씬 일찍 새 버전이 응답하면 통과 전에 전환한 것이다.
-			if early := x.at.Sub(newContainerAt); !seenNew && early < 4*time.Second {
-				t.Fatalf("the new version answered %s after its container started, before its health check could pass", early)
+			if x.gotAt.Before(released) {
+				t.Fatal("new version answered before its health check was enabled")
 			}
 			seenNew = true
 		default:
 			t.Fatalf("unexpected sha %q", x.sha)
 		}
 	}
-	// 새 컨테이너가 뜬 뒤에도 헬스체크를 통과할 때까지(6초)는 기존 버전이 응답했다.
+	// 새 컨테이너가 뜬 뒤에도 헬스체크를 통과할 때까지는 기존 버전이 응답했다.
 	if oldAfterNewStarted < 20 {
 		t.Fatalf("only %d responses from the old version after the new container started; want at least 20", oldAfterNewStarted)
 	}
@@ -216,8 +241,8 @@ func TestDrainFinishesRequestsDuringDeploy(t *testing.T) {
 	host := app + ".localhost"
 	s.waitStatus(app, s.push(repo, v1), "succeeded", 90*time.Second)
 
-	// 새 버전은 3초 뒤에 헬스체크를 통과한다. 그 전에 건 긴 요청은 반드시 이전 대상이 받는다.
-	v2 := repo.commitApp(sampleConfig{HealthDelayMS: 3000})
+	// 이전 대상이 긴 요청을 받으면 새 버전의 헬스체크를 허용한다.
+	v2 := repo.commitApp(sampleConfig{HealthHeld: true})
 	smp := startSampler(host, 50*time.Millisecond)
 	id := s.push(repo, v2)
 	eventually(t, 60*time.Second, "the new container to start", func() bool { return len(containers(t, app)) == 2 })
@@ -228,24 +253,25 @@ func TestDrainFinishesRequestsDuringDeploy(t *testing.T) {
 		body      map[string]string
 		err       error
 	}
+	req, err := http.NewRequestWithContext(testContext(t), http.MethodGet, proxyURL+"/slow?ms=8000", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = host
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
 	slow := make(chan slowResult, 1)
+	headersAt := time.Now()
 	go func() {
-		var res slowResult
-		// 전환(헬스체크 지연 3초 뒤)이 조금 늦어도 이 요청이 그때 아직 진행 중이고, 드레인 시간(10초) 안에는 끝나는 길이다.
-		req, _ := http.NewRequest(http.MethodGet, proxyURL+"/slow?ms=8000", nil)
-		req.Host = host
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			slow <- slowResult{err: err}
-			return
-		}
 		defer resp.Body.Close()
-		res.headersAt = time.Now() // 앱이 요청을 받아 헤더를 보냈다
+		res := slowResult{headersAt: headersAt}
 		res.err = json.NewDecoder(resp.Body).Decode(&res.body)
 		res.doneAt = time.Now()
 		slow <- res
 	}()
-
+	sampleControl(t, deploy.ContainerName(app, id), appPort, "ready-now")
 	s.waitStatus(app, id, "succeeded", 90*time.Second)
 	long := <-slow
 	samples := smp.finish()

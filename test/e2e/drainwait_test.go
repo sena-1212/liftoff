@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"io"
 	"net/http"
 	"testing"
 	"time"
@@ -20,15 +19,7 @@ func TestSwitchWithoutResultKeepsPreviousContainerUntilDrained(t *testing.T) {
 
 	// 이전 버전에 긴 요청을 걸어 두어, 전환 뒤에도 프록시가 드레인 시간 동안 호출을 돌려주지 않게 한다.
 	// 드레인 시간보다 일부러 길게 잡아 드레인이 끝나면 끊기므로, 응답과 오류는 보지 않는다.
-	go func() {
-		req, _ := http.NewRequest(http.MethodGet, proxyURL+"/slow?ms=20000", nil)
-		req.Host = app + ".localhost"
-		if resp, err := http.DefaultClient.Do(req); err == nil {
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-		}
-	}()
-	time.Sleep(time.Second) // 긴 요청이 이전 버전에 닿을 시간이다
+	holdSlowRequest(t, proxyURL, app+".localhost")
 
 	v2 := repo.commit("next version")
 	id := s.push(repo, v2)
@@ -53,4 +44,22 @@ func TestSwitchWithoutResultKeepsPreviousContainerUntilDrained(t *testing.T) {
 	wantContainers(t, app, a, id)
 	wantContainers(t, app, id)
 	wantAnswer(t, app, v2, id)
+}
+
+// /slow는 헤더를 즉시 내보낸다. 헤더를 받으면 이전 대상에 요청이 도착했다.
+func holdSlowRequest(t *testing.T, base, host string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(testContext(t), http.MethodGet, base+"/slow?ms=20000", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = host
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("slow request: %s", resp.Status)
+	}
 }

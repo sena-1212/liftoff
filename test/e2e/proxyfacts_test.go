@@ -5,7 +5,6 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -381,16 +380,17 @@ func TestProxyFactsFailureOutputs(t *testing.T) {
 func TestProxyFactsOverlappingDeploysLastInstallWins(t *testing.T) {
 	f := newProxyFacts(t)
 	a := f.container("aaa", sampleConfig{})
-	slow := f.container("slow", sampleConfig{HealthDelayMS: 6000})
+	slow := f.container("slow", sampleConfig{HealthHeld: true})
 	fast := f.container("fast", sampleConfig{})
 	f.deployNow(a)
 
 	slowExec, slowCmd := f.startDeploy(slow, "30s", "1s")
-	time.Sleep(time.Second)
+	sampleControl(t, slow, appPort, "checked")
 	fastExec, fastCmd := f.startDeploy(fast, "30s", "1s")
 
 	f.waitExecDone(fastExec)
 	f.wantTarget(fast)
+	sampleControl(t, slow, appPort, "ready-now")
 	f.waitExecDone(slowExec)
 	f.wantTarget(slow) // 먼저 시작했지만 나중에 설치됐다
 	for _, id := range []string{slowCmd, fastCmd} {
@@ -451,15 +451,7 @@ func TestProxyFactsRestartDuringDrain(t *testing.T) {
 	startedBefore := f.proxyStartedAt()
 
 	// 이전 대상에 긴 요청을 걸어 드레인이 바로 끝나지 않게 한다.
-	go func() {
-		req, _ := http.NewRequest(http.MethodGet, f.url+"/slow?ms=20000", nil)
-		req.Host = f.host
-		if resp, err := http.DefaultClient.Do(req); err == nil {
-			io.Copy(io.Discard, resp.Body) // 본문 끝까지 읽어 요청을 붙잡아 둔다
-			resp.Body.Close()
-		}
-	}()
-	time.Sleep(time.Second)
+	holdSlowRequest(t, f.url, f.host)
 
 	execID, cmdID := f.startDeploy(b, "20s", "20s")
 	f.waitTarget(b, 10*time.Second)

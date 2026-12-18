@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -25,9 +26,7 @@ type config struct {
 	HealthPath    string `json:"health_path"`
 	HealthDelayMS int    `json:"health_delay_ms"` // 시작한 뒤 이 시간이 지나야 헬스체크가 통과한다
 	HealthFail    bool   `json:"health_fail"`     // 헬스체크가 계속 실패한다
-	// HealthFailAfterUnix가 0이 아니면 이 시각(유닉스 초) 뒤로는 헬스체크가 실패한다.
-	// 한 번 서비스한 이미지가 나중에 롤백 대상으로는 실패하게 만들 때 쓴다.
-	HealthFailAfterUnix int64 `json:"health_fail_after_unix"`
+	HealthHeld    bool   `json:"health_held,omitempty"`
 	// ShutdownDelayMS가 0보다 크면 종료 신호(SIGTERM)를 받은 뒤 이 시간이 지나서야 끝난다. 종료 처리가 긴 앱이다.
 	ShutdownDelayMS int `json:"shutdown_delay_ms"`
 }
@@ -110,9 +109,18 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
+	var ready, checked atomic.Bool
+	if cfg.HealthHeld {
+		mux.HandleFunc("/ready-now", func(w http.ResponseWriter, r *http.Request) { ready.Store(true) })
+	}
+	mux.HandleFunc("/checked", func(w http.ResponseWriter, r *http.Request) {
+		if !checked.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
 	mux.HandleFunc(cfg.HealthPath, func(w http.ResponseWriter, r *http.Request) {
-		expired := cfg.HealthFailAfterUnix != 0 && time.Now().Unix() >= cfg.HealthFailAfterUnix
-		if cfg.HealthFail || expired || time.Since(started) < time.Duration(cfg.HealthDelayMS)*time.Millisecond {
+		checked.Store(true)
+		if cfg.HealthFail || (cfg.HealthHeld && !ready.Load()) || time.Since(started) < time.Duration(cfg.HealthDelayMS)*time.Millisecond {
 			http.Error(w, "not ready", http.StatusServiceUnavailable)
 			return
 		}

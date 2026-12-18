@@ -44,7 +44,7 @@ func TestProxyFactsDeployTimeoutSurvivesKilledCLI(t *testing.T) {
 		wantSwitch    bool
 	}{
 		{"timeout before the target is healthy", 3 * time.Second, false},
-		{"timeout after the target is healthy", 8 * time.Second, true},
+		{"timeout after the target is healthy", 30 * time.Second, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

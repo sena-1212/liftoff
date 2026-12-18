@@ -151,7 +151,7 @@ func TestRollbackRejections(t *testing.T) {
 	b := s.deployed(app, repo, v2)
 
 	// 진행 중인 배포가 전환 명령을 보낸 뒤: 헬스체크가 늦게 통과하는 버전으로 전환 중인 구간을 만든다.
-	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthDelayMS: 6000})
+	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthHeld: true})
 	v3 := repo.commit("slow health")
 	c := s.push(repo, v3)
 	eventually(t, deployWait, "the switch command to be sent", func() bool { return s.commandCount(c, "switch") == 1 })
@@ -163,6 +163,7 @@ func TestRollbackRejections(t *testing.T) {
 	if after := s.state(app); after != before {
 		t.Fatalf("rejected rollback changed the app:\n before %s\n after  %s", before, after)
 	}
+	sampleControl(t, deploy.ContainerName(app, c), appPort, "ready-now")
 	s.waitStatus(app, c, "succeeded", deployWait)
 	wantAnswer(t, app, v3, c)
 	if s.paused(app) {
@@ -333,14 +334,12 @@ func TestRollbackSurvivesServerRestart(t *testing.T) {
 func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	s := newSystem(t, systemOptions{deployTimeout: "4s"})
 	repo := newRepo(t)
-	// 첫 버전은 지금은 헬스체크를 통과하지만 failAfter 뒤에는 실패한다.
-	failAfter := time.Now().Add(30 * time.Second)
-	v1 := repo.commitApp(sampleConfig{HealthFailAfterUnix: failAfter.Unix()})
+	// 첫 컨테이너만 헬스체크를 허용한다. 같은 이미지로 롤백하면 다시 대기 상태로 시작한다.
+	v1 := repo.commitApp(sampleConfig{HealthHeld: true})
 	app := s.registerApp(repo, appPort, appHealthPath)
-	a := s.deployed(app, repo, v1)
-	if !time.Now().Before(failAfter) {
-		t.Fatal("the first deployment took too long for this test")
-	}
+	a := s.push(repo, v1)
+	sampleControl(t, deploy.ContainerName(app, a), appPort, "ready-now")
+	s.waitStatus(app, a, "succeeded", deployWait)
 	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath})
 	v2 := repo.commit("second")
 	b := s.deployed(app, repo, v2)
@@ -362,9 +361,6 @@ func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	}
 
 	// 대상의 헬스체크가 실패하는 롤백.
-	if wait := time.Until(failAfter) + time.Second; wait > 0 {
-		time.Sleep(wait)
-	}
 	unhealthy := s.mustRollback(app, a)
 	rec = s.waitStatus(app, unhealthy, "failed", deployWait)
 	if rec.Failure == nil || rec.Failure.Stage != "switch" || rec.Failure.Reason == "" {

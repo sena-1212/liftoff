@@ -84,12 +84,14 @@ func TestProxyFactsTwoTargetsInstallWhenBothAreHealthy(t *testing.T) {
 	f := newProxyFacts(t)
 	old := f.container("old", sampleConfig{})
 	a := f.container("aaa", sampleConfig{})
-	slow := f.container("slow", sampleConfig{HealthDelayMS: 6000})
+	slow := f.container("slow", sampleConfig{HealthHeld: true})
 	f.deployNow(old)
 
 	finish := f.startSwitch(30*time.Second, a, slow)
-	time.Sleep(3 * time.Second) // a는 건강하지만 slow는 아직 아니다
+	sampleControl(t, a, appPort, "checked")
+	sampleControl(t, slow, appPort, "checked")
 	f.wantTargets(old)
+	sampleControl(t, slow, appPort, "ready-now")
 
 	if obs := finish(); obs.Call != deploy.CallSucceeded || !obs.TargetKnown || !deploy.SameContainers([]string{a, slow}, obs.Targets) {
 		t.Fatalf("observation = %+v, want a succeeded call with targets %s and %s", obs, a, slow)
