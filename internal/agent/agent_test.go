@@ -129,6 +129,7 @@ func runUntil(t *testing.T, a *Agent, done <-chan struct{}, want int, wait time.
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})
 	go func() { a.Run(ctx); close(finished) }()
+	defer func() { cancel(); <-finished }()
 	for i := 0; i < want; i++ {
 		select {
 		case <-done:
@@ -136,8 +137,6 @@ func runUntil(t *testing.T, a *Agent, done <-chan struct{}, want int, wait time.
 			t.Fatalf("only %d of %d commands completed", i, want)
 		}
 	}
-	cancel()
-	<-finished
 }
 
 // runAgent는 가짜 구현들로 된 에이전트를 돌려 결과 또는 허락 거절을 want건 받은 뒤 멈춘다.

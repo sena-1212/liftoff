@@ -99,11 +99,15 @@ func TestRedeliveryDoesNotDelayAgentLost(t *testing.T) {
 	id := f.create(*f.claim(), queue.CommandStart)[0]
 	f.q.CommandSilence = time.Hour
 	f.poll("agent-1", nil, nil)
+	var delivered time.Time
+	if err := f.st.Pool().QueryRow(ctx, "SELECT delivered_at FROM commands WHERE id = $1", id).Scan(&delivered); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if got := f.poll("agent-1", nil, nil); !slices.Equal(got, []string{id}) {
 			t.Fatalf("redelivery = %v, want [%s]", got, id)
 		}
-		if !f.query("SELECT reported_at = delivered_at FROM commands WHERE id = $1", id) {
+		if !f.query("SELECT reported_at = $2 AND delivered_at = $2 FROM commands WHERE id = $1", id, delivered) {
 			t.Fatal("redelivery extended the silence deadline")
 		}
 	}
