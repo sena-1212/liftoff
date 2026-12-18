@@ -333,15 +333,20 @@ func TestRejectedGitHubToken(t *testing.T) {
 
 	old := usedToken(t, srv, gh, id, "octo")
 	var login, used string
+	var wg sync.WaitGroup
 	for name, between := range map[string]func(){
 		"refreshed": func() { expireTokens(t, srv); usedToken(t, other, gh, id, "octo") },
 		"refreshing": func() {
 			expireTokens(t, srv)
 			started, release := holdRefresh(gh)
-			go func() {
+			wg.Go(func() {
 				var login, used string
-				_ = other.api.withGitHubToken(context.Background(), id, whoAmI(gh, &login, &used))
-			}()
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if err := other.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used)); err != nil {
+					t.Errorf("refreshing request: %v", err)
+				}
+			})
 			<-started
 			time.AfterFunc(3*tokenPollInterval, release)
 		},
@@ -359,6 +364,7 @@ func TestRejectedGitHubToken(t *testing.T) {
 			return whoAmI(gh, &login, &used)(ctx, token)
 		})
 		cancel()
+		wg.Wait()
 		if err != nil || calls != 2 || login != "octo" || used == old {
 			t.Errorf("%s: %d calls, used a new token = %t, %v", name, calls, used != old, err)
 		}
