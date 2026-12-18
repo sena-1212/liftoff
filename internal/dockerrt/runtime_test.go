@@ -61,6 +61,11 @@ func TestStartNetworkFailureIsDefinite(t *testing.T) {
 }
 
 func TestStartUsesMatchingNetworkAfterConflictAndSetsLimits(t *testing.T) {
+	t.Run("with port", func(t *testing.T) { testStartContainer(t, 8123, []string{"PORT=8123"}) })
+	t.Run("old server", func(t *testing.T) { testStartContainer(t, 0, nil) })
+}
+
+func testStartContainer(t *testing.T, port int, wantEnv []string) {
 	lists := 0
 	limits := Limits{Memory: 256 << 20, NanoCPUs: 750_000_000, Pids: 123}
 	var logs bytes.Buffer
@@ -92,7 +97,7 @@ func TestStartUsesMatchingNetworkAfterConflictAndSetsLimits(t *testing.T) {
 			if err := json.NewDecoder(req.Body).Decode(&opts); err != nil {
 				t.Error(err)
 			}
-			if !slices.Contains(opts.Env, "PORT=8123") {
+			if !slices.Equal(opts.Env, wantEnv) {
 				t.Errorf("env = %v", opts.Env)
 			}
 			host := opts.HostConfig
@@ -110,7 +115,7 @@ func TestStartUsesMatchingNetworkAfterConflictAndSetsLimits(t *testing.T) {
 		}
 	})
 	r := NewRuntime(cli, "proxy", limits, slog.New(slog.NewTextHandler(&logs, nil)))
-	err := r.Start(t.Context(), deploy.ContainerSpec{Port: 8123, AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"})
+	err := r.Start(t.Context(), deploy.ContainerSpec{Port: port, AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"})
 	if err != nil || lists != 2 || !strings.Contains(logs.String(), "example Docker warning") {
 		t.Fatalf("Start() = %v, network lists = %d, logs = %q", err, lists, logs.String())
 	}
