@@ -64,14 +64,14 @@ type proxyFacts struct {
 	started time.Time
 }
 
-// newProxyFacts는 dev/compose.yaml이 띄운 공용 프록시를 쓴다.
+// newProxyFacts는 이번 실행의 공용 프록시를 쓴다.
 func newProxyFacts(t *testing.T) *proxyFacts {
 	t.Helper()
 	return newProxyFactsOn(t, proxyContainer, proxyURL)
 }
 
 // newProxyFactsOwnProxy는 이 시험만 쓰는 프록시를 공용 프록시와 같은 이미지·네트워크로 띄우고, 상태 볼륨은 새로 만든다.
-// 프록시를 재시작하는 시험이 공용 프록시를 쓰는 다른 실행이나 로컬 앱의 요청과 exec를 끊지 않게 한다.
+// 프록시를 재시작하는 시험이 다른 시험의 요청과 exec를 끊지 않게 한다.
 func newProxyFactsOwnProxy(t *testing.T) *proxyFacts {
 	t.Helper()
 	name := uniqueName("liftoff-e2e-proxy")
@@ -86,9 +86,8 @@ func newProxyFactsOwnProxy(t *testing.T) *proxyFacts {
 // 호스트 포트는 Docker가 빈 포트로 고른다. 재시작하면 바뀌므로 쓰는 쪽은 재시작 뒤 주소를 다시 받는다(restartProxyContainer).
 func startOwnProxy(t *testing.T, name, volume string) string {
 	t.Helper()
-	image := docker(t, "inspect", proxyContainer, "--format", "{{.Config.Image}}")
 	docker(t, "run", "-d", "--name", name, "--network", proxyNetwork, "--restart", "unless-stopped",
-		"-p", "127.0.0.1::80", "-v", volume+":/home/kamal-proxy/.config/kamal-proxy", image)
+		"-p", "127.0.0.1::80", "-v", volume+":/home/kamal-proxy/.config/kamal-proxy", proxyImage)
 	waitProxyAnswers(t, name, "proxy to answer after start")
 	return proxyAddr(t, name)
 }
