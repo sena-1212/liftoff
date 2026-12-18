@@ -53,27 +53,6 @@ func TestSwitchReportsProxyInstanceReadAfterPrepare(t *testing.T) {
 	}
 }
 
-// runSwitchAgent는 proxy를 쓰는 에이전트를 돌려 결과 want건을 받은 뒤 멈춘다.
-func runSwitchAgent(t *testing.T, server *fakeServer, runtime *deploy.FakeRuntime, proxy ProxyDriver, want int) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: proxy,
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	for i := 0; i < want; i++ {
-		select {
-		case <-server.done:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("only %d of %d results arrived", i, want)
-		}
-	}
-	cancel()
-	<-finished
-}
-
 // lostCallProxy는 호출한 쪽(CLI)이 결과를 남기지 못하고 끝난 프록시다. 호출 상태만 CallLost로 바꾼다.
 type lostCallProxy struct{ *fakeProxy }
 
@@ -90,7 +69,7 @@ func TestSwitchReportsUnknownWhenCallWasNotSeenToFinish(t *testing.T) {
 	for _, kind := range []string{KindSwitch, KindRegister} {
 		t.Run(kind, func(t *testing.T) {
 			server := newFakeServer(true, command(t, "c-1", kind, req))
-			runSwitchAgent(t, server, &deploy.FakeRuntime{}, lostCallProxy{&fakeProxy{targets: []string{"liftoff-blog-1"}}}, 1)
+			runAgent(t, server, &deploy.FakeRuntime{}, lostCallProxy{&fakeProxy{targets: []string{"liftoff-blog-1"}}}, &deploy.FakeBuilder{}, 1)
 			got := server.results["c-1"]
 			if got.Outcome != OutcomeUnknown || len(got.Result) != 0 {
 				t.Fatalf("result = %+v, want an unknown outcome without an observation", got)
@@ -131,7 +110,7 @@ func TestSweepRereadsTargetBeforeEachRemoval(t *testing.T) {
 		candidates: []string{"liftoff-blog-2", "liftoff-blog-3"},
 	}
 	server := newFakeServer(true, command(t, "c-sweep", KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-2", "liftoff-blog-3"}}))
-	runSwitchAgent(t, server, runtime, proxy, 1)
+	runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 1)
 
 	var swept SweepResult
 	json.Unmarshal(server.results["c-sweep"].Result, &swept)

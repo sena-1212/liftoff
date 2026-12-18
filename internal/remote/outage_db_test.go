@@ -23,9 +23,7 @@ func TestRunnerDeploymentSurvivesDBOutage(t *testing.T) {
 
 	blog := f.app("blog")
 	gate := make(chan struct{})
-	f.agent.mu.Lock()
-	f.agent.hold[blog.Name] = gate
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { fa.hold[blog.Name] = gate })
 	id := f.push(blog)
 	f.eventually("the agent is building", func() bool {
 		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started')`, id)
@@ -35,9 +33,7 @@ func TestRunnerDeploymentSurvivesDBOutage(t *testing.T) {
 	time.Sleep(time.Second)
 	proxy.Restore()
 	// 빌드는 연결이 돌아온 뒤에 끝난다.
-	f.agent.mu.Lock()
-	delete(f.agent.hold, blog.Name)
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { delete(fa.hold, blog.Name) })
 	close(gate)
 	f.eventually("the deployment is over", func() bool {
 		s := f.status(id)

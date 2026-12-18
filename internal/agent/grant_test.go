@@ -37,20 +37,11 @@ func TestAgentAsksAgainWhenGrantResponseIsLost(t *testing.T) {
 	spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}
 	server := &lossyServer{fakeServer: newFakeServer(true, command(t, "c-start", KindStart, spec))}
 	runtime := &deploy.FakeRuntime{}
-	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	select {
-	case <-server.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no result arrived")
-	}
-	cancel()
-	<-finished
+	runUntil(t, a, server.done, 1, 5*time.Second)
 
 	if got := server.results["c-start"]; got.Outcome != OutcomeOK {
 		t.Fatalf("start result = %+v, want ok after asking again", got)
@@ -87,20 +78,11 @@ func TestAgentAsksAgainWhenGrantResponseNeverComes(t *testing.T) {
 	spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}
 	server := &stalledServer{fakeServer: newFakeServer(true, command(t, "c-start", KindStart, spec))}
 	runtime := &deploy.FakeRuntime{}
-	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	select {
-	case <-server.done:
-	case <-time.After(grantWindow + 5*time.Second):
-		t.Fatal("no result arrived")
-	}
-	cancel()
-	<-finished
+	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
 
 	if got := server.results["c-start"]; got.Outcome != OutcomeOK {
 		t.Fatalf("start result = %+v, want ok: the second request must fit in the grant window", got)
@@ -123,20 +105,11 @@ func TestRemoveDoesNothingAfterGrantWindow(t *testing.T) {
 	runtime := &deploy.FakeRuntime{}
 	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
 	server := newFakeServer(true, command(t, "c-remove", KindRemove, RemovePayload{Container: "liftoff-blog-1", AppName: "blog"}))
-	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: slowTargetProxy{&fakeProxy{targets: []string{"other"}}},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	select {
-	case <-server.done:
-	case <-time.After(grantWindow + 5*time.Second):
-		t.Fatal("no result arrived")
-	}
-	cancel()
-	<-finished
+	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
 
 	if got := server.results["c-remove"]; got.Outcome != OutcomeFailed {
 		t.Fatalf("remove result = %+v, want a definite failure", got)
@@ -164,21 +137,12 @@ func TestSweepDoesNotRemoveAfterSlowTargetRead(t *testing.T) {
 	runtime := &deploy.FakeRuntime{}
 	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1", AppID: 7, AppName: "blog"})
 	server := newFakeServer(true, command(t, "c-sweep", KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-1"}}))
-	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime,
 		Proxy:      slowRereadProxy{&fakeProxy{targets: []string{"other"}}, new(atomic.Int32)},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	select {
-	case <-server.done:
-	case <-time.After(grantWindow + 5*time.Second):
-		t.Fatal("no result arrived")
-	}
-	cancel()
-	<-finished
+	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
 	if _, ok := runtime.Containers()["liftoff-blog-1"]; !ok {
 		t.Fatal("a container was removed though reading the proxy target outlasted the grant window")
 	}

@@ -65,7 +65,6 @@ func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFre
 	t.Cleanup(func() { abortSettleDelay, unpauseDelay = oldSettle, oldUnpause })
 
 	server := newFakeServer(granted, command(t, "c-abort", KindAbort, AbortPayload{Container: "liftoff-blog-2", AppName: "blog"}))
-	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: &deploy.FakeRuntime{}, Proxy: proxy,
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -73,19 +72,11 @@ func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFre
 	if freezer != nil {
 		a.Freezer = freezer
 	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
+	want := 0 // 허락받지 못하면 결과를 보내지 않는다
 	if granted {
-		select {
-		case <-server.done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("no result arrived")
-		}
-	} else {
-		time.Sleep(300 * time.Millisecond)
+		want = 1
 	}
-	cancel()
-	<-finished
+	runUntil(t, a, server.done, want, 5*time.Second)
 	return server.results["c-abort"]
 }
 
@@ -189,21 +180,12 @@ func TestRemoveUnpausesContainerThatIsTheTarget(t *testing.T) {
 	runtime.Start(context.Background(), deploy.ContainerSpec{Name: container, AppID: 7, AppName: "blog"})
 	freezer := &fakeFreezer{}
 	server := newFakeServer(true, command(t, "c-remove", KindRemove, RemovePayload{Container: container, AppName: "blog"}))
-	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Freezer: freezer,
 		Proxy:      abortProxy{fakeProxy: &fakeProxy{targets: []string{container}}, freezer: freezer},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	select {
-	case <-server.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no result arrived")
-	}
-	cancel()
-	<-finished
+	runUntil(t, a, server.done, 1, 5*time.Second)
 
 	if got := server.results["c-remove"]; got.Outcome != OutcomeFailed {
 		t.Fatalf("remove result = %+v, want a definite failure for the current target", got)

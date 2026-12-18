@@ -45,9 +45,7 @@ func TestRunnerChecksEveryServingContainer(t *testing.T) {
 		for _, name := range turn.ServingContainers {
 			f.setContainer(name, agent.ContainerRunning)
 		}
-		f.agent.mu.Lock()
-		f.agent.seen = nil
-		f.agent.mu.Unlock()
+		f.agent.set(func(fa *fakeAgent) { fa.seen = nil })
 		return f, app, r, turn, For(r.Queue, turn.Job())
 	}
 	inspected := func(f *runnerFixture, app store.App) (names []string) {
@@ -91,9 +89,7 @@ func TestRunnerChecksEveryServingContainer(t *testing.T) {
 	t.Run("stops at a restart whose result is unknown", func(t *testing.T) {
 		f, app, r, turn, exec := setup(t)
 		f.setContainer("n2", agent.ContainerStopped)
-		f.agent.mu.Lock()
-		f.agent.restartUnknown = true
-		f.agent.mu.Unlock()
+		f.agent.set(func(fa *fakeAgent) { fa.restartUnknown = true })
 		if open := r.checkContainers(t.Context(), r.Log, turn, exec, &agent.ContainerStatus{State: agent.ContainerRunning}, true); !open {
 			t.Fatal("the unknown restart is not reported")
 		}

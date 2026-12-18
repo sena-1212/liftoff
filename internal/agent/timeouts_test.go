@@ -58,7 +58,7 @@ func TestRemoveAndSweepPassTheStopTimeout(t *testing.T) {
 			Remove:       []string{"liftoff-blog-3", "liftoff-blog-4"},
 			StopTimeouts: map[string]time.Duration{"liftoff-blog-3": 20 * time.Second, "liftoff-blog-4": 3 * time.Second}}),
 	)
-	runSwitchAgent(t, server, runtime, &fakeProxy{targets: []string{"liftoff-blog-5"}}, 3)
+	runAgent(t, server, runtime, &fakeProxy{targets: []string{"liftoff-blog-5"}}, &deploy.FakeBuilder{}, 3)
 
 	for _, id := range []string{"c-remove", "c-remove-default", "c-sweep"} {
 		if got := server.results[id]; got.Outcome != OutcomeOK {

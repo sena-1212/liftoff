@@ -32,9 +32,7 @@ func TestRunnerExternalBuildSurvivesServerLoss(t *testing.T) {
 	f.eventually("the second build is running", func() bool { return len(b.requests()) == 2 })
 	b.set(func() { delete(b.hold, app.Name) })
 
-	f.agent.mu.Lock()
-	f.agent.observeFails = true
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { fa.observeFails = true })
 	// 먼저 종료 신호를 보내 담당 서버가 자기 만료 차례를 넘겨받지 못하게 한다.
 	f.stop()
 	stop, done := f.startServer(&Runner{
