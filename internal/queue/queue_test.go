@@ -95,13 +95,31 @@ func (f *fixture) enqueue(app store.App) int64 {
 	return id
 }
 
+// claim은 운영 서버처럼 배포 자리로 차례를 잡고(ClaimTurn) 가장 오래 기다린 기록을 시작한다(StartNext).
+// 시작할 것이 없으면 nil이다.
 func (f *fixture) claim() *queue.Job {
 	f.t.Helper()
-	job, err := f.q.ClaimNext(context.Background())
+	job, err := startWork(context.Background(), f.q)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	return job
+}
+
+// startWork는 q로 work 차례를 잡아 기록 하나를 시작한다. 차례를 잡고도 시작하지 못하면 차례를 놓고 nil을 돌려준다.
+func startWork(ctx context.Context, q *queue.Queue) (*queue.Job, error) {
+	turn, err := q.ClaimTurn(ctx, workOnly)
+	if err != nil || turn == nil {
+		return nil, err
+	}
+	job, err := q.StartNext(ctx, *turn)
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, q.ReleaseTurn(ctx, *turn, -1, 0, "")
+	}
+	return job, nil
 }
 
 func (f *fixture) status(id int64) store.Status {
@@ -180,7 +198,8 @@ func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
 	}
 }
 
-// 여러 서버가 동시에 가져가도 한 기록은 한 번만, 한 앱에서는 한 번에 하나만 실행된다.
+// 여러 서버가 각자 연결로 동시에 차례를 잡고 시작해도(운영 경로인 ClaimTurn+StartNext) 한 기록은 한 번만,
+// 한 앱에서는 한 번에 하나만 실행된다.
 func TestClaimConcurrently(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -200,19 +219,25 @@ func TestClaimConcurrently(t *testing.T) {
 		wg       sync.WaitGroup
 	)
 	for w := 0; w < workers; w++ {
+		q := queue.New(f.st.Pool(), fmt.Sprintf("server-%d", w))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			idle := 0
 			for idle < 20 {
-				job, err := f.q.ClaimNext(ctx)
+				turn, err := q.ClaimTurn(ctx, workOnly)
 				if err != nil {
-					t.Errorf("ClaimNext: %v", err)
+					t.Errorf("ClaimTurn: %v", err)
 					return
 				}
-				if job == nil {
+				if turn == nil {
 					idle++
 					continue
+				}
+				job, err := q.StartNext(ctx, *turn)
+				if err != nil || job == nil {
+					t.Errorf("StartNext in a work turn = %+v, %v; want a job", job, err)
+					return
 				}
 				idle = 0
 				mu.Lock()
@@ -223,15 +248,15 @@ func TestClaimConcurrently(t *testing.T) {
 				executed[job.DeploymentID]++
 				mu.Unlock()
 
-				if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); err != nil {
+				if err := q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); err != nil {
 					t.Errorf("Finish: %v", err)
 					return
 				}
 				mu.Lock()
 				delete(running, job.AppID)
 				mu.Unlock()
-				if err := f.q.Release(ctx, *job); err != nil {
-					t.Errorf("Release: %v", err)
+				if err := q.ReleaseTurn(ctx, *turn, -1, 0, ""); err != nil {
+					t.Errorf("ReleaseTurn: %v", err)
 					return
 				}
 			}
@@ -525,7 +550,7 @@ func TestLeaseExpiryAndTakeover(t *testing.T) {
 	}
 	// 확인 중인 동안 다음 작업은 시작되지 않는다.
 	f.push(blog)
-	if next, _ := other.ClaimNext(ctx); next != nil {
-		t.Fatalf("claimed %+v while the app has a verifying deployment", next)
+	if next, err := startWork(ctx, other); err != nil || next != nil {
+		t.Fatalf("claimed %+v, %v while the app has a verifying deployment", next, err)
 	}
 }

@@ -1,7 +1,7 @@
 # go-test-cleanup
 
 ## 바뀌는 파일
-- `internal/queue/queue.go`, `internal/queue/queue_test.go`, `internal/queue/timeouts_test.go`, `internal/queue/limits_test.go`
+- `internal/queue/queue.go`, `internal/queue/queue_test.go`, `internal/queue/turn_test.go`, `internal/queue/restart_test.go`, `internal/queue/requests_test.go`, `internal/queue/timeouts_test.go`, `internal/queue/limits_test.go`
 - `internal/remote/timeouts_test.go`, `internal/remote/` 아래 `*_test.go`(잠금 헬퍼)
 - `internal/api/users_test.go`, `internal/api/api_test.go`, `internal/api/apps_internal_test.go`, `internal/api/requestlog_test.go`, `internal/api/timeouts_test.go`, `internal/api/auth_internal_test.go`
 - `internal/store/timeouts_test.go`, `internal/agent/switch_test.go`, `internal/agent/grant_test.go`, `internal/deploy/deploy_test.go`, `internal/dockerrt/` 아래 `*_test.go`
@@ -10,7 +10,7 @@
 - `plan/go-test-cleanup.md`
 
 ## 작업 순서
-- [ ] 1. **빠진 시험 보강.** 앱별 동시성 시험(`TestClaimConcurrently` 등)을 실제 운영 경로인 `ClaimTurn`+`StartNext`로 바꾸고, 시험에서만 쓰는 `ClaimNext`를 지운다. 파일: `internal/queue/queue.go`, `internal/queue/queue_test.go`. 확인: `make test PKG=./internal/queue/`를 `-race`로 돌리고, 차례 잡기의 잠금을 일부러 빼면 실패하는지 본다.
+- [x] 1. **빠진 시험 보강.** 앱별 동시성 시험(`TestClaimConcurrently` 등)을 실제 운영 경로인 `ClaimTurn`+`StartNext`로 바꾸고, 시험에서만 쓰는 `ClaimNext`를 지운다. 파일: `internal/queue/queue.go`, `internal/queue/queue_test.go`. 확인: `make test PKG=./internal/queue/`를 `-race`로 돌리고, 차례 잡기의 잠금을 일부러 빼면 실패하는지 본다.
 - [ ] 2. **잘못된 단언과 타임아웃 중복.** queue·remote·e2e 세 층에 겹친 "시작 때 고정한 타임아웃" 시험을 한 층만 남긴다. 항상 참인 단언은 동작이 깨지면 실패하는 단언으로 바꾼다. 파일: `internal/queue/timeouts_test.go`, `internal/remote/timeouts_test.go`. 확인: 같은 명령에 더해, 타임아웃 고정을 일부러 깨면 남긴 시험이 실패하는지 본다.
 - [ ] 3. **e2e 층 중복 정리.** 아래 층이 같은 분기를 이미 확인하는 e2e를 지우거나 합친다(`TestHistoryShowsEveryState`, `TestResumePicksCanceledAutoButNotRedeploy`, `TestAgentOfflineQueuesWithReason`, rollback·redeploy 거절 목록, proxycheck·proxyfacts 일부). 거절 목록은 api에 "오류 → HTTP 코드" 표 시험 하나로 옮긴다. 시험 주석에 적힌 spec "기준 N"은 남는 시험으로 옮겨 적는다. 파일: `test/e2e/` 다섯 파일, `internal/api/` 시험 하나. 확인: `go vet -tags e2e ./test/e2e/`, 바뀐 파일의 `make e2e RUN=...`.
 - [ ] 4. **부분집합·구현 세부 시험 정리.** 다른 시험과 완전히 겹치거나, 컴파일만으로 보장되거나, 표준 라이브러리를 다시 확인하는 시험을 지우거나 table 행으로 합친다(점검 목록의 api·store·queue limits·agent·deploy·cmd 항목). 파일: 위 `internal/api/`·`internal/store/`·`internal/queue/limits_test.go`·`internal/agent/switch_test.go`·`internal/deploy/deploy_test.go`·`cmd/` 시험. 확인: `make test`, `make lint`.
@@ -31,3 +31,4 @@
 - 이번 범위 밖: 오류 문구 전체 비교를 뜻 비교로 바꾸는 일, 5.2초 기다리는 agent 시험의 `synctest` 전환. 효과에 비해 바뀌는 곳이 많아 따로 한다.
 - PR #40과 겹치는 파일이 있어, PR #40이 머지되면 이 브랜치를 main 위로 rebase한다.
 - 구현은 16:00까지 Fable, 그 뒤 모델은 사용자가 정한다. 로컬 리뷰는 다른 회사 모델로 한다.
+- 1번: `ClaimNext`를 쓰던 시험 헬퍼 `claim()`은 work 자리로 `ClaimTurn`→`StartNext`를 부르게 바꿨다(시험 76곳이 운영 경로를 지난다). `ClaimTurn`은 오래 기다린 기록 순이 아니라 점검 기한 순으로 앱을 고르므로 `TestClaimTurnPurposeAndOrder`의 준비 순서만 바꿨다. `Queue.Release`도 시험에서만 쓰이지만 제품 코드는 `ClaimNext`만 지우기로 해서 남겼다.
