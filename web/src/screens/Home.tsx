@@ -168,7 +168,7 @@ function AppCard({ app }: { app: App }) {
             <span className={css.branch}>
               <Icon name="branch" />
               <span className={css.hidden}>브랜치</span>
-              {app.branch}
+              <span className={css.branchName}>{app.branch}</span>
             </span>
           </dd>
         </div>

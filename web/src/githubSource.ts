@@ -40,7 +40,7 @@ function recentlyFailed(client: QueryClient, queryKey: QueryKey): boolean {
 
 async function prefetch(client: QueryClient): Promise<void> {
   // 데이터와 함께 화면 코드도 미리 받는다. 라우트가 쓰는 것과 같은 파일이다.
-  void import('./screens/NewApp');
+  import('./screens/NewApp').catch(() => {});
   if (recentlyFailed(client, installationsQuery.queryKey)) return;
   const { installations } = await client.query({
     ...installationsQuery,

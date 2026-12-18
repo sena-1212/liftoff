@@ -186,6 +186,12 @@
   white-space: nowrap;
 }
 
+.branchName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .source .branch svg {
   flex: none;
   width: 14px;
