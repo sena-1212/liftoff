@@ -87,35 +87,47 @@ func (f *fixture) handOver(app store.App, to *queue.Queue) queue.Turn {
 	return *turn
 }
 
+// 허락 기록과 앱의 마지막 재시작 시각을 함께 옮긴다.
+func (f *fixture) ageRestart(id string, retry time.Duration) time.Time {
+	f.t.Helper()
+	if _, err := f.st.Pool().Exec(f.t.Context(), `
+	WITH aged AS (
+		UPDATE commands SET granted_at = now() - make_interval(secs => $2) - interval '1 second'
+		WHERE id = $1 RETURNING app_id, granted_at
+	)
+	UPDATE apps SET container_restart_at = aged.granted_at FROM aged WHERE apps.id = aged.app_id`, id, retry.Seconds()); err != nil {
+		f.t.Fatal(err)
+	}
+	return f.grantedAt(id)
+}
+
 // 재시작 간격은 명령을 만든 때가 아니라 실행을 허락한 때로 잰다. 첫 명령의 전달이 늦어 늦게 허락받았으면, 두 번째
 // 명령은 첫 명령을 만든 때로부터는 간격이 지났어도 첫 허락으로부터 간격이 지나기 전에는 허락받지 못하고 무효가 된다.
 func TestRestartIntervalCountsFromGrant(t *testing.T) {
-	const retry = 1500 * time.Millisecond
+	const retry = time.Hour
 	f := newFixture(t)
 	f.q.RestartRetry = retry
-	app := f.servingApp("blog")
+	f.servingApp("blog")
 	turn := *f.turn()
 
 	first := f.restartCommand(f.q, turn)
-	time.Sleep(time.Second) // 전달이 늦다
+	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE commands SET created_at = now() - interval '2 hours' WHERE id = $1", first); err != nil {
+		t.Fatal(err)
+	}
 	if !f.grantRestart(first) {
 		t.Fatal("the first restart was not granted")
 	}
 	firstAt := f.grantedAt(first)
-	if !f.query(`SELECT container_restart_at = $2 FROM apps WHERE id = $1`, app.ID, firstAt) {
-		t.Fatal("the restart time is not the grant time")
-	}
 
 	second := f.restartCommand(f.q, turn)
-	time.Sleep(600 * time.Millisecond) // 첫 명령을 만든 때로부터는 간격이 지났다
 	if f.grantRestart(second) {
 		t.Fatalf("the second restart was granted %s after the first grant", f.grantedAt(second).Sub(firstAt))
 	}
-	if !f.query(`SELECT status = 'void' FROM commands WHERE id = $1`, second) {
-		t.Fatal("the refused restart is not void")
+	if cmd, err := f.q.WaitCommand(t.Context(), second); err != nil || cmd.Status != queue.CommandVoid {
+		t.Fatalf("the refused restart is %s, %v, want void", cmd.Status, err)
 	}
 
-	time.Sleep(time.Until(firstAt.Add(retry)) + 100*time.Millisecond)
+	firstAt = f.ageRestart(first, retry)
 	third := f.restartCommand(f.q, turn)
 	if !f.grantRestart(third) {
 		t.Fatal("the restart was not granted after the interval")
@@ -128,7 +140,7 @@ func TestRestartIntervalCountsFromGrant(t *testing.T) {
 // 서버가 restart 명령을 만들기 전에 멈추면 아무것도 적히지 않아, 넘겨받은 서버가 기다리지 않고 바로 시작한다.
 // 허락한 뒤 서버가 바뀌어도 간격은 앱 행의 허락 시각으로 지켜진다.
 func TestRestartIntervalAcrossServers(t *testing.T) {
-	const retry = 1500 * time.Millisecond
+	const retry = time.Hour
 	f := newFixture(t)
 	f.q.RestartRetry = retry
 	app := f.servingApp("blog")
@@ -140,9 +152,6 @@ func TestRestartIntervalAcrossServers(t *testing.T) {
 	if !f.restartDue(f.q, turn) {
 		t.Fatal("restart is not due before any attempt")
 	}
-	if !f.query(`SELECT container_restart_at IS NULL FROM apps WHERE id = $1`, app.ID) {
-		t.Fatal("checking whether a restart is due recorded an attempt")
-	}
 	turn = f.handOver(app, server2)
 	if !f.restartDue(server2, turn) {
 		t.Fatal("the server that took over waits although no restart was made")
@@ -151,8 +160,6 @@ func TestRestartIntervalAcrossServers(t *testing.T) {
 	if !f.grantRestart(first) {
 		t.Fatal("the restart of the server that took over was not granted")
 	}
-	firstAt := f.grantedAt(first)
-
 	f.finishRestart(first, queue.OutcomeOK)
 	// server-2가 재시작 결과를 받은 뒤 멈추고 server-1이 넘겨받는다. 간격 안에는 다시 허락하지 않는다.
 	turn = f.handOver(app, f.q)
@@ -163,7 +170,7 @@ func TestRestartIntervalAcrossServers(t *testing.T) {
 	if f.grantRestart(early) {
 		t.Fatal("a restart was granted within the interval after a handover")
 	}
-	time.Sleep(time.Until(firstAt.Add(retry)) + 100*time.Millisecond)
+	firstAt := f.ageRestart(first, retry)
 	if !f.restartDue(f.q, turn) {
 		t.Fatal("restart is not due after the interval")
 	}

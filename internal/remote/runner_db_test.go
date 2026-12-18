@@ -114,24 +114,32 @@ func (a *fakeAgent) setCapacity(c *queue.Capacity, staleFree bool) {
 
 func (a *fakeAgent) loop(ctx context.Context, t *testing.T) {
 	for ctx.Err() == nil {
-		cmds, err := a.pollOnce(ctx)
-		if err != nil {
+		if err := a.pollAndHandle(ctx, t); err != nil {
 			if ctx.Err() == nil {
 				t.Errorf("poll: %v", err)
 			}
 			return
-		}
-		for _, cmd := range cmds {
-			a.mu.Lock()
-			a.running[cmd.ID] = true
-			a.mu.Unlock()
-			go a.handle(ctx, t, cmd)
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// pollAndHandle은 한 번 폴링해 받은 명령을 처리하기 시작한다. 돌아오면 이 폴링의 자리 알림이 서버에 적혀 있다.
+func (a *fakeAgent) pollAndHandle(ctx context.Context, t *testing.T) error {
+	cmds, err := a.pollOnce(ctx)
+	if err != nil {
+		return err
+	}
+	for _, cmd := range cmds {
+		a.mu.Lock()
+		a.running[cmd.ID] = true
+		a.mu.Unlock()
+		go a.handle(ctx, t, cmd)
+	}
+	return nil
 }
 
 func (a *fakeAgent) pollOnce(ctx context.Context) ([]queue.Command, error) {
@@ -358,8 +366,7 @@ func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
 	if err := st.Pool().QueryRow(ctx, `SELECT id FROM machines WHERE name = 'default'`).Scan(&machine); err != nil {
 		t.Fatal(err)
 	}
-	fa := &fakeAgent{q: q, st: st, machine: machine, running: map[string]bool{}, targets: map[string]string{},
-		hold: map[string]chan struct{}{}, images: map[int64][]string{}, containers: map[string]string{}}
+	fa := newFakeAgent(q, st, machine)
 	r := &Runner{RestartEnabled: true, Queue: q, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond,
 		CheckInterval: 300 * time.Millisecond, Grace: 2 * time.Second}
 	// 에이전트와 Runner가 함께 쓰는 Queue의 값도 바꿀 수 있으므로 둘을 띄우기 전에 고친다.
@@ -381,6 +388,40 @@ func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
 		<-agentDone
 	})
 	return f
+}
+
+func newFakeAgent(q *queue.Queue, st *store.Store, machine int64) *fakeAgent {
+	return &fakeAgent{q: q, st: st, machine: machine, running: map[string]bool{}, targets: map[string]string{},
+		hold: map[string]chan struct{}{}, images: map[int64][]string{}, containers: map[string]string{}}
+}
+
+// startAgent는 name이라는 머신을 새로 등록하고 그 머신의 시험용 에이전트를 띄운다. 시험이 끝나면 멈춘다.
+func (f *runnerFixture) startAgent(name string) *fakeAgent {
+	f.t.Helper()
+	token, err := f.st.IssueMachineToken(context.Background(), name)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	machine, err := f.st.MachineByToken(context.Background(), token)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	fa := newFakeAgent(f.agent.q, f.st, machine)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); fa.loop(ctx, f.t) }()
+	f.t.Cleanup(func() { cancel(); <-done })
+	return fa
+}
+
+// appOn은 앱을 만들어 agent의 머신에 둔다. 앱을 머신에 배치하는 store API가 아직 없어 열을 직접 바꾼다.
+func (f *runnerFixture) appOn(name string, agent *fakeAgent) store.App {
+	f.t.Helper()
+	app := f.app(name)
+	if _, err := f.st.Pool().Exec(context.Background(), `UPDATE apps SET machine_id = $2 WHERE id = $1`, app.ID, agent.machine); err != nil {
+		f.t.Fatal(err)
+	}
+	return app
 }
 
 // startServer는 에이전트와 별도로 Runner에 종료 신호를 보낼 수 있게 띄운다.
@@ -619,29 +660,44 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 }
 
 // 남은 자리가 없다고 알린 머신의 앱은 차례를 잡지 않는다. 자리가 생기면 다시 점검한다.
+// 점검 자리가 하나뿐이라, 차례를 잡았다면 전달되지 않는 명령을 기다리며 자리를 쥐어 다른 머신의 앱도 점검하지 못한다.
 func TestRunnerSkipsMachineWithoutFreeSlots(t *testing.T) {
-	f := startRunner(t, func(r *Runner) { r.CheckInterval = 200 * time.Millisecond })
-	c := f.app("c")
-	id := f.push(c)
-	f.eventually("c serves", func() bool { return f.status(id) == "succeeded" })
-	f.agent.setCapacity(&queue.Capacity{}, false)
-	f.eventually("the machine reports no free slots", func() bool {
-		return f.query(`SELECT COALESCE(free_commands = 0, false) FROM machines WHERE id = $1`, f.agent.machine)
+	f := startRunner(t, func(r *Runner) {
+		r.CheckInterval = time.Hour // 아래에서 점검 기한을 직접 앞당길 때만 점검한다
+		r.MaxMaintenance = 1
+		r.deliverWithin = time.Minute // 잘못 잡은 차례는 시험 동안 자리를 놓지 않는다
 	})
-	// 그 순간 잡혀 있던 차례가 끝날 시간을 준 뒤부터 센다.
-	time.Sleep(time.Second)
-	var since time.Time
-	if err := f.st.Pool().QueryRow(context.Background(), `SELECT now()`).Scan(&since); err != nil {
+	other := f.startAgent("other")
+	c, control := f.app("c"), f.appOn("control", other)
+	for _, app := range []store.App{c, control} {
+		id := f.push(app)
+		f.eventually(app.Name+" serves", func() bool { return f.status(id) == "succeeded" })
+	}
+	// 배포 차례가 끝나 진행 중인 차례가 없다. 그 차례의 명령은 모두 끝났으므로 에이전트의 기록에 있다.
+	f.eventually("the deployment turns end", func() bool {
+		return f.query("SELECT bool_and(turn_holder IS NULL) FROM apps WHERE id IN ($1, $2)", c.ID, control.ID)
+	})
+	checksOfC := len(f.agent.commandsOf(queue.CommandObserve, c.Name))
+	checksOfControl := len(other.commandsOf(queue.CommandObserve, control.Name))
+	ctx := t.Context()
+	f.agent.setCapacity(&queue.Capacity{}, false)
+	if err := f.agent.pollAndHandle(ctx, t); err != nil { // 자리가 없다는 알림이 서버에 닿았다
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second)
-	if f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND created_at > $2)`, c.ID, since) {
-		t.Fatal("a turn was claimed for an app whose machine has no free slots")
+	// 시각 조작: 두 앱의 점검 기한을 같은 시각으로 앞당긴다. 기한이 같으면 먼저 만든 c가 먼저 후보가 된다.
+	if _, err := f.st.Pool().Exec(ctx, `
+		UPDATE apps SET next_check_at = now() - interval '1 second', retry_after = NULL WHERE id IN ($1, $2)`, c.ID, control.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.eventually("the app on the other machine is checked", func() bool {
+		return len(other.commandsOf(queue.CommandObserve, control.Name)) > checksOfControl
+	})
+	if n := len(f.agent.commandsOf(queue.CommandObserve, c.Name)); n != checksOfC {
+		t.Fatalf("the agent without free slots took %d check commands", n-checksOfC)
 	}
 	f.agent.setCapacity(nil, false)
-	f.eventually("c is checked again once its machine has free slots", func() bool {
-		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'observe' AND status = 'finished' AND created_at > $2)`,
-			c.ID, since)
+	f.eventually("c is checked once its machine has free slots", func() bool {
+		return len(f.agent.commandsOf(queue.CommandObserve, c.Name)) > checksOfC
 	})
 }
 

@@ -20,13 +20,12 @@ func TestShutdownFinishesOrHandsOver(t *testing.T) {
 	app := s.registerApp(repo, appPort, appHealthPath)
 	a := s.deployed(app, repo, v1)
 	srv := s.servers[0]
-	// restart는 멈춘 서버를 같은 주소에 다시 띄운다. 에이전트는 그대로 다시 연결한다.
+	// restart는 멈춘 서버를 다시 띄운다. 에이전트는 그대로 중계기를 거쳐 다시 연결한다.
 	restart := func(grace string) {
 		t.Helper()
 		s.opts.grace = grace
 		s.starts++
-		srv.id = "server-restarted-" + string(rune('a'+s.starts))
-		srv.proc = s.startServerAt(srv.id, srv.addr)
+		s.restartServer(srv, "server-restarted-"+string(rune('a'+s.starts)))
 	}
 
 	// 1. 한도 안에 성공으로 끝나는 작업: 결과를 기록한 뒤 종료하고, 그 뒤에 받은 작업은 가져가지 않는다.

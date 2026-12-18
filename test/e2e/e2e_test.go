@@ -39,8 +39,7 @@ type sampleConfig struct {
 	HealthPath    string `json:"health_path"`
 	HealthDelayMS int    `json:"health_delay_ms,omitempty"`
 	HealthFail    bool   `json:"health_fail,omitempty"`
-	// HealthFailAfterUnix가 0이 아니면 이 시각 뒤로는 헬스체크가 실패한다.
-	HealthFailAfterUnix int64 `json:"health_fail_after_unix,omitempty"`
+	HealthHeld    bool   `json:"health_held,omitempty"`
 	// ShutdownDelayMS가 0보다 크면 앱이 종료 신호를 받은 뒤 이 시간이 지나서야 끝난다.
 	ShutdownDelayMS int `json:"shutdown_delay_ms,omitempty"`
 }
@@ -143,7 +142,7 @@ func sampleImage(t *testing.T, sha string, cfg sampleConfig) string {
 	if cfg.HealthPath == "" {
 		cfg.HealthPath = appHealthPath
 	}
-	tag := fmt.Sprintf("liftoff-e2e-sample:%s-%s-d%d-f%t", imageRun, sha, cfg.HealthDelayMS, cfg.HealthFail)
+	tag := fmt.Sprintf("liftoff-e2e-sample:%s-%s-d%d-f%t-h%t", imageRun, sha, cfg.HealthDelayMS, cfg.HealthFail, cfg.HealthHeld)
 	imageMu.Lock()
 	defer imageMu.Unlock()
 	if builtImages[tag] {
@@ -234,4 +233,13 @@ func testContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+// sampleControl은 scratch 이미지 안의 probe로 해당 컨테이너 한 대만 제어한다.
+func sampleControl(t *testing.T, name string, port int, action string) {
+	t.Helper()
+	eventually(t, deployWait, name+" "+action, func() bool {
+		_, err := tryDocker("exec", name, "/sampleapp", "probe", "http", fmt.Sprintf("http://127.0.0.1:%d/%s", port, action))
+		return err == nil
+	})
 }

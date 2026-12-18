@@ -82,7 +82,7 @@ func (s *Server) githubToken(ctx context.Context, userID int64) (store.StoredGit
 	if err := s.refreshGitHubToken(ctx, userID, stored, refreshToken); err != nil {
 		return stored, "", err
 	}
-	for {
+	for waiting := false; ; waiting = true {
 		stored, token, err = s.readGitHubToken(ctx, userID)
 		if err != nil && ctx.Err() != nil {
 			return stored, "", fmt.Errorf("%w: waiting for the refreshed token: %w", errGitHubUnavailable, ctx.Err())
@@ -93,6 +93,9 @@ func (s *Server) githubToken(ctx context.Context, userID int64) (store.StoredGit
 		// 기다리던 갱신이 실패했다. 요청마다 GitHub를 다시 부르지 않고 사용자가 다시 시도하게 한다.
 		if !stored.Refreshing {
 			return stored, "", fmt.Errorf("%w: the token was not refreshed", errGitHubUnavailable)
+		}
+		if !waiting && s.refreshWaitStarted != nil {
+			s.refreshWaitStarted()
 		}
 		select {
 		case <-ctx.Done():

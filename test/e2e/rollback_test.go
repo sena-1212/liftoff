@@ -3,7 +3,9 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,10 +14,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
 const deployWait = 90 * time.Second
+
+// heldLimit은 시험이 신호(ready-now, finish-slow, hold, 프로세스 정지)로 끝내는 단계에 주는 제품 쪽 제한 시간이다.
+// 시험이 늦어져도 그 단계가 제한 시간으로 먼저 끝나지 않게 길게 둔다. 신호를 주면 바로 끝나므로 시험 시간은 늘지 않는다.
+const heldLimit = 5 * time.Minute
 
 // deployed는 sha의 push를 보내고 성공할 때까지 기다린 뒤 그 기록의 ID를 돌려준다.
 func (s *system) deployed(app string, repo *gitRepo, sha string) int64 {
@@ -67,7 +75,7 @@ func wantContainers(t *testing.T, app string, deploymentIDs ...int64) {
 // 기준 7(롤백): 전환을 가로지른 짧은 요청은 모두 성공하고, 이전 대상이 받은 긴 요청은 끝까지 응답하며,
 // 드레인 뒤 이전 컨테이너는 종료된다.
 func TestRollbackToEarlierImage(t *testing.T) {
-	s := newSystem(t, systemOptions{drainTimeout: "10s"})
+	s := newSystem(t, systemOptions{drainTimeout: heldLimit.String()})
 	repo := newRepo(t)
 	sha := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
@@ -83,33 +91,19 @@ func TestRollbackToEarlierImage(t *testing.T) {
 	buildsBefore := s.buildCommands(app)
 
 	// 긴 요청은 B가 받은 것을 확인한 뒤에 롤백을 요청한다.
-	type slowResult struct {
-		body map[string]string
-		err  error
-	}
-	reached := make(chan struct{})
-	slow := make(chan slowResult, 1)
-	go func() {
-		req, _ := http.NewRequest(http.MethodGet, proxyURL+"/slow?ms=5000", nil)
-		req.Host = host
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			close(reached)
-			slow <- slowResult{err: err}
-			return
-		}
-		defer resp.Body.Close()
-		close(reached)
-		var res slowResult
-		res.err = json.NewDecoder(resp.Body).Decode(&res.body)
-		slow <- res
-	}()
-	<-reached
-	smp := startSampler(host, 50*time.Millisecond)
-
+	resp := holdSlowRequest(t, proxyURL, host)
+	smp := startSampler(t, host, 50*time.Millisecond)
+	s.hold("switch")
 	rb := s.mustRollback(app, a)
+	smp.waitSamples(t, time.Now(), 10, "")
+	s.release("switch")
+	eventuallyAnswers(t, app, sha, a)
+	sampleControl(t, deploy.ContainerName(app, b), appPort, "finish-slow")
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
 	rec := s.waitStatus(app, rb, "succeeded", deployWait)
-	long := <-slow
 	samples := smp.finish()
 
 	if rec.Kind != "rollback" || !rec.Serving || rec.CommitSHA != sha {
@@ -124,8 +118,8 @@ func TestRollbackToEarlierImage(t *testing.T) {
 		t.Fatal("auto deploy is not paused after a rollback")
 	}
 
-	if long.err != nil || long.body["end"] != "done" || long.body["deployment"] != strconv.FormatInt(b, 10) {
-		t.Fatalf("long request: body %v, error %v; want a complete answer from deployment %d", long.body, long.err, b)
+	if body["end"] != "done" || body["deployment"] != strconv.FormatInt(b, 10) {
+		t.Fatalf("long request: body %v, want a complete answer from deployment %d", body, b)
 	}
 	if len(samples) < 10 {
 		t.Fatalf("only %d short requests crossed the rollback", len(samples))
@@ -142,7 +136,7 @@ func TestRollbackToEarlierImage(t *testing.T) {
 // 이력을 바꾸지 않는다. 대상 기록을 보고 거절하는 경우들은 queue의 TestRollbackTargetRules와 api의 TestActionRejections가 확인한다.
 // 기준 12: 롤백이 끝나기 전의 재개 요청은 거절되고 설정이 바뀌지 않는다.
 func TestRollbackRejections(t *testing.T) {
-	s := newSystem(t, systemOptions{deployTimeout: "12s"})
+	s := newSystem(t, systemOptions{deployTimeout: heldLimit.String()})
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
@@ -151,7 +145,7 @@ func TestRollbackRejections(t *testing.T) {
 	b := s.deployed(app, repo, v2)
 
 	// 진행 중인 배포가 전환 명령을 보낸 뒤: 헬스체크가 늦게 통과하는 버전으로 전환 중인 구간을 만든다.
-	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthDelayMS: 6000})
+	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthHeld: true})
 	v3 := repo.commit("slow health")
 	c := s.push(repo, v3)
 	eventually(t, deployWait, "the switch command to be sent", func() bool { return s.commandCount(c, "switch") == 1 })
@@ -163,6 +157,7 @@ func TestRollbackRejections(t *testing.T) {
 	if after := s.state(app); after != before {
 		t.Fatalf("rejected rollback changed the app:\n before %s\n after  %s", before, after)
 	}
+	sampleControl(t, deploy.ContainerName(app, c), appPort, "ready-now")
 	s.waitStatus(app, c, "succeeded", deployWait)
 	wantAnswer(t, app, v3, c)
 	if s.paused(app) {
@@ -228,24 +223,21 @@ func TestRollbackCancelsHeldBuild(t *testing.T) {
 	wantContainers(t, app, rb)
 
 	// 빌드를 풀면 이미 허락받은 빌드가 끝까지 돌아 이미지를 만든다. 그 결과는 버려지고 컨테이너는 생기지 않는다.
+	// 취소된 배포의 이미지는 정리가 바로 지울 수 있으므로 지금 남은 이미지가 아니라 Docker가 이미지를 만든 이벤트를 본다.
+	built := imageBuilt(t, app, running, time.Now())
 	s.release("build")
-	eventually(t, deployWait, "the canceled build to finish", func() bool {
-		// 취소된 배포의 이미지는 정리가 바로 지울 수 있으므로 빌드 명령에 남은 결과를 본다.
-		var status, outcome, image string
-		if err := s.st.Pool().QueryRow(t.Context(), `
-			SELECT status, COALESCE(outcome, ''), COALESCE(result->>'image', '')
-			FROM commands WHERE deployment_id = $1 AND kind = 'build'`, running).Scan(&status, &outcome, &image); err != nil {
+	select {
+	case err := <-built:
+		if err != nil {
 			t.Fatal(err)
 		}
-		if status != "finished" {
-			return false
-		}
-		if outcome != "ok" || image == "" {
-			t.Fatalf("canceled build finished with outcome %q and image %q, want ok and an image", outcome, image)
-		}
-		return true
+	case <-time.After(deployWait):
+		t.Fatalf("the canceled build did not create an image within %s", deployWait)
+	}
+	// 서버가 그 빌드의 결과를 받아 처리한 뒤에 컨테이너와 기록을 본다.
+	eventually(t, deployWait, "the server to answer the result of the canceled build", func() bool {
+		return s.relay.buildResultAnswered(running, http.StatusOK)
 	})
-	time.Sleep(3 * time.Second)
 	wantContainers(t, app, rb)
 	wantAnswer(t, app, v1, a)
 	if got := s.record(app, running).Status; got != "canceled" {
@@ -319,7 +311,7 @@ func TestRollbackSurvivesServerRestart(t *testing.T) {
 		t.Fatalf("after the restart the rollback is %s and paused is %t; want queued and paused", got, s.paused(app))
 	}
 	wantAnswer(t, app, v2, b)
-	s.agent = s.startAgent("agent-restarted", s.serverURL, s.token)
+	s.agent = s.startAgent("agent-restarted", s.agentURL, s.token)
 	s.waitStatus(app, rb, "succeeded", deployWait)
 	wantAnswer(t, app, v1, a)
 	if !s.paused(app) {
@@ -333,20 +325,23 @@ func TestRollbackSurvivesServerRestart(t *testing.T) {
 func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	s := newSystem(t, systemOptions{deployTimeout: "4s"})
 	repo := newRepo(t)
-	// 첫 버전은 지금은 헬스체크를 통과하지만 failAfter 뒤에는 실패한다.
-	failAfter := time.Now().Add(30 * time.Second)
-	v1 := repo.commitApp(sampleConfig{HealthFailAfterUnix: failAfter.Unix()})
-	app := s.registerApp(repo, appPort, appHealthPath)
-	a := s.deployed(app, repo, v1)
-	if !time.Now().Before(failAfter) {
-		t.Fatal("the first deployment took too long for this test")
-	}
+	// 첫 컨테이너만 헬스체크를 허용한다. 같은 이미지로 롤백하면 다시 대기 상태로 시작한다.
+	// 첫 배포는 시험이 허용할 때까지 기다리도록 앱의 헬스체크 대기를 길게 두고, 롤백 전에 기본값(4초)으로 되돌린다.
+	v1 := repo.commitApp(sampleConfig{HealthHeld: true})
+	app := s.registerAppWith(repo, map[string]any{"deploy_timeout_seconds": int(heldLimit.Seconds())})
+	a := s.push(repo, v1)
+	sampleControl(t, deploy.ContainerName(app, a), appPort, "ready-now")
+	s.waitStatus(app, a, "succeeded", deployWait)
 	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath})
 	v2 := repo.commit("second")
 	b := s.deployed(app, repo, v2)
 	v3 := repo.commit("third")
 	c := s.deployed(app, repo, v3)
 	wantContainers(t, app, c)
+
+	if status, body := s.api(http.MethodPatch, "/apps/"+app, map[string]any{"deploy_timeout_seconds": 0}); status != http.StatusOK {
+		t.Fatalf("reset the deploy timeout of the app: %d %v", status, body)
+	}
 
 	// 대상 이미지가 없는 롤백.
 	docker(t, "rmi", "-f", s.image(b))
@@ -362,9 +357,6 @@ func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	}
 
 	// 대상의 헬스체크가 실패하는 롤백.
-	if wait := time.Until(failAfter) + time.Second; wait > 0 {
-		time.Sleep(wait)
-	}
 	unhealthy := s.mustRollback(app, a)
 	rec = s.waitStatus(app, unhealthy, "failed", deployWait)
 	if rec.Failure == nil || rec.Failure.Stage != "switch" || rec.Failure.Reason == "" {
@@ -523,4 +515,28 @@ func TestRedeployFailedDeployment(t *testing.T) {
 	if !s.paused(app) {
 		t.Fatal("a redeploy resumed auto deploy")
 	}
+}
+
+// imageBuilt는 since 뒤에 Docker가 그 배포의 이미지에 태그를 붙이면(빌드가 끝나면) nil을 보내는 채널을 돌려준다.
+// since부터 다시 받으므로 구독이 연결되기 전에 생긴 이벤트도 놓치지 않고, 뒤에 이미지가 지워져도 이벤트는 남는다.
+// Docker 엔진의 시계가 조금 달라도 놓치지 않게 since보다 1분 앞부터 받는다. 그 배포의 이미지는 since 전에 생기지 않는다.
+func imageBuilt(t *testing.T, app string, deployment int64, since time.Time) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	res := dockerClient(t).Events(ctx, client.EventsListOptions{
+		Since: strconv.FormatInt(since.Add(-time.Minute).Unix(), 10),
+		Filters: make(client.Filters).Add("type", "image").Add("event", "tag").
+			Add("label", "dev.liftoff.app="+app, fmt.Sprintf("dev.liftoff.deployment-id=%d", deployment)),
+	})
+	built := make(chan error, 1)
+	go func() {
+		select {
+		case <-res.Messages:
+			built <- nil
+		case err := <-res.Err:
+			built <- fmt.Errorf("docker events: %w", err)
+		}
+	}()
+	return built
 }

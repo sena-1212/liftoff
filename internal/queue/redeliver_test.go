@@ -91,37 +91,33 @@ func TestPollRedeliversLostCommands(t *testing.T) {
 }
 
 // 응답이 계속 유실되면 다시 넘기면서도 유실 판정을 미루지 않는다. 판정한 뒤에는 다시 넘기지 않는다.
+// 첫 전달에서 침묵 한도(1시간)가 지나기 전에 다시 넘기고, 첫 전달에서 한도는 지났지만 다시 넘긴 때에서는 지나지 않았을 때 본다.
 func TestRedeliveryDoesNotDelayAgentLost(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	f.push(f.app("blog"))
 	id := f.create(*f.claim(), queue.CommandStart)[0]
-	f.q.CommandSilence = time.Second
+	f.q.CommandSilence = time.Hour
 	f.poll("agent-1", nil, nil)
-
-	waited := make(chan error, 1)
-	go func() {
-		_, err := f.q.WaitCommand(ctx, id)
-		waited <- err
-	}()
-	redelivered := 0
-	for {
-		select {
-		case err := <-waited:
-			if !errors.Is(err, queue.ErrAgentLost) {
-				t.Fatalf("WaitCommand = %v, want ErrAgentLost", err)
-			}
-			if redelivered == 0 {
-				t.Fatal("the command was not redelivered before the agent was declared lost")
-			}
-			if got := f.poll("agent-1", nil, nil); len(got) != 0 {
-				t.Fatalf("redelivered %v after CommandSilence", got)
-			}
-			return
-		case <-time.After(100 * time.Millisecond):
-			redelivered += len(f.poll("agent-1", nil, nil))
+	ago := func(interval string) {
+		t.Helper()
+		if _, err := f.st.Pool().Exec(ctx, `UPDATE commands SET delivered_at = delivered_at - $2::interval, reported_at = reported_at - $2::interval WHERE id = $1`, id, interval); err != nil {
+			t.Fatal(err)
 		}
+	}
+	ago("50 minutes")
+	for range 2 {
+		if got := f.poll("agent-1", nil, nil); !slices.Equal(got, []string{id}) {
+			t.Fatalf("redelivery = %v, want [%s]", got, id)
+		}
+	}
+	ago("20 minutes")
+	if _, err := f.q.WaitCommand(ctx, id); !errors.Is(err, queue.ErrAgentLost) {
+		t.Fatalf("WaitCommand = %v, want ErrAgentLost an hour after the first delivery", err)
+	}
+	if got := f.poll("agent-1", nil, nil); len(got) != 0 {
+		t.Fatalf("redelivered %v after CommandSilence", got)
 	}
 }
 

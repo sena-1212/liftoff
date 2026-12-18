@@ -3,8 +3,10 @@ package main
 import (
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -235,5 +237,53 @@ func TestAWSBuilderConfiguration(t *testing.T) {
 				t.Fatalf("builder present = %t, error = %v", builder != nil, err)
 			}
 		})
+	}
+}
+
+// 포트 0이면 OS가 고른 포트로 받고, 주소 파일에 실제로 받는 주소를 쓴다. 파일을 지정하지 않으면 아무것도 쓰지 않는다.
+func TestListenWritesActualAddress(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "addr")
+	ln, err := listen("127.0.0.1:0", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != ln.Addr().String() || strings.HasSuffix(got, ":0") {
+		t.Fatalf("address file = %q, listener = %s", got, ln.Addr())
+	}
+	conn, err := net.Dial("tcp", string(data))
+	if err != nil {
+		t.Fatalf("dial the written address: %v", err)
+	}
+	conn.Close()
+
+	other, err := listen("127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	if entries, _ := os.ReadDir(filepath.Dir(file)); len(entries) != 1 {
+		t.Fatalf("files next to the address file: %v", entries)
+	}
+}
+
+// 주소를 이미 다른 쪽이 쓰고 있으면 오류이고 주소 파일을 만들지 않는다.
+func TestListenFailsWithoutWritingAddress(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	file := filepath.Join(t.TempDir(), "addr")
+	if ln, err := listen(busy.Addr().String(), file); err == nil {
+		ln.Close()
+		t.Fatal("listen on a busy address succeeded")
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("address file exists after a failed listen: %v", err)
 	}
 }

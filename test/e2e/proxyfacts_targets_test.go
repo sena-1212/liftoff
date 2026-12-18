@@ -4,10 +4,10 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,7 +23,7 @@ func (f *proxyFacts) startSwitch(deployTimeout time.Duration, containers ...stri
 	f.t.Helper()
 	ctx := testContext(f.t)
 	driver := kamalproxy.New(f.cli, f.proxy)
-	driver.DrainTimeout = 10 * time.Second
+	driver.DrainTimeout = heldLimit // 긴 요청은 시험이 finish-slow로 끝낸다
 	callID := uniqueName(f.service)
 	// DB를 거치지 않은 호출이라 결과 파일을 직접 지운다. 시험 ctx는 끝났을 수 있어 새로 만든다.
 	f.t.Cleanup(func() {
@@ -84,12 +84,14 @@ func TestProxyFactsTwoTargetsInstallWhenBothAreHealthy(t *testing.T) {
 	f := newProxyFacts(t)
 	old := f.container("old", sampleConfig{})
 	a := f.container("aaa", sampleConfig{})
-	slow := f.container("slow", sampleConfig{HealthDelayMS: 6000})
+	slow := f.container("slow", sampleConfig{HealthHeld: true})
 	f.deployNow(old)
 
-	finish := f.startSwitch(30*time.Second, a, slow)
-	time.Sleep(3 * time.Second) // a는 건강하지만 slow는 아직 아니다
+	finish := f.startSwitch(heldLimit, a, slow)
+	sampleControl(t, a, appPort, "checked")
+	sampleControl(t, slow, appPort, "checked")
 	f.wantTargets(old)
+	sampleControl(t, slow, appPort, "ready-now")
 
 	if obs := finish(); obs.Call != deploy.CallSucceeded || !obs.TargetKnown || !deploy.SameContainers([]string{a, slow}, obs.Targets) {
 		t.Fatalf("observation = %+v, want a succeeded call with targets %s and %s", obs, a, slow)
@@ -140,7 +142,8 @@ func TestProxyFactsReplaceOneOfTwoTargetsWithoutDroppingRequests(t *testing.T) {
 		failed   []string
 		wg       sync.WaitGroup
 	)
-	send := func(path string) {
+	send := func() {
+		const path = "/"
 		res, err := fetchApp(f.url, f.host, path)
 		mu.Lock()
 		defer mu.Unlock()
@@ -148,9 +151,19 @@ func TestProxyFactsReplaceOneOfTwoTargetsWithoutDroppingRequests(t *testing.T) {
 			failed = append(failed, fmt.Sprintf("%s: %+v, %v", path, res, err))
 			return
 		}
-		kind, _, _ := strings.Cut(path, "?")
-		answered[kind+" "+res.SHA]++
+		answered[path+" "+res.SHA]++
 	}
+	var slow []*http.Response
+	reached := map[string]bool{}
+	for len(slow) < 10 || !reached["aaa"] || !reached["bbb"] {
+		if len(slow) >= 30 {
+			t.Fatalf("long requests reached only %v", reached)
+		}
+		resp := holdSlowRequest(t, f.url, f.host)
+		reached[resp.Header.Get("X-Sample-SHA")] = true
+		slow = append(slow, resp)
+	}
+	// 짧은 요청은 긴 요청이 두 대상에 모두 걸린 뒤에 시작한다. 그 전에 섞이면 긴 요청이 한 대상에만 갈 수 있다.
 	stop := make(chan struct{})
 	for range 4 {
 		wg.Go(func() {
@@ -159,25 +172,37 @@ func TestProxyFactsReplaceOneOfTwoTargetsWithoutDroppingRequests(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					send("/")
+					send()
 					time.Sleep(5 * time.Millisecond)
 				}
 			}
 		})
 	}
-	for range 10 {
-		wg.Go(func() { send("/slow?ms=6000") })
-	}
-	time.Sleep(500 * time.Millisecond) // 긴 요청이 a와 b에 닿게 한다
+	stopRequests := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	t.Cleanup(stopRequests)
 
-	obs := f.startSwitch(20*time.Second, c, b)()
+	finish := f.startSwitch(20*time.Second, c, b)
+	eventually(t, 20*time.Second, "the new target to answer", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return answered["/ ccc"] > 0
+	})
+	sampleControl(t, a, appPort, "finish-slow")
+	sampleControl(t, b, appPort, "finish-slow")
+	obs := finish()
 	if obs.Call != deploy.CallSucceeded || !deploy.SameContainers([]string{b, c}, obs.Targets) {
 		t.Errorf("observation = %+v, want a succeeded call with targets %s and %s", obs, b, c)
 	}
 	docker(t, "rm", "-f", a) // 호출이 돌아왔으므로 a의 드레인은 끝났다
 	time.Sleep(time.Second)
-	close(stop)
-	wg.Wait()
+	stopRequests()
+	for _, resp := range slow {
+		var body map[string]string
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body["end"] != "done" {
+			t.Fatalf("long request: %v, %v", body, err)
+		}
+		answered["/slow "+body["sha"]]++
+	}
 
 	if len(failed) != 0 {
 		t.Fatalf("%d requests failed during the replacement, first: %s", len(failed), failed[0])

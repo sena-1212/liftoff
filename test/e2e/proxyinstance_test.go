@@ -55,7 +55,7 @@ func TestProxyFactsCallRecordsTheProxyItRanIn(t *testing.T) {
 		t.Fatalf("observation = %+v, want a succeeded call that ran in proxy %s", obs, before)
 	}
 
-	restartProxyContainer(t, f.proxy)
+	f.restartProxy()
 	after, err := driver.Instance(ctx)
 	if err != nil {
 		t.Fatal(err)

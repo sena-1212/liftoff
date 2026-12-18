@@ -19,7 +19,7 @@ import (
 func TestLateCommandsAreRefused(t *testing.T) {
 	for _, kind := range []string{"start", "switch", "remove"} {
 		t.Run(kind, func(t *testing.T) {
-			s := newSystem(t, systemOptions{servers: 2, relay: true, lease: "3s", checkInterval: "60s"})
+			s := newSystem(t, systemOptions{servers: 2, lease: "3s", checkInterval: "60s"})
 			repo := newRepo(t)
 			v1 := repo.commitApp(sampleConfig{})
 			app := s.registerApp(repo, appPort, appHealthPath)

@@ -42,6 +42,9 @@ func (s *fakeServer) Grant(ctx context.Context, id string, req GrantRequest) (Gr
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.grants = append(s.grants, req)
+	if !s.granted && s.grantErr == nil {
+		s.done <- struct{}{}
+	}
 	return GrantResponse{Granted: s.granted}, s.grantErr
 }
 
@@ -120,28 +123,23 @@ func command(t *testing.T, id, kind string, payload any) CommandMessage {
 	return CommandMessage{ID: id, Kind: kind, Payload: data}
 }
 
-// runUntil은 a를 돌려 결과 want건을 받은 뒤 멈춘다. 결과 하나를 wait까지 기다린다. want가 0이면 실행하지 않는지 볼
-// 시간을 잠깐 준 뒤 멈춘다.
+// runUntil은 a를 돌려 결과 또는 허락 거절을 want건 기다린다.
 func runUntil(t *testing.T, a *Agent, done <-chan struct{}, want int, wait time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})
 	go func() { a.Run(ctx); close(finished) }()
+	defer func() { cancel(); <-finished }()
 	for i := 0; i < want; i++ {
 		select {
 		case <-done:
 		case <-time.After(wait):
-			t.Fatalf("only %d of %d results arrived", i, want)
+			t.Fatalf("only %d of %d commands completed", i, want)
 		}
 	}
-	if want == 0 {
-		time.Sleep(300 * time.Millisecond)
-	}
-	cancel()
-	<-finished
 }
 
-// runAgent는 가짜 구현들로 된 에이전트를 돌려 결과 want건을 받은 뒤 멈춘다.
+// runAgent는 가짜 구현들로 된 에이전트를 돌려 결과 또는 허락 거절을 want건 받은 뒤 멈춘다.
 func runAgent(t *testing.T, server *fakeServer, runtime *deploy.FakeRuntime, proxy ProxyDriver, builder deploy.Builder, want int) {
 	t.Helper()
 	a := &Agent{
@@ -224,7 +222,7 @@ func TestAgentDoesNothingWithoutGrant(t *testing.T) {
 			server.grantErr = tt.grantErr
 			runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{targets: []string{"other"}}
 			runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
-			runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, tt.results)
+			runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 3)
 
 			containers := runtime.Containers()
 			if _, ok := containers["liftoff-blog-2"]; ok {

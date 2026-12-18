@@ -52,6 +52,8 @@ type Server struct {
 	// githubTimeout과 refreshTimeout은 githubReadTimeout과 tokenRefreshTimeout이다. 시험에서만 줄인다.
 	githubTimeout  time.Duration
 	refreshTimeout time.Duration
+	// refreshWaitStarted는 요청이 다른 요청의 토큰 갱신을 기다리기 시작할 때 한 번 불린다. 시험에서만 넣는다.
+	refreshWaitStarted func()
 }
 
 // New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.

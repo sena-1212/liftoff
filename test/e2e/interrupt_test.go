@@ -67,7 +67,7 @@ func TestInterruptedWorkIsSettledNotRerun(t *testing.T) {
 
 func runInterruption(t *testing.T, point interruption, fault string, first bool) {
 	s := newSystem(t, systemOptions{
-		servers: 2, relay: true, lease: "3s", silence: "4s", checkInterval: "2s",
+		servers: 2, lease: "3s", silence: "4s", checkInterval: "2s",
 		deployTimeout: "10s", drainTimeout: "2s",
 	})
 	repo := newRepo(t)
@@ -272,55 +272,41 @@ func sameSet(a, b []string) bool {
 
 // 기준 19: 새 버전의 전환 명령 프로세스만 죽여 결과 파일이 남지 않으면 호출이 끝났다는 근거가 없다. 기한을 기다리지 않고
 // 새 컨테이너를 일시 정지해 더는 전환될 수 없게 한 뒤, 프록시의 대상이 그대로면 지우고 실패로 기록한다.
-// 헬스체크가 실패하는 버전과, 죽인 뒤에 헬스체크를 통과했을 버전 모두 같다.
+// 정지 뒤에 헬스체크가 통과해도 전환되지 않는다는 것은 agent의 abort 단위 시험이 본다.
 func TestSwitchWithoutResultIsSettledByStoppingTheNewContainer(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		cfg  sampleConfig
-	}{
-		{"unhealthy version", sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthFail: true}},
-		{"version that would have become healthy", sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthDelayMS: 12000}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			s := newSystem(t, systemOptions{deployTimeout: "15s", drainTimeout: "2s", checkInterval: "2s"})
-			repo := newRepo(t)
-			v1 := repo.commitApp(sampleConfig{})
-			app := s.registerApp(repo, appPort, appHealthPath)
-			a := s.deployed(app, repo, v1)
+	// 전환 호출은 시험이 죽일 때까지 끝나지 않아야 하므로 헬스체크 대기를 길게 둔다. 판정 기한(허락 + 10초 +
+	// 이 값 + 2초 + 여유 10초)도 그만큼 길어서, deployWait 안에 실패로 정해지면 기한을 기다리지 않은 것이다.
+	s := newSystem(t, systemOptions{deployTimeout: heldLimit.String(), drainTimeout: "2s", checkInterval: "2s"})
+	repo := newRepo(t)
+	v1 := repo.commitApp(sampleConfig{})
+	app := s.registerApp(repo, appPort, appHealthPath)
+	a := s.deployed(app, repo, v1)
 
-			writeSampleApp(t, repo.dir, tt.cfg)
-			v2 := repo.commit("switch call is lost")
-			id := s.push(repo, v2)
-			eventually(t, deployWait, "the switch call to start", func() bool {
-				return slices.Equal(s.commandStatuses(id, "switch"), []string{"started"})
-			})
-			var commandID string
-			if err := s.st.Pool().QueryRow(testContext(t),
-				`SELECT id::text FROM commands WHERE deployment_id = $1 AND kind = 'switch'`, id).Scan(&commandID); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(time.Second) // 호출이 프록시 안에서 헬스체크를 기다리는 중이다
-			docker(t, "exec", proxyContainer, "sh", "-c", killDeployScript, "sh", commandID, app)
-			killed := time.Now()
-
-			// 판정 기한은 허락 + 10초 + 15초 + 2초 + 여유 10초다. 그보다 훨씬 전에 실패로 정하고 새 컨테이너를 지운다.
-			rec := s.waitStatus(app, id, "failed", 30*time.Second)
-			if waited := time.Since(killed); waited > 20*time.Second {
-				t.Fatalf("settled as failed %s after the switch call was killed; it must not wait for the deadline", waited)
-			}
-			if rec.Failure == nil || rec.Failure.Stage != "switch" {
-				t.Fatalf("failure = %+v, want stage switch", rec.Failure)
-			}
-			wantContainers(t, app, a)
-			time.Sleep(14 * time.Second) // 지우지 않았다면 두 번째 버전이 헬스체크를 통과해 전환됐을 시간이다
-			wantAnswer(t, app, v1, a)
-
-			// 다음 작업은 바로 실행된다.
-			writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath})
-			v3 := repo.commit("healthy again")
-			c := s.deployed(app, repo, v3)
-			wantAnswer(t, app, v3, c)
-			wantContainers(t, app, c)
-		})
+	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthFail: true})
+	v2 := repo.commit("switch call is lost")
+	id := s.push(repo, v2)
+	eventually(t, deployWait, "the switch call to start", func() bool {
+		return slices.Equal(s.commandStatuses(id, "switch"), []string{"started"})
+	})
+	var commandID string
+	if err := s.st.Pool().QueryRow(testContext(t),
+		`SELECT id::text FROM commands WHERE deployment_id = $1 AND kind = 'switch'`, id).Scan(&commandID); err != nil {
+		t.Fatal(err)
 	}
+	sampleControl(t, deploy.ContainerName(app, id), appPort, "checked")
+	docker(t, "exec", proxyContainer, "sh", "-c", killDeployScript, "sh", commandID, app)
+
+	rec := s.waitStatus(app, id, "failed", deployWait)
+	if rec.Failure == nil || rec.Failure.Stage != "switch" {
+		t.Fatalf("failure = %+v, want stage switch", rec.Failure)
+	}
+	wantContainers(t, app, a)
+	wantAnswer(t, app, v1, a)
+
+	// 다음 작업은 바로 실행된다.
+	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath})
+	v3 := repo.commit("healthy again")
+	c := s.deployed(app, repo, v3)
+	wantAnswer(t, app, v3, c)
+	wantContainers(t, app, c)
 }
