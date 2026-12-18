@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"net/url"
 	"strconv"
@@ -11,8 +14,11 @@ import (
 	"github.com/sena-1212/liftoff/internal/secretbox"
 )
 
-// loginConfig는 화면에서 하는 로그인, GitHub 연결, 사용자 관리의 설정이다. 모두 필수다.
+// loginConfig는 화면에서 하는 로그인, GitHub 연결, 사용자 관리의 설정이다. 앱 수 상한만 생략할 수 있다.
 type loginConfig struct {
+	app            github.App
+	webhookSecret  string
+	userAppLimit   int
 	webURL         string
 	github         github.Login
 	secrets        *secretbox.Box
@@ -42,6 +48,20 @@ func readLoginConfig(getenv func(string) string) (loginConfig, error) {
 	}
 	if c.adminGitHubIDs, err = adminGitHubIDs(getenv); err != nil {
 		return loginConfig{}, err
+	}
+	c.app.Login = c.github
+	if c.app.PrivateKey, err = appPrivateKey(getenv); err != nil {
+		return loginConfig{}, err
+	}
+	if c.webhookSecret, err = requiredToken(getenv, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET"); err != nil {
+		return loginConfig{}, err
+	}
+	c.userAppLimit = 3
+	if v := getenv("LIFTOFF_USER_APP_LIMIT"); v != "" {
+		c.userAppLimit, err = strconv.Atoi(v)
+		if err != nil || c.userAppLimit < 1 {
+			return loginConfig{}, errors.New("LIFTOFF_USER_APP_LIMIT must be a positive integer")
+		}
 	}
 	return c, nil
 }
@@ -127,4 +147,30 @@ func adminGitHubIDs(getenv func(string) string) ([]int64, error) {
 		ids = append(ids, int64(id))
 	}
 	return ids, nil
+}
+
+func appPrivateKey(getenv func(string) string) (*rsa.PrivateKey, error) {
+	const name = "LIFTOFF_GITHUB_APP_PRIVATE_KEY"
+	v, err := requiredToken(getenv, name)
+	if err != nil {
+		return nil, err
+	}
+	invalid := errors.New(name + " must be a base64-encoded RSA private key in PEM format")
+	data, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		return nil, invalid
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, invalid
+	}
+	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return key, nil
+	}
+	raw, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	key, ok := raw.(*rsa.PrivateKey)
+	if err != nil || !ok {
+		return nil, invalid
+	}
+	return key, nil
 }

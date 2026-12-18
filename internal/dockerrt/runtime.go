@@ -56,10 +56,16 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	if err != nil {
 		return deploy.Failf("prepare app network for %s: %v", spec.AppName, err)
 	}
+	// 옛 서버는 포트를 보내지 않는다. 이때는 이미지의 기본값을 유지한다.
+	var env []string
+	if spec.Port > 0 {
+		env = []string{"PORT=" + strconv.Itoa(spec.Port)}
+	}
 	created, err := r.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: spec.Name,
 		Config: &container.Config{
 			Image: spec.Image,
+			Env:   env,
 			Labels: map[string]string{
 				LabelAppID:        appID,
 				LabelApp:          spec.AppName,

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -130,4 +131,11 @@ func (s *Store) setUserStatus(ctx context.Context, id int64, status UserStatus, 
 	}
 	u.Status = status
 	return u, nil
+}
+
+func (u User) EffectiveStatus(adminIDs []int64) UserStatus {
+	if slices.Contains(adminIDs, u.GitHubID) {
+		return UserApproved
+	}
+	return u.Status
 }

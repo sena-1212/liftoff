@@ -1,8 +1,12 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"io"
 	"os"
 	"slices"
@@ -18,12 +22,14 @@ const testClientSecret = "client-secret-5d1e8b"
 var testEncryptionKey = base64.StdEncoding.EncodeToString([]byte("test-encryption-key-of-32-bytes!"))
 
 var loginEnv = map[string]string{
-	"LIFTOFF_WEB_URL":              "https://liftoff.test",
-	"LIFTOFF_GITHUB_CLIENT_ID":     "test-client-id",
-	"LIFTOFF_GITHUB_CLIENT_SECRET": testClientSecret,
-	"LIFTOFF_GITHUB_APP_SLUG":      "liftoff-test",
-	"LIFTOFF_ENCRYPTION_KEY":       testEncryptionKey,
-	"LIFTOFF_ADMIN_GITHUB_IDS":     "1001,1002",
+	"LIFTOFF_GITHUB_APP_PRIVATE_KEY":    testAppKey(),
+	"LIFTOFF_GITHUB_APP_WEBHOOK_SECRET": "sample-webhook-secret",
+	"LIFTOFF_WEB_URL":                   "https://liftoff.test",
+	"LIFTOFF_GITHUB_CLIENT_ID":          "test-client-id",
+	"LIFTOFF_GITHUB_CLIENT_SECRET":      testClientSecret,
+	"LIFTOFF_GITHUB_APP_SLUG":           "liftoff-test",
+	"LIFTOFF_ENCRYPTION_KEY":            testEncryptionKey,
+	"LIFTOFF_ADMIN_GITHUB_IDS":          "1001,1002",
 }
 
 // 로그인 설정이 빠지거나 형식이 틀리면 DB에 연결하기 전에 그 변수 이름의 오류로 시작하지 않고, 오류에 값이 없다.
@@ -36,6 +42,7 @@ func TestRunRejectsBadLoginConfig(t *testing.T) {
 	)
 	type testCase struct{ key, value, want string }
 	var cases []testCase
+	cases = append(cases, testCase{"LIFTOFF_GITHUB_APP_PRIVATE_KEY", "broken", "LIFTOFF_GITHUB_APP_PRIVATE_KEY must be a base64-encoded RSA private key in PEM format"}, testCase{"LIFTOFF_USER_APP_LIMIT", "0", "LIFTOFF_USER_APP_LIMIT must be a positive integer"})
 	for key := range loginEnv {
 		cases = append(cases, testCase{key, "", key + " is required"})
 	}
@@ -146,5 +153,27 @@ func TestMachineAddWithoutLoginConfig(t *testing.T) {
 	}
 	if id, err := st.MachineByToken(t.Context(), strings.TrimSpace(string(out))); err != nil || id == 0 {
 		t.Fatalf("the printed token does not belong to a machine: %d, %v", id, err)
+	}
+}
+
+func testAppKey() string {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+}
+
+func TestUserAppLimit(t *testing.T) {
+	for _, v := range []string{"", "7"} {
+		cfg, err := readLoginConfig(func(k string) string {
+			if k == "LIFTOFF_USER_APP_LIMIT" {
+				return v
+			}
+			return loginEnv[k]
+		})
+		if err != nil || v == "" && cfg.userAppLimit != 3 || v == "7" && cfg.userAppLimit != 7 {
+			t.Fatal(v, err)
+		}
 	}
 }

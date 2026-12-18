@@ -209,7 +209,7 @@ func (q *Queue) ClaimNext(ctx context.Context) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	job, err := q.startNext(ctx, tx, turn)
+	job, err := q.startNext(ctx, tx, turn, 0, "")
 	if err != nil || job == nil {
 		return nil, err
 	}

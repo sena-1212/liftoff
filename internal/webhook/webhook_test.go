@@ -91,3 +91,18 @@ func TestParsePush(t *testing.T) {
 		t.Fatal("ParsePush(invalid) returned nil error")
 	}
 }
+
+func TestAccessTargets(t *testing.T) {
+	for _, action := range []string{"deleted", "suspend", "unsuspend", "created", "new_permissions_accepted"} {
+		id, repos, err := AccessTargets("installation", []byte(`{"action":"`+action+`","installation":{"id":8},"repositories":[{"id":2}]}`))
+		if err != nil || id != 8 || len(repos) != 1 || repos[0] != 2 {
+			t.Fatal(action, id, repos, err)
+		}
+	}
+	for _, action := range []string{"added", "removed"} {
+		id, repos, err := AccessTargets("installation_repositories", []byte(`{"action":"`+action+`","installation":{"id":8},"repositories_`+action+`":[{"id":2}]}`))
+		if err != nil || id != 0 || len(repos) != 1 || repos[0] != 2 {
+			t.Fatal(action, id, repos, err)
+		}
+	}
+}

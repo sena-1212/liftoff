@@ -51,6 +51,8 @@ ENTRYPOINT ["/usr/local/bin/liftoff-server"]
 FROM docker:29.10.2-cli@sha256:7033d6e9290fd5ef08d3844decb87257ec87670a62865d5be57f8fa10bbb3a08 AS agent
 # 에이전트가 쓰지 않는 compose 플러그인은 지운다(취약점 검사 대상과 공격 면을 줄인다). docker build에 쓰는 buildx는 남긴다.
 RUN rm /usr/local/libexec/docker/cli-plugins/docker-compose
+# 베이스 이미지보다 Alpine 보안 수정이 먼저 나오는 경우가 있어 설치된 패키지를 올린다(예: busybox CVE-2026-124747).
+RUN apk upgrade --no-cache
 COPY --from=build-agent /out/liftoff-agent /usr/local/bin/liftoff-agent
 # 베이스 이미지의 docker-entrypoint.sh와 CMD ["sh"]를 바꾼다.
 ENTRYPOINT ["/usr/local/bin/liftoff-agent"]

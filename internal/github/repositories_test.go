@@ -308,3 +308,37 @@ func TestListTimeout(t *testing.T) {
 		t.Errorf("error = %v, want a deadline error", err)
 	}
 }
+
+func TestReadAppSource(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer user" {
+			t.Error("token")
+		}
+		switch r.URL.Path {
+		case "/repos/o/r":
+			fmt.Fprint(w, `{"id":1,"full_name":"o/r"}`)
+		case "/repos/o/r/branches/feature/x":
+			fmt.Fprint(w, `{"commit":{"sha":"abc"}}`)
+		case "/repos/o/r/contents/Dockerfile":
+			if r.URL.Query().Get("ref") != "abc" {
+				t.Error("ref")
+			}
+			fmt.Fprint(w, `{"type":"file"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	l := Login{APIURL: srv.URL}
+	repo, err := l.Repository(t.Context(), "user", "o", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, err := l.BranchHead(t.Context(), "user", repo.FullName, "feature/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.Dockerfile(t.Context(), "user", repo.FullName, sha); err != nil {
+		t.Fatal(err)
+	}
+}

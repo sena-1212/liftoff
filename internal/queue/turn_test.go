@@ -702,3 +702,62 @@ func TestUnknownProxyCallStaysOpen(t *testing.T) {
 		t.Fatalf("start command = %+v, %v; want finished with an unknown outcome", cmd, err)
 	}
 }
+
+func TestCheckedDeploymentReplaced(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	u, err := f.st.SignInUser(ctx, 1, "user", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: "user", Branch: "main", Port: 8080, HealthPath: "/"}, OwnerID: u.ID, RepoID: 1, InstallationID: 2, FullName: "o/r"}, "first", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	push := func(id, sha string, n int) {
+		ds, err := f.st.CreateAutoDeployments(ctx, store.Push{RepoID: 1, Branch: "main", DeliveryID: id, CommitSHA: sha})
+		if err != nil || len(ds) != n {
+			t.Fatal(ds, err)
+		}
+	}
+	push("same", "first", 0)
+	turn := *f.turn()
+	p, err := f.q.Pending(ctx, turn)
+	if err != nil || p.DeploymentID != a.Last.ID || p.OwnerID != u.ID {
+		t.Fatal(p, err)
+	}
+	push("next", "new", 1)
+	if job, err := f.q.StartChecked(ctx, turn, p.DeploymentID, "first"); err != nil || job != nil {
+		t.Fatal(job, err)
+	}
+	p, err = f.q.Pending(ctx, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.q.DeferOrFinish(ctx, turn, p.DeploymentID, queue.Decision{RetryAfter: time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	if f.turn() != nil {
+		t.Fatal("retry too early")
+	}
+	if _, err = f.st.Pool().Exec(ctx, "UPDATE apps SET retry_after=NULL"); err != nil {
+		t.Fatal(err)
+	}
+	next := *f.turn()
+	if err = f.q.DeferOrFinish(ctx, turn, p.DeploymentID, queue.Decision{Failure: "stale"}); !errors.Is(err, queue.ErrLost) {
+		t.Fatal(err)
+	}
+	p, err = f.q.Pending(ctx, next)
+	if err != nil || p.Attempts != 1 {
+		t.Fatal(p, err)
+	}
+	job, err := f.q.StartChecked(ctx, next, p.DeploymentID, "latest")
+	if err != nil || job.CommitSHA != "latest" {
+		t.Fatal(job, err)
+	}
+	push("during", "latest", 0)
+	ds, err := f.st.ListDeployments(ctx, a.ID, 0, 5)
+	if err != nil || len(ds) != 2 || ds[0].CommitSHA != "latest" {
+		t.Fatal(ds, err)
+	}
+}

@@ -3,7 +3,9 @@
 설정 이름은 `cmd/liftoff-server/`와 `cmd/liftoff-agent/`에 있고, 기본값과 범위는 그 코드와 거기서 쓰는 `internal/`의 상수에 있다. 여기에는 코드만 봐서는 알기 어려운 운영 판단을 적는다.
 
 ## 업그레이드 순서
-Liftoff 서버를 모두 먼저 올리고 그다음 에이전트를 올린다. 에이전트가 새로 알리는 값과 서버가 새로 보내는 명령은 새 서버가 있어야 쓰인다. 에이전트는 모르는 명령을 실행하지 않고 실패로 답하므로, 새 기능은 서버와 에이전트를 모두 올린 뒤에 켠다.
+일반적인 갱신에서는 Liftoff 서버를 모두 먼저 올리고 그다음 에이전트를 올린다. 에이전트가 새로 알리는 값과 서버가 새로 보내는 명령은 새 서버가 있어야 쓰인다. 에이전트는 모르는 명령을 실행하지 않고 실패로 답하므로, 새 기능은 서버와 에이전트를 모두 올린 뒤에 켠다.
+
+사용자 앱 배포를 처음 도입할 때는 에이전트를 먼저 올린다. 옛 에이전트는 서버가 보낸 포트를 무시해 `PORT`로 포트를 정하는 앱이 준비 확인에 실패할 수 있다. 모든 에이전트를 갱신한 뒤 GitHub App 개인 키와 웹훅 비밀값을 넣고 서버를 올린다.
 
 ## 게시된 이미지로 갱신과 되돌리기
 main에서 검사와 두 이미지 스캔이 모두 통과하면 main-ci가 서버·에이전트 이미지를 게시한다. 적용할 이미지는 main-ci 실행 요약의 커밋과 다이제스트에서 고른다.
@@ -56,20 +58,35 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 자동 배포가 멈춘 앱도 최신 버전 배포를 접수하며 멈춤 상태를 유지한다. 자동 배포를 재개할 때, 보류된 마지막 push보다 뒤에 접수한 최신 버전 배포가 끝나지 않았거나 성공했으면 그 push는 배포하지 않는다. 이 판단은 재개할 때 확정되므로, 그 배포가 나중에 실패해도 push를 자동으로 다시 배포하지 않는다.
 
 ## GitHub 로그인
-로그인과 저장소 연결 설정 여섯 개는 필수다. 하나라도 없거나 형식이 틀리면 서버가 시작하지 않는다. 모든 서버 인스턴스에 같은 값을 넣는다.
+로그인과 저장소 연결에 필요한 설정에는 GitHub App 개인 키와 웹훅 비밀값도 포함된다. 하나라도 없거나 형식이 틀리면 서버가 시작하지 않는다. 모든 서버 인스턴스에 같은 값을 넣는다.
 
 ### GitHub App 만들기
 개발용과 운영용을 따로 만든다. GitHub의 Settings → Developer settings → GitHub Apps에서 다음과 같이 정한다.
 - Redirect URI: `<화면의 주소>/api/auth/github/callback`. GitHub 문서에는 Callback URL로 나온다.
 - Setup URL은 `<화면의 주소>/apps/new`로 하고 `Redirect on update`를 켠다. 저장소를 고르거나 바꾼 사용자가 Liftoff로 돌아온다.
 - `Request user authorization (OAuth) during installation`은 끈다. 켜면 Setup URL을 쓸 수 없다.
-- Webhook의 Active는 끄고, 권한은 Repository permissions의 Contents 읽기만 고른다. Metadata 읽기는 GitHub가 함께 켠다.
+- Repository permissions는 Contents 읽기와 GitHub가 함께 켜는 Metadata 읽기만 둔다.
+- Webhook의 Active를 켜고 Push를 구독한다. 운영용 Webhook URL은 `https://app.mainship.cloud/webhooks/github-app`이다. 앞단에서 이 경로를 서버로 보내는지 확인한다. 기존 운영자 앱의 `/webhooks/github`는 그대로 둔다.
 - Optional features의 `User-to-server token expiration`을 켠다. 끄면 새어 나간 사용자 토큰이 만료되지 않는다.
 - 설치 범위는 `Any account`로 한다. `Only on this account`로 두면 다른 사람이 로그인할 수 없다.
 
 만든 뒤 나오는 Client ID(App ID가 아니다)를 `LIFTOFF_GITHUB_CLIENT_ID`에, 새로 만든 client secret을 `LIFTOFF_GITHUB_CLIENT_SECRET`에 넣는다. `LIFTOFF_GITHUB_APP_SLUG`에는 App 주소(`github.com/apps/<이름>`)의 이름을 넣는다. 비밀값은 저장소에 쓰지 않는다.
 
 권한을 더하면 이미 설치한 사용자가 GitHub에서 승인하기 전까지 그 설치에는 새 권한이 없다.
+
+### 사용자 앱 배포 설정
+GitHub App에서 만든 RSA 개인 키의 PEM 전체를 base64 한 줄로 인코딩해 `LIFTOFF_GITHUB_APP_PRIVATE_KEY`에 넣는다. Webhook secret은 새로 만들어 GitHub App과 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`에 같은 값을 넣는다. 운영자 웹훅과 비밀값을 나누어 한쪽의 서명으로 다른 쪽에 요청할 수 없게 한다.
+
+사용자 한 명이 만들 수 있는 앱은 기본 3개다. `LIFTOFF_USER_APP_LIMIT`을 바꿀 때는 모든 서버에 같은 양의 정수를 넣는다. 상한을 낮춰도 이미 만든 앱은 유지된다.
+
+### 개발용 웹훅 전달
+[GitHub의 로컬 웹훅 시험 방법](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/testing-webhooks)에 따라 [smee.io](https://smee.io/)에서 새 채널을 만들고 개발용 App의 Webhook URL에 채널 주소를 넣는다. 웹훅 본문이 외부 중계기를 거치므로 개발용 시험 저장소에만 쓴다.
+
+`npm install --global smee-client`로 클라이언트를 설치하고 서버와 별도 터미널에서 다음 명령을 실행한다. 서버의 수신 포트를 바꿨다면 `--port`도 맞춘다.
+
+```sh
+smee --url '<채널 주소>' --path /webhooks/github-app --port 8080
+```
 
 ### 암호화 키
 `LIFTOFF_ENCRYPTION_KEY`는 DB에 저장하는 사용자의 GitHub 토큰을 암호화한다. `openssl rand -base64 32`로 만들고 모든 서버에 같은 값을 넣는다. 서버마다 다르면 다른 서버가 저장한 토큰을 풀지 못한다.

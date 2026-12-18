@@ -51,3 +51,210 @@
     padding: var(--spacing-3);
   }
 }
+
+.failure {
+  margin-top: var(--spacing-6);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-1);
+}
+
+.toolbar p {
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.apps {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: var(--spacing-4);
+  margin-top: var(--spacing-5);
+  padding: 0;
+  list-style: none;
+}
+
+.apps > li {
+  display: grid;
+  min-width: 0;
+}
+
+.card {
+  display: grid;
+  align-content: start;
+  gap: var(--spacing-4);
+  min-width: 0;
+  padding: var(--spacing-4) var(--spacing-5);
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-inner);
+  background: var(--lift-canvas);
+  color: var(--lift-icon);
+}
+
+.head h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.head > span:last-child {
+  font-size: 13px;
+}
+
+.rows {
+  display: grid;
+  gap: var(--spacing-2);
+}
+
+.rows > div {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--spacing-2);
+}
+
+.rows dt {
+  display: grid;
+  height: 20px;
+  place-items: center;
+  color: var(--lift-icon);
+}
+
+.rows dt svg {
+  width: 14px;
+  height: 14px;
+}
+
+.rows dd {
+  min-width: 0;
+}
+
+/* 저장소와 브랜치는 한 줄에 둔다. 좁으면 저장소 이름을 줄임표로 줄인다. */
+.source {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+}
+
+.source > a {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* 링크의 글자 부분. 바깥 링크 아이콘은 그대로 두고 글자만 줄인다. */
+.source > a > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.branch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  max-width: 45%;
+  gap: var(--spacing-1);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.branchName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.source .branch svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--lift-icon);
+}
+
+.deploy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-1) var(--spacing-3);
+  padding-top: var(--spacing-3);
+  border-top: 1px solid var(--color-border);
+  font-size: 13px;
+}
+
+.label {
+  color: var(--color-text-secondary);
+}
+
+.result {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-3);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.result code {
+  color: var(--color-text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.loading {
+  animation: appear 200ms 300ms both;
+}
+
+.loading .card {
+  gap: var(--spacing-3);
+  min-height: 160px;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .card {
+    padding-inline: var(--spacing-4);
+  }
+}

@@ -20,6 +20,7 @@ import (
 
 // config는 저장소에 커밋되어 이미지에 들어가는 app.json의 내용이다.
 type config struct {
+	Redirect      bool   `json:"redirect"`
 	Port          int    `json:"port"`
 	HealthPath    string `json:"health_path"`
 	HealthDelayMS int    `json:"health_delay_ms"` // 시작한 뒤 이 시간이 지나야 헬스체크가 통과한다
@@ -96,6 +97,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if port := os.Getenv("PORT"); port != "" {
+		cfg.Port, err = strconv.Atoi(port)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	started := time.Now()
 	info := map[string]string{
 		"sha":        os.Getenv("LIFTOFF_COMMIT_SHA"),
@@ -155,6 +162,10 @@ func main() {
 		http.Error(w, "leak limit reached", http.StatusInsufficientStorage)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Redirect && r.URL.Path == "/" {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(info)
 	})

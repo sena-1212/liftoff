@@ -82,6 +82,7 @@ type Builder interface {
 
 // ContainerSpec은 띄울 컨테이너다.
 type ContainerSpec struct {
+	Port         int
 	Name         string
 	Image        string
 	AppID        int64
@@ -262,6 +263,7 @@ func (f Flow) Run(ctx context.Context, job Job, rec Recorder) Result {
 		}
 
 		err := f.Runtime.Start(ctx, ContainerSpec{
+			Port:         job.Port,
 			Name:         container,
 			Image:        res.Image,
 			AppID:        job.AppID,

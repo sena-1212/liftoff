@@ -1,5 +1,15 @@
 import { vi } from 'vitest';
-import type { Branches, Installation, Me, Repositories, Repository, Status, User } from '../api';
+import type {
+  App,
+  Branches,
+  Installation,
+  Me,
+  NewApp,
+  Repositories,
+  Repository,
+  Status,
+  User,
+} from '../api';
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 
@@ -21,6 +31,10 @@ export class FakeServer {
   repositories: Record<number, Repositories> = {};
   /** `소유자/저장소`별 브랜치. */
   branches: Record<string, Branches> = {};
+  apps: App[] = [];
+  appLimit = 3;
+  /** 보낸 앱 만들기 요청의 본문. */
+  posted: NewApp[] = [];
   requests: string[] = [];
   override = new Map<string, Handler>();
 
@@ -29,8 +43,10 @@ export class FakeServer {
       const url = new URL(path, 'http://localhost');
       const key = `${init?.method ?? 'GET'} ${url.pathname}`;
       this.requests.push(`${init?.method ?? 'GET'} ${path}`);
+      const sent = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      if (key === 'POST /api/apps') this.posted.push(sent);
       const { status, body, headers } = await (this.override.get(key)?.(url) ??
-        this.reply(key, url));
+        this.reply(key, url, sent));
       return new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
     });
   }
@@ -39,7 +55,7 @@ export class FakeServer {
     this.override.set(key, () => ({ ...error(status, code), headers }));
   }
 
-  private reply(key: string, url: URL): Reply {
+  private reply(key: string, url: URL, sent: unknown): Reply {
     if (!this.me) return error(401, 'not_logged_in');
     if (key === 'GET /api/me') return { status: 200, body: this.me };
     if (key === 'POST /api/auth/logout') {
@@ -47,6 +63,7 @@ export class FakeServer {
       return { status: 204 };
     }
     if (key.startsWith('GET /api/github/')) return this.github(url.pathname);
+    if (key.endsWith(' /api/apps')) return this.appsReply(sent as NewApp | undefined);
     if (!this.me.admin) return error(403, 'admin_required');
     if (key === 'GET /api/admin/users') {
       const page = Number(url.searchParams.get('page') ?? 1);
@@ -67,6 +84,21 @@ export class FakeServer {
     if (action === 'revoke' && user.status === 'pending') return error(409, 'user_not_approved');
     user.status = action === 'approve' ? 'approved' : 'revoked';
     return { status: 200, body: user };
+  }
+
+  private appsReply(sent: NewApp | undefined): Reply {
+    if (this.me?.status !== 'approved') return error(403, 'approval_required');
+    const { apps, appLimit: limit } = this;
+    if (!sent) return { status: 200, body: { apps, limit, count: apps.length } };
+    if (!/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(sent.name)) return error(400, 'invalid_name');
+    if (apps.some(({ name }) => name === sent.name)) return error(409, 'name_taken');
+    if (apps.length >= limit) return error(409, 'app_limit_reached');
+    const created = app(sent.name, `${sent.owner}/${sent.repo}`, sent.branch, {
+      serving: false,
+      last_deployment: { status: 'queued', commit_sha: 'f00dbabe12', created_at: NOW },
+    });
+    apps.push(created);
+    return { status: 201, body: created };
   }
 
   private github(path: string): Reply {
@@ -103,4 +135,21 @@ export function installation(id: number, login: string): Installation {
 export function repository(id: number, fullName: string, isPrivate = false): Repository {
   const name = fullName.slice(fullName.indexOf('/') + 1);
   return { id, name, full_name: fullName, private: isPrivate, default_branch: 'main' };
+}
+
+const NOW = '2026-12-18T06:21:00Z';
+
+export function app(name: string, fullName: string, branch = 'main', more: Partial<App> = {}): App {
+  return {
+    name,
+    url: `https://${name}.apps.example`,
+    repository: { full_name: fullName, html_url: `https://github.com/${fullName}` },
+    branch,
+    port: 8080,
+    health_path: '/',
+    serving: true,
+    last_deployment: { status: 'succeeded', commit_sha: '3f9c1ab2d4e', created_at: NOW },
+    access: { lost: false },
+    ...more,
+  };
 }

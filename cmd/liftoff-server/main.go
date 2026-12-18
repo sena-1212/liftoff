@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"github.com/sena-1212/liftoff/internal/api"
+	"github.com/sena-1212/liftoff/internal/appaccess"
 	"github.com/sena-1212/liftoff/internal/awsbuild"
 	"github.com/sena-1212/liftoff/internal/logging"
 	"github.com/sena-1212/liftoff/internal/queue"
@@ -137,6 +138,9 @@ func run(logger *slog.Logger) error {
 	apiServer.AppDomain = domain
 	apiServer.WebURL = login.webURL
 	apiServer.GitHubLogin = login.github
+	apiServer.GitHubApp = login.app
+	apiServer.AppWebhookSecret = []byte(login.webhookSecret)
+	apiServer.UserAppLimit = login.userAppLimit
 	apiServer.Secrets = login.secrets
 	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
@@ -163,7 +167,10 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	q.PruneInterval = limits.pruneInterval
+	access := appaccess.Worker{Store: st, App: apiServer.GitHubApp, AdminIDs: login.adminGitHubIDs}
+	go access.Run(ctx)
 	runner := &remote.Runner{
+		Gate:  access,
 		Queue: q, Log: logger.With("component", "runner"),
 		AppDomain:      domain,
 		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",

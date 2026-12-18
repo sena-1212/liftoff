@@ -75,6 +75,18 @@ func (s *Server) handleListInstallations(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// checkUserInstallation은 사용자가 쓸 수 있는 설치인지 확인한다. 일시 중지된 설치는 목록에서 빠진다.
+func (s *Server) checkUserInstallation(ctx context.Context, token string, installationID int64) error {
+	installations, err := s.GitHubLogin.Installations(ctx, token)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(installations, func(i github.Installation) bool { return i.ID == installationID }) {
+		return github.ErrNotFound
+	}
+	return nil
+}
+
 // handleListRepositories는 설치 하나에 열어 준 저장소를 이름순으로 돌려준다.
 func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request, user store.User) {
 	notFound := func() {
@@ -90,13 +102,10 @@ func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request, 
 	var truncated bool
 	err = s.readGitHub(r, user, func(ctx context.Context, token string) error {
 		// GitHub는 일시 중지된 설치의 저장소도 돌려주므로, 쓸 수 있는 설치인지 먼저 본다.
-		installations, err := s.GitHubLogin.Installations(ctx, token)
-		if err != nil {
+		if err := s.checkUserInstallation(ctx, token, installationID); err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(installations, func(i github.Installation) bool { return i.ID == installationID }) {
-			return github.ErrNotFound
-		}
+		var err error
 		repositories, truncated, err = s.GitHubLogin.Repositories(ctx, token, installationID)
 		return err
 	})

@@ -47,6 +47,7 @@ export function Waiting({ me, titleRef }: WaitingProps) {
         <div className={css.status} id="signup-status">
           <UserStatus status={status} />
           <p>{TEXT[status].body}</p>
+          {status === 'revoked' && <p>새 배포는 중지되고, 서비스 중인 앱은 계속 응답합니다.</p>}
         </div>
         <ol className={css.steps} aria-label="진행 단계">
           <li data-done>
@@ -57,7 +58,7 @@ export function Waiting({ me, titleRef }: WaitingProps) {
             가입
           </li>
           <li aria-current="step">승인</li>
-          <li>앱 만들기</li>
+          <li>배포</li>
         </ol>
         <dl className={css.details}>
           <div>

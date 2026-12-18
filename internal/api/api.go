@@ -21,9 +21,10 @@ const webRequestTimeout = 15 * time.Second
 
 // Server는 HTTP 요청을 처리한다. 상태는 모두 DB에 있어 여러 인스턴스를 함께 띄울 수 있다.
 type Server struct {
-	store         *store.Store
-	queue         *queue.Queue
-	webhookSecret []byte
+	store            *store.Store
+	queue            *queue.Queue
+	webhookSecret    []byte
+	AppWebhookSecret []byte
 	// operatorTokenHash는 관리 경로가 받는 운영자 토큰의 SHA-256 값이다. 토큰 값 자체는 두지 않는다.
 	operatorTokenHash []byte
 	log               *slog.Logger
@@ -43,6 +44,8 @@ type Server struct {
 	Secrets *secretbox.Box
 	// AdminGitHubIDs는 관리자의 GitHub 숫자 ID다. 모든 인스턴스에 같은 값을 넣는다.
 	AdminGitHubIDs []int64
+	GitHubApp      github.App
+	UserAppLimit   int
 
 	// webTimeout은 webRequestTimeout이다. 시험에서만 줄인다.
 	webTimeout time.Duration
@@ -61,6 +64,7 @@ func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *sl
 		operatorTokenHash: hashOperatorToken(operatorToken),
 		log:               logger,
 		webTimeout:        webRequestTimeout,
+		UserAppLimit:      3,
 		githubTimeout:     githubReadTimeout,
 		refreshTimeout:    tokenRefreshTimeout,
 	}
@@ -82,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /apps/{name}/auto-deploy/resume", s.requireOperator(s.handleResumeAutoDeploy))
 	mux.HandleFunc("POST /apps/{name}/deployments/{id}/redeploy", s.requireOperator(s.handleRedeploy))
 	mux.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
+	mux.HandleFunc("POST /webhooks/github-app", s.handleAppWebhook)
 	mux.HandleFunc("POST /agent/v1/poll", s.handleAgentPoll)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", s.handleAgentGrant)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)
@@ -96,6 +101,9 @@ func (s *Server) webAPI() http.Handler {
 	mux.HandleFunc("GET "+loginCallbackPath, s.requireLoginConfig(s.handleLoginCallback))
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
+	mux.HandleFunc("GET /api/apps", s.requireApproved(s.listUserApps))
+	mux.HandleFunc("GET /api/apps/{name}", s.requireApproved(s.getUserApp))
+	mux.HandleFunc("POST /api/apps", s.requireApproved(s.createUserApp))
 	mux.HandleFunc("GET /api/github/installations", s.requireLoginConfig(s.requireApproved(s.handleListInstallations)))
 	mux.HandleFunc("GET /api/github/installations/{id}/repositories", s.requireLoginConfig(s.requireApproved(s.handleListRepositories)))
 	mux.HandleFunc("GET /api/github/repositories/{owner}/{repo}/branches", s.requireLoginConfig(s.requireApproved(s.handleListBranches)))

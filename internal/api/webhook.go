@@ -25,19 +25,31 @@ func ignored(w http.ResponseWriter, reason string) {
 // handleGitHubWebhook은 서명이 맞는 push에서 등록된 저장소의 배포 브랜치가 갱신됐을 때
 // after 커밋의 자동 배포를 대기 상태로 만든다.
 func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
+	body := signedPayload(w, r, s.webhookSecret)
+	if body == nil {
+		return
+	}
+	s.acceptPush(w, r, body, false)
+}
+
+func signedPayload(w http.ResponseWriter, r *http.Request, secret []byte) []byte {
 	body, err := io.ReadAll(limitBody(w, r, maxWebhookBody))
 	if writeIfTooLarge(w, err, "webhook payload is too large") {
-		return
+		return nil
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "webhook payload could not be read")
-		return
+		return nil
 	}
 	// 서명을 가장 먼저 확인한다. 서명이 틀린 요청의 내용은 해석하지 않는다.
-	if err := webhook.Verify(s.webhookSecret, body, r.Header.Get(webhook.HeaderSignature)); err != nil {
+	if len(secret) == 0 || webhook.Verify(secret, body, r.Header.Get(webhook.HeaderSignature)) != nil {
 		writeError(w, http.StatusUnauthorized, "invalid_signature", "webhook signature is missing or invalid")
-		return
+		return nil
 	}
+	return body
+}
+
+func (s *Server) acceptPush(w http.ResponseWriter, r *http.Request, body []byte, app bool) {
 	if event := r.Header.Get(webhook.HeaderEvent); event != "push" {
 		ignored(w, "event is not a push")
 		return
@@ -57,16 +69,21 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		ignored(w, "push does not update a branch")
 		return
 	}
-	if push.CloneURL == "" {
+	var repoID int64
+	if app {
+		repoID = push.RepoID
+		deliveryID = "app:" + deliveryID
+	}
+	if (app && repoID <= 0) || (!app && push.CloneURL == "") {
 		ignored(w, "push has no repository")
 		return
 	}
 
 	deployments, err := s.store.CreateAutoDeployments(r.Context(), store.Push{
-		DeliveryID: deliveryID,
-		RepoKey:    webhook.RepoKey(push.CloneURL),
-		Branch:     branch,
-		CommitSHA:  push.After,
+		DeliveryID: deliveryID, RepoID: repoID,
+		RepoKey:   webhook.RepoKey(push.CloneURL),
+		Branch:    branch,
+		CommitSHA: push.After,
 	})
 	if errors.Is(err, store.ErrDuplicateDelivery) {
 		ignored(w, "delivery was already processed")
