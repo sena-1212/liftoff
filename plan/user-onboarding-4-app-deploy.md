@@ -12,7 +12,7 @@
 
 서버
 - `internal/github/app.go`, `internal/github/app_test.go`(새 파일) — GitHub App으로 인증하는 호출과 기존 설치 확인
-- `internal/github/repositories.go`, `internal/github/repositories_test.go` — 사용자 토큰으로 하는 조회 추가와 POST 도우미, 응답 상태 검사
+- `internal/github/repositories.go`, `internal/github/repositories_test.go` — 사용자 토큰으로 하는 조회 추가와 POST 도우미, 응답 상태 검사와 토큰 발급 거절 구분
 - `internal/webhook/webhook.go`, `internal/webhook/webhook_test.go` — push의 저장소·설치 ID, 설치 이벤트 읽기
 - `internal/store/migrations/0014_user_apps.sql`(새 파일, 접근 확인 재시도 횟수 포함)
 - `internal/store/apps.go`, `internal/store/deployments.go`, `internal/store/users.go`, `internal/store/*_test.go`
@@ -78,7 +78,7 @@ e2e
 - [x] 2. **GitHub 호출.**
   - App으로 하는 호출(`app.go`)
     - JWT는 발급 시각을 60초 앞당기고 10분 안에 만료한다(GitHub 문서의 권장값).
-    - 저장소의 설치는 `GET /repos/{full_name}/installation`으로 찾는다. 설치 토큰을 받은 뒤 `GET /repositories/{id}`로 저장소를 읽는다.
+    - 앱을 만들 때와 설치를 다시 찾을 때는 `GET /repos/{full_name}/installation`을 쓴다. 설치 토큰을 받은 뒤 `GET /repositories/{id}`로 저장소를 읽는다.
     - 결과의 구분
       - 접근 끊김: 설치 찾기 404, 일시 중지된 설치(`suspended_at`), 설치 토큰으로 저장소 읽기 404
       - 일시 오류: 요청 한도(3단위의 `*RateLimitError`), 5xx, 시간 초과, 토큰 발급의 그 밖의 403·422. GitHub는 422를 요청 과다에도 쓰므로 접근 끊김으로 보지 않는다.
@@ -189,7 +189,7 @@ e2e
     - 웹훅을 켜고 smee 주소와 비밀값을 넣는다. Push 이벤트를 구독한다.
     - 개인 키를 받아 `dev-login.env`에 base64로 넣는다. 에이전트는 이 파일을 읽지 않는다.
     - 개발용 App의 저장소 권한이 Contents와 Metadata 읽기뿐인지 확인한다.
-  - 실제 저장소로 확인한다: 생성, 병합, 직접 push, 저장소 제외, 다시 연결한 뒤 push.
+  - 실제 저장소로 확인한다: 생성, 병합, 직접 push, 저장소 이름 변경 뒤 push, 저장소 제외, 다시 연결한 뒤 push.
   - 새 세션의 코드 리뷰(`pr-review`)를 받고 PR을 올린다.
   - 운영 적용은 머지 뒤에 한다. apply와 공개는 사용자 승인을 받는다.
     1. `liftoff-infra` PR: 비밀 두 개(App 개인 키, App 웹훅 비밀값)와 서버 환경 변수, 문서. 값은 사용자가 Secret Manager에 직접 넣는다.
@@ -220,7 +220,7 @@ e2e
 - 빌드 전 확인을 미루면 앱의 `retry_after` 동안 프록시 점검·복구와 중단된 작업의 확정도 멈춘다. 그 앱의 점검이 오래 멈추지 않게 한 번에 1분까지만 기다린다. 설치 알림 뒤 접근 확인은 앱의 차례를 막지 않으므로 기존 간격을 유지한다.
 - `FakeRuntime`은 `ContainerSpec` 전체를 저장하므로 포트 전달에 별도 수정이 필요 없다. 사용자 앱 e2e는 시험 프로세스에서 API와 Runner를 띄워 가짜 GitHub를 연결하고, 에이전트의 Git 주소만 시험 저장소로 바꾼다. 운영 서버에 시험용 설정을 두지 않는다.
 - 6번의 lint 검사에서 `internal/api/userapps_test.go`와 `internal/github/repositories.go`의 상태 코드 표기와 조건식도 정리했다.
-- 저장소 설치 조회의 404만으로는 설치 삭제와 저장소 제외를 구분할 수 없어 기존 설치 ID로 한 번 더 확인한다.
+- 옛 이름을 다른 저장소가 써도 배포할 수 있게 저장한 설치 ID와 저장소 ID로 먼저 읽는다. 설치가 없거나 저장소가 빠졌을 때만 이름으로 설치를 다시 찾는다. 재설치 뒤에도 같은 저장소 ID인지 확인한다.
 - 기존 호출은 `StartNext`를 유지하고 사용자 앱만 `StartChecked`로 확인한 배포를 시작한다. 확인을 미룰 때는 서버가 중간에 멈춰도 대기 시각과 횟수가 일치하도록 `DeferOrFinish`에서 차례까지 함께 놓는다.
 - 서버가 바뀌어도 접근 확인의 재시도 간격을 이어 가도록 `access_check_attempts`를 앱에 둔다. 첫 배포에는 생성 때 확인한 커밋을 적어 같은 push를 걸러 내고, 시작할 때 최신 커밋을 다시 고정한다. 이름 중복은 기존 `ErrAppNameTaken`을 쓴다.
 - 빌드 전 확인은 빌더를 감싸지 않고 `Runner.Gate`로 둔다. 빌더를 감싸면 배포가 이미 `running`이라 미룰 수 없다. `Gate`를 빌더나 배포 대상과 같은 방식의 교체 가능한 필드로 두면, 배포 흐름을 고치지 않고 확인 규칙을 바꿀 수 있다.

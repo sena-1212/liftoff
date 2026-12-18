@@ -224,6 +224,8 @@ func (l Login) request(ctx context.Context, method, token, action, path string, 
 	return resp.Header, nil
 }
 
+var errForbidden = errors.New("status 403")
+
 func statusError(action string, resp *http.Response) error {
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
@@ -233,6 +235,9 @@ func statusError(action string, resp *http.Response) error {
 	case http.StatusForbidden, http.StatusTooManyRequests:
 		if retryAfter, limited := rateLimit(resp, time.Now()); limited {
 			return &RateLimitError{RetryAfter: retryAfter}
+		}
+		if resp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("github: %s: %w", action, errForbidden)
 		}
 	}
 	return fmt.Errorf("github: %s: status %d", action, resp.StatusCode)

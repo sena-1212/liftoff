@@ -44,14 +44,13 @@ func appError(err error) error {
 	return err
 }
 
-var ErrSuspended = fmt.Errorf("github: installation suspended: %w", ErrNotFound)
+var (
+	ErrSuspended            = fmt.Errorf("github: installation suspended: %w", ErrNotFound)
+	ErrInstallationNotFound = fmt.Errorf("github: installation: %w", ErrNotFound)
+)
 
 func (a App) InstallationID(ctx context.Context, fullName string) (int64, error) {
 	return a.installation(ctx, "/repos/"+fullName+"/installation")
-}
-
-func (a App) PreviousInstallation(ctx context.Context, id int64) (int64, error) {
-	return a.installation(ctx, fmt.Sprintf("/app/installations/%d", id))
 }
 
 func (a App) installation(ctx context.Context, path string) (int64, error) {
@@ -84,7 +83,20 @@ func (a App) InstalledRepository(ctx context.Context, installation, repo int64) 
 	var auth struct{ Token string }
 	_, err = a.request(ctx, http.MethodPost, jwt, "create installation token", fmt.Sprintf("/app/installations/%d/access_tokens", installation), &auth)
 	if errors.Is(err, ErrNotFound) {
-		return Repository{}, "", errors.New("github: installation token unavailable")
+		return Repository{}, "", ErrInstallationNotFound
+	}
+	// 토큰 발급의 403만으로는 설치 중지를 알 수 없어 설치 ID로 확인한다.
+	if errors.Is(err, errForbidden) {
+		_, checkErr := a.installation(ctx, fmt.Sprintf("/app/installations/%d", installation))
+		if errors.Is(checkErr, ErrSuspended) {
+			return Repository{}, "", ErrSuspended
+		}
+		if errors.Is(checkErr, ErrNotFound) {
+			return Repository{}, "", ErrInstallationNotFound
+		}
+		if checkErr != nil {
+			return Repository{}, "", checkErr
+		}
 	}
 	if err != nil {
 		return Repository{}, "", appError(err)

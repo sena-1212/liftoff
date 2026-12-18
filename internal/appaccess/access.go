@@ -35,33 +35,36 @@ func retryDelay(attempts int, err error, maxDelay time.Duration) time.Duration {
 
 // check는 확인이 끝난 경우에만 접근 상태를 저장한다. 설치 토큰은 이 확인에서만 쓴다.
 func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (name, token, reason string, err error) {
-	id, err := w.App.InstallationID(read, c.FullName)
+	repo, token, err := w.App.InstalledRepository(read, c.InstallationID, c.RepoID)
 	if errors.Is(err, github.ErrNotFound) && !errors.Is(err, github.ErrSuspended) {
-		// 저장소 제외와 설치 삭제는 모두 404다. 이전 설치가 남아 있는지 확인한다.
-		_, err = w.App.PreviousInstallation(read, c.InstallationID)
-		if errors.Is(err, github.ErrNotFound) {
-			reason = deleted
-		} else if err == nil {
-			reason = removed
-		}
-	} else if err == nil {
-		var repo github.Repository
-		repo, token, err = w.App.InstalledRepository(read, id, c.RepoID)
-		if err == nil {
-			c.FullName, c.InstallationID = repo.FullName, id
-			if repo.Private {
-				reason = private
+		// 재설치로 설치 ID가 바뀌었을 때만 새 설치의 토큰으로 같은 저장소를 다시 읽는다.
+		id, lookupErr := w.App.InstallationID(read, c.FullName)
+		switch {
+		case errors.Is(lookupErr, github.ErrSuspended):
+			err = lookupErr
+		case lookupErr != nil && !errors.Is(lookupErr, github.ErrNotFound):
+			return "", "", "", lookupErr
+		case lookupErr == nil && id != c.InstallationID:
+			repo, token, err = w.App.InstalledRepository(read, id, c.RepoID)
+			if err == nil {
+				c.InstallationID = id
 			}
 		}
 	}
-	if errors.Is(err, github.ErrSuspended) {
+	switch {
+	case errors.Is(err, github.ErrSuspended):
 		reason = suspended
-	} else if errors.Is(err, github.ErrNotFound) {
-		if reason == "" {
-			reason = removed
-		}
-	} else if err != nil {
+	case errors.Is(err, github.ErrInstallationNotFound):
+		reason = deleted
+	case errors.Is(err, github.ErrNotFound):
+		reason = removed
+	case err != nil:
 		return "", "", "", err
+	default:
+		c.FullName = repo.FullName
+		if repo.Private {
+			reason = private
+		}
 	}
 	return c.FullName, token, reason, w.Store.SaveAccess(ctx, c, reason)
 }

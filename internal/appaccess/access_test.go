@@ -34,36 +34,49 @@ func TestAccess(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/o/r/installation", "/repos/o/new/installation":
 			switch mode {
-			case "suspend":
-				fmt.Fprint(w, `{"id":4,"suspended_at":"today"}`)
+			case "renamed":
+				t.Error("옛 이름을 다시 쓴 저장소의 설치를 조회함")
+				fmt.Fprint(w, `{"id":9}`)
 			case "delete", "excluded":
 				http.NotFound(w, r)
+			default:
+				fmt.Fprint(w, `{"id":4}`)
+			}
+		case "/app/installations/3":
+			if mode == "suspend" {
+				fmt.Fprint(w, `{"id":3,"suspended_at":"today"}`)
+				return
+			}
+			fmt.Fprint(w, `{"id":3}`)
+		case "/app/installations/3/access_tokens", "/app/installations/4/access_tokens":
+			if r.Method != "POST" {
+				t.Error("method")
+			}
+			switch mode {
+			case "suspend":
+				w.WriteHeader(http.StatusForbidden)
+				return
 			case "error":
-				http.Error(w, "SECRET", 500)
+				http.Error(w, "SECRET", http.StatusInternalServerError)
+				return
 			case "limit", "minute":
 				after := "61"
 				if mode == "minute" {
 					after = "60"
 				}
 				w.Header().Set("Retry-After", after)
-				w.WriteHeader(429)
-			default:
-				fmt.Fprint(w, `{"id":4}`)
-			}
-		case "/app/installations/3":
-			if mode == "delete" {
-				http.NotFound(w, r)
+				w.WriteHeader(http.StatusTooManyRequests)
 				return
+			case "delete", "ok":
+				if r.URL.Path == "/app/installations/3/access_tokens" {
+					http.NotFound(w, r)
+					return
+				}
 			}
-			fmt.Fprint(w, `{"id":3}`)
-		case "/app/installations/4/access_tokens":
-			if r.Method != "POST" {
-				t.Error("method")
-			}
-			w.WriteHeader(201)
+			w.WriteHeader(http.StatusCreated)
 			fmt.Fprint(w, `{"token":"SECRET"}`)
 		case "/repositories/2":
-			if mode == "remove" {
+			if mode == "remove" || mode == "excluded" {
 				http.NotFound(w, r)
 				return
 			}
@@ -118,6 +131,13 @@ func TestAccess(t *testing.T) {
 	}
 	if _, err = st.ApproveUser(ctx, user.ID, user.ID); err != nil {
 		t.Fatal(err)
+	}
+	if d := check("renamed"); d.SHA != "latest" {
+		t.Fatal("rename", d)
+	}
+	renamed, err := st.UserAppByName(ctx, user.ID, a.Name)
+	if err != nil || renamed.FullName != "o/new" || renamed.RepoURL != "https://github.com/o/new" || renamed.InstallationID != 3 || renamed.AccessLostReason != "" {
+		t.Fatal(renamed, err)
 	}
 	for mode, want := range map[string]string{"delete": deleted, "suspend": suspended, "remove": removed, "excluded": removed, "private": private} {
 		if check(mode).Failure == "" {
