@@ -667,8 +667,8 @@ function CreateForm({ repository, query }: CreateFormProps) {
           <div className={css.submit}>
             <Button
               type="submit"
-              label="앱 만들기"
-              variant="primary"
+              label="배포하기"
+              size="sm"
               isLoading={isSending}
               isDisabled={!branch}
             />

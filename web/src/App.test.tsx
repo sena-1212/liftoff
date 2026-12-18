@@ -1134,7 +1134,7 @@ describe('저장소 선택', () => {
     const nameInput = () => screen.findByRole('textbox', { name: '앱 이름' });
     const type = async (name: string, value: string) =>
       fireEvent.change(await screen.findByRole('textbox', { name }), { target: { value } });
-    const create = () => click('앱 만들기');
+    const create = () => click('배포하기');
     const posted = (more = {}) => ({
       name: 'my-app',
       owner: 'haneul-dev',
@@ -1191,7 +1191,7 @@ describe('저장소 선택', () => {
       open('/apps/new');
       await pick(/^secret/);
       await screen.findByText('비공개 저장소는 배포할 수 없습니다');
-      expect(screen.queryByRole('button', { name: '앱 만들기' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '배포하기' })).toBeNull();
       expect(server.requests.some((each) => each.includes('secret'))).toBe(false);
     });
 
@@ -1247,7 +1247,7 @@ describe('저장소 선택', () => {
       expect(disabled(await branch())).toBe(true);
       fireEvent.change(nameField, { target: { value: 'my-app-2' } });
       expect((nameField as HTMLInputElement).value).toBe('my-app');
-      fireEvent.click(screen.getByRole('button', { name: /앱 만들기/ }));
+      fireEvent.click(screen.getByRole('button', { name: /배포하기/ }));
       await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
       expect(server.posted).toHaveLength(1);
       finish();
