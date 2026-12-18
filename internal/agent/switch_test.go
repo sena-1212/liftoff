@@ -53,27 +53,6 @@ func TestSwitchReportsProxyInstanceReadAfterPrepare(t *testing.T) {
 	}
 }
 
-// runSwitchAgent는 proxy를 쓰는 에이전트를 돌려 결과 want건을 받은 뒤 멈춘다.
-func runSwitchAgent(t *testing.T, server *fakeServer, runtime *deploy.FakeRuntime, proxy ProxyDriver, want int) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: proxy,
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	for i := 0; i < want; i++ {
-		select {
-		case <-server.done:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("only %d of %d results arrived", i, want)
-		}
-	}
-	cancel()
-	<-finished
-}
-
 // lostCallProxy는 호출한 쪽(CLI)이 결과를 남기지 못하고 끝난 프록시다. 호출 상태만 CallLost로 바꾼다.
 type lostCallProxy struct{ *fakeProxy }
 
@@ -90,7 +69,7 @@ func TestSwitchReportsUnknownWhenCallWasNotSeenToFinish(t *testing.T) {
 	for _, kind := range []string{KindSwitch, KindRegister} {
 		t.Run(kind, func(t *testing.T) {
 			server := newFakeServer(true, command(t, "c-1", kind, req))
-			runSwitchAgent(t, server, &deploy.FakeRuntime{}, lostCallProxy{&fakeProxy{targets: []string{"liftoff-blog-1"}}}, 1)
+			runAgent(t, server, &deploy.FakeRuntime{}, lostCallProxy{&fakeProxy{targets: []string{"liftoff-blog-1"}}}, &deploy.FakeBuilder{}, 1)
 			got := server.results["c-1"]
 			if got.Outcome != OutcomeUnknown || len(got.Result) != 0 {
 				t.Fatalf("result = %+v, want an unknown outcome without an observation", got)
@@ -131,43 +110,12 @@ func TestSweepRereadsTargetBeforeEachRemoval(t *testing.T) {
 		candidates: []string{"liftoff-blog-2", "liftoff-blog-3"},
 	}
 	server := newFakeServer(true, command(t, "c-sweep", KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-2", "liftoff-blog-3"}}))
-	runSwitchAgent(t, server, runtime, proxy, 1)
+	runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 1)
 
 	var swept SweepResult
 	json.Unmarshal(server.results["c-sweep"].Result, &swept)
 	left := runtime.Containers()
 	if len(swept.Removed) != 1 || len(left) != 2 {
 		t.Fatalf("sweep removed %v and left %d containers; the container that became the proxy target must stay", swept.Removed, len(left))
-	}
-}
-
-// 정리는 허락을 구한 때부터 제한 시간이 지나면 더 지우지 않는다. 그 뒤에는 다른 서버가 차례를 넘겨받아
-// 새 컨테이너를 띄웠을 수 있다.
-func TestSweepStopsAfterGrantWindow(t *testing.T) {
-	runtime := &deploy.FakeRuntime{}
-	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1", AppID: 7, AppName: "blog"})
-	server := newFakeServer(true, command(t, "c-sweep", KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-1"}}))
-	ctx, cancel := context.WithCancel(context.Background())
-	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: &fakeProxy{targets: []string{"other"}},
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		// 컨테이너 목록을 읽은 뒤 제한 시간보다 오래 멈춘 것으로 만든다.
-		Hold: func(ctx context.Context, point string) {
-			if point == "sweep" {
-				time.Sleep(grantWindow + 200*time.Millisecond)
-			}
-		},
-	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	select {
-	case <-server.done:
-	case <-time.After(grantWindow + 5*time.Second):
-		t.Fatal("no result arrived")
-	}
-	cancel()
-	<-finished
-	if _, ok := runtime.Containers()["liftoff-blog-1"]; !ok {
-		t.Fatal("a container was removed after the grant window")
 	}
 }

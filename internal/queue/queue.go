@@ -160,65 +160,6 @@ func containersIn(column *string) []string {
 	return []string{*column}
 }
 
-// ClaimNext는 작업 차례가 비어 있고 확인 중인 작업이 없는 앱에서 가장 오래 기다린 기록을 가져가 진행 중으로 바꾸고,
-// 그 앱의 작업 차례를 잡는다. 차례는 Release를 부를 때까지 잡고 있으며, 그동안 Renew로 임대를 갱신해야 한다.
-// 앱이 배치된 머신의 에이전트가 연결되어 있지 않으면 그 앱의 기록은 가져가지 않는다.
-// 가져갈 것이 없으면 nil을 돌려준다. 다른 서버가 잠근 앱은 기다리지 않고 건너뛴다.
-//
-// ClaimTurn과 StartNext를 한 트랜잭션으로 묶은 것이다. 실행 전에 프록시를 점검하는 서버는 그 둘을 따로 쓴다.
-func (q *Queue) ClaimNext(ctx context.Context) (*Job, error) {
-	tx, err := q.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-
-	var appID int64
-	err = tx.QueryRow(ctx, `
-		SELECT a.id
-		FROM apps a
-		JOIN machines m ON m.id = a.machine_id
-		WHERE a.turn_holder IS NULL
-		  AND m.agent_seen_at > now() - make_interval(secs => $1)
-		  AND `+sqlHasQueued+`
-		  AND NOT `+sqlHasActive+`
-		  AND NOT `+sqlHasOpenCall+`
-		  AND NOT `+sqlHasOpenRestart+`
-		ORDER BY (SELECT min(d.id) FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued')
-		LIMIT 1
-		FOR NO KEY UPDATE OF a SKIP LOCKED`, AgentTimeout.Seconds()).Scan(&appID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	// 앱 행을 잠근 뒤 새 문장으로 다시 확인한다. 위의 조건은 잠금을 얻기 전의 모습일 수 있다.
-	var busy bool
-	if err := tx.QueryRow(ctx, `
-		SELECT a.turn_holder IS NOT NULL OR `+sqlHasActive+` OR `+sqlHasOpenCall+` OR `+sqlHasOpenRestart+`
-		FROM apps a WHERE a.id = $1`,
-		appID).Scan(&busy); err != nil {
-		return nil, err
-	}
-	if busy {
-		return nil, nil
-	}
-	turn, err := q.takeTurn(ctx, tx, appID)
-	if err != nil {
-		return nil, err
-	}
-	job, err := q.startNext(ctx, tx, turn, 0, "")
-	if err != nil || job == nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return job, nil
-}
-
 // Release는 job이 잡은 작업 차례를 놓는다. 결과를 기록하고 컨테이너 정리까지 끝난 뒤에 부른다.
 // 세대가 바뀌었으면(다른 쪽이 넘겨받았으면) 아무것도 하지 않는다.
 func (q *Queue) Release(ctx context.Context, job Job) error {

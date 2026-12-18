@@ -65,6 +65,13 @@ type fakeAgent struct {
 	seen []queue.Command
 }
 
+// set은 잠근 채로 fn을 불러 가짜 에이전트의 설정을 바꾼다. 시험이 에이전트가 도는 중에 동작을 바꿀 때 쓴다.
+func (a *fakeAgent) set(fn func(fa *fakeAgent)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fn(a)
+}
+
 // commandsOf는 앱의 kind 명령 가운데 지금까지 가져간 것을 순서대로 돌려준다.
 func (a *fakeAgent) commandsOf(kind queue.CommandKind, appName string) []queue.Command {
 	a.mu.Lock()
@@ -452,9 +459,7 @@ func TestRunnerSwitchAndRegisterUseAppDomain(t *testing.T) {
 			f.eventually("the deployment to succeed", func() bool { return f.status(id) == "succeeded" })
 
 			// 프록시에서 앱의 대상만 잃게 해 주기 점검이 재등록하도록 한다.
-			f.agent.mu.Lock()
-			delete(f.agent.targets, app.Name)
-			f.agent.mu.Unlock()
+			f.agent.set(func(fa *fakeAgent) { delete(fa.targets, app.Name) })
 			f.eventually("the serving version to be registered again", func() bool {
 				return len(f.agent.commandsOf(queue.CommandRegister, app.Name)) > 0
 			})
@@ -528,9 +533,7 @@ func TestRunnerPrunesWhileDeploymentsKeepQueuing(t *testing.T) {
 	})
 	app := f.app("blog")
 	gate := make(chan struct{}, 1)
-	f.agent.mu.Lock()
-	f.agent.hold[app.Name] = gate
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { fa.hold[app.Name] = gate })
 
 	waitForBuild := func(id int64) {
 		f.eventually("build is waiting at the gate", func() bool {
@@ -573,9 +576,7 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 	}
 
 	gate := make(chan struct{})
-	f.agent.mu.Lock()
-	f.agent.hold["a"] = gate
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { fa.hold["a"] = gate })
 	aID := f.push(a)
 	f.eventually("the build of a is running", func() bool {
 		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status IN ('delivered', 'started'))`, aID)
@@ -612,9 +613,7 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 		t.Fatalf("the deployment of b is %s while a is deploying with a limit of 1, want queued", got)
 	}
 	close(gate)
-	f.agent.mu.Lock()
-	delete(f.agent.hold, "a")
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { delete(fa.hold, "a") })
 	f.eventually("a finishes", func() bool { return f.status(aID) == "succeeded" })
 	f.eventually("b starts and finishes after a", func() bool { return f.status(bID) == "succeeded" })
 }
@@ -672,10 +671,10 @@ func TestRunnerStartsNextDeploymentWhenPostDeploymentPruneIsNotTaken(t *testing.
 	f := startRunner(t, func(r *Runner) { r.deliverWithin = 300 * time.Millisecond; r.CheckInterval = time.Hour })
 	app := f.app("blog")
 	gate := make(chan struct{}, 1)
-	f.agent.mu.Lock()
-	f.agent.hold[app.Name] = gate
-	f.agent.starveOnSwitch = starveUnknown
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) {
+		fa.hold[app.Name] = gate
+		fa.starveOnSwitch = starveUnknown
+	})
 	first := f.push(app)
 	f.eventually("the first build is waiting at the gate", func() bool {
 		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started')`, first)
@@ -697,10 +696,10 @@ func TestRunnerSkipsPostDeploymentPruneWhileMachineReportsNoFreeSlots(t *testing
 	f := startRunner(t, func(r *Runner) { r.deliverWithin = 300 * time.Millisecond; r.CheckInterval = time.Hour })
 	app := f.app("blog")
 	gate := make(chan struct{}, 1)
-	f.agent.mu.Lock()
-	f.agent.hold[app.Name] = gate
-	f.agent.starveOnSwitch = starveZero
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) {
+		fa.hold[app.Name] = gate
+		fa.starveOnSwitch = starveZero
+	})
 	first := f.push(app)
 	f.eventually("the first build is waiting at the gate", func() bool {
 		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started')`, first)
@@ -717,10 +716,10 @@ func TestRunnerSkipsPostDeploymentPruneWhileMachineReportsNoFreeSlots(t *testing
 	if got := f.status(next); got != "queued" {
 		t.Fatalf("the next deployment is %s while the machine has no free slots, want queued", got)
 	}
-	f.agent.mu.Lock()
-	f.agent.starve = starveNone
-	delete(f.agent.hold, app.Name)
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) {
+		fa.starve = starveNone
+		delete(fa.hold, app.Name)
+	})
 	f.agent.setCapacity(nil, false)
 	f.eventually("the next deployment starts once slots are free", func() bool { return f.status(next) == "succeeded" })
 }

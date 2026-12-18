@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -139,7 +138,8 @@ func TestRollbackToEarlierImage(t *testing.T) {
 	wantContainers(t, app, rb)
 }
 
-// 기준 10: 롤백 요청을 거절할 때는 오류를 주고 서비스 상태, 자동 배포 설정, 대기 중인 작업, 이력을 바꾸지 않는다.
+// 기준 10: 진행 중인 배포가 전환 명령을 보낸 뒤의 롤백 요청은 거절되고 서비스 상태, 자동 배포 설정, 대기 중인 작업,
+// 이력을 바꾸지 않는다. 대상 기록을 보고 거절하는 경우들은 queue의 TestRollbackTargetRules와 api의 TestActionRejections가 확인한다.
 // 기준 12: 롤백이 끝나기 전의 재개 요청은 거절되고 설정이 바뀌지 않는다.
 func TestRollbackRejections(t *testing.T) {
 	s := newSystem(t, systemOptions{deployTimeout: "12s"})
@@ -149,34 +149,6 @@ func TestRollbackRejections(t *testing.T) {
 	a := s.deployed(app, repo, v1)
 	v2 := repo.commit("second")
 	b := s.deployed(app, repo, v2)
-
-	// 실패한 기록: Dockerfile이 없는 커밋.
-	repo.remove("Dockerfile")
-	broken := repo.commit("no Dockerfile")
-	failed := s.push(repo, broken)
-	s.waitStatus(app, failed, "failed", deployWait)
-
-	otherRepo := newRepo(t)
-	otherSHA := otherRepo.commitApp(sampleConfig{})
-	otherApp := s.registerApp(otherRepo, appPort, appHealthPath)
-	other := s.deployed(otherApp, otherRepo, otherSHA)
-
-	reject := func(what string, target int64, wantStatus int, wantCode string) {
-		t.Helper()
-		before := s.state(app)
-		status, body := s.rollback(app, target)
-		if status != wantStatus || errorCode(body) != wantCode {
-			t.Fatalf("rollback to %s: %d %v, want %d %s", what, status, body, wantStatus, wantCode)
-		}
-		if after := s.state(app); after != before {
-			t.Fatalf("rejected rollback to %s changed the app:\n before %s\n after  %s", what, before, after)
-		}
-	}
-	reject("the serving deployment", b, http.StatusConflict, "already_serving")
-	reject("a deployment that never served", failed, http.StatusConflict, "never_served")
-	reject("a deployment of another app", other, http.StatusNotFound, "deployment_not_found")
-	reject("a missing deployment", 987654321, http.StatusNotFound, "deployment_not_found")
-	reject("no deployment", 0, http.StatusBadRequest, "invalid_request")
 
 	// 진행 중인 배포가 전환 명령을 보낸 뒤: 헬스체크가 늦게 통과하는 버전으로 전환 중인 구간을 만든다.
 	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthDelayMS: 6000})
@@ -417,8 +389,8 @@ func TestPauseStaysAfterFailedRollback(t *testing.T) {
 }
 
 // 기준 13: 재개한 뒤의 push는 배포된다. 마지막 커밋 배포를 지정하면 멈춘 동안 건너뛴 자동 배포 가운데
-// push를 가장 나중에 받은 커밋이 배포되고, 지정하지 않으면 재개만으로는 배포가 시작되지 않는다.
-// 재개와 동시에 보낸 push는 건너뜀이나 배포 중 하나로 한 번만 기록된다.
+// push를 가장 나중에 받은 커밋이 배포된다. 지정하지 않은 재개, 재개와 동시에 온 push, 롤백이 취소한 배포를 고르는 규칙은
+// queue의 TestResumeAutoDeploy와 TestResumeAndPushConcurrently가 확인한다.
 func TestResumeDeploysLastHeldCommit(t *testing.T) {
 	s := newSystem(t, systemOptions{})
 	repo := newRepo(t)
@@ -426,7 +398,7 @@ func TestResumeDeploysLastHeldCommit(t *testing.T) {
 	app := s.registerApp(repo, appPort, appHealthPath)
 	a := s.deployed(app, repo, v1)
 	v2 := repo.commit("second")
-	b := s.deployed(app, repo, v2)
+	s.deployed(app, repo, v2)
 	s.waitStatus(app, s.mustRollback(app, a), "succeeded", deployWait)
 
 	// 멈춘 동안 push 두 건.
@@ -455,136 +427,12 @@ func TestResumeDeploysLastHeldCommit(t *testing.T) {
 	v5 := repo.commit("fifth")
 	e := s.deployed(app, repo, v5)
 	wantAnswer(t, app, v5, e)
-
-	// 지정하지 않은 재개는 새 기록을 만들지 않는다. 그 뒤의 push는 배포된다.
-	s.waitStatus(app, s.mustRollback(app, b), "succeeded", deployWait)
-	v6 := repo.commit("sixth")
-	s.push(repo, v6)
-	records := len(s.history(app))
-	status, body = s.resume(app, false)
-	if status != http.StatusOK || body["deployment_id"] != nil || s.paused(app) {
-		t.Fatalf("plain resume: %d %v, paused %t", status, body, s.paused(app))
-	}
-	time.Sleep(2 * time.Second)
-	if got := len(s.history(app)); got != records {
-		t.Fatalf("plain resume changed the history from %d to %d records", records, got)
-	}
-	wantAnswer(t, app, v2, b)
-
-	// 재개와 동시에 보낸 push: 그 push의 기록은 하나이고, 건너뜀이거나 배포된다.
-	s.waitStatus(app, s.mustRollback(app, a), "succeeded", deployWait)
-	v7 := repo.commit("seventh")
-	var (
-		wg           sync.WaitGroup
-		pushed       hookResult
-		pushErr      error
-		resumeStatus int
-	)
-	start := make(chan struct{})
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		<-start
-		pushed, pushErr = s.pushTo(s.serverURL, repo, v7, uniqueName("delivery"))
-	}()
-	go func() {
-		defer wg.Done()
-		<-start
-		resumeStatus, _ = s.resume(app, false)
-	}()
-	close(start)
-	wg.Wait()
-	if pushErr != nil || pushed.Status != http.StatusAccepted || len(pushed.DeploymentIDs) != 1 || resumeStatus != http.StatusOK {
-		t.Fatalf("push %d %s (%v), resume %d", pushed.Status, pushed.Raw, pushErr, resumeStatus)
-	}
-	count := 0
-	for _, r := range s.history(app) {
-		if r.CommitSHA == v7 {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("%d records for the push that raced with the resume, want 1", count)
-	}
-	switch got := s.record(app, pushed.DeploymentIDs[0]).Status; got {
-	case "skipped":
-		time.Sleep(2 * time.Second)
-		wantAnswer(t, app, v1, a)
-	default:
-		s.waitStatus(app, pushed.DeploymentIDs[0], "succeeded", deployWait)
-		wantAnswer(t, app, v7, pushed.DeploymentIDs[0])
-	}
-	if s.paused(app) {
-		t.Fatal("auto deploy is still paused after the resume")
-	}
-}
-
-// 기준 13: 롤백 접수 때 취소한 자동 배포가 가장 나중 push면 재개 때 그 커밋이 배포되고,
-// 그때 취소된 다시 배포의 커밋은 고르지 않는다.
-func TestResumePicksCanceledAutoButNotRedeploy(t *testing.T) {
-	s := newSystem(t, systemOptions{})
-	repo := newRepo(t)
-	v1 := repo.commitApp(sampleConfig{})
-	app := s.registerApp(repo, appPort, appHealthPath)
-	a := s.deployed(app, repo, v1)
-	v2 := repo.commit("second")
-	b := s.deployed(app, repo, v2)
-
-	// 취소된 자동 배포가 마지막인 경우.
-	s.hold("build")
-	v3 := repo.commit("third")
-	canceled := s.push(repo, v3)
-	eventually(t, 30*time.Second, "the agent to hold the build", func() bool { return s.buildHeld(canceled) })
-	rb := s.mustRollback(app, a)
-	if got := s.record(app, canceled).Status; got != "canceled" {
-		t.Fatalf("running deployment is %s, want canceled", got)
-	}
-	s.waitStatus(app, rb, "succeeded", deployWait)
-	s.release("build")
-	status, body := s.resume(app, true)
-	if status != http.StatusOK {
-		t.Fatalf("resume: %d %v", status, body)
-	}
-	resumed := actionID(t, body)
-	rec := s.waitStatus(app, resumed, "succeeded", deployWait)
-	if rec.CommitSHA != v3 {
-		t.Fatalf("resumed deployment has commit %s, want the canceled commit %s", rec.CommitSHA, v3)
-	}
-	wantAnswer(t, app, v3, resumed)
-
-	// 취소된 다시 배포만 있는 경우: 실패한 배포를 만들고, 그 다시 배포를 빌드에서 붙잡은 채 롤백한다.
-	repo.remove("Dockerfile")
-	broken := repo.commit("no Dockerfile")
-	failed := s.push(repo, broken)
-	s.waitStatus(app, failed, "failed", deployWait)
-	s.hold("build")
-	status, body = s.redeploy(app, failed)
-	if status != http.StatusAccepted {
-		t.Fatalf("redeploy: %d %v", status, body)
-	}
-	redeploy := actionID(t, body)
-	eventually(t, 30*time.Second, "the agent to hold the build", func() bool { return s.buildHeld(redeploy) })
-	rb = s.mustRollback(app, b)
-	if got := s.record(app, redeploy).Status; got != "canceled" {
-		t.Fatalf("running redeploy is %s, want canceled", got)
-	}
-	s.waitStatus(app, rb, "succeeded", deployWait)
-	s.release("build")
-	records := len(s.history(app))
-	status, body = s.resume(app, true)
-	if status != http.StatusOK || body["deployment_id"] != nil || s.paused(app) {
-		t.Fatalf("resume after only a redeploy was canceled: %d %v, paused %t", status, body, s.paused(app))
-	}
-	time.Sleep(2 * time.Second)
-	if got := len(s.history(app)); got != records {
-		t.Fatalf("history went from %d to %d records; the canceled redeploy must not be picked", records, got)
-	}
-	wantAnswer(t, app, v2, b)
 }
 
 // 기준 14: 실패한 배포를 다시 배포하면 새 push 없이 같은 SHA의 새 기록이 생기고, 성공하면 그 SHA가 응답한다.
 // 실패한 다시 배포도 다시 배포할 수 있다. 자동 배포가 멈춘 동안에도 실행되고 멈춤은 그대로다.
-// 끝나지 않은 작업이 있는 앱에서는 거절되고 이력이 늘지 않는다.
+// 끝나지 않은 작업이 있는 앱에서는 거절되고 이력이 늘지 않는다. 다시 배포할 수 없는 대상은 queue의 TestRedeployRules와
+// api의 TestActionRejections가 확인한다.
 func TestRedeployFailedDeployment(t *testing.T) {
 	s := newSystem(t, systemOptions{})
 	repo := newRepo(t)
@@ -636,25 +484,6 @@ func TestRedeployFailedDeployment(t *testing.T) {
 		t.Fatalf("redeploy record = %+v", rec)
 	}
 	wantAnswer(t, app, v2, ok)
-
-	// 다시 배포할 수 없는 대상.
-	for what, c := range map[string]struct {
-		source int64
-		status int
-		code   string
-	}{
-		"a succeeded deployment": {a, http.StatusConflict, "not_redeployable"},
-		"a missing deployment":   {987654321, http.StatusNotFound, "deployment_not_found"},
-	} {
-		before := s.state(app)
-		status, body := s.redeploy(app, c.source)
-		if status != c.status || errorCode(body) != c.code {
-			t.Fatalf("redeploy of %s: %d %v, want %d %s", what, status, body, c.status, c.code)
-		}
-		if after := s.state(app); after != before {
-			t.Fatalf("rejected redeploy of %s changed the app:\n before %s\n after  %s", what, before, after)
-		}
-	}
 
 	// 끝나지 않은 작업이 있으면 거절하고 이력이 늘지 않는다.
 	s.hold("build")

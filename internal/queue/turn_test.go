@@ -109,13 +109,13 @@ func TestClaimTurnPurposeAndOrder(t *testing.T) {
 	// 대기 중인 기록이 점검보다 먼저고, 확정할 것이 그보다 먼저다.
 	shop := f.app("shop")
 	f.serve(shop) // 점검 때가 된 앱
-	f.push(blog)  // 대기 중인 기록이 있는 앱
-	news := f.app("news")
-	f.push(news)
+	f.push(blog)  // 확정할 것이 남을 앱
 	stuck := f.claim()
 	if stuck == nil || stuck.AppName != "blog" {
 		t.Fatalf("claim = %+v, want the blog deployment", stuck)
 	}
+	news := f.app("news")
+	f.push(news) // 대기 중인 기록이 있는 앱
 	if err := f.q.MarkVerifying(ctx, *stuck, "unknown"); err != nil {
 		t.Fatal(err)
 	}

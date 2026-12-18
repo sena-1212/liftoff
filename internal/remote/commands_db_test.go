@@ -65,15 +65,11 @@ func TestRunnerCommandsForOneContainer(t *testing.T) {
 	f.checkNow(app)
 	expect("a check of a stopped container", "observe "+b, "restart "+b)
 
-	f.agent.mu.Lock()
-	delete(f.agent.targets, app.Name)
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { delete(fa.targets, app.Name) })
 	f.checkNow(app)
 	expect("a check without a proxy target", "observe "+b, "register "+b)
 
-	f.agent.mu.Lock()
-	f.agent.loseSwitch = true
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { fa.loseSwitch = true })
 	c := deployed("failed")
 	// 확정한 뒤 바로 점검하고, 그 점검이 확정한 배포의 컨테이너를 정리한다.
 	expect("an unconfirmed switch", "observe "+b, "build -", "start "+c, "switch "+c,

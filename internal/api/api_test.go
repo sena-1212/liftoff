@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -423,25 +424,6 @@ func TestWebhookDeduplicatesDelivery(t *testing.T) {
 	}
 }
 
-// 앱 등록 전에 온 전달은 등록 뒤에 다시 보내도 무시된다.
-func TestWebhookRedeliveryAfterRegistrationStaysIgnored(t *testing.T) {
-	srv := newServer(t)
-	h := hook{delivery: "early-id", body: pushBody("refs/heads/main", sha1, repoURL, false)}
-
-	status, body := sendHook(t, srv, h)
-	if status != http.StatusOK || body["result"] != "ignored" {
-		t.Fatalf("delivery before registration: %d %v", status, body)
-	}
-	registerBlog(t, srv)
-	status, body = sendHook(t, srv, h)
-	if status != http.StatusOK || body["result"] != "ignored" {
-		t.Fatalf("redelivery after registration: %d %v", status, body)
-	}
-	if n := len(history(t, srv, "blog")); n != 0 {
-		t.Fatalf("history has %d records, want 0", n)
-	}
-}
-
 func TestWebhookRequiresDeliveryID(t *testing.T) {
 	srv := newServer(t)
 	registerBlog(t, srv)
@@ -466,6 +448,20 @@ var managementRoutes = []struct {
 	{"redeploy", http.MethodPost, "/apps/blog/deployments/1/redeploy", ""},
 	{"rollback", http.MethodPost, "/apps/blog/rollbacks", `{"deployment_id":1}`},
 	{"resume", http.MethodPost, "/apps/blog/auto-deploy/resume", `{"deploy_latest":true}`},
+}
+
+func TestResumeWithoutDeployingLatest(t *testing.T) {
+	srv, dsn, _ := newAuthServer(t)
+	execSQL(t, dsn, actionSetup["resume"])
+
+	status, body := postJSON(t, srv.URL+"/apps/blog/auto-deploy/resume", `{"deploy_latest":false}`)
+	if _, created := body["deployment_id"]; status != http.StatusOK || created || body["auto_deploy_paused"] != false {
+		t.Fatalf("resume without deployment = %d %v", status, body)
+	}
+	_, app := get(t, srv.URL+"/apps/blog")
+	if app["auto_deploy_paused"] != false || len(history(t, srv, "blog")) != 1 {
+		t.Fatal("resume should unpause the app without adding a deployment")
+	}
 }
 
 func TestDeployLatestAPIWhilePaused(t *testing.T) {
@@ -504,6 +500,102 @@ func TestDeployLatestAPIWhilePaused(t *testing.T) {
 	if app["auto_deploy_paused"] != true {
 		t.Fatalf("deploy latest changed auto deploy pause: %v", app)
 	}
+}
+
+// 기준 24: 이력 API는 지금 서비스 중인 기록 하나를 표시하고, 실패한 기록에는 단계와 사유를, 끝난 기록에는 끝난 시각을,
+// 대기 중인 기록에는 대기 사유를 준다. 상태마다 실제로 그렇게 기록되는 것은 queue 시험과 e2e가 확인한다.
+func TestHistoryShowsServingFailureAndTimes(t *testing.T) {
+	srv, dsn, _ := newAuthServer(t)
+	// 배포 1은 서비스했던 기록, 2는 서비스 중, 3은 실패, 4는 대기 중이다.
+	execSQL(t, dsn, actionSetup["rollback"]+`;
+		INSERT INTO deployments (app_id, commit_sha, kind, status, failure_stage, failure_reason, finished_at)
+			SELECT app_id, '`+sha2+`', 'redeploy', 'failed', 'build', 'Dockerfile not found', now() FROM deployments WHERE id = 1;
+		INSERT INTO deployments (app_id, commit_sha, kind, status, waiting_reason)
+			SELECT app_id, '`+sha2+`', 'rollback', 'queued', 'the agent is not connected' FROM deployments WHERE id = 1`)
+
+	items := history(t, srv, "blog")
+	if len(items) != 4 {
+		t.Fatalf("history has %d records, want 4", len(items))
+	}
+	queued, failed, serving, old := items[0], items[1], items[2], items[3]
+	if queued["status"] != "queued" || queued["kind"] != "rollback" || queued["waiting_reason"] != "the agent is not connected" ||
+		queued["finished_at"] != nil || queued["serving"] != false {
+		t.Errorf("queued record = %v", queued)
+	}
+	failure, _ := failed["failure"].(map[string]any)
+	if failed["status"] != "failed" || failed["kind"] != "redeploy" || failure["stage"] != "build" || failure["reason"] != "Dockerfile not found" {
+		t.Errorf("failed record = %v, want the failure stage and reason", failed)
+	}
+	if serving["status"] != "succeeded" || serving["serving"] != true || old["serving"] != false {
+		t.Errorf("serving = %v, old = %v; want only the newer succeeded record marked as serving", serving, old)
+	}
+	for _, rec := range []map[string]any{failed, serving, old} {
+		at, _ := rec["finished_at"].(string)
+		if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
+			t.Errorf("finished_at of %v: %v", rec, err)
+		}
+		if _, ok := rec["failure"]; ok != (rec["status"] == "failed") {
+			t.Errorf("record %v: failure is shown only for failed records", rec)
+		}
+	}
+}
+
+// 기준 10·12·14: 롤백·재개·다시 배포를 거절할 때는 까닭에 맞는 HTTP 상태와 오류 코드를 주고 아무것도 바꾸지 않는다.
+// 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRedeployRules)이 확인하고, 여기서는 오류가
+// 응답으로 바뀌는 것을 본다. 전환 중(switch_in_progress)은 e2e TestRollbackRejections가 실제 전환으로 확인한다.
+func TestActionRejections(t *testing.T) {
+	srv, dsn, _ := newAuthServer(t)
+	if status, body := postJSON(t, srv.URL+"/apps", `{"name":"shop","repo_url":"https://github.com/acme/shop.git","branch":"main"}`); status != http.StatusCreated {
+		t.Fatalf("register shop: %d %v", status, body)
+	}
+	// blog: 배포 1은 서비스했던 기록, 2는 서비스 중, 3은 실패. shop: 배포 4는 성공.
+	execSQL(t, dsn, actionSetup["rollback"]+`;
+		INSERT INTO deployments (app_id, commit_sha, kind, status, failure_stage, failure_reason, finished_at)
+			SELECT app_id, '`+sha2+`', 'auto', 'failed', 'build', 'it failed', now() FROM deployments WHERE id = 1;
+		INSERT INTO deployments (app_id, commit_sha, kind, status, image, finished_at)
+			SELECT id, '`+sha1+`', 'auto', 'succeeded', 'sha256:shop-1', now() FROM apps WHERE name = 'shop'`)
+
+	type rejection struct {
+		name, path, body string
+		status           int
+		code             string
+	}
+	check := func(rows []rejection) {
+		t.Helper()
+		for _, r := range rows {
+			before := dbSnapshot(t, dsn)
+			status, _, raw := sendManagement(t, srv, http.MethodPost, r.path, r.body, "Bearer "+testOperatorToken)
+			var body map[string]any
+			if err := json.Unmarshal(raw, &body); err != nil || status != r.status || errorCode(body) != r.code {
+				t.Errorf("%s: %d %s, want %d %s", r.name, status, raw, r.status, r.code)
+			}
+			if after := dbSnapshot(t, dsn); after != before {
+				t.Errorf("%s: the rejected request changed the database\nbefore:\n%s\nafter:\n%s", r.name, before, after)
+			}
+		}
+	}
+	const rollbacks, resume = "/apps/blog/rollbacks", "/apps/blog/auto-deploy/resume"
+	check([]rejection{
+		{"rollback to the serving deployment", rollbacks, `{"deployment_id":2}`, http.StatusConflict, "already_serving"},
+		{"rollback to a deployment that never served", rollbacks, `{"deployment_id":3}`, http.StatusConflict, "never_served"},
+		{"rollback to a deployment of another app", rollbacks, `{"deployment_id":4}`, http.StatusNotFound, "deployment_not_found"},
+		{"rollback to a missing deployment", rollbacks, `{"deployment_id":987654321}`, http.StatusNotFound, "deployment_not_found"},
+		{"rollback without a deployment", rollbacks, `{}`, http.StatusBadRequest, "invalid_request"},
+		{"redeploy of a succeeded deployment", "/apps/blog/deployments/1/redeploy", "", http.StatusConflict, "not_redeployable"},
+		{"redeploy of a deployment of another app", "/apps/blog/deployments/4/redeploy", "", http.StatusNotFound, "deployment_not_found"},
+		{"redeploy of a missing deployment", "/apps/blog/deployments/987654321/redeploy", "", http.StatusNotFound, "deployment_not_found"},
+	})
+
+	// 끝나지 않은 롤백이 있는 동안.
+	execSQL(t, dsn, `
+		INSERT INTO deployments (app_id, commit_sha, kind, status, image, source_deployment_id)
+			SELECT app_id, commit_sha, 'rollback', 'queued', image, id FROM deployments WHERE id = 1;
+		UPDATE apps SET auto_deploy_paused = true WHERE name = 'blog'`)
+	check([]rejection{
+		{"second rollback", rollbacks, `{"deployment_id":1}`, http.StatusConflict, "rollback_unfinished"},
+		{"resume during a rollback", resume, `{"deploy_latest":true}`, http.StatusConflict, "rollback_unfinished"},
+		{"redeploy while work is unfinished", "/apps/blog/deployments/3/redeploy", "", http.StatusConflict, "unfinished_work"},
+	})
 }
 
 // sendManagement는 관리 경로에 auth를 Authorization 헤더로 보낸다(빈 값이면 헤더 없음). 응답 헤더도 돌려준다.

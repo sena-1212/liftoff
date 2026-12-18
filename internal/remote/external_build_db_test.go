@@ -309,9 +309,7 @@ func TestRunnerPrunesRegistryAfterAgent(t *testing.T) {
 	for _, agentFails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("agent prune fails=%t", agentFails), func(t *testing.T) {
 			f, images := startRunnerWithImages(t, func(r *Runner) { r.ImageRetain = 1 })
-			f.agent.mu.Lock()
-			f.agent.pruneFails = agentFails
-			f.agent.mu.Unlock()
+			f.agent.set(func(fa *fakeAgent) { fa.pruneFails = agentFails })
 			app := f.app("blog")
 			var ids []int64
 			for range 3 {
@@ -375,9 +373,7 @@ func TestRunnerSkipsRegistryPruneWhenAgentPruneIsNotDelivered(t *testing.T) {
 	app := f.app("blog")
 	first := make(chan struct{})
 	b.set(func() { b.hold[app.Name] = first })
-	f.agent.mu.Lock()
-	f.agent.starveOnSwitch = starveUnknown
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { fa.starveOnSwitch = starveUnknown })
 	id := f.push(app)
 	f.eventually("the first build is running", func() bool { return len(b.requests()) == 1 })
 	// 다음 배포의 빌드는 붙잡아 둬 그 배포 뒤의 정리가 이 시험에 섞이지 않게 한다.

@@ -660,7 +660,7 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		q := queue.New(pool, fmt.Sprintf("worker-%d", i))
 		run(func(r *rand.Rand) {
-			job, err := q.ClaimNext(ctx)
+			job, err := startWork(ctx, q)
 			if err != nil {
 				t.Errorf("claim: %v", err)
 				return

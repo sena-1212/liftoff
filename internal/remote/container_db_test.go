@@ -273,9 +273,7 @@ func TestRunnerSettlesLostRestartAfterDeadline(t *testing.T) {
 			f := startRunner(t, func(r *Runner) {})
 			app := f.app("blog")
 			container := f.serving(app)
-			f.agent.mu.Lock()
-			f.agent.restartUnknown = true
-			f.agent.mu.Unlock()
+			f.agent.set(func(fa *fakeAgent) { fa.restartUnknown = true })
 			f.setContainer(container, agent.ContainerStopped)
 			f.eventually("the restart result is unknown", func() bool {
 				return f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'restart'
@@ -293,10 +291,10 @@ func TestRunnerSettlesLostRestartAfterDeadline(t *testing.T) {
 				t.Fatalf("deployment = %s, restarts = %d while the restart is open; want queued and 1", got, f.restarts(app))
 			}
 
-			f.agent.mu.Lock()
-			f.agent.restartUnknown = false
-			f.agent.observeFails = tc.observeFails
-			f.agent.mu.Unlock()
+			f.agent.set(func(fa *fakeAgent) {
+				fa.restartUnknown = false
+				fa.observeFails = tc.observeFails
+			})
 			if _, err := f.st.Pool().Exec(context.Background(), `
 				UPDATE commands SET granted_at = granted_at - make_interval(secs => $2) WHERE app_id = $1 AND kind = 'restart'`,
 				app.ID, (queue.GrantTimeout + queue.RestartSettleMargin).Seconds()); err != nil {
@@ -316,9 +314,7 @@ func TestRunnerSettlesLostRestartAfterDeadline(t *testing.T) {
 				t.Fatal("the settled restart does not record what was observed")
 			}
 
-			f.agent.mu.Lock()
-			f.agent.observeFails = false
-			f.agent.mu.Unlock()
+			f.agent.set(func(fa *fakeAgent) { fa.observeFails = false })
 			f.eventually("the queued deployment proceeds", func() bool { return f.status(id) == "succeeded" })
 		})
 	}
@@ -329,9 +325,7 @@ func TestRunnerSettlesLostRestartAfterDeadline(t *testing.T) {
 func (f *runnerFixture) openLostRestart(app store.App, waitOver time.Duration) int64 {
 	f.t.Helper()
 	container := f.serving(app)
-	f.agent.mu.Lock()
-	f.agent.restartUnknown = true
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { fa.restartUnknown = true })
 	f.setContainer(container, agent.ContainerStopped)
 	f.eventually("the restart result is unknown", func() bool {
 		return f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'restart'
@@ -404,9 +398,7 @@ func TestRunnerTurnWithUnknownRestartDoesNotSweepOrPrune(t *testing.T) {
 	if _, err := f.st.Pool().Exec(context.Background(), `UPDATE apps SET pruned_at = NULL WHERE id = $1`, app.ID); err != nil {
 		t.Fatal(err)
 	}
-	f.agent.mu.Lock()
-	f.agent.restartUnknown = true
-	f.agent.mu.Unlock()
+	f.agent.set(func(fa *fakeAgent) { fa.restartUnknown = true })
 	f.setContainer(container, agent.ContainerStopped)
 	f.checkNow(app)
 	f.eventually("the restart result is unknown and the settle turn waits", func() bool {

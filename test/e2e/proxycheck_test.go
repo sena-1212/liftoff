@@ -59,7 +59,7 @@ func matchesAppAnswer(got appResponse, sha string, builtBy int64) bool {
 }
 
 // 기준 21: 진행 중이거나 확인 중인 작업이 없는 앱에서 프록시의 상태를 지우고 프록시를 다시 시작하면
-// 사람 손 없이 기록된 버전이 다시 응답한다. 프록시 조회에 실패하면 아무것도 바꾸지 않는다.
+// 사람 손 없이 기록된 버전이 다시 응답한다.
 func TestProxyRepairRegistersServingVersion(t *testing.T) {
 	s := newSystem(t, systemOptions{checkInterval: "2s", proxy: newOwnProxy(t)})
 	repo := newRepo(t)
@@ -81,33 +81,13 @@ func TestProxyRepairRegistersServingVersion(t *testing.T) {
 		t.Fatalf("%d register commands, want 1", n)
 	}
 	wantContainers(t, app, a)
-
-	// 프록시를 조회할 수 없는 동안에는 아무것도 바꾸지 않는다.
-	docker(t, "stop", s.proxyName())
-	t.Cleanup(func() { tryDocker("start", s.proxyName()) })
-	time.Sleep(7 * time.Second) // 점검이 여러 번 돈다
-	if n := s.appCommands(app, "register"); n != 1 {
-		t.Fatalf("%d register commands while the proxy could not be read, want still 1", n)
-	}
-	wantContainers(t, app, a)
-	docker(t, "start", s.proxyName())
-	eventually(t, 20*time.Second, "proxy to answer after start", func() bool {
-		_, err := tryDocker("exec", s.proxyName(), "kamal-proxy", "list", "--json")
-		return err == nil
-	})
-	s.eventuallyAnswers(app, v1, a)
-	time.Sleep(5 * time.Second)
-	if after := s.state(app); after != records {
-		t.Fatalf("the app's records changed while the proxy was down:\n before %s\n after  %s", records, after)
-	}
-	if n := s.appCommands(app, "register"); n != 1 || s.proxyMismatch(app) {
-		t.Fatalf("%d register commands and mismatch %t after the proxy came back with its state; want 1 and false", n, s.proxyMismatch(app))
-	}
 }
 
-func TestProxyRepairWithAppDomain(t *testing.T) {
+// 앱 도메인을 정한 서버는 앱을 그 도메인의 호스트로 프록시에 올린다. 재등록도 같은 호스트를 쓰는 것은 remote의
+// TestRunnerSwitchAndRegisterUseAppDomain이 확인한다.
+func TestDeployWithAppDomain(t *testing.T) {
 	const domain = "apps.example.test"
-	s := newSystem(t, systemOptions{appDomain: domain, checkInterval: "5s", proxy: newOwnProxy(t)})
+	s := newSystem(t, systemOptions{appDomain: domain})
 	repo := newRepo(t)
 	sha := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
@@ -119,17 +99,11 @@ func TestProxyRepairWithAppDomain(t *testing.T) {
 		t.Fatalf("get app = %d %v, want 200 with host %q", status, body, host)
 	}
 	s.wantAnswer(app, sha, id)
-	before := s.state(app)
-
-	s.loseApp(app)
-	s.eventuallyAnswers(app, sha, id)
-	if after := s.state(app); after != before {
-		t.Fatalf("repair changed the app's records:\n before %s\n after  %s", before, after)
-	}
 }
 
 // 요구 17: 프록시를 조회할 수 없으면 그 앱의 대상이 없는지 알 수 없다. 복구가 대기 중인 작업보다 먼저이므로
 // 조회될 때까지 대기 중인 작업을 시작하지 않고, 조회되면 실행한다.
+// 기준 21: 프록시 조회에 실패하면 아무것도 바꾸지 않는다(재등록하지 않고 컨테이너를 그대로 둔다).
 func TestProxyUnreadableHoldsQueuedWork(t *testing.T) {
 	s := newSystem(t, systemOptions{checkInterval: "2s", proxy: newOwnProxy(t)})
 	repo := newRepo(t)
@@ -159,46 +133,7 @@ func TestProxyUnreadableHoldsQueuedWork(t *testing.T) {
 }
 
 // 기준 21: 대기 중인 작업이 있으면 그 작업보다 먼저 복구되고, 복구가 뒤이은 배포의 대상을 덮어쓰지 않는다.
-func TestProxyRepairRunsBeforeQueuedWork(t *testing.T) {
-	s := newSystem(t, systemOptions{checkInterval: "60s", proxy: newOwnProxy(t)})
-	repo := newRepo(t)
-	v1 := repo.commitApp(sampleConfig{})
-	app := s.registerApp(repo, appPort, appHealthPath)
-	a := s.deployed(app, repo, v1)
-
-	// 에이전트를 멈춰 작업을 대기로 남긴 뒤 프록시가 앱을 잃게 한다.
-	s.agent.kill()
-	eventually(t, 20*time.Second, "the server to see the agent as disconnected", func() bool { return !s.agentConnected() })
-	v2 := repo.commit("second")
-	id := s.push(repo, v2)
-	s.loseApp(app)
-
-	// 에이전트가 돌아오면 대기하던 배포를 시작하기 전에 기록된 버전을 다시 등록한다. 빌드를 붙잡아 그 순서를 본다.
-	s.hold("build")
-	s.agent = s.startAgent("agent-restarted", s.agentURL, s.token)
-	s.eventuallyAnswers(app, v1, a)
-	eventually(t, deployWait, "the queued deployment to reach its build", func() bool { return s.buildHeld(id) })
-	s.wantAnswer(app, v1, a)
-	var registeredFirst bool
-	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT (SELECT max(finished_at) FROM commands WHERE app_id = b.app_id AND kind = 'register') <= b.created_at
-		FROM commands b WHERE b.deployment_id = $1 AND b.kind = 'build'`, id).Scan(&registeredFirst); err != nil || !registeredFirst {
-		t.Fatalf("the registration did not finish before the build command was created (%v)", err)
-	}
-
-	s.release("build")
-	s.waitStatus(app, id, "succeeded", deployWait)
-	s.wantAnswer(app, v2, id)
-	time.Sleep(4 * time.Second)
-	s.wantAnswer(app, v2, id)
-	wantContainers(t, app, id)
-	if n := s.appCommands(app, "register"); n != 1 {
-		t.Fatalf("%d register commands, want 1", n)
-	}
-}
-
-// 기준 21: 복구 등록을 허락받은 직후 그 서버가 죽어도, 대기 중이던 배포는 그 등록이 끝난 뒤에 전환하고
-// 대상은 그 배포의 것이 된다.
+// 복구 등록을 허락받은 직후 그 서버가 죽어도, 대기 중이던 배포는 그 등록이 끝난 뒤에 시작하고 대상은 그 배포의 것이 된다.
 func TestProxyRepairSurvivesServerKill(t *testing.T) {
 	s := newSystem(t, systemOptions{servers: 2, relay: true, lease: "3s", checkInterval: "60s", proxy: newOwnProxy(t)})
 	repo := newRepo(t)
@@ -243,9 +178,9 @@ func TestProxyRepairSurvivesServerKill(t *testing.T) {
 	wantContainers(t, app, id)
 	var registeredFirst bool
 	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT (SELECT max(finished_at) FROM commands WHERE app_id = sw.app_id AND kind = 'register') <= sw.created_at
-		FROM commands sw WHERE sw.deployment_id = $1 AND sw.kind = 'switch'`, id).Scan(&registeredFirst); err != nil || !registeredFirst {
-		t.Fatalf("the deployment switched before the registration had finished (%v)", err)
+		SELECT (SELECT max(finished_at) FROM commands WHERE app_id = b.app_id AND kind = 'register') <= b.created_at
+		FROM commands b WHERE b.deployment_id = $1 AND b.kind = 'build'`, id).Scan(&registeredFirst); err != nil || !registeredFirst {
+		t.Fatalf("the build was created before the registration had finished (%v)", err)
 	}
 	if got := s.appCommandStatuses(app, "register"); !slices.Equal(got, []string{"finished"}) {
 		t.Fatalf("register commands = %v, want one finished", got)

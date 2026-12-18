@@ -17,8 +17,7 @@ import (
 
 // 웹훅을 받은 뒤 배포 브랜치가 강제 푸시되어, 배포할 커밋이 다른 브랜치에만 남은 경우.
 func TestFetchSourceGetsCommitNoLongerOnBranch(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	isolateGit(t)
 	dir := t.TempDir()
 	work := filepath.Join(dir, "work")
 	git(t, "", "init", "--quiet", "--initial-branch=main", work)
@@ -54,8 +53,7 @@ func TestFetchSourceGetsCommitNoLongerOnBranch(t *testing.T) {
 }
 
 func TestFetchSourceLatestRequiresBranch(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	isolateGit(t)
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "clone.defaultRemoteName")
 	t.Setenv("GIT_CONFIG_VALUE_0", "upstream")
@@ -91,8 +89,7 @@ func TestFetchSourceLatestRequiresBranch(t *testing.T) {
 // 빌드 안의 조회(커밋 확인)가 돌아오지 않아도 제한 시간에서 멈추고, 빌드 단계 실패가 아닌 오류로 알린다.
 // 커밋 확인이 넘긴 것을 커밋이 없는 것으로 읽어 더 받지 않는다. Docker 대신 PATH 앞에 둔 시험용 명령을 쓴다.
 func TestBuildQueriesStopAtTimeout(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	isolateGit(t)
 	old := queryTimeout
 	queryTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { queryTimeout = old })
@@ -101,14 +98,7 @@ func TestBuildQueriesStopAtTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	work := filepath.Join(dir, "work")
-	git(t, "", "init", "--quiet", "--initial-branch=main", work)
-	if err := os.WriteFile(filepath.Join(work, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, work, "add", "Dockerfile")
-	sha := commit(t, work, "app")
+	work, sha := dockerfileRepo(t)
 
 	for _, tc := range []struct {
 		name, hang, want string
@@ -117,15 +107,8 @@ func TestBuildQueriesStopAtTimeout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// 시험용 git과 docker: 인자에 tc.hang이 있으면 응답하지 않고, 나머지는 진짜 git으로 넘기거나(docker는) 성공한다.
-			bin := t.TempDir()
 			hang := `for a in "$@"; do [ "$a" = ` + tc.hang + ` ] && exec sleep 30; done` + "\n"
-			stubs := map[string]string{"git": hang + `exec "` + realGit + `" "$@"`, "docker": hang + "exit 0"}
-			for name, body := range stubs {
-				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			stubCommands(t, map[string]string{"git": hang + `exec "` + realGit + `" "$@"`, "docker": hang + "exit 0"})
 
 			started := time.Now()
 			_, err := (&Builder{WorkDir: t.TempDir()}).Build(context.Background(), deploy.BuildRequest{
@@ -144,28 +127,14 @@ func TestBuildQueriesStopAtTimeout(t *testing.T) {
 
 // 앱 ID 라벨은 서버가 보낸 때만 붙인다. 태그는 같은 배포라도 빌드마다 다르다(저장소 부분은 liftoff-<앱> 그대로).
 func TestBuildAppIDLabel(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	work := t.TempDir()
-	git(t, "", "init", "--quiet", "--initial-branch=main", work)
-	if err := os.WriteFile(filepath.Join(work, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, work, "add", "Dockerfile")
-	sha := commit(t, work, "app")
-	bin := t.TempDir()
-	stub := `#!/bin/sh
-case "$1" in
+	isolateGit(t)
+	work, sha := dockerfileRepo(t)
+	stubCommands(t, map[string]string{"docker": `case "$1" in
   build)
     printf '%s\n' "$@" > "$LIFTOFF_TEST_BUILD_ARGS"
     while [ $# -gt 0 ]; do [ "$1" = --iidfile ] && printf '%s\n' 'sha256:test' > "$2"; shift; done ;;
   *) exit 1 ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+esac`})
 	tagPattern := regexp.MustCompile(`^liftoff-blog:1-[0-9a-f]{8}$`)
 	var tags []string
 	for _, id := range []int64{0, 42} {
@@ -208,15 +177,8 @@ esac
 // 이미지 ID는 docker build가 --iidfile로 적은 파일에서 읽는다. 같은 태그가 다른 빌드의 이미지를 가리켜도(같은 배포의
 // 빌드가 둘 돈 경우) 그 이미지를 돌려주지 않는다. 파일이 없거나 비었으면 빌드 단계 실패가 아닌 오류다.
 func TestBuildReadsImageIDFromIIDFile(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	work := t.TempDir()
-	git(t, "", "init", "--quiet", "--initial-branch=main", work)
-	if err := os.WriteFile(filepath.Join(work, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, work, "add", "Dockerfile")
-	sha := commit(t, work, "app")
+	isolateGit(t)
+	work, sha := dockerfileRepo(t)
 
 	for _, tc := range []struct {
 		name, write, want, wantErr string
@@ -227,18 +189,11 @@ func TestBuildReadsImageIDFromIIDFile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// 시험용 docker: build는 --iidfile 뒤의 경로에 tc.write를 하고, 태그 조회에는 다른 이미지를 답한다.
-			bin := t.TempDir()
-			stub := `#!/bin/sh
-case "$1" in
+			stubCommands(t, map[string]string{"docker": `case "$1" in
   build) while [ $# -gt 0 ]; do if [ "$1" = --iidfile ]; then ` + tc.write + `; fi; shift; done ;;
   image) printf '%s\n' 'sha256:other' ;;
   *) exit 1 ;;
-esac
-`
-			if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+esac`})
 
 			got, err := (&Builder{WorkDir: t.TempDir()}).Build(t.Context(), deploy.BuildRequest{
 				RepoURL: work, Branch: "main", CommitSHA: sha, AppName: "blog", DeploymentID: 1,
@@ -255,6 +210,37 @@ esac
 			}
 		})
 	}
+}
+
+// isolateGit은 사용자와 시스템의 git 설정이 시험에 끼어들지 않게 한다.
+func isolateGit(t *testing.T) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+// dockerfileRepo는 Dockerfile 하나를 커밋한 저장소를 만들고 그 경로와 커밋을 돌려준다.
+func dockerfileRepo(t *testing.T) (dir, sha string) {
+	t.Helper()
+	dir = t.TempDir()
+	git(t, "", "init", "--quiet", "--initial-branch=main", dir)
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "Dockerfile")
+	return dir, commit(t, dir, "app")
+}
+
+// stubCommands는 PATH 앞에 시험용 명령을 둔다. scripts는 명령 이름과 그 셸 스크립트 본문이다.
+func stubCommands(t *testing.T, scripts map[string]string) {
+	t.Helper()
+	bin := t.TempDir()
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func commit(t *testing.T, dir, message string) string {

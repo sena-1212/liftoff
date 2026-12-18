@@ -213,54 +213,10 @@ func TestSupersedeKeepsOnlyLastPush(t *testing.T) {
 	}
 }
 
-// 기준 17: 에이전트가 연결되지 않은 머신의 앱에 push 세 건이 오면 작업은 사유와 함께 대기로 남고,
-// 에이전트가 연결되면 마지막 커밋만 빌드·전환된다.
-func TestAgentOfflineQueuesWithReason(t *testing.T) {
-	s := newSystem(t, systemOptions{noAgent: true})
-	repo := newRepo(t)
-	v1 := repo.commitApp(sampleConfig{})
-	v2, v3 := repo.commit("second"), repo.commit("third")
-	app := s.registerApp(repo, appPort, appHealthPath)
-	host := app + ".localhost"
-
-	id1, id2, id3 := s.push(repo, v1), s.push(repo, v2), s.push(repo, v3)
-	eventually(t, 15*time.Second, "the waiting reason to appear", func() bool {
-		rec := s.record(app, id3)
-		return rec.Status == "queued" && rec.WaitingReason != nil && *rec.WaitingReason != ""
-	})
-	time.Sleep(3 * time.Second)
-	for id, want := range map[int64]string{id1: "skipped", id2: "skipped", id3: "queued"} {
-		if got := s.record(app, id).Status; got != want {
-			t.Fatalf("deployment %d is %s without an agent, want %s", id, got, want)
-		}
-	}
-	if n := s.commandCount(id3, "build"); n != 0 {
-		t.Fatalf("%d build commands were created without an agent", n)
-	}
-	if got := requestApp(t, host, "/"); got.Status != http.StatusNotFound {
-		t.Fatalf("app answered %d without an agent, want 404", got.Status)
-	}
-
-	s.agent = s.startAgent("agent", s.serverURL, s.token)
-	rec := s.waitStatus(app, id3, "succeeded", 90*time.Second)
-	if rec.WaitingReason != nil {
-		t.Fatalf("waiting reason %q remains on a finished deployment", *rec.WaitingReason)
-	}
-	if got := requestApp(t, host, "/"); got.SHA != v3 {
-		t.Fatalf("app answered %+v, want the last commit %s", got, v3)
-	}
-	for _, id := range []int64{id1, id2} {
-		if b, st := s.commandCount(id, "build"), s.record(app, id).Status; b != 0 || st != "skipped" {
-			t.Fatalf("deployment %d: %d build commands, status %s; want none and skipped", id, b, st)
-		}
-	}
-	if b, sw := s.commandCount(id3, "build"), s.commandCount(id3, "switch"); b != 1 || sw != 1 {
-		t.Fatalf("last deployment has %d build and %d switch commands, want 1 and 1", b, sw)
-	}
-}
-
 // 기준 16: Liftoff 서버를 모두 멈춰도 앱은 계속 응답한다. 다시 켜면 그 전에 대기 중이던 작업이 실행되고
 // 다음 배포도 성공한다.
+// 기준 17: 에이전트가 연결되지 않은 머신의 앱에 온 push는 사유와 함께 대기로 남고, 에이전트가 연결되면 배포된다.
+// (대기 중에는 마지막 push만 남는 것은 TestSupersedeKeepsOnlyLastPush가 확인한다.)
 func TestServersDownAppKeepsServing(t *testing.T) {
 	s := newSystem(t, systemOptions{servers: 2})
 	repo := newRepo(t)
@@ -296,7 +252,9 @@ func TestServersDownAppKeepsServing(t *testing.T) {
 
 	s.startServers()
 	s.agent = s.startAgent("agent-restarted", s.serverURL, s.token)
-	s.waitStatus(app, id2, "succeeded", 90*time.Second)
+	if rec := s.waitStatus(app, id2, "succeeded", 90*time.Second); rec.WaitingReason != nil {
+		t.Fatalf("waiting reason %q remains on a finished deployment", *rec.WaitingReason)
+	}
 	if got := requestApp(t, host, "/"); got.SHA != v2 {
 		t.Fatalf("app answered %+v after the servers came back, want %s", got, v2)
 	}

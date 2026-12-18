@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -904,15 +903,21 @@ func TestClaimTurnSkipsBuildWorkOnBusyMachine(t *testing.T) {
 	}
 }
 
-// 몰린 배포가 같은 폴링의 free_builds를 그대로 통과하지 못한다. 시작할 때마다 빌드 자리 하나를 예약한다.
-func TestStartNextReservesBuildSlots(t *testing.T) {
+// StartNext는 시작할 때마다 빌드 자리 하나를 예약하고, 예약하지 못하면 시작하지 않는다. 준비 확인은 통과했는데 그 사이
+// 다른 서버가 마지막 자리를 가져간 경우는 예약 UPDATE의 `free_builds > 0` 조건이 막는다. 그 순서를 운에 맡기지 않으려고
+// 다른 트랜잭션이 자리를 가져가고 커밋하지 않은 채 두어, StartNext가 그 행 잠금을 기다리는 것을 본 뒤에 커밋한다.
+func TestStartNextDoesNotStartWhenTheLastBuildSlotIsTakenFirst(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 8, Builds: 2}); err != nil {
-		t.Fatal(err)
+	oneSlot := func() {
+		t.Helper()
+		if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 8, Builds: 1}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	oneSlot()
 	var turns []queue.Turn
-	for _, name := range []string{"blog", "shop", "wiki"} {
+	for _, name := range []string{"blog", "shop"} {
 		f.push(f.app(name))
 		turn := f.claimWith(workOnly)
 		if turn == nil {
@@ -920,80 +925,64 @@ func TestStartNextReservesBuildSlots(t *testing.T) {
 		}
 		turns = append(turns, *turn)
 	}
-	started := 0
-	for _, turn := range turns {
-		job, err := f.q.StartNext(ctx, turn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if job != nil {
-			started++
-		}
+
+	// 다른 서버가 마지막 자리를 예약했고 아직 커밋하지 않았다.
+	other, err := f.st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if started != 2 {
-		t.Fatalf("started %d builds with two free build slots, want 2", started)
+	defer other.Rollback(context.Background())
+	var otherPID int
+	if err := other.QueryRow(ctx, `
+		WITH taken AS (UPDATE machines SET free_builds = free_builds - 1 WHERE id = $1 RETURNING 1)
+		SELECT pg_backend_pid() FROM taken`, f.machine()).Scan(&otherPID); err != nil {
+		t.Fatal(err)
+	}
+	type started struct {
+		job *queue.Job
+		err error
+	}
+	result := make(chan started, 1)
+	go func() {
+		job, err := f.q.StartNext(ctx, turns[0])
+		result <- started{job, err}
+	}()
+	// 커밋 전의 값(자리 1)으로 준비 확인을 통과한 StartNext가 예약 UPDATE에서 그 행을 기다린다.
+	deadline := time.Now().Add(10 * time.Second)
+	for !f.query(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))`, otherPID) {
+		select {
+		case got := <-result:
+			t.Fatalf("StartNext = %+v, %v before the other server committed; want it to wait for the machine row", got.job, got.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("StartNext did not wait for the machine row")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := other.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-result; got.err != nil || got.job != nil {
+		t.Fatalf("StartNext after the last build slot was taken = %+v, %v; want nil", got.job, got.err)
+	}
+	if !f.query(`SELECT count(*) = 2 FROM deployments WHERE status = 'queued'`) {
+		t.Fatal("the deployment without a build slot must stay queued")
 	}
 	if !f.query(`SELECT free_builds = 0 FROM machines WHERE id = $1`, f.machine()) {
-		t.Fatal("free_builds was not reserved down to 0")
-	}
-	if n := f.query(`SELECT count(*) = 1 FROM deployments WHERE status = 'queued'`); !n {
-		t.Fatal("the deployment without a slot must stay queued")
+		t.Fatal("free_builds is not 0 after the other server took the slot")
 	}
 
-	// 빌드 자리를 알리지 않는 옛 에이전트의 머신은 막지 않는다.
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	job, err := f.q.StartNext(ctx, turns[2])
-	if err != nil || job == nil {
-		t.Fatalf("StartNext on a machine with unknown build slots = %+v, %v; want a job", job, err)
-	}
-}
-
-// 빌드 자리가 하나인 머신에서 여러 앱의 배포가 동시에 시작돼도 하나만 시작한다. 모두 준비 검사를 통과한 뒤에는
-// 예약 UPDATE의 `free_builds > 0` 조건이 막는다.
-func TestStartNextReservesOneBuildSlotConcurrently(t *testing.T) {
-	f := newFixture(t)
-	ctx := t.Context()
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 16, Builds: 1}); err != nil {
-		t.Fatal(err)
-	}
-	const apps = 8
-	var turns []queue.Turn
-	for i := range apps {
-		f.push(f.app(fmt.Sprintf("app%d", i)))
-		turn := f.claimWith(workOnly)
-		if turn == nil {
-			t.Fatalf("no work turn for app%d", i)
-		}
-		turns = append(turns, *turn)
-	}
-	start := make(chan struct{})
-	results := make(chan *queue.Job, apps)
-	errs := make(chan error, apps)
-	for _, turn := range turns {
-		go func() {
-			<-start
-			job, err := f.q.StartNext(ctx, turn)
-			results <- job
-			errs <- err
-		}()
-	}
-	close(start)
-	started := 0
-	for range apps {
-		if job := <-results; job != nil {
-			started++
-		}
-		if err := <-errs; err != nil {
-			t.Fatal(err)
-		}
-	}
-	if started != 1 {
-		t.Fatalf("started %d builds with one free build slot, want 1", started)
+	// 자리가 다시 나면 같은 차례로 시작하고, 그 시작이 자리를 예약해 다음 앱은 시작하지 못한다.
+	oneSlot()
+	if job, err := f.q.StartNext(ctx, turns[0]); err != nil || job == nil {
+		t.Fatalf("StartNext with a free build slot = %+v, %v; want a job", job, err)
 	}
 	if !f.query(`SELECT free_builds = 0 FROM machines WHERE id = $1`, f.machine()) {
 		t.Fatal("free_builds is not 0 after the reservation")
+	}
+	if job, err := f.q.StartNext(ctx, turns[1]); err != nil || job != nil {
+		t.Fatalf("StartNext after the slot was reserved = %+v, %v; want nil", job, err)
 	}
 }
 
@@ -1088,6 +1077,7 @@ func TestPollSubtractsEachStartedBuildOnce(t *testing.T) {
 			t.Fatalf("free_builds is not %d", want)
 		}
 	}
+	freeBuilds(1) // 다음 폴링이 잔여량을 다시 계산하기 전에 예약량을 확인한다.
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
 		t.Fatal(err)
 	}

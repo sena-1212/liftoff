@@ -20,58 +20,36 @@ func payloadOf[T any](t *testing.T, cmd queue.Command) T {
 	return v
 }
 
-// 앱에 정한 헬스체크 대기는 전환 명령의 내용으로 에이전트에 간다. 컨테이너는 그것을 만든 배포가 정한 종료 대기로 멈추므로,
-// 이전 컨테이너를 지우는 명령에는 이전 배포의 값이 실린다(그 사이에 앱의 값을 바꿔도 그대로다).
-// 정하지 않은 앱은 값을 싣지 않아 에이전트가 자기 설정을 쓴다.
+// 작업이 실은 헬스체크 대기는 전환 명령에, 이전 컨테이너의 종료 대기는 삭제 명령에 실려 에이전트에 간다.
+// 값을 시작할 때 고정하는 것과 정하지 않은 앱의 0은 queue 시험이, 이전 컨테이너에 어느 값을 쓰는지는 deploy 시험이 확인한다.
 func TestRunnerSendsAppTimeoutsToTheAgent(t *testing.T) {
 	f := startRunner(t, func(r *Runner) {})
-	tuned, plain := f.app("tuned"), f.app("plain")
-	deploySeconds, stopSeconds := 45, 20
-	if _, err := f.st.UpdateApp(context.Background(), tuned.Name,
-		store.AppUpdate{DeployTimeoutSeconds: &deploySeconds, StopTimeoutSeconds: &stopSeconds}); err != nil {
-		t.Fatal(err)
+	app := f.app("tuned")
+	deploySeconds := 45
+	for _, stopSeconds := range []int{20, 3} { // 두 번째 배포가 첫 컨테이너를 지울 때는 20초를 쓴다.
+		if _, err := f.st.UpdateApp(context.Background(), app.Name,
+			store.AppUpdate{DeployTimeoutSeconds: &deploySeconds, StopTimeoutSeconds: &stopSeconds}); err != nil {
+			t.Fatal(err)
+		}
+		id := f.push(app)
+		f.eventually("deployment succeeds", func() bool { return f.status(id) == "succeeded" })
 	}
+	f.eventually("previous container is removed", func() bool {
+		return len(f.agent.commandsOf(queue.CommandRemove, app.Name)) > 0
+	})
 
-	for _, app := range []store.App{tuned, plain} {
-		first := f.push(app)
-		f.eventually(app.Name+" first deployment succeeds", func() bool { return f.status(first) == "succeeded" })
-		if app.Name == "tuned" {
-			// 첫 배포가 만든 컨테이너를 두 번째 배포가 교체한다. 그 전에 앱의 값을 바꿔도 첫 컨테이너는 자기 값으로 멈춘다.
-			changed := 3
-			if _, err := f.st.UpdateApp(context.Background(), app.Name, store.AppUpdate{StopTimeoutSeconds: &changed}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		second := f.push(app)
-		f.eventually(app.Name+" second deployment succeeds", func() bool { return f.status(second) == "succeeded" })
-		f.eventually(app.Name+" previous container is removed", func() bool {
-			return len(f.agent.commandsOf(queue.CommandRemove, app.Name)) > 0
-		})
+	switches := f.agent.commandsOf(queue.CommandSwitch, app.Name)
+	if len(switches) != 2 {
+		t.Fatalf("%d switch commands, want 2", len(switches))
 	}
-
-	wantDeploy, wantStop := 45*time.Second, 20*time.Second
-	for _, cmd := range f.agent.commandsOf(queue.CommandSwitch, "tuned") {
-		if got := payloadOf[agent.SwitchPayload](t, cmd).DeployTimeout; got != wantDeploy {
-			t.Errorf("tuned switch DeployTimeout = %s, want %s", got, wantDeploy)
+	for _, cmd := range switches {
+		if got := payloadOf[agent.SwitchPayload](t, cmd).DeployTimeout; got != 45*time.Second {
+			t.Errorf("switch DeployTimeout = %s, want 45s", got)
 		}
 	}
-	removes := f.agent.commandsOf(queue.CommandRemove, "tuned")
-	if len(removes) == 0 {
-		t.Fatal("tuned: no remove command")
-	}
-	for _, cmd := range removes {
-		if got := payloadOf[agent.RemovePayload](t, cmd).StopTimeout; got != wantStop {
-			t.Errorf("tuned remove StopTimeout = %s, want %s (the value of the deployment that made the container)", got, wantStop)
-		}
-	}
-	for _, cmd := range f.agent.commandsOf(queue.CommandSwitch, "plain") {
-		if got := payloadOf[agent.SwitchPayload](t, cmd).DeployTimeout; got != 0 {
-			t.Errorf("plain switch DeployTimeout = %s, want 0 (the agent's own setting)", got)
-		}
-	}
-	for _, cmd := range f.agent.commandsOf(queue.CommandRemove, "plain") {
-		if got := payloadOf[agent.RemovePayload](t, cmd).StopTimeout; got != 0 {
-			t.Errorf("plain remove StopTimeout = %s, want 0 (the agent's own setting)", got)
+	for _, cmd := range f.agent.commandsOf(queue.CommandRemove, app.Name) {
+		if got := payloadOf[agent.RemovePayload](t, cmd).StopTimeout; got != 20*time.Second {
+			t.Errorf("remove StopTimeout = %s, want 20s", got)
 		}
 	}
 }

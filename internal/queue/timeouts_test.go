@@ -23,16 +23,12 @@ func TestDeployJobHost(t *testing.T) {
 	}
 }
 
-// 작업 차례를 잡을 때 앱에 정한 헬스체크 대기와 종료 대기를 읽는다. 정하지 않았으면 0이다. 진행 중인 작업은 잡을 때 읽은
-// 값으로 끝까지 가고, 그 뒤에 바꾼 값은 다음 작업 차례부터 쓴다.
+// 시작한 작업은 앱에 정한 헬스체크 대기와 종료 대기를 싣고, 정하지 않았으면 0이다. 서비스 중인 배포의 값은 그 배포가
+// 시작할 때 고정한 것이어서, 그 뒤에 앱의 값을 바꿔도 다음 차례가 읽는 서비스 중인 배포의 대기는 그대로다.
 func TestJobCarriesAppTimeouts(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
 	blog, shop := f.app("blog"), f.app("shop")
-	deploySeconds, stopSeconds := 45, 20
-	if _, err := f.st.UpdateApp(ctx, blog.Name, store.AppUpdate{DeployTimeoutSeconds: &deploySeconds, StopTimeoutSeconds: &stopSeconds}); err != nil {
-		t.Fatal(err)
-	}
+	f.patchTimeouts(blog.Name, ptr(45), ptr(20))
 
 	// 정하지 않은 앱
 	f.serve(shop)
@@ -52,26 +48,12 @@ func TestJobCarriesAppTimeouts(t *testing.T) {
 	if dj := job.DeployJob(""); dj.DeployTimeout != 45*time.Second || dj.StopTimeout != 20*time.Second {
 		t.Fatalf("deploy job timeouts = %s and %s, want 45s and 20s", dj.DeployTimeout, dj.StopTimeout)
 	}
-	// 진행 중에 바꿔도 이 작업은 그대로이고, 다음 작업 차례가 바뀐 값을 읽는다.
-	changed := 100
-	if _, err := f.st.UpdateApp(ctx, blog.Name, store.AppUpdate{DeployTimeoutSeconds: &changed}); err != nil {
-		t.Fatal(err)
-	}
-	if job.DeployTimeout != 45*time.Second {
-		t.Fatal("a running job's timeout changed")
-	}
+	// 진행 중에 앱의 값을 바꿔도, 서비스하게 된 이 배포의 대기는 시작할 때의 값이다.
+	f.patchTimeouts(blog.Name, ptr(100), nil)
 	f.finish(*job, deploy.Succeeded)
-	f.push(blog)
 	turn := f.turn()
-	if turn == nil || turn.ServingDeployTimeout != 45*time.Second {
-		t.Fatalf("recovery turn = %+v, want serving timeout of 45s", turn)
-	}
-	next, err := f.q.StartNext(ctx, *turn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next == nil || next.DeployTimeout != 100*time.Second || next.StopTimeout != 20*time.Second {
-		t.Fatalf("next job = %+v, want deploy 100s and stop 20s", next)
+	if turn == nil || turn.ServingID != job.DeploymentID || turn.ServingDeployTimeout != 45*time.Second {
+		t.Fatalf("turn = %+v, want the serving deployment %d with its pinned 45s", turn, job.DeploymentID)
 	}
 }
 

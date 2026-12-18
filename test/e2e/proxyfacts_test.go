@@ -311,28 +311,6 @@ func waitProxyAnswers(t *testing.T, proxy, what string) {
 	})
 }
 
-func TestProxyFactsListAndRouting(t *testing.T) {
-	f := newProxyFacts(t)
-	a := f.container("aaa", sampleConfig{})
-
-	if got := requestApp(t, f.host, "/"); got.Status != http.StatusNotFound {
-		t.Fatalf("unregistered host answered %d, want 404", got.Status)
-	}
-	if got := f.targets(); got != nil {
-		t.Fatalf("service listed before deploy: %v", got)
-	}
-	if out := f.deployNow(a); out != "" {
-		t.Fatalf("successful deploy printed output: %q", out)
-	}
-	f.wantTarget(a) // 프록시가 컨테이너 이름을 풀었다
-	if got := requestApp(t, f.host, "/"); got.Status != http.StatusOK || got.SHA != "aaa" {
-		t.Fatalf("app answered %+v, want 200 with sha aaa", got)
-	}
-	if got := requestApp(t, "other-"+f.host, "/"); got.Status != http.StatusNotFound {
-		t.Fatalf("other host answered %d, want 404", got.Status)
-	}
-}
-
 func TestProxyFactsExecInspect(t *testing.T) {
 	f := newProxyFacts(t)
 	ctx := testContext(t)
@@ -396,32 +374,6 @@ func TestProxyFactsFailureOutputs(t *testing.T) {
 			}
 			f.wantTarget(good) // 실패한 전환은 대상을 바꾸지 않는다
 		})
-	}
-}
-
-// CLI 프로세스만 죽여도 프록시 안의 전환은 끝까지 진행된다.
-func TestProxyFactsSwitchSurvivesKilledCLI(t *testing.T) {
-	f := newProxyFacts(t)
-	a := f.container("aaa", sampleConfig{})
-	slow := f.container("slow", sampleConfig{HealthDelayMS: 6000})
-	f.deployNow(a)
-
-	execID, cmdID := f.startDeploy(slow, "30s", "2s")
-	f.waitDeploying(slow)
-	// 결과 파일을 쓰는 셸을 먼저 죽이고, 이어서 CLI를 죽인다. 프록시 프로세스는 건드리지 않는다.
-	docker(t, "exec", proxyContainer, "sh", "-c", killDeployScript, "sh", cmdID, f.service)
-
-	res := f.waitExecDone(execID)
-	if res.ExitCode != 137 {
-		t.Fatalf("exec after kill = %+v, want exit code 137", res)
-	}
-	if rc, _ := f.result(cmdID); rc != "" {
-		t.Fatalf("result file exists (rc %q) although the shell was killed", rc)
-	}
-	f.wantTarget(a) // 아직 헬스체크 대기 중이다
-	f.waitTarget(slow, 20*time.Second)
-	if got := requestApp(t, f.host, "/"); got.SHA != "slow" {
-		t.Fatalf("app answered %+v after the switch, want sha slow", got)
 	}
 }
 

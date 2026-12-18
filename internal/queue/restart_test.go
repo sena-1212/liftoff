@@ -281,7 +281,7 @@ func TestOpenRestartBlocksDeploymentAcrossTurns(t *testing.T) {
 				if err := peer.ReleaseTurn(ctx, *got, -1, 0, ""); err != nil {
 					t.Fatal(err)
 				}
-				if got, err := peer.ClaimNext(ctx); err != nil || got != nil {
+				if got, err := startWork(ctx, peer); err != nil || got != nil {
 					t.Fatalf("peer claimed deployment before confirmed restart result: %+v, %v", got, err)
 				}
 			}
@@ -296,7 +296,7 @@ func TestOpenRestartBlocksDeploymentAcrossTurns(t *testing.T) {
 				t.Fatal("waiting deployment does not explain the restart fence")
 			}
 			f.finishRestart(commandID, queue.OutcomeOK)
-			job, err := peer.ClaimNext(ctx)
+			job, err := startWork(ctx, peer)
 			if err != nil || job == nil || job.DeploymentID != next.ID {
 				t.Fatalf("peer could not claim queued deployment after restart result: %+v, %v", job, err)
 			}

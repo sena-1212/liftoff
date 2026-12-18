@@ -120,28 +120,35 @@ func command(t *testing.T, id, kind string, payload any) CommandMessage {
 	return CommandMessage{ID: id, Kind: kind, Payload: data}
 }
 
-// runAgent는 에이전트를 돌려 결과 want건을 받을 때까지(또는 잠깐) 기다린 뒤 멈춘다.
-func runAgent(t *testing.T, server *fakeServer, runtime *deploy.FakeRuntime, proxy *fakeProxy, builder deploy.Builder, want int) {
+// runUntil은 a를 돌려 결과 want건을 받은 뒤 멈춘다. 결과 하나를 wait까지 기다린다. want가 0이면 실행하지 않는지 볼
+// 시간을 잠깐 준 뒤 멈춘다.
+func runUntil(t *testing.T, a *Agent, done <-chan struct{}, want int, wait time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &Agent{
-		Server: server, Builder: builder, Runtime: runtime, Proxy: proxy,
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
 	finished := make(chan struct{})
 	go func() { a.Run(ctx); close(finished) }()
 	for i := 0; i < want; i++ {
 		select {
-		case <-server.done:
-		case <-time.After(5 * time.Second):
+		case <-done:
+		case <-time.After(wait):
 			t.Fatalf("only %d of %d results arrived", i, want)
 		}
 	}
 	if want == 0 {
-		time.Sleep(300 * time.Millisecond) // 실행하지 않는지 볼 시간을 준다
+		time.Sleep(300 * time.Millisecond)
 	}
 	cancel()
 	<-finished
+}
+
+// runAgent는 가짜 구현들로 된 에이전트를 돌려 결과 want건을 받은 뒤 멈춘다.
+func runAgent(t *testing.T, server *fakeServer, runtime *deploy.FakeRuntime, proxy ProxyDriver, builder deploy.Builder, want int) {
+	t.Helper()
+	a := &Agent{
+		Server: server, Builder: builder, Runtime: runtime, Containers: runtime, Proxy: proxy,
+		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	runUntil(t, a, server.done, want, 5*time.Second)
 }
 
 func TestAgentExecutesGrantedCommands(t *testing.T) {
@@ -307,22 +314,11 @@ func TestAgentObserveAndSweep(t *testing.T) {
 			RemoveUnlessProxy: map[string]string{"liftoff-blog-4": "proxy-1", "liftoff-blog-1": "proxy-0"},
 		}),
 	)
-	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: proxy,
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	for i := 0; i < 2; i++ {
-		select {
-		case <-server.done:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("only %d of 2 results arrived", i)
-		}
-	}
-	cancel()
-	<-finished
+	runUntil(t, a, server.done, 2, 5*time.Second)
 
 	var obs SwitchResult
 	json.Unmarshal(server.results["c-observe"].Result, &obs)
@@ -357,7 +353,7 @@ func TestSweepRemovesOnlyCandidates(t *testing.T) {
 		runtime.Start(context.Background(), deploy.ContainerSpec{Name: deploy.ContainerName("blog", id), AppID: 7, AppName: "blog"})
 	}
 	server := newFakeServer(true, command(t, "c-sweep", KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-2"}}))
-	runSwitchAgent(t, server, runtime, &fakeProxy{targets: []string{"other"}}, 1)
+	runAgent(t, server, runtime, &fakeProxy{targets: []string{"other"}}, &deploy.FakeBuilder{}, 1)
 
 	var swept SweepResult
 	json.Unmarshal(server.results["c-sweep"].Result, &swept)
@@ -379,7 +375,6 @@ func TestSweepRemovesOnlyCandidates(t *testing.T) {
 func TestAgentDoesNotStartAfterGrantWindow(t *testing.T) {
 	server := newFakeServer(true, command(t, "c-start", KindStart, deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}))
 	runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{}
-	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: proxy,
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -390,15 +385,7 @@ func TestAgentDoesNotStartAfterGrantWindow(t *testing.T) {
 			}
 		},
 	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	select {
-	case <-server.done:
-	case <-time.After(grantWindow + 5*time.Second):
-		t.Fatal("no result arrived")
-	}
-	cancel()
-	<-finished
+	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
 	if got := server.results["c-start"]; got.Outcome != OutcomeFailed || !strings.Contains(got.Reason, "not started") {
 		t.Fatalf("result = %+v, want a failure saying it was not started", got)
 	}

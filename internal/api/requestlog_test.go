@@ -140,43 +140,6 @@ func TestRequestLogUsesFinalStatusAfterInformational(t *testing.T) {
 	}
 }
 
-// 핸들러가 panic해도 요청 로그가 요청 ID와 함께 남고, panic은 net/http까지 그대로 올라간다.
-func TestRequestLogOnPanic(t *testing.T) {
-	var buf bytes.Buffer
-	log, err := logging.New(&buf, "debug", "json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &Server{log: log}
-	handler := s.logRequests(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
-	resp := httptest.NewRecorder()
-	func() {
-		defer func() {
-			if got := recover(); got != http.ErrAbortHandler {
-				t.Errorf("recovered %v, want http.ErrAbortHandler", got)
-			}
-		}()
-		handler.ServeHTTP(resp, httptest.NewRequest("GET", "/apps/blog", nil))
-	}()
-
-	var line map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &line); err != nil {
-		t.Fatalf("want one JSON log line: %v\n%s", err, buf.String())
-	}
-	request, _ := line["request"].(map[string]any)
-	stack, _ := line["stack"].(string)
-	if line["level"] != "ERROR" || line["msg"] != "request panicked" || line["panic"] != "boom" ||
-		request["path"] != "/apps/blog" || !strings.Contains(stack, "TestRequestLogOnPanic") {
-		t.Errorf("panic line = %v", line)
-	}
-	if id, _ := line["request_id"].(string); id == "" || resp.Header().Get("X-Request-Id") != id {
-		t.Errorf("request_id %q, response header %q", id, resp.Header().Get("X-Request-Id"))
-	}
-	if _, ok := request["status"]; ok {
-		t.Errorf("a status was logged though no response was written: %v", request)
-	}
-}
-
 // lockedBuffer는 서버 고루틴이 쓰고 시험이 읽는 버퍼다.
 type lockedBuffer struct {
 	mu  sync.Mutex
@@ -195,7 +158,8 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// panic으로 끝난 요청은 요청 로그에 한 번만 스택이 남고, net/http의 ErrorLog에는 남지 않아야 한다.
+// panic으로 끝난 요청은 요청 로그에 요청 ID·경로와 함께 한 번만 스택이 남고, net/http의 ErrorLog에는 남지 않아야 한다
+// (panic은 http.ErrAbortHandler로 바꿔 올린다). 응답을 쓰지 못했으므로 상태 코드는 적지 않는다.
 func TestRequestLogPanicOnRealServer(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -242,8 +206,13 @@ func TestRequestLogPanicOnRealServer(t *testing.T) {
 				}
 				panicked++
 				stack, _ := line["stack"].(string)
-				if line["level"] != "ERROR" || line["request_id"] != "req-1" || line["panic"] != "boom" || !strings.Contains(stack, "goroutine") {
+				request, _ := line["request"].(map[string]any)
+				if line["level"] != "ERROR" || line["request_id"] != "req-1" || line["panic"] != "boom" ||
+					request["path"] != "/apps/blog" || !strings.Contains(stack, "goroutine") {
 					t.Errorf("panic line = %v", line)
+				}
+				if _, ok := request["status"]; ok {
+					t.Errorf("a status was logged though no response was written: %v", request)
 				}
 			}
 			if want := map[bool]int{true: 1, false: 0}[c.wantStack]; panicked != want {
@@ -273,6 +242,9 @@ func TestRequestLogClientIP(t *testing.T) {
 		{"IPv4", header, []string{"203.0.113.7"}, "203.0.113.7"},
 		{"IPv6", header, []string{"2001:db8::1"}, "2001:db8::1"},
 		{"configured name in another case", "cf-connecting-ip", []string{"203.0.113.7"}, "203.0.113.7"},
+		// 설정한 이름의 헤더만 읽는다. 다른 프록시 헤더에 IP가 있어도 따르지 않는다.
+		{"another header is configured", "X-Forwarded-For", []string{"203.0.113.7"}, peer},
+		{"configured header wins", "X-Real-IP", []string{"203.0.113.7"}, "203.0.113.9"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var buf bytes.Buffer
@@ -285,6 +257,7 @@ func TestRequestLogClientIP(t *testing.T) {
 			for _, v := range c.values {
 				req.Header.Add(header, v)
 			}
+			req.Header.Set("X-Real-IP", "203.0.113.9")
 			s.logRequests(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), req)
 
 			var line map[string]any
@@ -300,41 +273,6 @@ func TestRequestLogClientIP(t *testing.T) {
 				if v != "" && v != c.want && strings.Contains(buf.String(), v) {
 					t.Errorf("the log contains the header value %q:\n%s", v, buf.String())
 				}
-			}
-		})
-	}
-}
-
-// 설정한 이름의 헤더만 읽는다. 다른 프록시 헤더에 다른 IP가 있어도 따르지 않는다.
-func TestRequestLogClientIPUsesConfiguredHeader(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		headers map[string]string
-		want    string
-	}{
-		{"configured header", map[string]string{"X-Real-IP": "198.51.100.4", "CF-Connecting-IP": "203.0.113.7"}, "198.51.100.4"},
-		{"only another header", map[string]string{"CF-Connecting-IP": "203.0.113.7"}, "192.0.2.1"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			logger, err := logging.New(&buf, "debug", "json")
-			if err != nil {
-				t.Fatal(err)
-			}
-			s := &Server{log: logger, ClientIPHeader: "X-Real-IP"}
-			req := httptest.NewRequest("GET", "/apps/blog", nil)
-			for k, v := range c.headers {
-				req.Header.Set(k, v)
-			}
-			s.logRequests(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), req)
-
-			var line map[string]any
-			if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &line); err != nil {
-				t.Fatalf("want one JSON log line: %v\n%s", err, buf.String())
-			}
-			request, _ := line["request"].(map[string]any)
-			if request["client_ip"] != c.want {
-				t.Errorf("client_ip = %v, want %s", request["client_ip"], c.want)
 			}
 		})
 	}

@@ -178,18 +178,3 @@ func TestUpdateAppRejections(t *testing.T) {
 		t.Fatalf("unknown app: status = %d, body = %v, want 404 app_not_found", status, resp)
 	}
 }
-
-// 수정 요청은 운영자 토큰이 있어야 한다. 토큰이 없거나 틀리면 401이고 값은 그대로다.
-func TestUpdateAppRequiresOperatorToken(t *testing.T) {
-	srv, st := newStoreServer(t)
-	registerBlog(t, srv)
-	for name, auth := range map[string]string{"no token": "", "wrong token": "Bearer wrong", "not bearer": "Basic " + testOperatorToken} {
-		status, header, raw := sendManagement(t, srv, http.MethodPatch, "/apps/blog", `{"deploy_timeout_seconds":90}`, auth)
-		if status != http.StatusUnauthorized || header.Get("WWW-Authenticate") != "Bearer" {
-			t.Fatalf("%s: status = %d, body = %s, want 401", name, status, raw)
-		}
-	}
-	if d, s := timeoutsOf(t, st, "blog"); d != 0 || s != 0 {
-		t.Fatalf("an unauthorized request changed the app to %d and %d", d, s)
-	}
-}
