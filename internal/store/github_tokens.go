@@ -47,9 +47,9 @@ func (s *Store) GitHubToken(ctx context.Context, userID int64) (StoredGitHubToke
 	var t StoredGitHubToken
 	err := s.pool.QueryRow(ctx, `
 		SELECT access_token, refresh_token,
-		       refresh_token IS NOT NULL AND COALESCE(expires_at <= now() + make_interval(secs => $2), false),
-		       COALESCE(refreshing_until > now(), false)
-		FROM github_tokens WHERE user_id = $1`, userID, githubTokenRefreshBefore.Seconds()).
+		       refresh_token IS NOT NULL AND COALESCE(expires_at <= coalesce($3::timestamptz, now()) + make_interval(secs => $2), false),
+		       COALESCE(refreshing_until > coalesce($3::timestamptz, now()), false)
+		FROM github_tokens WHERE user_id = $1`, userID, githubTokenRefreshBefore.Seconds(), s.Now()).
 		Scan(&t.AccessToken, &t.RefreshToken, &t.NeedsRefresh, &t.Refreshing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StoredGitHubToken{}, ErrNotFound
@@ -61,11 +61,11 @@ func (s *Store) GitHubToken(ctx context.Context, userID int64) (StoredGitHubToke
 func (s *Store) SaveGitHubToken(ctx context.Context, userID int64, t SealedGitHubToken) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO github_tokens (user_id, access_token, refresh_token, expires_at)
-		VALUES ($1, $2, $3, now() + make_interval(secs => $4))
+		VALUES ($1, $2, $3, coalesce($5::timestamptz, now()) + make_interval(secs => $4))
 		ON CONFLICT (user_id) DO UPDATE
 		SET access_token = EXCLUDED.access_token, refresh_token = EXCLUDED.refresh_token,
 		    expires_at = EXCLUDED.expires_at, refreshing_until = NULL`,
-		userID, t.AccessToken, t.RefreshToken, t.expiresInSeconds())
+		userID, t.AccessToken, t.RefreshToken, t.expiresInSeconds(), s.Now())
 	return err
 }
 
@@ -74,9 +74,9 @@ func (s *Store) SaveGitHubToken(ctx context.Context, userID int64, t SealedGitHu
 // ClaimGitHubTokenRefresh는 토큰을 갱신할 차례를 잡는다. 다른 서버가 갱신하고 있어도 false다.
 func (s *Store) ClaimGitHubTokenRefresh(ctx context.Context, userID int64, access []byte) (bool, error) {
 	return s.changeGitHubToken(ctx, `
-		UPDATE github_tokens SET refreshing_until = now() + make_interval(secs => $3)
-		WHERE user_id = $1 AND access_token = $2 AND COALESCE(refreshing_until <= now(), true)`,
-		userID, access, githubTokenRefreshLease.Seconds())
+		UPDATE github_tokens SET refreshing_until = coalesce($4::timestamptz, now()) + make_interval(secs => $3)
+		WHERE user_id = $1 AND access_token = $2 AND COALESCE(refreshing_until <= coalesce($4::timestamptz, now()), true)`,
+		userID, access, githubTokenRefreshLease.Seconds(), s.Now())
 }
 
 // ReleaseGitHubTokenRefresh는 갱신하지 못한 차례를 놓아, 다음 요청이 임대가 끝나기를 기다리지 않고 다시 갱신하게 한다.
@@ -89,9 +89,9 @@ func (s *Store) ReleaseGitHubTokenRefresh(ctx context.Context, userID int64, acc
 func (s *Store) ReplaceGitHubToken(ctx context.Context, userID int64, access []byte, t SealedGitHubToken) (bool, error) {
 	return s.changeGitHubToken(ctx, `
 		UPDATE github_tokens
-		SET access_token = $3, refresh_token = $4, expires_at = now() + make_interval(secs => $5), refreshing_until = NULL
+		SET access_token = $3, refresh_token = $4, expires_at = coalesce($6::timestamptz, now()) + make_interval(secs => $5), refreshing_until = NULL
 		WHERE user_id = $1 AND access_token = $2`,
-		userID, access, t.AccessToken, t.RefreshToken, t.expiresInSeconds())
+		userID, access, t.AccessToken, t.RefreshToken, t.expiresInSeconds(), s.Now())
 }
 
 // DeleteUnrefreshableGitHubToken은 GitHub가 갱신을 거절한 토큰을 지운다. 갱신할 차례를 잡은 서버가 부른다.
@@ -104,7 +104,7 @@ func (s *Store) DeleteUnrefreshableGitHubToken(ctx context.Context, userID int64
 func (s *Store) DeleteGitHubToken(ctx context.Context, userID int64, access []byte) (bool, error) {
 	return s.changeGitHubToken(ctx, `
 		DELETE FROM github_tokens
-		WHERE user_id = $1 AND access_token = $2 AND COALESCE(refreshing_until <= now(), true)`, userID, access)
+		WHERE user_id = $1 AND access_token = $2 AND COALESCE(refreshing_until <= coalesce($3::timestamptz, now()), true)`, userID, access, s.Now())
 }
 
 func (s *Store) changeGitHubToken(ctx context.Context, sql string, args ...any) (bool, error) {

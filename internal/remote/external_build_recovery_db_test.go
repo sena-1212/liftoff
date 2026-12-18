@@ -15,7 +15,7 @@ import (
 // 담당 서버가 차례를 잃은 뒤에 빌드가 성공해도 다음 배포의 결과를 바꾸지 못한다.
 func TestRunnerExternalBuildSurvivesServerLoss(t *testing.T) {
 	b := &fakeBuilder{hold: map[string]chan struct{}{}, ignoreCancel: true}
-	f := startRunner(t, func(r *Runner) {
+	f := startTimedRunner(t, func(r *Runner) {
 		r.Builder = b
 		r.Grace = time.Minute
 		r.Queue.Lease = time.Minute // 차례를 잃은 것을 알기 전에 빌드가 성공하게 한다
@@ -36,16 +36,16 @@ func TestRunnerExternalBuildSurvivesServerLoss(t *testing.T) {
 	// 먼저 종료 신호를 보내 담당 서버가 자기 만료 차례를 넘겨받지 못하게 한다.
 	f.stop()
 	stop, done := f.startServer(&Runner{
-		Queue: queue.New(f.st.Pool(), "server-2"), Builder: b,
+		Queue: queue.New(f.st, "server-2"), Builder: b,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond,
 	})
 	t.Cleanup(func() { stop(); <-done })
-	if _, err := f.st.Pool().Exec(t.Context(), `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, app.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(f.agent.q.Lease + time.Second)
 	f.eventually("the interrupted deployment is verifying", func() bool { return f.status(interrupted) == "verifying" })
 	next := f.push(app)
-	time.Sleep(500 * time.Millisecond)
+	f.eventually("the failed observation releases the turn", func() bool {
+		return f.query("SELECT turn_holder IS NULL AND retry_after IS NOT NULL FROM apps WHERE id=$1", app.ID)
+	})
 	if f.status(interrupted) != "verifying" || f.status(next) != "queued" {
 		t.Fatal("the interrupted deployment must stay verifying and the next deployment queued")
 	}
@@ -62,6 +62,7 @@ func TestRunnerExternalBuildSurvivesServerLoss(t *testing.T) {
 		t.Fatal("the first deployment stopped serving before settlement")
 	}
 
+	f.clock.Advance(retryDelay)
 	f.eventually("the next deployment succeeds", func() bool { return f.status(next) == "succeeded" })
 	// 확정 전에 다음 배포를 시작하지 않는다는 것은 이 시각 비교가 증명한다.
 	if !f.query(`SELECT old.status = 'failed' AND old.failure_stage = 'build' AND old.finished_at <= next.started_at
@@ -138,7 +139,7 @@ func TestRunnerShutdownDuringExternalBuild(t *testing.T) {
 			}
 
 			stop, done := f.startServer(&Runner{
-				Queue: queue.New(f.st.Pool(), "server-2"), Builder: b,
+				Queue: queue.New(f.st, "server-2"), Builder: b,
 				Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond,
 			})
 			t.Cleanup(func() { stop(); <-done })

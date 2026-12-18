@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
@@ -11,10 +12,15 @@ import (
 func TestIssueMachineTokenClearsAgentPresence(t *testing.T) {
 	st, _ := storetest.New(t)
 	ctx := context.Background()
-	if _, err := st.IssueMachineToken(ctx, "edge"); err != nil {
+	token, err := st.IssueMachineToken(ctx, "edge")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, `UPDATE machines SET agent_instance_id = 'old-agent', agent_seen_at = now() WHERE name = 'edge'`); err != nil {
+	machine, err := st.MachineByToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.New(st, "server").Poll(ctx, machine, "old-agent", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.IssueMachineToken(ctx, "edge"); err != nil {

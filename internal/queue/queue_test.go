@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
@@ -17,15 +18,27 @@ import (
 )
 
 type fixture struct {
-	t  *testing.T
-	st *store.Store
-	q  *queue.Queue
-	n  atomic.Int64
+	clock *storetest.Clock
+	t     *testing.T
+	st    *store.Store
+	q     *queue.Queue
+	n     atomic.Int64
 }
 
 func newFixture(t *testing.T) *fixture {
+	return setupFixture(t, false)
+}
+
+func newTimedFixture(t *testing.T) *fixture {
+	return setupFixture(t, true)
+}
+
+func setupFixture(t *testing.T, timed bool) *fixture {
 	st, _ := storetest.New(t)
-	f := &fixture{t: t, st: st, q: queue.New(st.Pool(), "server-1")}
+	f := &fixture{t: t, st: st, q: queue.New(st, "server-1")}
+	if timed {
+		f.clock = storetest.Freeze(st)
+	}
 	f.connectAgent()
 	return f
 }
@@ -219,7 +232,7 @@ func TestClaimConcurrently(t *testing.T) {
 		wg       sync.WaitGroup
 	)
 	for w := 0; w < workers; w++ {
-		q := queue.New(f.st.Pool(), fmt.Sprintf("server-%d", w))
+		q := queue.New(f.st, fmt.Sprintf("server-%d", w))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -472,14 +485,11 @@ func TestConcurrentPushesLeaveOneQueued(t *testing.T) {
 
 // 요구 14: 앱이 배치된 머신의 에이전트가 연결되어 있지 않으면 작업을 대기로 두고 사유를 보여 준다.
 func TestAgentOfflineKeepsDeploymentQueued(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
 	dep := f.push(blog)
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now() - interval '1 minute'`); err != nil {
-		t.Fatal(err)
-	}
-
+	f.clock.Advance(queue.AgentTimeout)
 	if job := f.claim(); job != nil {
 		t.Fatalf("claimed %+v although the agent is not connected", job)
 	}
@@ -506,12 +516,12 @@ func TestAgentOfflineKeepsDeploymentQueued(t *testing.T) {
 
 // 요구 14·15: 임대가 만료된 작업 차례는 다른 서버가 넘겨받고, 진행 중이던 기록은 확인 중이 된다.
 func TestLeaseExpiryAndTakeover(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
 	dep := f.push(blog)
 	job := f.claim()
-	other := queue.New(f.st.Pool(), "server-2")
+	other := queue.New(f.st, "server-2")
 
 	// 임대가 살아 있으면 넘겨받지 못하고, 차례를 잡은 서버만 갱신할 수 있다.
 	if took, err := other.TakeOverExpired(ctx); err != nil || took {
@@ -526,9 +536,8 @@ func TestLeaseExpiryAndTakeover(t *testing.T) {
 	startCmd, _ := f.q.CreateCommand(ctx, *job, queue.CommandStart, map[string]string{})
 
 	// 만료된 임대는 아직 아무도 넘겨받지 않았어도 갱신할 수 없다.
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, blog.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(f.q.Lease + time.Second)
+	f.connectAgent()
 	if err := f.q.Renew(ctx, *job); !errors.Is(err, queue.ErrLost) {
 		t.Fatalf("renewed an expired lease: %v", err)
 	}

@@ -208,20 +208,20 @@ type AccessCheck struct {
 }
 
 func (s *Store) RequestAccessCheck(ctx context.Context, installation int64, repos []int64) error {
-	_, err := s.pool.Exec(ctx, `UPDATE apps SET access_check_requested_at=clock_timestamp(),
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET access_check_requested_at=coalesce($3::timestamptz, clock_timestamp()),
  access_check_after=NULL,access_check_attempts=0
- WHERE owner_id IS NOT NULL AND (github_installation_id=$1 OR github_repo_id=ANY($2::bigint[]))`, installation, repos)
+ WHERE owner_id IS NOT NULL AND (github_installation_id=$1 OR github_repo_id=ANY($2::bigint[]))`, installation, repos, s.Now())
 	return err
 }
 
 func (s *Store) ClaimAccessCheck(ctx context.Context) (AccessCheck, error) {
 	var c AccessCheck
-	err := s.pool.QueryRow(ctx, `UPDATE apps SET access_check_lease_until=now()+interval '30 seconds'
+	err := s.pool.QueryRow(ctx, `UPDATE apps SET access_check_lease_until=coalesce($1::timestamptz, now())+interval '30 seconds'
  WHERE id=(SELECT id FROM apps WHERE access_check_requested_at IS NOT NULL
- AND (access_check_after IS NULL OR access_check_after<=now())
- AND (access_check_lease_until IS NULL OR access_check_lease_until<=now())
+ AND (access_check_after IS NULL OR access_check_after<=coalesce($1::timestamptz, now()))
+ AND (access_check_lease_until IS NULL OR access_check_lease_until<=coalesce($1::timestamptz, now()))
  ORDER BY access_check_requested_at LIMIT 1 FOR UPDATE SKIP LOCKED)
- RETURNING id,github_repo_id,github_installation_id,repo_full_name,clock_timestamp(),access_check_requested_at,access_check_attempts`).Scan(
+ RETURNING id,github_repo_id,github_installation_id,repo_full_name,coalesce($1::timestamptz, clock_timestamp()),access_check_requested_at,access_check_attempts`, s.Now()).Scan(
 		&c.AppID, &c.RepoID, &c.InstallationID, &c.FullName, &c.Started, &c.Requested, &c.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
@@ -230,9 +230,9 @@ func (s *Store) ClaimAccessCheck(ctx context.Context) (AccessCheck, error) {
 }
 
 func (s *Store) RetryAccessCheck(ctx context.Context, c AccessCheck, delay time.Duration) error {
-	_, err := s.pool.Exec(ctx, `UPDATE apps SET access_check_after=now()+make_interval(secs=>$3),
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET access_check_after=coalesce($4::timestamptz, now())+make_interval(secs=>$3),
  access_check_attempts=access_check_attempts+1,access_check_lease_until=NULL
- WHERE id=$1 AND access_check_requested_at=$2`, c.AppID, c.Requested, delay.Seconds())
+ WHERE id=$1 AND access_check_requested_at=$2`, c.AppID, c.Requested, delay.Seconds(), s.Now())
 	return err
 }
 

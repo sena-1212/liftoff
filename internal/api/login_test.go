@@ -220,6 +220,16 @@ func startWebServer(t *testing.T, dsn string, gh *fakeGitHub, configure func(*Se
 	return &webServer{Server: srv, api: s, store: st, logs: logs}
 }
 
+// withClock은 서버를 띄우기 전에 Store에 시험용 시계를 넣는다. 서버 여러 대는 같은 시계를 넣는다.
+func withClock(clock store.Clock, configure func(*Server)) func(*Server) {
+	return func(s *Server) {
+		s.store.Clock = clock
+		if configure != nil {
+			configure(s)
+		}
+	}
+}
+
 // newWebServer는 빈 DB와 가짜 GitHub를 쓰는 서버 하나를 띄운다.
 func newWebServer(t *testing.T, configure func(*Server)) (*webServer, *fakeGitHub, string) {
 	t.Helper()

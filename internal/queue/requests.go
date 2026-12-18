@@ -58,7 +58,7 @@ func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64) (int64, bo
 	} else if unfinished {
 		return 0, false, ErrRollbackUnfinished
 	}
-	if err := store.SkipQueuedBranchDeployments(ctx, tx, appID); err != nil {
+	if err := q.st.SkipQueuedBranchDeployments(ctx, tx, appID); err != nil {
 		return 0, false, err
 	}
 	var id int64
@@ -176,22 +176,22 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64) (int
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'skipped', finished_at = now(), waiting_reason = NULL, held_by_pause = (kind = 'auto')
-		WHERE app_id = $1 AND status = 'queued' AND id <> $2`, appID, rollbackID); err != nil {
+		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, held_by_pause = (kind = 'auto')
+		WHERE app_id = $1 AND status = 'queued' AND id <> $2`, appID, rollbackID, q.st.Now()); err != nil {
 		return 0, err
 	}
 	if hasActive {
 		tag, err := tx.Exec(ctx, `
 			UPDATE deployments
-			SET status = 'canceled', finished_at = now(), canceled_by_id = $2, held_by_pause = (kind = 'auto')
-			WHERE id = $1 AND status = 'running'`, activeID, rollbackID)
+			SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), canceled_by_id = $2, held_by_pause = (kind = 'auto')
+			WHERE id = $1 AND status = 'running'`, activeID, rollbackID, q.st.Now())
 		if err != nil {
 			return 0, err
 		}
 		if tag.RowsAffected() != 1 {
 			return 0, errors.New("queue: running deployment changed while the app row was locked")
 		}
-		if err := bumpGeneration(ctx, tx, appID); err != nil {
+		if err := q.bumpGeneration(ctx, tx, appID); err != nil {
 			return 0, err
 		}
 	}
@@ -243,7 +243,7 @@ func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest 
 		case err != nil:
 			return nil, err
 		default:
-			if err := store.SkipQueuedBranchDeployments(ctx, tx, appID); err != nil {
+			if err := q.st.SkipQueuedBranchDeployments(ctx, tx, appID); err != nil {
 				return nil, err
 			}
 			var id int64

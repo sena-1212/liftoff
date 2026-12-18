@@ -482,7 +482,7 @@ func TestDeployLatestAPIWhilePaused(t *testing.T) {
 		t.Fatalf("rejected deploy latest changed the database: %s", after)
 	}
 
-	execSQL(t, dsn, `UPDATE deployments SET status = 'succeeded', finished_at = now()`)
+	execSQL(t, dsn, `UPDATE deployments SET status = 'succeeded'`)
 	status, _, raw = sendManagement(t, srv, http.MethodPost, path, "", auth)
 	var accepted struct {
 		DeploymentID int64 `json:"deployment_id"`
@@ -505,10 +505,20 @@ func TestDeployLatestAPIWhilePaused(t *testing.T) {
 // 기준 24: 이력 API는 지금 서비스 중인 기록 하나를 표시하고, 실패한 기록에는 단계와 사유를, 끝난 기록에는 끝난 시각을,
 // 대기 중인 기록에는 대기 사유를 준다. 상태마다 실제로 그렇게 기록되는 것은 queue 시험과 e2e가 확인한다.
 func TestHistoryShowsServingFailureAndTimes(t *testing.T) {
-	srv, dsn, _ := newAuthServer(t)
+	st, dsn := storetest.New(t)
+	storetest.Freeze(st)
+	srv := newEnabledDeployLatestServer(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer srv.Close()
+	registerBlog(t, srv)
 	// 배포 1은 서비스했던 기록, 2는 서비스 중, 3은 실패, 4는 대기 중이다.
-	execSQL(t, dsn, actionSetup["rollback"]+`;
-		INSERT INTO deployments (app_id, commit_sha, kind, status, failure_stage, failure_reason, finished_at)
+	for range 2 {
+		q, turn, _ := deployBlog(t, st)
+		if err := q.ReleaseTurn(t.Context(), *turn, 0, 0, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	execSQL(t, dsn, `
+ INSERT INTO deployments (app_id, commit_sha, kind, status, failure_stage, failure_reason, finished_at)
 			SELECT app_id, '`+sha2+`', 'redeploy', 'failed', 'build', 'Dockerfile not found', now() FROM deployments WHERE id = 1;
 		INSERT INTO deployments (app_id, commit_sha, kind, status, waiting_reason)
 			SELECT app_id, '`+sha2+`', 'rollback', 'queued', 'the agent is not connected' FROM deployments WHERE id = 1`)
@@ -694,14 +704,14 @@ var actionSetup = map[string]string{
 	"update app":    "",
 	"deploy latest": "",
 	// 실패한 자동 배포 1은 다시 배포할 수 있다.
-	"redeploy": `UPDATE deployments SET status = 'failed', failure_stage = 'build', failure_reason = 'it failed', finished_at = now() WHERE id = 1`,
+	"redeploy": `UPDATE deployments SET status = 'failed', failure_stage = 'build', failure_reason = 'it failed' WHERE id = 1`,
 	// 배포 1은 서비스된 적이 있고(성공, 이미지 있음), 지금은 다른 이미지의 배포 2가 서비스 중이다.
-	"rollback": `UPDATE deployments SET status = 'succeeded', image = 'sha256:image-1', finished_at = now() WHERE id = 1;
+	"rollback": `UPDATE deployments SET status = 'succeeded', image = 'sha256:image-1' WHERE id = 1;
 		INSERT INTO deployments (app_id, commit_sha, kind, status, image, finished_at)
 			SELECT app_id, '` + sha2 + `', 'auto', 'succeeded', 'sha256:image-2', now() FROM deployments WHERE id = 1;
 		UPDATE apps SET serving_deployment_id = (SELECT max(id) FROM deployments)`,
 	// 자동 배포가 멈춰 있고, 멈춰서 건너뛴 자동 배포 1이 재개 때 고를 후보다.
-	"resume": `UPDATE deployments SET status = 'skipped', held_by_pause = true, finished_at = now() WHERE id = 1;
+	"resume": `UPDATE deployments SET status = 'skipped', held_by_pause = true WHERE id = 1;
 		UPDATE apps SET auto_deploy_paused = true`,
 }
 

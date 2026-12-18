@@ -53,8 +53,12 @@ type fakeAgent struct {
 	restartUnknown bool
 	// loseSwitch가 참이면 전환을 허락받은 뒤 대상을 바꾸지 않고 결과를 unknown으로 알린다(전환 호출을 잃은 것).
 	loseSwitch bool
+	// loseSwitchResult는 대상을 바꾼 뒤 전환 응답만 잃는다.
+	loseSwitchResult bool
+	drainTimeout     time.Duration
 	// observeFails가 참이면 조회를 실패로 답한다(프록시를 읽지 못한 것).
-	observeFails bool
+	observeFails    bool
+	failNextObserve bool
 	// pruneFails가 참이면 이미지 정리를 실패로 답한다.
 	pruneFails bool
 	// beforeGrant가 있으면 명령을 가져간 뒤 허락을 요청하기 전에 부른다.
@@ -164,9 +168,8 @@ func (a *fakeAgent) pollOnce(ctx context.Context) ([]queue.Command, error) {
 	}
 	switch starve {
 	case starveUnknown:
-		// 폴링하지 않고 보고 시각만 갱신해 머신을 살려 둔다. 이 값은 폴링이 덮어쓰지 않으므로 NULL로 고정된다.
-		_, err := a.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now(), free_commands = NULL, free_builds = NULL WHERE id = $1`, a.machine)
-		return nil, err
+		// 자리를 알리지 않은 직전 폴링 뒤 정리 명령을 가져가지 않는다.
+		return nil, nil
 	case starveZero:
 		capacity, staleFree = &queue.Capacity{}, false
 	}
@@ -191,7 +194,7 @@ func (a *fakeAgent) starveNow(ctx context.Context, mode starveMode) error {
 	a.starve = mode
 	a.mu.Unlock()
 	if mode == starveZero {
-		_, err := a.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now(), free_commands = 0, free_builds = 0 WHERE id = $1`, a.machine)
+		_, err := a.q.Poll(ctx, a.machine, "fake-agent", nil, &queue.Capacity{})
 		return err
 	}
 	return nil
@@ -201,6 +204,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 	a.mu.Lock()
 	a.seen = append(a.seen, cmd)
 	beforeGrant := a.beforeGrant
+	drainTimeout := a.drainTimeout
 	a.mu.Unlock()
 	if beforeGrant != nil {
 		beforeGrant(cmd)
@@ -211,7 +215,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		a.mu.Unlock()
 	}()
 	if cmd.Kind.NeedsGrant() {
-		info, _ := json.Marshal(agent.SwitchGrantInfo{ProxyInstance: fakeProxy})
+		info, _ := json.Marshal(agent.SwitchGrantInfo{ProxyInstance: fakeProxy, DrainTimeout: drainTimeout})
 		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", "", info)
 		if err != nil || !granted {
 			return
@@ -256,6 +260,11 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 			break
 		}
 		a.targets[req.AppName] = req.Container
+		if a.loseSwitchResult && cmd.Kind == queue.CommandSwitch {
+			a.mu.Unlock()
+			outcome, reason = queue.OutcomeUnknown, "switch result lost"
+			break
+		}
 		mode := a.starveOnSwitch
 		a.mu.Unlock()
 		if cmd.Kind == queue.CommandSwitch && mode != starveNone {
@@ -269,7 +278,8 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		var req agent.ObservePayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
-		fails := a.observeFails
+		fails := a.observeFails || a.failNextObserve
+		a.failNextObserve = false
 		a.mu.Unlock()
 		if fails {
 			if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, "fake-agent", queue.OutcomeFailed, "proxy could not be observed", nil); err != nil && ctx.Err() == nil {
@@ -348,20 +358,34 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 }
 
 type runnerFixture struct {
-	t     *testing.T
-	st    *store.Store
-	dsn   string
-	agent *fakeAgent
-	n     atomic.Int64
-	stop  context.CancelFunc
-	done  <-chan struct{}
+	clock         *storetest.Clock
+	checkInterval time.Duration
+	t             *testing.T
+	st            *store.Store
+	dsn           string
+	agent         *fakeAgent
+	n             atomic.Int64
+	stop          context.CancelFunc
+	done          <-chan struct{}
 }
 
 // startRunner는 실제 DB와 Runner, 시험용 에이전트를 띄운다. configure로 Runner 값을 바꾼다.
 func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
+	return setupRunner(t, false, configure)
+}
+
+func startTimedRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
+	return setupRunner(t, true, configure)
+}
+
+func setupRunner(t *testing.T, timed bool, configure func(*Runner)) *runnerFixture {
 	st, dsn := storetest.New(t)
+	var clock *storetest.Clock
+	if timed {
+		clock = storetest.Freeze(st)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	q := queue.New(st.Pool(), "server-1")
+	q := queue.New(st, "server-1")
 	var machine int64
 	if err := st.Pool().QueryRow(ctx, `SELECT id FROM machines WHERE name = 'default'`).Scan(&machine); err != nil {
 		t.Fatal(err)
@@ -373,7 +397,7 @@ func startRunner(t *testing.T, configure func(*Runner)) *runnerFixture {
 	configure(r)
 	agentDone := make(chan struct{})
 	go func() { defer close(agentDone); fa.loop(ctx, t) }()
-	f := &runnerFixture{t: t, st: st, dsn: dsn, agent: fa}
+	f := &runnerFixture{t: t, st: st, dsn: dsn, agent: fa, clock: clock, checkInterval: r.CheckInterval}
 	f.stop, f.done = f.startServer(r)
 	t.Cleanup(func() {
 		fa.mu.Lock()
@@ -662,21 +686,20 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 // 남은 자리가 없다고 알린 머신의 앱은 차례를 잡지 않는다. 자리가 생기면 다시 점검한다.
 // 점검 자리가 하나뿐이라, 차례를 잡았다면 전달되지 않는 명령을 기다리며 자리를 쥐어 다른 머신의 앱도 점검하지 못한다.
 func TestRunnerSkipsMachineWithoutFreeSlots(t *testing.T) {
-	f := startRunner(t, func(r *Runner) {
-		r.CheckInterval = time.Hour // 아래에서 점검 기한을 직접 앞당길 때만 점검한다
+	f := startTimedRunner(t, func(r *Runner) {
+		r.CheckInterval = 3 * time.Second // 두 앱의 기한을 넘겨도 양쪽 에이전트는 연결돼 있다
 		r.MaxMaintenance = 1
-		r.deliverWithin = time.Minute // 잘못 잡은 차례는 시험 동안 자리를 놓지 않는다
+		r.deliverWithin = time.Minute
 	})
 	other := f.startAgent("other")
-	c, control := f.app("c"), f.appOn("control", other)
-	for _, app := range []store.App{c, control} {
-		id := f.push(app)
-		f.eventually(app.Name+" serves", func() bool { return f.status(id) == "succeeded" })
-	}
-	// 배포 차례가 끝나 진행 중인 차례가 없다. 그 차례의 명령은 모두 끝났으므로 에이전트의 기록에 있다.
-	f.eventually("the deployment turns end", func() bool {
-		return f.query("SELECT bool_and(turn_holder IS NULL) FROM apps WHERE id IN ($1, $2)", c.ID, control.ID)
-	})
+	// ID 순서와 반대로 c의 점검 기한이 먼저 오게 한다.
+	control := f.appOn("control", other)
+	c := f.app("c")
+	f.serving(c)
+	f.waitReleased(c)
+	f.clock.Advance(time.Second)
+	f.serving(control)
+	f.waitReleased(control)
 	checksOfC := len(f.agent.commandsOf(queue.CommandObserve, c.Name))
 	checksOfControl := len(other.commandsOf(queue.CommandObserve, control.Name))
 	ctx := t.Context()
@@ -684,11 +707,7 @@ func TestRunnerSkipsMachineWithoutFreeSlots(t *testing.T) {
 	if err := f.agent.pollAndHandle(ctx, t); err != nil { // 자리가 없다는 알림이 서버에 닿았다
 		t.Fatal(err)
 	}
-	// 시각 조작: 두 앱의 점검 기한을 같은 시각으로 앞당긴다. 기한이 같으면 먼저 만든 c가 먼저 후보가 된다.
-	if _, err := f.st.Pool().Exec(ctx, `
-		UPDATE apps SET next_check_at = now() - interval '1 second', retry_after = NULL WHERE id IN ($1, $2)`, c.ID, control.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(f.checkInterval)
 	f.eventually("the app on the other machine is checked", func() bool {
 		return len(other.commandsOf(queue.CommandObserve, control.Name)) > checksOfControl
 	})
@@ -817,4 +836,42 @@ func TestRunnerDeploysDespiteLostPollResponses(t *testing.T) {
 			t.Errorf("%s commands executed = %+v, want only the dropped command %q once", kind, got, dropped[kind])
 		}
 	}
+}
+
+// 결과를 잃었지만 새 대상이 확인된 전환은 드레인 시간과 여유가 지난 뒤 이전 컨테이너를 지운다.
+func TestRunnerWaitsForDrainAfterLostSwitchResult(t *testing.T) {
+	const drain = 17 * time.Second
+	f := startTimedRunner(t, func(r *Runner) {})
+	app := f.app("blog")
+	old := f.serving(app)
+	f.waitReleased(app)
+	f.agent.set(func(a *fakeAgent) { a.loseSwitchResult = true; a.drainTimeout = drain })
+	f.serving(app)
+	f.waitReleased(app)
+	f.stop()
+	<-f.done
+	removed := func() bool {
+		for _, cmd := range f.agent.commandsOf(queue.CommandRemove, app.Name) {
+			if payloadOf[agent.RemovePayload](t, cmd).Container == old {
+				return true
+			}
+		}
+		for _, cmd := range f.agent.commandsOf(queue.CommandSweep, app.Name) {
+			if slices.Contains(payloadOf[agent.SweepPayload](t, cmd).Remove, old) {
+				return true
+			}
+		}
+		return false
+	}
+	f.clock.Advance(drain + deploy.SwitchMargin - time.Microsecond)
+	if err := f.agent.pollAndHandle(t.Context(), t); err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(f.st, "server-2")
+	if turn, err := q.ClaimTurn(t.Context(), queue.ClaimFilter{Maintenance: true}); err != nil || turn != nil || removed() {
+		t.Fatalf("cleanup before drain finished: turn=%+v, err=%v", turn, err)
+	}
+	f.clock.Advance(time.Microsecond)
+	f.stop, f.done = f.startServer(&Runner{Queue: q, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond})
+	f.eventually("the old container is removed after draining", removed)
 }

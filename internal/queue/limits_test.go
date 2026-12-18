@@ -44,7 +44,7 @@ func kinds(cmds []queue.Command) []queue.CommandKind {
 // 요구 6: 빌드 자리가 없으면 오래된 빌드가 쌓여 있어도 그 뒤의 다른 명령을 넘기고, 빌드 자리만큼만 빌드를 넘긴다.
 // 자리가 0이어도 실행 중 보고는 기록하고, 남은 자리를 알리지 않으면 지금처럼 16개까지 넘긴다.
 func TestPollRespectsCapacity(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
 	f.push(blog)
@@ -57,6 +57,7 @@ func TestPollRespectsCapacity(t *testing.T) {
 			t.Fatal(err)
 		}
 		builds = append(builds, id)
+		f.clock.Advance(time.Microsecond)
 	}
 	observe, err := f.q.CreateCommand(ctx, *job, queue.CommandObserve, agent.ObservePayload{AppName: "blog"})
 	if err != nil {
@@ -67,6 +68,7 @@ func TestPollRespectsCapacity(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].ID != observe {
 		t.Fatalf("poll without a build slot = %v (%v), want only the observe command", kinds(got), err)
 	}
+	f.clock.Advance(time.Second)
 	got, err = f.q.Poll(ctx, machine, "agent-1", []string{observe}, &queue.Capacity{Commands: 4, Builds: 1})
 	if err != nil || len(got) != 1 || got[0].ID != builds[0] {
 		t.Fatalf("poll with one build slot = %v (%v), want the oldest build only", kinds(got), err)
@@ -76,32 +78,19 @@ func TestPollRespectsCapacity(t *testing.T) {
 	}
 
 	// 자리가 없어도 보고는 기록하고 아무것도 넘기지 않는다.
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE commands SET reported_at = now() - interval '1 hour' WHERE id = ANY($1::uuid[])`,
-		[]string{observe, builds[0]}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE machines SET agent_seen_at = now() - interval '1 hour' WHERE id = $1`, machine); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(time.Second)
 	got, err = f.q.Poll(ctx, machine, "agent-1", []string{observe, builds[0]}, &queue.Capacity{})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("poll without any slot = %v (%v), want nothing", kinds(got), err)
 	}
-	var stale int
-	if err := f.st.Pool().QueryRow(ctx, `
-		SELECT count(*) FROM commands WHERE id = ANY($1::uuid[]) AND reported_at < now() - interval '1 minute'`,
-		[]string{observe, builds[0]}).Scan(&stale); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{observe, builds[0]} {
+		if !f.query("SELECT reported_at=$2 FROM commands WHERE id=$1", id, f.clock.Now()) {
+			t.Fatalf("missing report for %s", id)
+		}
 	}
-	var seen bool
-	if err := f.st.Pool().QueryRow(ctx, `SELECT agent_seen_at > now() - interval '1 minute' FROM machines WHERE id = $1`,
-		machine).Scan(&seen); err != nil {
-		t.Fatal(err)
+	if !f.query("SELECT agent_seen_at=$2 FROM machines WHERE id=$1", machine, f.clock.Now()) {
+		t.Fatal("agent heartbeat not recorded")
 	}
-	if stale != 0 || !seen {
-		t.Fatalf("after a poll without slots: %d commands not reported, agent seen = %t", stale, seen)
-	}
-
 	// 남은 자리를 알리지 않는 옛 에이전트에는 오래된 순으로 16개를 넘긴다.
 	if _, err := f.q.CreateCommand(ctx, *job, queue.CommandObserve, agent.ObservePayload{AppName: "blog"}); err != nil {
 		t.Fatal(err)
@@ -181,23 +170,16 @@ func TestClaimTurnFilter(t *testing.T) {
 // 요구 11: 끝난 기록이 있는 앱은 컨테이너를 만들기 전에 첫 배포가 실패했어도 정리 차례를 얻는다.
 // 끝난 기록이 없는 앱은 고르지 않고, 정리한 뒤로 끝난 기록이 없으면 정리 주기 전에는 다시 고르지 않는다.
 func TestPruneDue(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
 	f.app("empty")
-	f.push(f.app("waiting")) // 대기 중인 기록만 있다
 	blog := f.app("blog")
 	f.push(blog)
 	turn := f.claimWith(workOnly)
-	if turn == nil || turn.AppName != "blog" && turn.AppName != "waiting" {
+	if turn == nil || turn.AppID != blog.ID {
 		t.Fatalf("turn = %+v", turn)
 	}
-	for turn.AppName != "blog" {
-		f.releaseTurn(*turn, -1)
-		if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET retry_after = now() + interval '1 hour' WHERE name = 'waiting'`); err != nil {
-			t.Fatal(err)
-		}
-		turn = f.claimWith(workOnly)
-	}
+	f.push(f.app("waiting")) // 대기 중인 기록만 있다
 	job, err := f.q.StartNext(ctx, *turn)
 	if err != nil || job == nil {
 		t.Fatalf("StartNext = %+v, %v", job, err)
@@ -209,10 +191,6 @@ func TestPruneDue(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.releaseTurn(*turn, 0)
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET retry_after = NULL WHERE name = 'waiting'`); err != nil {
-		t.Fatal(err)
-	}
-
 	check := f.claimWith(maintenanceOnly)
 	if check == nil || check.AppName != "blog" || check.Purpose != queue.PurposeCheck || !check.PruneDue {
 		t.Fatalf("turn = %+v, want a prune of blog", check)
@@ -229,9 +207,8 @@ func TestPruneDue(t *testing.T) {
 		t.Fatalf("claimed %+v though nothing has finished since the last prune", again)
 	}
 	// 정리 주기가 지나면 다시 정리한다.
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET pruned_at = now() - interval '2 hours' WHERE id = $1`, blog.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(f.q.PruneInterval + time.Second)
+	f.connectAgent()
 	if again := f.claimWith(maintenanceOnly); again == nil || again.AppName != "blog" || !again.PruneDue {
 		t.Fatalf("turn = %+v, want a prune of blog after the interval", again)
 	}
@@ -533,7 +510,7 @@ func TestRollbackAndPrunePlanAreSerialized(t *testing.T) {
 
 // 요구 12·16: 작업 차례를 잃은 서버의 이미지 정리 명령은 허락받지 못하고, 그 서버는 정리를 정하거나 적을 수 없다.
 func TestPruneCommandOfLostTurnIsRefused(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
 	f.serve(blog)
@@ -546,10 +523,9 @@ func TestPruneCommandOfLostTurnIsRefused(t *testing.T) {
 		t.Fatalf("poll = %v, %v", kinds(got), err)
 	}
 	// 임대가 만료돼 다른 서버가 넘겨받았다.
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, blog.ID); err != nil {
-		t.Fatal(err)
-	}
-	if took, err := queue.New(f.st.Pool(), "server-2").TakeOverExpired(ctx); err != nil || !took {
+	f.clock.Advance(f.q.Lease + time.Second)
+	f.connectAgent()
+	if took, err := queue.New(f.st, "server-2").TakeOverExpired(ctx); err != nil || !took {
 		t.Fatalf("TakeOverExpired = %v, %v", took, err)
 	}
 	if granted, err := f.q.Grant(ctx, f.machine(), id, "agent-1", "", nil); err != nil || granted {
@@ -586,13 +562,12 @@ func (f *fixture) failedAfterBuild(app store.App) {
 // 요구 11: 점검과 정리는 같은 유지보수 후보로 보고 기한이 오래 지난 앱부터 고른다. 점검 기한이 지난 앱이 계속 있어도
 // 오래 밀린 정리 앱이 결국 차례를 얻는다.
 func TestMaintenanceTakesTheMostOverdueFirst(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
+	f := newTimedFixture(t)
 	pruneOnly := f.app("prune-only")
 	f.failedAfterBuild(pruneOnly)
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET next_check_at = now() - interval '10 minutes' WHERE id = $1`, pruneOnly.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.releaseTurn(*f.turn(), 0)
+	f.clock.Advance(time.Minute)
+	f.connectAgent()
 	f.serve(f.app("shop"))
 	f.serve(f.app("news"))
 	// 점검한 앱은 바로 다시 점검 기한이 되게 놓아, 점검할 앱이 늘 있게 한다.
@@ -624,13 +599,12 @@ func TestGrantNeedsTheTurnHeld(t *testing.T) {
 	}{
 		{"released", func(f *fixture, turn queue.Turn) { f.releaseTurn(turn, time.Hour) }},
 		{"lease expired", func(f *fixture, turn queue.Turn) {
-			if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, turn.AppID); err != nil {
-				f.t.Fatal(err)
-			}
+			f.clock.Advance(f.q.Lease + time.Second)
+			f.connectAgent()
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFixture(t)
+			f := newTimedFixture(t)
 			blog := f.app("blog")
 			f.serve(blog)
 			turn := f.pruneTurn(blog)
@@ -713,10 +687,13 @@ func TestGrantSeesLeaseExpiredWhileWaitingForTheLock(t *testing.T) {
 	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil || len(got) != 1 {
 		t.Fatalf("poll = %v, %v", kinds(got), err)
 	}
-	// 잠그기 전에 임대가 곧 끝나게 해 두고, 잠근 쪽은 행을 바꾸지 않는다.
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = clock_timestamp() + interval '300 milliseconds' WHERE id = $1`, blog.ID); err != nil {
+	// 잠금 뒤 새 문장의 DB 시각으로 만료를 보는지가 시험 대상이라 실제 시계로 둔다(시험용 시계로는 now()와 구분되지 않는다).
+	// 잠그기 직전에 임대를 짧게 갱신해, Grant의 트랜잭션이 만료 전에 시작하고 잠금을 기다리는 동안 만료되게 한다.
+	f.q.Lease = 300 * time.Millisecond
+	if err := f.q.Renew(ctx, turn.Job()); err != nil {
 		t.Fatal(err)
 	}
+	expired := time.Now().Add(f.q.Lease + 100*time.Millisecond)
 	holder, release := f.lockApp(blog)
 	granted := make(chan error, 1)
 	var ok bool
@@ -726,9 +703,7 @@ func TestGrantSeesLeaseExpiredWhileWaitingForTheLock(t *testing.T) {
 		granted <- err
 	}()
 	f.waitBlocked(holder, 1)
-	for !f.query(`SELECT clock_timestamp() > turn_expires_at FROM apps WHERE id = $1`, blog.ID) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	time.Sleep(time.Until(expired))
 	release()
 	if err := <-granted; err != nil || ok {
 		t.Fatalf("grant = %v, %v; want refused for a lease that expired while waiting for the lock", ok, err)

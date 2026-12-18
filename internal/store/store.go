@@ -80,11 +80,25 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
+// Clock은 시험에서만 시각을 지정한다. nil이면 SQL에서 DB 시각을 쓴다.
+type Clock interface {
+	Now() *time.Time
+}
+
 // Store는 연결 풀을 감싼다. 여러 고루틴이 함께 써도 된다.
 type Store struct {
-	pool *pgxpool.Pool
+	Clock Clock
+	pool  *pgxpool.Pool
 	// conn은 연결 문자열을 해석한 연결 설정이다. 마이그레이션 연결이 복사해 쓴다.
 	conn *pgx.ConnConfig
+}
+
+// Now는 SQL의 시각 인자다. Clock은 Store를 공유하기 전에 설정한다.
+func (s *Store) Now() *time.Time {
+	if s.Clock == nil {
+		return nil
+	}
+	return s.Clock.Now()
 }
 
 // Open은 DB에 연결하고 연결을 확인한다.

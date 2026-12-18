@@ -74,9 +74,8 @@ func (f *fixture) restartDue(q *queue.Queue, turn queue.Turn) bool {
 func (f *fixture) handOver(app store.App, to *queue.Queue) queue.Turn {
 	f.t.Helper()
 	ctx := context.Background()
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second', next_check_at = NULL WHERE id = $1`, app.ID); err != nil {
-		f.t.Fatal(err)
-	}
+	f.clock.Advance(f.q.Lease + time.Second)
+	f.connectAgent()
 	if took, err := to.TakeOverExpired(ctx); err != nil || !took {
 		f.t.Fatalf("takeover = %v, %v", took, err)
 	}
@@ -87,33 +86,18 @@ func (f *fixture) handOver(app store.App, to *queue.Queue) queue.Turn {
 	return *turn
 }
 
-// 허락 기록과 앱의 마지막 재시작 시각을 함께 옮긴다.
-func (f *fixture) ageRestart(id string, retry time.Duration) time.Time {
-	f.t.Helper()
-	if _, err := f.st.Pool().Exec(f.t.Context(), `
-	WITH aged AS (
-		UPDATE commands SET granted_at = now() - make_interval(secs => $2) - interval '1 second'
-		WHERE id = $1 RETURNING app_id, granted_at
-	)
-	UPDATE apps SET container_restart_at = aged.granted_at FROM aged WHERE apps.id = aged.app_id`, id, retry.Seconds()); err != nil {
-		f.t.Fatal(err)
-	}
-	return f.grantedAt(id)
-}
-
 // 재시작 간격은 명령을 만든 때가 아니라 실행을 허락한 때로 잰다. 첫 명령의 전달이 늦어 늦게 허락받았으면, 두 번째
 // 명령은 첫 명령을 만든 때로부터는 간격이 지났어도 첫 허락으로부터 간격이 지나기 전에는 허락받지 못하고 무효가 된다.
 func TestRestartIntervalCountsFromGrant(t *testing.T) {
 	const retry = time.Hour
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	f.q.RestartRetry = retry
+	f.q.Lease = 4 * retry
 	f.servingApp("blog")
 	turn := *f.turn()
 
 	first := f.restartCommand(f.q, turn)
-	if _, err := f.st.Pool().Exec(t.Context(), "UPDATE commands SET created_at = now() - interval '2 hours' WHERE id = $1", first); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(2 * retry)
 	if !f.grantRestart(first) {
 		t.Fatal("the first restart was not granted")
 	}
@@ -127,7 +111,7 @@ func TestRestartIntervalCountsFromGrant(t *testing.T) {
 		t.Fatalf("the refused restart is %s, %v, want void", cmd.Status, err)
 	}
 
-	firstAt = f.ageRestart(first, retry)
+	f.clock.Advance(retry)
 	third := f.restartCommand(f.q, turn)
 	if !f.grantRestart(third) {
 		t.Fatal("the restart was not granted after the interval")
@@ -141,10 +125,10 @@ func TestRestartIntervalCountsFromGrant(t *testing.T) {
 // 허락한 뒤 서버가 바뀌어도 간격은 앱 행의 허락 시각으로 지켜진다.
 func TestRestartIntervalAcrossServers(t *testing.T) {
 	const retry = time.Hour
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	f.q.RestartRetry = retry
 	app := f.servingApp("blog")
-	server2 := queue.New(f.st.Pool(), "server-2")
+	server2 := queue.New(f.st, "server-2")
 	server2.RestartRetry = retry
 
 	// server-1이 때가 됐다고 본 직후, 명령을 만들기 전에 멈췄다.
@@ -170,7 +154,11 @@ func TestRestartIntervalAcrossServers(t *testing.T) {
 	if f.grantRestart(early) {
 		t.Fatal("a restart was granted within the interval after a handover")
 	}
-	firstAt := f.ageRestart(first, retry)
+	firstAt := f.grantedAt(first)
+	f.releaseTurn(turn, 0)
+	f.clock.Advance(retry)
+	f.connectAgent()
+	turn = *f.turn()
 	if !f.restartDue(f.q, turn) {
 		t.Fatal("restart is not due after the interval")
 	}
@@ -245,7 +233,7 @@ func (f *fixture) finishRestart(id, outcome string) {
 func TestOpenRestartBlocksDeploymentAcrossTurns(t *testing.T) {
 	for _, handoff := range []string{"release", "lease expiration"} {
 		t.Run(handoff, func(t *testing.T) {
-			f := newFixture(t)
+			f := newTimedFixture(t)
 			ctx := t.Context()
 			app := f.servingApp("blog")
 			turn := *f.turn()
@@ -258,16 +246,14 @@ func TestOpenRestartBlocksDeploymentAcrossTurns(t *testing.T) {
 				t.Fatalf("StartNext while restarting = %+v, %v", job, err)
 			}
 
-			peer := queue.New(f.st.Pool(), "server-2")
+			peer := queue.New(f.st, "server-2")
 			if handoff == "release" {
 				if err := f.q.ReleaseTurn(ctx, turn, 0, 0, ""); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				if _, err := f.st.Pool().Exec(ctx, `
-					UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, app.ID); err != nil {
-					t.Fatal(err)
-				}
+				f.clock.Advance(f.q.Lease + time.Second)
+				f.connectAgent()
 				if took, err := peer.TakeOverExpired(ctx); !took || err != nil {
 					t.Fatalf("takeover = %t, %v", took, err)
 				}
@@ -348,16 +334,6 @@ func (f *fixture) settleTurn(app store.App) (queue.Turn, []queue.OpenRestart) {
 	return *turn, pending.OpenRestarts
 }
 
-// pastRestartDeadline은 restart의 허락 시각을 확정 기한이 막 지난 때로 옮긴다.
-func (f *fixture) pastRestartDeadline(id string) {
-	f.t.Helper()
-	if _, err := f.st.Pool().Exec(f.t.Context(), `
-		UPDATE commands SET granted_at = now() - make_interval(secs => $2) - interval '1 second' WHERE id = $1`,
-		id, (queue.GrantTimeout + queue.RestartSettleMargin).Seconds()); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
 // 결과가 오지 않은 restart는 허락 시각 + GrantTimeout + RestartSettleMargin 전에는 확정할 수 없고, 그동안은 확정 차례만
 // 잡힌다. 기한 뒤에는 조회 결과(읽지 못했으면 없이)와 함께 결과 모름으로 끝나 배포 차단이 풀린다. 늦게 온 에이전트 결과는
 // 반영하지 않는다.
@@ -373,7 +349,7 @@ func TestOpenRestartSettlesAfterDeadline(t *testing.T) {
 			"settled after the restart result did not arrive in time; the container state could not be read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t)
+			f := newTimedFixture(t)
 			ctx := t.Context()
 			app, id, next := f.openRestart()
 
@@ -397,7 +373,8 @@ func TestOpenRestartSettlesAfterDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			f.pastRestartDeadline(id)
+			f.clock.Advance(queue.GrantTimeout + queue.RestartSettleMargin)
+			f.connectAgent()
 			turn, open = f.settleTurn(app)
 			if len(open) != 1 || open[0].Wait != 0 {
 				t.Fatalf("open restarts after the deadline = %+v", open)
@@ -477,7 +454,7 @@ func TestRestartWaitsForQueuedDeployment(t *testing.T) {
 		!f.query(`SELECT container_restart_at IS NULL FROM apps WHERE id = $1`, app.ID) {
 		t.Fatal("the refused restart is not void or recorded a restart time")
 	}
-	if _, err := f.st.Pool().Exec(t.Context(), `UPDATE deployments SET status = 'canceled', finished_at = now() WHERE id = $1`, next.ID); err != nil {
+	if _, err := f.st.Pool().Exec(t.Context(), `UPDATE deployments SET status = 'canceled' WHERE id = $1`, next.ID); err != nil {
 		t.Fatal(err)
 	}
 	if !f.restartDue(f.q, turn) {

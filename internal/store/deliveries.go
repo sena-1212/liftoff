@@ -29,7 +29,7 @@ func (s *Store) PruneDeliveries(ctx context.Context, olderThan time.Duration) (d
 	}
 	tag, err := tx.Exec(ctx, `
 		DELETE FROM webhook_deliveries
-		WHERE received_at < now() - make_interval(secs => $1)`, olderThan.Seconds())
+		WHERE received_at < coalesce($2::timestamptz, now()) - make_interval(secs => $1)`, olderThan.Seconds(), s.Now())
 	if err != nil {
 		return 0, false, err
 	}

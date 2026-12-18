@@ -67,7 +67,7 @@ func TestGateBeforeStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := queue.New(st.Pool(), "other")
+	q := queue.New(st, "other")
 	var machine int64
 	if err = st.Pool().QueryRow(ctx, "SELECT machine_id FROM apps WHERE id=$1", a.ID).Scan(&machine); err != nil {
 		t.Fatal(err)

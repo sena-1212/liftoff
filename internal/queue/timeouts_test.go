@@ -97,7 +97,7 @@ func ptr(v int) *int { return &v }
 
 // 서버가 넘겨받아 확정하거나 남은 컨테이너를 정리할 때는 앱의 현재 값이 아니라 그 배포를 시작할 때 고정한 값을 쓴다.
 func TestTakeoverAndSweepUseTheTimeoutsPinnedAtStart(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
 	f.patchTimeouts("blog", ptr(100), ptr(120))
@@ -109,10 +109,9 @@ func TestTakeoverAndSweepUseTheTimeoutsPinnedAtStart(t *testing.T) {
 
 	// 진행 중에 운영자가 값을 바꾸고, 그 사이 서버가 멈춰 다른 서버가 넘겨받는다.
 	f.patchTimeouts("blog", ptr(1), ptr(1))
-	other := queue.New(f.st.Pool(), "server-2")
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, blog.ID); err != nil {
-		t.Fatal(err)
-	}
+	other := queue.New(f.st, "server-2")
+	f.clock.Advance(f.q.Lease + time.Second)
+	f.connectAgent()
 	if took, err := other.TakeOverExpired(ctx); err != nil || !took {
 		t.Fatalf("takeover = %v, %v", took, err)
 	}

@@ -1,34 +1,46 @@
 package remote
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sena-1212/liftoff/internal/agent"
+	"github.com/sena-1212/liftoff/internal/queue"
 )
 
 // 앱의 컨테이너가 하나일 때 서버가 보내는 명령의 종류, 순서, 대상 컨테이너는 이름 하나만 다루던 때와 같다.
 // 기대값은 커밋 3f38473에서 이 시험을 돌려 얻은 것과 같다. 때에 따라 끼어드는 이미지 정리(prune)는 뺀다.
 func TestRunnerCommandsForOneContainer(t *testing.T) {
-	f := startRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
+	f := startTimedRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
 	app := f.app("blog")
 	commands := func() []string {
 		t.Helper()
-		rows, err := f.st.Pool().Query(context.Background(), `
-			SELECT kind || ' ' || COALESCE(payload->>'Container', payload->>'Name', payload->>'container',
-			                               payload->>'inspect_container', payload->>'remove', '-')
-			FROM commands WHERE app_id = $1 AND kind <> 'prune' ORDER BY created_at`, app.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatal(err)
+		f.agent.mu.Lock()
+		defer f.agent.mu.Unlock()
+		var got []string
+		for _, cmd := range f.agent.seen {
+			if cmd.Kind == queue.CommandPrune {
+				continue
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(cmd.Payload, &fields); err != nil {
+				t.Fatal(err)
+			}
+			value := "-"
+			for _, key := range []string{"Container", "Name", "container", "inspect_container", "remove"} {
+				if raw, ok := fields[key]; ok {
+					if raw[0] == '[' {
+						value = string(raw)
+					} else if err := json.Unmarshal(raw, &value); err != nil {
+						t.Fatal(err)
+					}
+					break
+				}
+			}
+			got = append(got, string(cmd.Kind)+" "+value)
 		}
 		return got
 	}

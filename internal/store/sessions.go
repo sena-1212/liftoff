@@ -20,8 +20,8 @@ func (s *Store) CreateSession(ctx context.Context, userID int64) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO sessions (token_hash, user_id) VALUES ($1, $2)`,
-		HashToken(token), userID); err != nil {
+	if _, err := s.pool.Exec(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, last_used_at) VALUES ($1, $2, coalesce($3::timestamptz, now()), coalesce($3::timestamptz, now()))`,
+		HashToken(token), userID, s.Now()); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -33,21 +33,21 @@ func (s *Store) UserBySession(ctx context.Context, token string) (User, error) {
 	hash := HashToken(token)
 	var touch bool
 	u, err := scanUser(s.pool.QueryRow(ctx, `
-		SELECT `+userColumns+`, sessions.last_used_at < now() - make_interval(secs => $4)
+		SELECT `+userColumns+`, sessions.last_used_at < coalesce($5::timestamptz, now()) - make_interval(secs => $4)
 		FROM sessions JOIN users ON users.id = sessions.user_id
 		WHERE sessions.token_hash = $1
-		  AND sessions.created_at > now() - make_interval(secs => $2)
-		  AND sessions.last_used_at > now() - make_interval(secs => $3)`,
-		hash, SessionLifetime.Seconds(), sessionIdleTimeout.Seconds(), sessionTouchInterval.Seconds()), &touch)
+		  AND sessions.created_at > coalesce($5::timestamptz, now()) - make_interval(secs => $2)
+		  AND sessions.last_used_at > coalesce($5::timestamptz, now()) - make_interval(secs => $3)`,
+		hash, SessionLifetime.Seconds(), sessionIdleTimeout.Seconds(), sessionTouchInterval.Seconds(), s.Now()), &touch)
 	if err != nil {
 		return User{}, err
 	}
 	if touch {
 		// 동시에 온 요청 가운데 하나만 쓴다.
 		if _, err := s.pool.Exec(ctx, `
-			UPDATE sessions SET last_used_at = now()
-			WHERE token_hash = $1 AND last_used_at < now() - make_interval(secs => $2)`,
-			hash, sessionTouchInterval.Seconds()); err != nil {
+			UPDATE sessions SET last_used_at = coalesce($3::timestamptz, now())
+			WHERE token_hash = $1 AND last_used_at < coalesce($3::timestamptz, now()) - make_interval(secs => $2)`,
+			hash, sessionTouchInterval.Seconds(), s.Now()); err != nil {
 			return User{}, err
 		}
 	}
@@ -64,8 +64,8 @@ func (s *Store) DeleteSession(ctx context.Context, token string) error {
 func (s *Store) PruneSessions(ctx context.Context) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `
 		DELETE FROM sessions
-		WHERE created_at <= now() - make_interval(secs => $1) OR last_used_at <= now() - make_interval(secs => $2)`,
-		SessionLifetime.Seconds(), sessionIdleTimeout.Seconds())
+		WHERE created_at <= coalesce($3::timestamptz, now()) - make_interval(secs => $1) OR last_used_at <= coalesce($3::timestamptz, now()) - make_interval(secs => $2)`,
+		SessionLifetime.Seconds(), sessionIdleTimeout.Seconds(), s.Now())
 	if err != nil {
 		return 0, err
 	}

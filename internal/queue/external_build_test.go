@@ -11,7 +11,7 @@ import (
 func TestExternalBuildsDoNotUseAgentBuildSlots(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
-	external := queue.New(f.st.Pool(), "server-2")
+	external := queue.New(f.st, "server-2")
 	external.ExternalBuilds = true
 	poll := func(builds int) {
 		t.Helper()

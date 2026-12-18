@@ -73,7 +73,7 @@ func TestClaimTurnPurposeAndOrder(t *testing.T) {
 		t.Fatalf("turn = %+v, want work without a serving container", turn)
 	}
 	// 차례를 잡은 동안에는 다른 서버가 잡지 못한다.
-	other := queue.New(f.st.Pool(), "server-2")
+	other := queue.New(f.st, "server-2")
 	if second, _ := other.ClaimTurn(ctx, everything); second != nil {
 		t.Fatalf("another server claimed %+v while the turn is held", second)
 	}
@@ -497,15 +497,14 @@ func (f *fixture) sweepAfterSet(appID int64) bool {
 // 드레인이 끝났다는 근거 없이 성공으로 확정하면, 차례를 놓기 전에 서버가 죽어도(다음 점검 시각이 저장되지 않아도)
 // 넘겨받은 서버는 드레인 유예 동안 그 앱의 남은 컨테이너를 정리하지 않는다.
 func TestSweepPlanWaitsForDrainGrace(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
-	a, b, turn := f.settleSwitch(deploy.Result{Outcome: deploy.Succeeded}, time.Hour, nil)
+	a, b, _ := f.settleSwitch(deploy.Result{Outcome: deploy.Succeeded}, time.Hour, nil)
 
 	// 차례를 놓지 않은 채 임대가 만료되고 다른 서버가 넘겨받아 점검한다.
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET turn_expires_at = now() - interval '1 second' WHERE id = $1`, turn.AppID); err != nil {
-		t.Fatal(err)
-	}
-	other := queue.New(f.st.Pool(), "server-2")
+	f.clock.Advance(f.q.Lease + time.Second)
+	f.connectAgent()
+	other := queue.New(f.st, "server-2")
 	if took, err := other.TakeOverExpired(ctx); err != nil || !took {
 		t.Fatalf("takeover = %v, %v", took, err)
 	}
@@ -518,9 +517,7 @@ func TestSweepPlanWaitsForDrainGrace(t *testing.T) {
 	}
 
 	// 유예가 지나면 정리한다. 후보는 밀려난 이전 버전이다.
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE apps SET sweep_after = now() - interval '1 second' WHERE id = $1`, turn.AppID); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(time.Hour)
 	plan, err := other.SweepPlan(ctx, *check)
 	if err != nil {
 		t.Fatal(err)
@@ -704,7 +701,7 @@ func TestUnknownProxyCallStaysOpen(t *testing.T) {
 }
 
 func TestCheckedDeploymentReplaced(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := t.Context()
 	u, err := f.st.SignInUser(ctx, 1, "user", "")
 	if err != nil {
@@ -740,9 +737,8 @@ func TestCheckedDeploymentReplaced(t *testing.T) {
 	if f.turn() != nil {
 		t.Fatal("retry too early")
 	}
-	if _, err = f.st.Pool().Exec(ctx, "UPDATE apps SET retry_after=NULL"); err != nil {
-		t.Fatal(err)
-	}
+	f.clock.Advance(time.Minute)
+	f.connectAgent()
 	next := *f.turn()
 	if err = f.q.DeferOrFinish(ctx, turn, p.DeploymentID, queue.Decision{Failure: "stale"}); !errors.Is(err, queue.ErrLost) {
 		t.Fatal(err)

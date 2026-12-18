@@ -86,6 +86,8 @@ func TestClaimGitHubTokenRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(two.Close)
+	clock := storetest.Freeze(st)
+	two.Clock = clock
 	user := signIn(t, st, 101, "octo").ID
 	old := sealed("old", -time.Minute)
 	saveGitHubToken(t, st, user, old)
@@ -122,13 +124,9 @@ func TestClaimGitHubTokenRefresh(t *testing.T) {
 		t.Fatalf("%d callers claimed a refresh in progress", n)
 	}
 
-	var lease float64
-	if err := st.Pool().QueryRow(ctx, `SELECT extract(epoch FROM refreshing_until - now())::float8 FROM github_tokens`).Scan(&lease); err != nil || lease < 15 || lease > 20 {
-		t.Fatalf("the lease ends in %.1fs, %v, want 20s", lease, err)
-	}
-	if _, err := st.Pool().Exec(ctx, `UPDATE github_tokens SET refreshing_until = now() - interval '1 second'`); err != nil {
-		t.Fatal(err)
-	}
+	clock.Advance(19 * time.Second)
+	wantGitHubToken(t, st, user, "old", true, true)
+	clock.Advance(time.Second)
 	wantGitHubToken(t, st, user, "old", true, false)
 	if n := claimAll(); n != 1 {
 		t.Fatalf("%d callers claimed the refresh after the lease ended, want 1", n)

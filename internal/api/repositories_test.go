@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/github"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
 const installationsPath = "/api/github/installations"
@@ -107,12 +108,12 @@ func repositoriesNamed(names ...string) (list []fakeRepository) {
 // connected는 관리자 하나와 승인된 사용자 octo가 로그인한 서버를 띄운다.
 func connected(t *testing.T, configure func(*Server)) (srv *webServer, gh *fakeGitHub, octo, admin *browser) {
 	t.Helper()
-	srv, gh, _ = newWebServer(t, func(s *Server) {
+	srv, gh, _ = newWebServer(t, withClock(storetest.NewClock(), func(s *Server) {
 		s.AdminGitHubIDs = []int64{1}
 		if configure != nil {
 			configure(s)
 		}
-	})
+	}))
 	gh.installations = map[int64][]fakeInstallation{}
 	octo, admin = newBrowser(t), newBrowser(t)
 	octo.login(srv, gh, account(101, "octo"))
