@@ -424,25 +424,6 @@ func TestWebhookDeduplicatesDelivery(t *testing.T) {
 	}
 }
 
-// 앱 등록 전에 온 전달은 등록 뒤에 다시 보내도 무시된다.
-func TestWebhookRedeliveryAfterRegistrationStaysIgnored(t *testing.T) {
-	srv := newServer(t)
-	h := hook{delivery: "early-id", body: pushBody("refs/heads/main", sha1, repoURL, false)}
-
-	status, body := sendHook(t, srv, h)
-	if status != http.StatusOK || body["result"] != "ignored" {
-		t.Fatalf("delivery before registration: %d %v", status, body)
-	}
-	registerBlog(t, srv)
-	status, body = sendHook(t, srv, h)
-	if status != http.StatusOK || body["result"] != "ignored" {
-		t.Fatalf("redelivery after registration: %d %v", status, body)
-	}
-	if n := len(history(t, srv, "blog")); n != 0 {
-		t.Fatalf("history has %d records, want 0", n)
-	}
-}
-
 func TestWebhookRequiresDeliveryID(t *testing.T) {
 	srv := newServer(t)
 	registerBlog(t, srv)

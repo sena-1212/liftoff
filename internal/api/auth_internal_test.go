@@ -65,8 +65,14 @@ func TestOperatorAuthRejectsBeforeValidation(t *testing.T) {
 		{"HEAD app", http.MethodHead, "/apps/blog", ""},
 		{"HEAD history", http.MethodHead, "/apps/blog/deployments", ""},
 	}
-	for _, c := range cases {
-		for authName, auth := range badAuthorizations {
+	for i, c := range cases {
+		// 토큰 검사는 경로와 상관없는 한 곳(requireOperator)에서 한다. 헤더 모양은 첫 경로에서 모두 보고,
+		// 나머지 경로는 토큰이 없을 때와 틀렸을 때 검사를 거치는지 본다.
+		auths := map[string]string{"no token": badAuthorizations["no token"], "wrong token": badAuthorizations["wrong token"]}
+		if i == 0 {
+			auths = badAuthorizations
+		}
+		for authName, auth := range auths {
 			t.Run(c.name+"/"+authName, func(t *testing.T) {
 				body := &countingReader{r: strings.NewReader(c.body)}
 				req := httptest.NewRequest(c.method, c.path, body)

@@ -7,26 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-// 등록 입력의 저장소 주소는 받은 그대로 두고, 웹훅과 맞춰 볼 키는 webhook.ParseRepo가 만든 것을 쓴다.
-// 주소와 키의 사례는 internal/webhook의 repoCases에 있다.
-func TestValidateKeepsRepoURLAndBuildsKey(t *testing.T) {
-	tests := map[string]string{
-		"https://Example.com/Acme/Blog.git": "https://example.com/Acme/Blog.git",
-		"https://GitHub.com/Acme/Blog.git":  "https://github.com/acme/blog",
-		"https://example.com/acme/blog/":    "https://example.com/acme/blog/",
-		"/tmp/repos/blog.git":               "/tmp/repos/blog.git",
-	}
-	for repoURL, wantKey := range tests {
-		app, err := createAppRequest{Name: "blog", RepoURL: repoURL, Branch: "main"}.validate()
-		if err != nil {
-			t.Fatalf("validate(%q): %v", repoURL, err)
-		}
-		if app.RepoURL != repoURL || app.RepoKey != wantKey {
-			t.Errorf("validate(%q) = url %q, key %q, want url %q, key %q", repoURL, app.RepoURL, app.RepoKey, repoURL, wantKey)
-		}
-	}
-}
-
 // storable은 값을 그대로 저장할 수 있는지에 대한 시험 쪽의 기준이다. 검증 코드의 함수를 부르지 않고 따로 적는다.
 // 검증 코드에서 조건이 빠지면 이 기준과 어긋나 드러난다. U+FFFD는 encoding/json이 잘못된 UTF-8과 짝이 없는
 // 서로게이트를 바꿔 넣는 글자라, 이 글자가 든 값은 보낸 값과 다를 수 있다.

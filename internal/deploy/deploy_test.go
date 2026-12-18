@@ -17,6 +17,8 @@ func testJob() Job {
 	}
 }
 
+// 기준 25: Flow는 Builder·Runtime·Proxy 인터페이스만 받으므로 구현을 하나씩 바꿔도 흐름 코드는 그대로다.
+// 다른 구현으로 같은 흐름이 도는 것은 remote 시험(에이전트에 명령을 보내는 Executor, 외부 빌더)이 확인한다.
 func TestFlowDeploysAndRemovesPrevious(t *testing.T) {
 	builder, runtime, proxy, rec := &FakeBuilder{}, &FakeRuntime{}, &FakeProxy{}, &MemoryRecorder{}
 	runtime.Start(context.Background(), ContainerSpec{Name: "liftoff-blog-6"})
@@ -210,56 +212,6 @@ func TestFlowCanceledBeforeSwitch(t *testing.T) {
 			}
 		})
 	}
-}
-
-// 기준 25: 구현을 하나씩 바꿔도 같은 흐름이 돈다(이 파일의 흐름 코드는 그대로다).
-type upperBuilder struct{ FakeBuilder }
-
-func (b *upperBuilder) Build(ctx context.Context, req BuildRequest) (BuildResult, error) {
-	return BuildResult{Image: "OTHER-BUILDER:" + req.CommitSHA, CommitSHA: req.CommitSHA}, nil
-}
-
-type countingRuntime struct {
-	FakeRuntime
-	starts int
-}
-
-func (r *countingRuntime) Start(ctx context.Context, spec ContainerSpec) error {
-	r.starts++
-	return r.FakeRuntime.Start(ctx, spec)
-}
-
-type hostProxy struct{ hosts map[string][]string }
-
-func (p *hostProxy) Switch(ctx context.Context, req SwitchRequest) error {
-	p.hosts[req.Host] = req.Containers
-	return nil
-}
-
-func TestFlowAcceptsOtherImplementations(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("builder", func(t *testing.T) {
-		runtime, proxy := &FakeRuntime{}, &FakeProxy{}
-		res := Flow{&upperBuilder{}, runtime, proxy}.Run(ctx, testJob(), &MemoryRecorder{})
-		if res.Outcome != Succeeded || res.Image != "OTHER-BUILDER:abc" {
-			t.Fatalf("result = %+v", res)
-		}
-	})
-	t.Run("runtime", func(t *testing.T) {
-		runtime := &countingRuntime{}
-		res := Flow{&FakeBuilder{}, runtime, &FakeProxy{}}.Run(ctx, testJob(), &MemoryRecorder{})
-		if res.Outcome != Succeeded || runtime.starts != 1 {
-			t.Fatalf("result = %+v, starts = %d", res, runtime.starts)
-		}
-	})
-	t.Run("proxy", func(t *testing.T) {
-		proxy := &hostProxy{hosts: map[string][]string{}}
-		res := Flow{&FakeBuilder{}, &FakeRuntime{}, proxy}.Run(ctx, testJob(), &MemoryRecorder{})
-		if res.Outcome != Succeeded || !reflect.DeepEqual(proxy.hosts["blog.localhost"], []string{"liftoff-blog-7"}) {
-			t.Fatalf("result = %+v, hosts = %v", res, proxy.hosts)
-		}
-	})
 }
 
 // 헬스체크 대기는 전환 요청에 실린다. 컨테이너는 그것을 만든 배포가 정한 종료 대기로 멈춘다: 이전 컨테이너는 이전 배포의 값으로,

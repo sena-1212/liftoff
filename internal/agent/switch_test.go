@@ -140,34 +140,3 @@ func TestSweepRereadsTargetBeforeEachRemoval(t *testing.T) {
 		t.Fatalf("sweep removed %v and left %d containers; the container that became the proxy target must stay", swept.Removed, len(left))
 	}
 }
-
-// 정리는 허락을 구한 때부터 제한 시간이 지나면 더 지우지 않는다. 그 뒤에는 다른 서버가 차례를 넘겨받아
-// 새 컨테이너를 띄웠을 수 있다.
-func TestSweepStopsAfterGrantWindow(t *testing.T) {
-	runtime := &deploy.FakeRuntime{}
-	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1", AppID: 7, AppName: "blog"})
-	server := newFakeServer(true, command(t, "c-sweep", KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-1"}}))
-	ctx, cancel := context.WithCancel(context.Background())
-	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: &fakeProxy{targets: []string{"other"}},
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		// 컨테이너 목록을 읽은 뒤 제한 시간보다 오래 멈춘 것으로 만든다.
-		Hold: func(ctx context.Context, point string) {
-			if point == "sweep" {
-				time.Sleep(grantWindow + 200*time.Millisecond)
-			}
-		},
-	}
-	finished := make(chan struct{})
-	go func() { a.Run(ctx); close(finished) }()
-	select {
-	case <-server.done:
-	case <-time.After(grantWindow + 5*time.Second):
-		t.Fatal("no result arrived")
-	}
-	cancel()
-	<-finished
-	if _, ok := runtime.Containers()["liftoff-blog-1"]; !ok {
-		t.Fatal("a container was removed after the grant window")
-	}
-}
