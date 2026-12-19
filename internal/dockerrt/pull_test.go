@@ -97,6 +97,26 @@ func TestEnsureImageReloadsAuthAndWaitsForPull(t *testing.T) {
 	}
 }
 
+func TestPullFailureLogHidesRegistryTokens(t *testing.T) {
+	const identity, bearer = "identity-token-value", "registry-token-value"
+	header, err := authconfig.Encode(registry.AuthConfig{IdentityToken: identity, RegistryToken: bearer, ServerAddress: "registry.example:5000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	r := Runtime{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	err = r.pullFailure(t.Context(), "pull image", errors.New("unauthorized: "+identity+" "+bearer), header)
+	if !strings.Contains(logs.String(), "unauthorized:") {
+		t.Fatal("missing Docker diagnostic")
+	}
+	if strings.Contains(logs.String(), identity) || strings.Contains(logs.String(), bearer) {
+		t.Fatal("registry token in agent log")
+	}
+	if err == nil || strings.Contains(err.Error(), identity) || strings.Contains(err.Error(), bearer) {
+		t.Error("pull failure did not become a token-free error")
+	}
+}
+
 func TestEnsureImageReportsWhyPullWasAnonymous(t *testing.T) {
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {

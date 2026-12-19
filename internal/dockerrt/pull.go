@@ -122,7 +122,7 @@ func (r *Runtime) pullFailure(ctx context.Context, action string, err error, hea
 				message = "[redacted]"
 			} else {
 				raw := base64.StdEncoding.EncodeToString([]byte(auth.Username + ":" + auth.Password))
-				for _, secret := range []string{header, raw, auth.Password, auth.Username} {
+				for _, secret := range []string{header, raw, auth.Password, auth.Username, auth.IdentityToken, auth.RegistryToken} {
 					if secret != "" {
 						message = strings.ReplaceAll(message, secret, "[redacted]")
 					}
