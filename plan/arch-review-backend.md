@@ -8,7 +8,7 @@
 - [x] B2 프로토콜 통합 `internal/` `cmd/` `test/e2e/` — `make test`
 - [x] B6 시험 전용 빌드 `cmd/` `internal/` `Makefile` — `make build`, `make test PKG="./internal/agent ./internal/deploy/... ./cmd/liftoff-agent ./internal/dockerrt"`
 - [x] B8 프록시 동작 시험 `internal/` — `make test PKG=./internal/kamalproxy`
-- [ ] B12·B13 컨테이너와 풀 오류 `internal/` `cmd/` — `make test PKG=./internal/dockerrt`
+- [x] B12·B13 컨테이너와 풀 오류 `internal/` `cmd/` — `make test PKG=./internal/dockerrt`
 - [ ] B9 시각과 동기화 `internal/` — `make test`
 - [ ] B10 출력·JWT·종료 정리 `internal/` `test/e2e/` `Makefile` — `make test`, `make e2e RUN='^TestUserApp$'`
 

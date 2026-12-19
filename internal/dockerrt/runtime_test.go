@@ -104,6 +104,7 @@ func testStartContainer(t *testing.T, port int, wantEnv []string) {
 			host := opts.HostConfig
 			if host == nil || host.NetworkMode != "blog-net" || host.Memory != limits.Memory || host.MemorySwap != limits.Memory ||
 				host.NanoCPUs != limits.NanoCPUs || host.PidsLimit == nil || *host.PidsLimit != limits.Pids ||
+				host.Init == nil || !*host.Init || !slices.Contains(host.SecurityOpt, "no-new-privileges") ||
 				host.RestartPolicy.Name != container.RestartPolicyUnlessStopped || opts.NetworkingConfig != nil {
 				t.Errorf("container create options = %+v", host)
 			}
