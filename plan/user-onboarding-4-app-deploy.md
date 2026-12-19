@@ -21,7 +21,7 @@
 - `internal/remote/runner.go`, `internal/remote/runner_test.go` — `Runner.Gate`(nil이면 통과)
 - `internal/api/userapps.go`, `internal/api/userapps_test.go`(새 파일) — 사용자 앱 API와 상태 코드 시험
 - `internal/api/appwebhook.go`, `internal/api/appwebhook_test.go`(새 파일) — App 웹훅
-- `internal/api/api.go`, `internal/api/users.go`, `internal/api/session.go`, `internal/api/webhook.go`
+- `internal/api/api.go`, `internal/api/users.go`, `internal/api/session.go`, `internal/api/webhook.go`, `internal/api/repositories.go`
 - `internal/deploy/deploy.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go` — 컨테이너에 `PORT` 전달
 - `cmd/liftoff-server/main.go`, `cmd/liftoff-server/login.go`, `cmd/liftoff-server/login_test.go` — 새 설정
 - `Dockerfile` — CVE 수정(`f0708c7`, 이미 커밋함)
@@ -183,7 +183,7 @@ e2e
   - 확인:
     - `make web-check`: 위 상태마다, 이름 미리 채우기, 고급 설정, 접근 끊김 링크, 진행 중일 때만 다시 읽기.
     - 1440px·390px·320px에서 라이트와 다크를 캡처한다.
-- [ ] 8. **문서, 실제 확인, 리뷰, 운영 적용.**
+- [x] 8. **문서, 실제 확인, 리뷰, 운영 적용.**
   - 문서
     - `docs/design.md`: 사용자 앱과 운영자 앱의 구분, 웹훅은 알림으로만 쓰고 상태는 GitHub에서 다시 읽음, 빌드 직전 확인.
     - `docs/operations.md`: 새 설정, App 웹훅 설정, 개발용 웹훅 전달(smee.io, GitHub 문서의 방법).
@@ -209,7 +209,7 @@ e2e
 | 5 같은 이름·상한 동시 요청 | `internal/store/apps_test.go`, `internal/api/userapps_test.go`(서버 두 개) |
 | 6~7 401·403·관리자·본인 앱만 | `internal/api/userapps_test.go` |
 | 8, 20, 22, 23 실제 배포·`PORT`·경로·리다이렉트·기존 버전 유지 | `test/e2e/userapps_test.go`, 기존 `TestServersDownAppKeepsServing` |
-| 9~10, 12, 14, 25 웹훅·서명·중복·이름 변경·운영자 웹훅 구분 | `internal/api/appwebhook_test.go`, `internal/store/deployments_test.go` |
+| 9~10, 12, 14, 25 웹훅·서명·중복·이름 변경·운영자 웹훅 구분 | `internal/api/appwebhook_test.go`, `internal/store/apps_test.go`(`TestUserAppAccessAndPush`) |
 | 11 응답한 서버가 멈춰도 처리 | `internal/api/appwebhook_test.go`(접수만 하고 다른 Runner가 처리) |
 | 13 역순 push | `internal/remote/runner_test.go`, `test/e2e/userapps_test.go` |
 | 15~19, 26 빌드 전 확인·알림 누락·역순·일시 오류·토큰 없이 | `internal/remote/runner_test.go`, `internal/appaccess/*_test.go` |
@@ -268,3 +268,5 @@ e2e
 - `last_deployment.status`는 `store.Status` 그대로 `queued`, `running`, `verifying`, `succeeded`, `failed`, `skipped`, `canceled` 중 하나다.
 - 화면은 `POST /api/apps`에 `Content-Type: application/json`으로 `port`와 `health_path`를 채워 보낸다. 생략하면 서버가 8080과 `/`를 쓴다.
 - 실제 확인(2026-12-19, 로컬 서버·개발용 App·smee, 저장소 `sena-1212/liftoff-sample-app`): 생성, 직접 push, `--no-ff` 병합, 이름 변경(`liftoff-test-app`) 뒤 push가 배포까지 됐다. 이름을 바꿔도 앱 이름은 그대로다(공개 주소라서). 저장소를 제외하면 `repository_removed`가 표시되고, 다시 연결하면 지워졌다. 다시 연결 뒤 push의 첫 배포는 전날 다른 DB에서 남은 같은 이름 컨테이너와 충돌해 실패했고, 다시 배포하면 성공했다(실행 환경 문제, 문제 4-A).
+- 운영 확인(2026-12-19, 서버·에이전트 `7969272`, 화면 `7969272`): 운영용 App 웹훅은 API 호스트로 받는다(ping 서명 통과). 운영 화면에서 `sena-1212/liftoff-sample-app`으로 앱을 만들어 첫 배포, 직접 push 배포, `--no-ff` 병합 배포, 저장소 제외 시 접근 끊김 표시, 다시 연결 뒤 push 배포까지 확인했다. 운영용 App 저장소 권한(Contents·Metadata 읽기)은 사용자가 설정 화면에서 확인했다.
+- `internal/api/repositories.go`도 바뀌었다. 설치 목록 확인을 사용자 앱 생성과 같이 쓰려고 함수로 뺐고 동작은 같다.
