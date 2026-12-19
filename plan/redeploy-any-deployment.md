@@ -3,7 +3,7 @@
 ## 바뀌는 파일
 - `internal/queue/requests.go`, `internal/store/deployments.go`, `internal/api/actions.go`
 - `internal/queue/requests_test.go`, `internal/queue/queue_test.go`, `internal/api/api_test.go`
-- `internal/appaccess/access_test.go`
+- `internal/appaccess/access_test.go`, `internal/remote/external_build_db_test.go`(다시 배포 반환값 변경에 따른 호출부)
 - `test/e2e/rollback_test.go`, `test/e2e/cluster_test.go`, `test/e2e/userapps_test.go`
 - `spec/local-deploy-rollback.md`, `docs/operations.md`, `plan/redeploy-any-deployment.md`
 
