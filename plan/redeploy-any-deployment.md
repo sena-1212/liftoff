@@ -13,7 +13,7 @@
   - `TestRedeployRules`, `TestRedeployFailedLatestRequiresResolvedCommit`, `TestOnlyLastQueuedAutoDeploymentWaits`의 옛 기대를 바꾼다. 혼합 시험은 성공한 원본을 쓰고 다시 배포 거절은 `ErrRollbackUnfinished`만 허용한다.
   - 파일: `internal/queue/requests.go`, `internal/store/deployments.go`, `internal/api/actions.go`, `internal/queue/requests_test.go`, `internal/queue/queue_test.go`, `internal/api/api_test.go`
   - 확인: `make dev-up` 뒤 `make test PKG=./internal/queue/ RUN='Redeploy|OnlyLastQueuedAutoDeploymentWaits|MixedOperationsKeepInvariants'`, `make test PKG=./internal/api/ RUN='Redeploy|ActionRejections'`.
-- [ ] 2. **대기와 실행 순서.** 공개 요청으로 이력을 만들고 한 실행기가 작업을 끝내기 전에는 다른 실행기가 같은 앱의 다음 작업을 시작할 수 없는지 본다. 확인 중은 `MarkVerifying`과 `FinishVerifying`으로 제어한다. 새 queue·api 시험 이름에 Redeploy를 넣는다.
+- [x] 2. **대기와 실행 순서.** 공개 요청으로 이력을 만들고 한 실행기가 작업을 끝내기 전에는 다른 실행기가 같은 앱의 다음 작업을 시작할 수 없는지 본다. 확인 중은 `MarkVerifying`과 `FinishVerifying`으로 제어한다. 새 queue·api 시험 이름에 Redeploy를 넣는다.
   - `TestMixedOperationsKeepInvariants`는 push·최신 배포·다시 배포·롤백·재개를 시작 신호로 함께 보낸다. 정해진 횟수만큼 반복하고 매회 실행을 풀기 전과 완료 후에 앱별 전체 이력을 읽는다. 시험 시계로 임대를 만료시켜 인계하고, 기존 중복 완료·세대 순서 검사도 유지한다.
   - 파일: `internal/queue/requests_test.go`
   - 확인: `make test PKG=./internal/queue/ RUN='Redeploy|ResumeAutoDeploy|MixedOperationsKeepInvariants'`.
