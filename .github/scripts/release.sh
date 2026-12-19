@@ -33,6 +33,8 @@ SERVER_PARAMETER=liftoff-server-image
 environment=production-$COMPONENT
 deployment_id=
 finished=false
+# 실패 때 Deployment 설명에 남길, 지금까지 바뀐 것.
+fail_note="저장소 값·태그 그대로."
 work=$(mktemp -d)
 
 log() { echo "== $*"; }
@@ -51,7 +53,7 @@ on_exit() {
   status=$?
   trap - EXIT
   if [ -n "$deployment_id" ] && [ "$finished" != true ]; then
-    set_status failure "출시 실패. 저장소 값·태그를 확인한다." || echo "::warning::Deployment 상태를 실패로 두지 못했다."
+    set_status failure "출시 실패. $fail_note" || echo "::warning::Deployment 상태를 실패로 두지 못했다."
   fi
   rm -rf "$work"
   exit "$status"
@@ -62,7 +64,10 @@ approvers=
 
 create_deployment() {
   approvers=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/approvals" --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")')
-  approvers=${approvers:-없음}
+  if [ -z "$approvers" ]; then
+    echo "::error::production 승인 기록이 없다. 운영을 바꾸지 않고 실패한다."
+    return 1
+  fi
   deployment_id=$(jq -n --arg ref "$COMMIT" --arg env "$environment" --arg desc "승인: $approvers" \
     '{ref: $ref, environment: $env, description: $desc[:140], auto_merge: false, required_contexts: [], production_environment: true}' |
     gh api -X POST "repos/$GH_REPO/deployments" --input - --jq .id)
@@ -104,8 +109,11 @@ set_tag() { # <태그> <다이제스트>
     local repo=${REPOSITORY#*/} manifest
     manifest=$(aws ecr batch-get-image --repository-name "$repo" --image-ids "imageDigest=$2" \
       --query 'images[0].imageManifest' --output text)
-    aws ecr put-image --repository-name "$repo" --image-tag "$1" --image-manifest "$manifest" \
-      --image-manifest-media-type "$(jq -er .mediaType <<<"$manifest")" >/dev/null
+    # 같은 태그가 이미 같은 manifest를 가리키면(다시 출시) 성공이다.
+    if ! aws ecr put-image --repository-name "$repo" --image-tag "$1" --image-manifest "$manifest" \
+      --image-manifest-media-type "$(jq -er .mediaType <<<"$manifest")" >/dev/null 2>"$work/err"; then
+      grep -q ImageAlreadyExistsException "$work/err" || { cat "$work/err" >&2; return 1; }
+    fi
   fi
 }
 
@@ -119,10 +127,6 @@ server_find_vms() {
   server_project=${server_project%%/*}
   mapfile -t server_vms < <(gcloud compute instances list --project "$server_project" \
     --filter='labels.liftoff-role=server AND status=RUNNING' --format='value(name,zone.basename())')
-  if [ ${#server_vms[@]} -eq 0 ]; then
-    echo "::error::켜진 서버 VM이 없다."
-    return 1
-  fi
 }
 
 server_ssh() { # <VM 줄> <원격 명령>
@@ -136,7 +140,7 @@ server_pull() {
   local vm
   for vm in "${server_vms[@]}"; do
     log "받기: ${vm%% *}"
-    server_ssh "$vm" "sudo DOCKER_CONFIG=/run/liftoff-server docker pull --quiet $REPOSITORY@$digest >/dev/null"
+    server_ssh "$vm" "sudo /etc/liftoff/restart-server.sh --pull-only $digest"
   done
 }
 
@@ -163,10 +167,6 @@ agent_find_vms() {
   mapfile -t agent_ids < <(aws ec2 describe-instances \
     --filters Name=tag:liftoff-role,Values=apps Name=instance-state-name,Values=running \
     --query 'Reservations[].Instances[].InstanceId' --output text | tr '\t' '\n' | sed '/^$/d')
-  if [ ${#agent_ids[@]} -eq 0 ]; then
-    echo "::error::켜진 앱 VM이 없다."
-    return 1
-  fi
 }
 
 # 모든 대상 VM에서 같은 셸 스크립트를 실행하고 VM마다 결과를 확인한다. 하나라도 실패면 실패.
@@ -255,16 +255,20 @@ create_deployment
 old_production=$(tag_digest production)
 
 # 3. 켜진 VM을 찾고 모두에서 이미지를 먼저 받는다. 하나라도 실패하면 아무것도 바꾸지 않는다.
+# 대상이 0대여도 실패가 아니다. 저장소 값만 바꾸면 꺼진 VM은 켜질 때 새 버전으로 뜬다.
 if [ "$COMPONENT" = server ]; then
   server_find_vms
-  server_pull
+  [ ${#server_vms[@]} -gt 0 ] && server_pull
 else
   agent_find_vms
-  agent_run "받기" "$(agent_pull_script)"
+  [ ${#agent_ids[@]} -gt 0 ] && agent_run "받기" "$(agent_pull_script)"
 fi
+targets=$((${#server_vms[@]} + ${#agent_ids[@]}))
+log "대상 VM $targets대"
 
 # 4. 저장소 값을 바꾼다.
 log "저장소 값 변경"
+fail_note="저장소 값은 새 다이제스트로 바뀜. 태그 그대로. 이전 커밋으로 다시 실행하면 되돌린다."
 if [ "$COMPONENT" = server ]; then
   server_set_value
 else
@@ -272,17 +276,29 @@ else
 fi
 
 # 5. 재시작과 확인.
-if [ "$COMPONENT" = server ]; then
+if [ "$targets" -eq 0 ]; then
+  log "대상 VM이 0대라 재시작하지 않는다. 켜지는 VM은 새 값으로 뜬다."
+elif [ "$COMPONENT" = server ]; then
   server_restart
 else
   agent_run "재시작" "$(agent_restart_script)"
 fi
 
-# 6. 성공했을 때만 태그를 옮긴다. 같은 이미지를 다시 출시하면 previous는 그대로 둔다.
+# 6. 성공했을 때만 태그를 옮기고, 태그가 끝난 뒤에 성공으로 기록한다.
+# 같은 이미지를 다시 출시하면 previous는 그대로 둔다. 일부만 옮겨지면 설명에 그 사실을 남긴다.
 if [ -n "$old_production" ] && [ "$old_production" != "$digest" ]; then
   set_tag previous "$old_production"
+  fail_note="previous 태그만 옮겨지고 production 태그는 그대로. 저장소 값은 새 다이제스트."
 fi
 set_tag production "$digest"
-set_status success "승인: $approvers"
+# 여기부터는 실제 결과가 성공이므로 상태 기록이 실패해도 failure로 덮지 않는다.
 finished=true
-log "출시 완료"
+for attempt in 1 2 3; do
+  if set_status success "승인: $approvers"; then
+    log "출시 완료"
+    exit 0
+  fi
+  sleep $((attempt * 2))
+done
+echo "::error::출시는 성공했지만 Deployment를 성공으로 기록하지 못했다. 이미지·태그는 새 커밋 기준이다."
+exit 1
