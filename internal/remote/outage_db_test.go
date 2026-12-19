@@ -25,9 +25,7 @@ func TestRunnerDeploymentSurvivesDBOutage(t *testing.T) {
 	gate := make(chan struct{})
 	f.agent.set(func(fa *fakeAgent) { fa.hold[blog.Name] = gate })
 	id := f.push(blog)
-	f.eventually("the agent is building", func() bool {
-		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started')`, id)
-	})
+	f.eventually("the agent is building", func() bool { return f.agent.building(id) })
 
 	proxy.Cut()
 	time.Sleep(time.Second)

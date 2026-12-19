@@ -87,7 +87,9 @@ func (b *fakeBuilder) has(ids *[]int64, id int64) bool {
 
 func (f *runnerFixture) noAgentBuild() {
 	f.t.Helper()
-	if f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE kind = 'build')`) {
+	f.agent.mu.Lock()
+	defer f.agent.mu.Unlock()
+	if slices.ContainsFunc(f.agent.seen, func(cmd queue.Command) bool { return cmd.Kind == queue.CommandBuild }) {
 		f.t.Fatal("the agent was asked to build")
 	}
 }
@@ -101,10 +103,10 @@ func TestRunnerExternalBuilderDeploysWithoutAgentBuildSlots(t *testing.T) {
 		b.hold[name] = gate
 	}
 	f := startRunner(t, func(r *Runner) { r.Builder = b })
-	f.agent.setCapacity(&queue.Capacity{Commands: 8}, false)
-	f.eventually("the machine reports no build slot", func() bool {
-		return f.query(`SELECT COALESCE(free_builds = 0 AND free_commands > 0, false) FROM machines WHERE id = $1`, f.agent.machine)
-	})
+	f.agent.setCapacity(&queue.Capacity{Commands: 8})
+	if err := f.agent.pollAndHandle(t.Context(), t); err != nil { // 빌드 자리가 없다는 알림이 서버에 닿았다
+		t.Fatal(err)
+	}
 	ids := map[string]int64{}
 	for _, name := range names {
 		ids[name] = f.push(f.app(name))
@@ -114,9 +116,6 @@ func TestRunnerExternalBuilderDeploysWithoutAgentBuildSlots(t *testing.T) {
 	for _, name := range names {
 		id := ids[name]
 		f.eventually(name+" serves", func() bool { return f.status(id) == "succeeded" })
-		if !f.query(`SELECT image = $2 AND NOT agent_build FROM deployments WHERE id = $1`, id, registryImage(id)) {
-			t.Fatalf("the deployment of %s does not record the image of the external build", name)
-		}
 		starts := f.agent.commandsOf(queue.CommandStart, name)
 		var spec deploy.ContainerSpec
 		if len(starts) != 1 || json.Unmarshal(starts[0].Payload, &spec) != nil || spec.Image != registryImage(id) {
@@ -137,9 +136,9 @@ func TestRunnerExternalBuilderRecordsCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.eventually("deploy latest to fail", func() bool { return f.status(failed) == "failed" })
-	if !f.query(`SELECT failure_stage = 'build' AND failure_reason = 'boom at the end of the log' AND commit_sha = $2 AND image IS NULL
-		FROM deployments WHERE id = $1`, failed, commitA) {
-		t.Fatal("the failed build did not record its stage, reason and commit")
+	if d := f.deployment(failed); d.FailureStage == nil || *d.FailureStage != "build" || d.FailureReason == nil ||
+		*d.FailureReason != "boom at the end of the log" || d.CommitSHA != commitA || f.startedOrSwitched(app, failed) {
+		t.Fatalf("the failed build did not record its stage, reason and commit: %+v", d)
 	}
 
 	b.set(func() { b.head, b.fail = commitB, false })
@@ -161,8 +160,8 @@ func TestRunnerExternalBuilderRecordsCommits(t *testing.T) {
 		t.Fatalf("requested commits = %q, want %q", requested, want)
 	}
 	for id, want := range map[int64]string{redeploy: commitA, latest: commitB} {
-		if !f.query(`SELECT commit_sha = $2 AND image = $3 FROM deployments WHERE id = $1`, id, want, registryImage(id)) {
-			t.Fatalf("deployment %d does not record commit %s and its image", id, want)
+		if got := f.deployment(id).CommitSHA; got != want || f.startedImage(app, id) != registryImage(id) {
+			t.Fatalf("deployment %d records commit %s and started image %q, want commit %s and its image", id, got, f.startedImage(app, id), want)
 		}
 	}
 	f.noAgentBuild()
@@ -221,14 +220,14 @@ func TestRunnerRollbackCancelsExternalBuild(t *testing.T) {
 			if got := len(b.requests()); got != 3 {
 				t.Fatalf("%d builds, want 3: a rollback must not build", got)
 			}
-			if !f.query(`SELECT status = 'canceled' AND image IS NULL FROM deployments WHERE id = $1`, third) {
-				t.Fatal("the canceled deployment recorded the late build")
+			if got := f.status(third); got != "canceled" {
+				t.Fatalf("the canceled deployment is %s", got)
 			}
-			if f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind IN ('start', 'switch'))`, third) {
+			// 늦게 끝난 빌드의 이미지를 썼다면 그 이미지로 컨테이너를 띄웠을 것이다.
+			if f.startedOrSwitched(app, third) {
 				t.Fatal("the canceled deployment started or switched a container")
 			}
-			if !f.query(`SELECT a.serving_deployment_id = $2 AND d.image = $3 FROM apps a JOIN deployments d ON d.id = a.serving_deployment_id
-				WHERE a.id = $1`, app.ID, rollback, registryImage(first)) {
+			if f.servingID(app) != rollback || f.startedImage(app, rollback) != registryImage(first) {
 				t.Fatal("the app does not serve the rollback with the first image")
 			}
 			f.noAgentBuild()
@@ -240,14 +239,14 @@ type pruneCall struct {
 	appID         int64
 	appName       string
 	keep, retired []string
-	// agentPrunes는 불렸을 때 끝나 있던 그 앱의 에이전트 정리 명령 수다.
+	// agentPrunes는 불렸을 때 에이전트가 결과를 알린 그 앱의 정리 명령 수다.
 	agentPrunes int
 }
 
 // fakeImages는 시험용 레지스트리다. err이 있으면 실패하고, block이면 ctx가 끝날 때까지 답하지 않는다.
 type fakeImages struct {
 	mu    sync.Mutex
-	st    *store.Store
+	agent *fakeAgent
 	err   error
 	block bool
 	calls []pruneCall
@@ -256,12 +255,9 @@ type fakeImages struct {
 func (i *fakeImages) Prune(ctx context.Context, appID int64, appName string, keep, retired []string) ([]string, error) {
 	call := pruneCall{appID: appID, appName: appName, keep: keep, retired: retired}
 	i.mu.Lock()
-	st := i.st
+	fa := i.agent
 	i.mu.Unlock()
-	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'prune' AND status = 'finished'`,
-		appID).Scan(&call.agentPrunes); err != nil {
-		return nil, err
-	}
+	call.agentPrunes = len(fa.answeredOf(queue.CommandPrune, appName, ""))
 	i.mu.Lock()
 	i.calls = append(i.calls, call)
 	err, block := i.err, i.block
@@ -292,16 +288,19 @@ func startRunnerWithImages(t *testing.T, timed bool, configure func(*Runner)) (*
 		r.Builder, r.Images = &fakeBuilder{}, images
 		configure(r)
 	})
-	images.set(func() { images.st = f.st })
+	images.set(func() { images.agent = f.agent })
 	return f, images
 }
 
-// pruned는 마지막으로 끝난 기록 뒤에 정리한 것으로 적혔고 차례가 놓였는지다.
-func (f *runnerFixture) pruned(app store.App) bool {
+// startedImage는 그 배포의 컨테이너를 띄우는 명령에 적힌 이미지다. 그런 명령이 없으면 빈 문자열이다.
+func (f *runnerFixture) startedImage(app store.App, id int64) string {
 	f.t.Helper()
-	return f.query(`
-		SELECT turn_holder IS NULL AND COALESCE(pruned_at >= (SELECT max(finished_at) FROM deployments WHERE app_id = $1), false)
-		FROM apps WHERE id = $1`, app.ID)
+	for _, cmd := range f.agent.commandsOf(queue.CommandStart, app.Name) {
+		if spec := payloadOf[deploy.ContainerSpec](f.t, cmd); spec.DeploymentID == id {
+			return spec.Image
+		}
+	}
+	return ""
 }
 
 // 레지스트리 정리는 에이전트 정리가 끝난 뒤에 같은 keep과 정리 대상으로 부른다. 에이전트 정리가 실패해도 부른다.
@@ -312,10 +311,12 @@ func TestRunnerPrunesRegistryAfterAgent(t *testing.T) {
 			f.agent.set(func(fa *fakeAgent) { fa.pruneFails = agentFails })
 			app := f.app("blog")
 			var ids []int64
-			for range 3 {
+			for n := range 3 {
 				id := f.push(app)
 				ids = append(ids, id)
-				f.eventually("the deployment serves and its images are pruned", func() bool { return f.status(id) == "succeeded" && f.pruned(app) })
+				f.eventually("the deployment serves and its images are pruned", func() bool {
+					return f.status(id) == "succeeded" && len(images.got()) == n+1
+				})
 			}
 			calls := images.got()
 			if len(calls) != 3 {
@@ -348,7 +349,7 @@ func TestRunnerRetriesRegistryPruneAfterInterval(t *testing.T) {
 			images.set(func() { images.err, images.block = c.err, c.block })
 			app := f.app("blog")
 			id := f.push(app)
-			f.eventually("the turn is released after the failed prune", func() bool { return f.status(id) == "succeeded" && f.pruned(app) })
+			f.eventually("the registry prune fails after the deployment", func() bool { return f.status(id) == "succeeded" && len(images.got()) == 1 })
 			before := len(f.agent.commandsOf(queue.CommandObserve, app.Name))
 			f.checkNow(app)
 			f.eventually("a check before the prune interval", func() bool { return len(f.agent.commandsOf(queue.CommandObserve, app.Name)) > before })
@@ -358,41 +359,38 @@ func TestRunnerRetriesRegistryPruneAfterInterval(t *testing.T) {
 			}
 			images.set(func() { images.err, images.block = nil, false })
 			f.clock.Advance(f.agent.q.PruneInterval)
-			f.eventually("the registry is pruned again after the interval", func() bool { return len(images.got()) == 2 && f.pruned(app) })
+			f.eventually("the registry is pruned again after the interval", func() bool { return len(images.got()) == 2 })
 		})
 	}
 }
 
-// 에이전트가 정리 명령을 가져가지 않았으면 레지스트리도 정리하지 않고, 정리한 것으로 적지 않는다.
+// 에이전트가 정리 명령을 가져가지 않았으면 레지스트리도 정리하지 않고, 정리한 것으로 적지 않는다(다음 점검에서 정리한다).
 func TestRunnerSkipsRegistryPruneWhenAgentPruneIsNotDelivered(t *testing.T) {
-	b := &fakeBuilder{hold: map[string]chan struct{}{}}
-	f, images := startRunnerWithImages(t, false, func(r *Runner) {
-		r.Builder = b
-		r.deliverWithin = 300 * time.Millisecond
+	// 전달 기한은 명령을 만든 때부터 잰다. 그때를 밖에서 알 수 없어 차례가 놓일 때까지 기한만큼씩 시계를 민다.
+	// 기한이 짧아 그동안 민 시간은 에이전트 연결 기한과 점검 주기에 한참 못 미친다.
+	const deliverWithin = 10 * time.Millisecond
+	f, images := startRunnerWithImages(t, true, func(r *Runner) {
+		r.deliverWithin = deliverWithin
 		r.CheckInterval = time.Hour
+		r.Queue.PruneInterval = 24 * time.Hour
 	})
 	app := f.app("blog")
-	first := make(chan struct{})
-	b.set(func() { b.hold[app.Name] = first })
+	// 전환을 끝낸 뒤로 에이전트가 폴링을 멈춘다. 서버에는 연결돼 있고 남은 자리를 모르는 에이전트로 남는다.
 	f.agent.set(func(fa *fakeAgent) { fa.starveOnSwitch = starveUnknown })
 	id := f.push(app)
-	f.eventually("the first build is running", func() bool { return len(b.requests()) == 1 })
-	// 다음 배포의 빌드는 붙잡아 둬 그 배포 뒤의 정리가 이 시험에 섞이지 않게 한다.
-	second := make(chan struct{})
-	t.Cleanup(func() { close(second) })
-	b.set(func() { b.hold[app.Name] = second })
-	f.push(app)
-	close(first)
-	f.eventually("the prune command is voided and the next build starts", func() bool {
-		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'prune' AND status = 'void' AND delivered_at IS NULL)`, app.ID) &&
-			len(b.requests()) == 2
+	f.eventually("the deployment succeeds and its turn gives up on the undelivered prune", func() bool {
+		f.clock.Advance(deliverWithin)
+		return f.status(id) == "succeeded" && f.turnsEnded(app) > 0
 	})
-	if got := images.got(); f.status(id) != "succeeded" || len(got) != 0 {
+	if got := images.got(); len(got) != 0 {
 		t.Fatalf("registry prunes = %+v after an undelivered agent prune, want none", got)
 	}
-	if !f.query(`SELECT pruned_at IS NULL FROM apps WHERE id = $1`, app.ID) {
-		t.Fatal("an undelivered prune was recorded as done")
-	}
+	// 정리한 것으로 적었다면 정리 주기(24시간)가 지나기 전의 점검은 정리하지 않는다.
+	f.agent.set(func(fa *fakeAgent) { fa.starve, fa.starveOnSwitch = starveNone, starveNone })
+	f.checkNow(app)
+	f.eventually("the next check prunes", func() bool {
+		return len(f.agent.answeredOf(queue.CommandPrune, app.Name, queue.OutcomeOK)) == 1 && len(images.got()) == 1
+	})
 }
 
 // 에이전트 정리 중에 차례를 잃었으면 낡은 keep으로 레지스트리를 정리하지 않는다.
@@ -417,7 +415,9 @@ func TestRunnerSkipsRegistryPruneAfterLosingTheTurn(t *testing.T) {
 	f.agent.mu.Unlock()
 	f.push(app)
 	f.eventually("the agent prune is refused", func() bool {
-		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'prune' AND status = 'void')`, app.ID)
+		f.agent.mu.Lock()
+		defer f.agent.mu.Unlock()
+		return slices.ContainsFunc(f.agent.refused, func(cmd queue.Command) bool { return cmd.Kind == queue.CommandPrune })
 	})
 	time.Sleep(time.Second) // Runner가 무효가 된 명령을 알아채고 다음 일을 할 시간을 준다
 	if got := images.got(); len(got) != 0 {

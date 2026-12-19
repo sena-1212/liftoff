@@ -86,6 +86,9 @@ type Runner struct {
 	restartRecheck time.Duration
 	// pruneImagesWithin은 레지스트리 정리의 한도다. 0이면 imagesPruneWithin이다(시험이 줄인다).
 	pruneImagesWithin time.Duration
+	// turnStarted는 잡은 차례를 처리하기 시작할 때 부르고, 돌려준 함수는 그 차례의 처리가 끝난 뒤(차례를 놓은 뒤)에 부른다.
+	// 운영에서는 nil이다. 차례를 놓는 때는 밖에서 볼 수 없어 시험이 이것으로 맞춘다.
+	turnStarted func(queue.Turn) (done func())
 }
 
 // ImageStore는 앱 이미지를 보관하는 레지스트리다.
@@ -265,6 +268,9 @@ func (r *Runner) Run(ctx context.Context) {
 // handle은 잡은 차례로 할 일을 한다. stop은 종료 신호, work는 배포와 롤백이 쓰는 ctx다.
 // claim이 차지한 그 목적의 자리는 끝날 때 돌려준다.
 func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
+	if r.turnStarted != nil {
+		defer r.turnStarted(turn)()
+	}
 	holdsDeploy := turn.Purpose == queue.PurposeWork
 	holdsMaintenance := !holdsDeploy
 	defer func() {
