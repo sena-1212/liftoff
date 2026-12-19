@@ -14,7 +14,7 @@ liftoff-infra(PR 2)
 ## 작업 순서
 - [x] 1. **liftoff 묶음 판별.** `changed-groups.sh`가 `go`·`web`·`docker`·`image`를 true/false로 낸다.
   - 기준: PR은 `HEAD^1`, main의 push와 `selective=true` dispatch는 마지막으로 성공한 main-ci의 커밋. `merge_group`·`schedule`·손으로 실행한 dispatch, 기준 없음·조상 아님·`git diff` 실패는 모두 true.
-  - 묶음(`*.md` 제외): `go`=`*.go`, `go.mod`, `go.sum`, `.golangci.yml`, `cmd/`, `internal/`, `test/` / `web`=`web/`, `Makefile` / `docker`=`Dockerfile`, `.hadolint.yaml` / `image`=`Dockerfile`, `.dockerignore`, `.trivyignore.yaml`, `go.mod`, `go.sum`, `cmd/`, `internal/`(시험 파일 제외, `.dockerignore`와 같게).
+  - 묶음(`test/`·`web/` 밖의 `*.md` 제외): `go`=`*.go`, `go.mod`, `go.sum`, `go.work`, `go.work.sum`, `.golangci.yml`, `cmd/`, `internal/`, `test/` / `web`=`web/`, `Makefile`, `GNUmakefile`, `makefile` / `docker`=`Dockerfile`, `.hadolint.yaml` / `image`=`Dockerfile`, `.dockerignore`, `Dockerfile.dockerignore`, `.trivyignore.yaml`, `go.mod`, `go.sum`, `cmd/`, `internal/`(시험 파일·`*.md` 제외, `.dockerignore`와 같게).
   - `.github/workflows/`·`.github/actions/`·`.github/scripts/`·`.gitattributes`가 바뀌면 모두 true.
   - 파일: `.github/scripts/changed-groups.sh`
   - 확인: 임시 git 저장소에서 문서만·`.agents/`만·Go만·시험만·`web/`만·`Dockerfile`만·워크플로·기준 없음·조상 아님 사례의 출력을 본다.
@@ -52,4 +52,7 @@ liftoff-infra(PR 2)
 - `docker`에 `.hadolint.yaml`을 더했다(hadolint가 루트에서 읽는 설정, 지금은 없음).
 - pr-ci의 `changes`는 `HEAD^1`만 보므로 `fetch-depth: 2`, 권한은 `contents: read`만 둔다(gh 조회 없음). `fetch-depth: 0`과 `actions: read`는 main-ci에만.
 - schedule은 월요일 03:17 KST. `main-ci-ok`는 묶음 값이 `false`로 확실할 때만 게시를 요구하지 않는다(값이 비면 요구).
+- main-ci는 워크플로 `concurrency`(cancel-in-progress: false)로 게시 실행을 직렬화한다. 겹치면 뒤 실행이 앞 실행의 변경을 모른 채 비교해, 되돌린 화면·이미지를 늦게 끝난 앞 실행이 게시할 수 있다. 대기 실행이 밀려 취소돼도 다음 실행이 마지막 성공부터 비교해 포함한다. schedule은 게시하지 않고 기준에서도 빠져 group을 따로 둔다(같이 두면 대기 중인 게시 실행을 취소한다).
+- main-ci-after-merge는 같은 커밋의 push·dispatch 실행만 센다(schedule만 있으면 게시가 빠진다).
+- `test/`·`web/` 아래 md는 시험이 읽거나 dist로 게시되므로 입력으로 센다. 묶음 값은 정확히 `false`일 때만 건너뛴다.
 - 구현은 Paseo Opus 세션, 리뷰는 Astra 새 세션. 브랜치 `feat/ci-path-filters`.

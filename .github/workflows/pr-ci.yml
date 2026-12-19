@@ -36,11 +36,12 @@ jobs:
   checks:
     name: checks
     needs: changes
+    # 묶음 값이 false로 확실할 때만 건너뛴다. 값이 비거나 이상하면 검사한다.
     uses: ./.github/workflows/checks.yml
     with:
-      go: ${{ needs.changes.outputs.go == 'true' }}
-      web: ${{ needs.changes.outputs.web == 'true' }}
-      docker: ${{ needs.changes.outputs.docker == 'true' }}
+      go: ${{ needs.changes.outputs.go != 'false' }}
+      web: ${{ needs.changes.outputs.web != 'false' }}
+      docker: ${{ needs.changes.outputs.docker != 'false' }}
     permissions:
       contents: read
       security-events: write

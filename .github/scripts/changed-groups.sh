@@ -57,7 +57,9 @@ go=false web=false docker=false image=false
 # 파일 이름은 로그에 찍지 않는다(이름이 ::로 시작하면 Actions 명령으로 해석된다).
 while IFS= read -r -d '' f; do
   case "$f" in
-    # 문서는 어떤 검사도 읽지 않는다.
+    # test/ 아래 md는 시험이 읽고(test/cloudverify), web/ 아래 md는 빌드 결과에 복사돼 게시될 수 있어 입력으로 센다.
+    test/* | web/*) ;;
+    # 그 밖의 문서는 어떤 검사도 읽지 않는다.
     *.md) continue ;;
     # CI 설정이 바뀌면 바뀐 설정으로 모두 돌려 본다.
     .github/workflows/* | .github/actions/* | .github/scripts/* | .gitattributes)
@@ -66,19 +68,22 @@ while IFS= read -r -d '' f; do
       ;;
   esac
   case "$f" in
-    *.go | go.mod | go.sum | .golangci.yml | cmd/* | internal/* | test/*) go=true ;;
+    # go.work·go.work.sum은 go 명령이 저장소 루트에서 자동으로 읽는다(이미지 빌드에는 복사하지 않는다).
+    *.go | go.mod | go.sum | go.work | go.work.sum | .golangci.yml | cmd/* | internal/* | test/*) go=true ;;
   esac
   case "$f" in
-    web/* | Makefile) web=true ;;
+    # make는 GNUmakefile, makefile, Makefile 순으로 찾는다.
+    web/* | Makefile | GNUmakefile | makefile) web=true ;;
   esac
   case "$f" in
     # hadolint는 저장소 루트의 .hadolint.yaml을 설정으로 읽는다.
     Dockerfile | .hadolint.yaml) docker=true ;;
   esac
-  # 이미지에 들어가는 파일만 본다. 시험 파일 제외는 .dockerignore와 같게 맞춘다.
+  # 이미지에 들어가는 파일만 본다. 시험·문서 제외는 .dockerignore와 같게 맞춘다.
+  # BuildKit은 Dockerfile.dockerignore가 있으면 .dockerignore 대신 읽는다.
   case "$f" in
-    *_test.go | testdata/* | */testdata/* | internal/store/storetest/*) ;;
-    Dockerfile | .dockerignore | .trivyignore.yaml | go.mod | go.sum | cmd/* | internal/*) image=true ;;
+    *.md | *_test.go | testdata/* | */testdata/* | internal/store/storetest/*) ;;
+    Dockerfile | .dockerignore | Dockerfile.dockerignore | .trivyignore.yaml | go.mod | go.sum | cmd/* | internal/*) image=true ;;
   esac
 done <"$list"
 

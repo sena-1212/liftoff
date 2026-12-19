@@ -26,7 +26,9 @@ jobs:
         run: |
           set -euo pipefail
           # workflow_run의 GITHUB_SHA는 PR의 커밋이 아니라 기본 브랜치(main)의 최신 커밋이다.
-          runs=$(gh run list --workflow main-ci.yml --branch main --commit "$GITHUB_SHA" --json databaseId --jq length)
+          # schedule 실행은 게시하지 않으므로 세지 않는다.
+          runs=$(gh run list --workflow main-ci.yml --branch main --commit "$GITHUB_SHA" --json event \
+            --jq 'map(select(.event == "push" or .event == "workflow_dispatch")) | length')
           if [ "$runs" -gt 0 ]; then
             echo "main-ci 실행이 이미 있다: $GITHUB_SHA"
             exit 0
