@@ -5,7 +5,6 @@ package e2e
 import (
 	"context"
 	"net/http"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -108,7 +107,9 @@ func TestTwoServersAgentOnOne(t *testing.T) {
 func TestTwoServersRouteCommandsByMachine(t *testing.T) {
 	s := newSystem(t, systemOptions{servers: 2})
 	ctx := context.Background()
-	second := s.startAgent("agent-second", s.servers[1].url, s.machineToken("second"))
+	// 두 번째 머신의 에이전트도 중계기를 거치게 해, 어느 에이전트가 어떤 명령을 받았는지 중계기 기록으로 본다.
+	secondRelay := s.newRelay(s.servers[1].url)
+	s.startAgent("agent-second", secondRelay.url, s.machineToken("second"))
 
 	repo1, repo2 := newRepo(t), newRepo(t)
 	sha1, sha2 := repo1.commitApp(sampleConfig{}), repo2.commitApp(sampleConfig{})
@@ -129,41 +130,19 @@ func TestTwoServersRouteCommandsByMachine(t *testing.T) {
 		}
 	}
 
-	commandIDs := func(deploymentID int64) []string {
-		rows, err := s.st.Pool().Query(ctx, `SELECT id::text FROM commands WHERE deployment_id = $1`, deploymentID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var ids []string
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			ids = append(ids, id)
-		}
-		return ids
-	}
-	check := func(deploymentID int64, receiver, stranger *process) {
+	check := func(app string, deploymentID int64, receiver, stranger *relay) {
 		t.Helper()
-		ids := commandIDs(deploymentID)
-		if len(ids) < 3 {
-			t.Fatalf("deployment %d has only %d commands", deploymentID, len(ids))
+		of := func(c relayed) bool { return c.Deployment == deploymentID }
+		// 빌드, 실행, 전환 명령이다.
+		if n := len(receiver.sent(of)); n < 3 {
+			t.Fatalf("the agent of the machine of %s received only %d commands of deployment %d", app, n, deploymentID)
 		}
-		received, _ := os.ReadFile(receiver.log)
-		strange, _ := os.ReadFile(stranger.log)
-		for _, id := range ids {
-			if !strings.Contains(string(received), id) {
-				t.Fatalf("%s did not receive command %s of its machine", receiver.name, id)
-			}
-			if strings.Contains(string(strange), id) {
-				t.Fatalf("%s received command %s of another machine", stranger.name, id)
-			}
+		if got := stranger.sent(func(c relayed) bool { return c.App == app }); len(got) != 0 {
+			t.Fatalf("the agent of another machine received commands of %s: %+v", app, got)
 		}
 	}
-	check(id1, s.agent, second)
-	check(id2, second, s.agent)
+	check(app1, id1, s.relay, secondRelay)
+	check(app2, id2, secondRelay, s.relay)
 }
 
 // 기준 5: 한 앱의 배포 중에 push 세 건을 서버 두 대에 나눠 보내면, 실행이 겹치지 않고
@@ -230,13 +209,10 @@ func TestServersDownAppKeepsServing(t *testing.T) {
 
 	// 작업을 대기로 남기려고 에이전트를 먼저 멈춘다. 서버가 연결이 끊긴 것을 안 뒤에 push해야 대기로 남는다.
 	s.agent.kill()
-	eventually(t, 20*time.Second, "the servers to see the agent as disconnected", func() bool { return !s.agentConnected() })
+	s.waitAgentTimeout()
 	v2 := repo.commit("second")
 	id2 := s.push(repo, v2)
-	eventually(t, 15*time.Second, "the deployment to wait for the agent", func() bool {
-		rec := s.record(app, id2)
-		return rec.Status == "queued" && rec.WaitingReason != nil
-	})
+	eventually(t, 15*time.Second, "the deployment to wait for the agent", func() bool { return s.waitsForAgent(app, id2) })
 
 	smp := startSampler(t, host, 100*time.Millisecond)
 	for _, srv := range s.servers {
@@ -256,7 +232,7 @@ func TestServersDownAppKeepsServing(t *testing.T) {
 	}
 
 	s.startServers()
-	s.agent = s.startAgent("agent-restarted", s.serverURL, s.token)
+	s.agent = s.startAgent("agent-restarted", s.agentURL, s.token)
 	if rec := s.waitStatus(app, id2, "succeeded", 90*time.Second); rec.WaitingReason != nil {
 		t.Fatalf("waiting reason %q remains on a finished deployment", *rec.WaitingReason)
 	}
@@ -323,27 +299,26 @@ func TestAgentAuth(t *testing.T) {
 
 	// 틀린 토큰의 에이전트만 남기면 서버는 에이전트가 연결되지 않은 것으로 보고, 명령을 만들지도 주지도 않는다.
 	s.agent.kill()
-	bad := s.startAgent("agent-bad-token", s.serverURL, "wrong-token")
-	eventually(t, 20*time.Second, "the servers to see the agent as disconnected", func() bool { return !s.agentConnected() })
+	badRelay := s.newRelay(s.serverURL)
+	s.startAgent("agent-bad-token", badRelay.url, "wrong-token")
+	s.waitAgentTimeout()
 	v2 := repo.commit("second")
 	id2 := s.push(repo, v2)
-	eventually(t, 15*time.Second, "the deployment to wait for the agent", func() bool {
-		rec := s.record(app, id2)
-		return rec.Status == "queued" && rec.WaitingReason != nil
+	eventually(t, 15*time.Second, "the deployment to wait for the agent", func() bool { return s.waitsForAgent(app, id2) })
+	// 틀린 토큰의 에이전트는 그 뒤에도 폴링하지만 거절만 받는다.
+	rejected := badRelay.pollsAnswered(http.StatusUnauthorized)
+	eventually(t, 30*time.Second, "the wrongly authenticated agent to be rejected again", func() bool {
+		return badRelay.pollsAnswered(http.StatusUnauthorized) >= rejected+3
 	})
-	time.Sleep(4 * time.Second)
-	if got := s.record(app, id2).Status; got != "queued" {
-		t.Fatalf("deployment is %s with only a wrongly authenticated agent, want queued", got)
+	// 그 에이전트는 연결된 것으로 세지 않아 기록은 같은 사유로 대기하고, 명령은 하나도 가지 않았다.
+	if !s.waitsForAgent(app, id2) {
+		t.Fatalf("deployment with only a wrongly authenticated agent = %+v, want queued waiting for the agent", s.record(app, id2))
+	}
+	if got := badRelay.sent(nil); len(got) != 0 || badRelay.pollsAnswered(http.StatusOK) != 0 {
+		t.Fatalf("the wrongly authenticated agent received %+v and %d accepted polls, want none", got, badRelay.pollsAnswered(http.StatusOK))
 	}
 	if n := s.commandCount(id2, "build"); n != 0 {
-		t.Fatalf("%d build commands were created", n)
-	}
-	if s.agentConnected() {
-		t.Fatal("the wrongly authenticated agent counts as connected")
-	}
-	log, _ := os.ReadFile(bad.log)
-	if !strings.Contains(string(log), "401") || strings.Contains(string(log), "command received") {
-		t.Fatalf("unexpected log of the wrongly authenticated agent:\n%s", tailFile(bad.log, 10))
+		t.Fatalf("%d build commands went to the stopped agent", n)
 	}
 	if got := requestApp(t, host, "/"); got.SHA != v1 {
 		t.Fatalf("app answered %+v, want the serving version %s", got, v1)

@@ -30,11 +30,12 @@ func TestSwitchWithoutResultKeepsPreviousContainerUntilDrained(t *testing.T) {
 	v2 := repo.commit("next version")
 	id := s.push(repo, v2)
 	eventuallyAnswers(t, app, v2, id)
-	var commandID string
-	if err := s.st.Pool().QueryRow(testContext(t),
-		`SELECT id::text FROM commands WHERE deployment_id = $1 AND kind = 'switch'`, id).Scan(&commandID); err != nil {
-		t.Fatal(err)
+	// 새 버전이 응답하므로 전환 명령은 이미 에이전트에 갔다.
+	switches := s.sent(id, "switch")
+	if len(switches) != 1 {
+		t.Fatalf("%d switch commands, want 1", len(switches))
 	}
+	commandID := switches[0].ID
 	// 호출은 드레인을 기다리는 중이다.
 	docker(t, "exec", proxyContainer, "sh", "-c", killDeployScript, "sh", commandID, app)
 

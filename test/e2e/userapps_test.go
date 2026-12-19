@@ -99,7 +99,8 @@ func testUserApp(t *testing.T, custom bool) {
 	apiHost := httptest.NewServer(server.Handler())
 	t.Cleanup(apiHost.Close)
 	s.serverURL = apiHost.URL
-	s.agent = s.startAgent("agent", s.serverURL, s.machineToken("default"))
+	s.relay = s.newRelay(s.serverURL)
+	s.agent = s.startAgent("agent", s.relay.url, s.machineToken("default"))
 	app := uniqueName("e2e")
 	s.apps = append(s.apps, app)
 	settings := ""
@@ -206,11 +207,13 @@ func testUserApp(t *testing.T, custom bool) {
 
 	cancel()
 	<-done
-	apiHost.Close()
-	var reasons string
-	if err := st.Pool().QueryRow(ctx, `SELECT COALESCE(string_agg(concat_ws(' ',failure_reason,waiting_reason),' '),'') FROM deployments`).Scan(&reasons); err != nil {
-		t.Fatal(err)
+	// 배포 기록에 남은 실패·대기 사유는 이력 API의 응답으로 본다.
+	status, history := s.api(http.MethodGet, "/apps/"+app+"/deployments", nil)
+	if status != http.StatusOK {
+		t.Fatal(status, history)
 	}
+	reasons := fmt.Sprint(history)
+	apiHost.Close()
 	for _, secret := range []string{testKeyBase64(), "PRIVATE KEY", "test-installation-token", "test-user-token", string(server.AppWebhookSecret)} {
 		if strings.Contains(logs.String()+string(raw)+reasons, secret) {
 			t.Fatal("secret in logs, response or deployment")

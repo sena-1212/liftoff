@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/kamalproxy"
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 	"github.com/sena-1212/liftoff/internal/webhook"
@@ -131,6 +132,7 @@ type system struct {
 	agent     *process // 기본 머신의 에이전트. noAgent면 nil
 	agentURL  string   // 에이전트가 연결하는 주소. 중계기의 주소다
 	relay     *relay   // 서버와 에이전트 사이의 중계기. 서버를 다시 띄워도 에이전트는 이 주소로 다시 연결한다
+	relays    []*relay // relay와 시험이 다른 에이전트 앞에 더 둔 중계기
 	agents    int      // 에이전트를 띄운 횟수. 로그 이름에 쓴다
 	token     string   // 기본 머신의 에이전트 토큰
 	holdDir   string
@@ -275,12 +277,20 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	s.token = s.machineToken("default")
 	// 운영에서 에이전트가 서버 앞의 고정 주소로 연결하듯, 에이전트는 시험이 가진 중계기 주소로 연결한다.
 	// 서버는 띄울 때마다 새 포트를 받고, 중계기는 그 서버로 넘긴다.
-	s.relay = newRelay(t, s.serverURL)
+	s.relay = s.newRelay(s.serverURL)
 	s.agentURL = s.relay.url
 	if !opts.noAgent {
 		s.agent = s.startAgent("agent", s.agentURL, s.token)
 	}
 	return s
+}
+
+// newRelay는 upstream의 서버로 넘기는 중계기를 하나 더 둔다. 정리 때 이 중계기를 지난 전환 호출의 결과 파일도 지운다.
+func (s *system) newRelay(upstream string) *relay {
+	s.t.Helper()
+	r := newRelay(s.t, upstream)
+	s.relays = append(s.relays, r)
+	return r
 }
 
 // startServers는 서버를 opts.servers대 띄운다. 이미 띄운 서버가 있었으면 그 목록을 바꾼다.
@@ -291,7 +301,7 @@ func (s *system) startServers() {
 	for i := 0; i < s.opts.servers; i++ {
 		s.servers = append(s.servers, s.startServer(i))
 	}
-	s.serverURL = s.servers[0].url
+	s.useServer(s.servers[0])
 }
 
 // useServer는 시험의 요청과 에이전트의 연결을 srv로 보낸다.
@@ -310,40 +320,17 @@ func (s *system) startServer(i int) *server {
 	return &server{proc: p, id: id, url: url}
 }
 
-// holder는 앱의 작업 차례를 잡고 있는 서버다. 아무도 잡고 있지 않으면 nil이다.
-func (s *system) holder(app string) *server {
+// failOver는 서버를 한 대 더 띄운 뒤 그때까지의 서버를 강제로 멈추고, 요청과 에이전트 연결을 새 서버로 돌린다.
+// 그때까지 서버가 한 대뿐이었으므로 진행 중인 작업 차례는 멈춘 서버가 쥐고 있고, 새 서버가 넘겨받는다.
+func (s *system) failOver() {
 	s.t.Helper()
-	var id *string
-	if err := s.st.Pool().QueryRow(context.Background(), `SELECT turn_holder FROM apps WHERE name = $1`, app).Scan(&id); err != nil {
-		s.t.Fatal(err)
+	if len(s.servers) != 1 {
+		s.t.Fatalf("failOver needs exactly one running server, have %d", len(s.servers))
 	}
-	if id == nil {
-		return nil
-	}
-	for _, srv := range s.servers {
-		if srv.id == *id {
-			return srv
-		}
-	}
-	s.t.Fatalf("turn of %s is held by unknown server %q", app, *id)
-	return nil
-}
-
-// killHolder는 앱의 작업 차례를 잡은 서버를 강제로 멈추고, 요청과 에이전트 연결을 남은 서버로 돌린다.
-func (s *system) killHolder(app string) {
-	s.t.Helper()
-	held := s.holder(app)
-	if held == nil {
-		s.t.Fatalf("no server holds the turn of %s", app)
-	}
-	held.proc.kill()
-	for _, srv := range s.servers {
-		if srv != held {
-			s.useServer(srv)
-			return
-		}
-	}
-	s.t.Fatal("no other server is left")
+	old, next := s.servers[0], s.startServer(1)
+	s.servers = append(s.servers, next)
+	old.proc.kill()
+	s.useServer(next)
 }
 
 // restartAgent는 에이전트를 강제로 멈추고 새로 띄운다(인스턴스 ID가 바뀐다).
@@ -354,77 +341,51 @@ func (s *system) restartAgent() {
 	s.agent = s.startAgent(fmt.Sprintf("agent-restarted-%d", s.agents), s.agentURL, s.token)
 }
 
-// dbStatus는 서버를 거치지 않고 DB에서 읽은 배포 기록의 상태다. 서버가 모두 멈춘 동안에 쓴다.
-func (s *system) dbStatus(deploymentID int64) string {
+// storedStatus는 서버를 거치지 않고 store로 읽은 배포 기록의 상태다. 서버가 모두 멈춘 동안에 쓴다.
+func (s *system) storedStatus(app string, deploymentID int64) string {
 	s.t.Helper()
-	var status string
-	if err := s.st.Pool().QueryRow(context.Background(), `SELECT status FROM deployments WHERE id = $1`, deploymentID).Scan(&status); err != nil {
-		s.t.Fatal(err)
-	}
-	return status
-}
-
-// appCommandStatuses는 앱에 만들어진 kind 명령들의 상태다(배포 기록에 속하지 않는 것 포함).
-func (s *system) appCommandStatuses(app, kind string) []string {
-	s.t.Helper()
-	rows, err := s.st.Pool().Query(context.Background(), `
-		SELECT c.status FROM commands c JOIN apps a ON a.id = c.app_id
-		WHERE a.name = $1 AND c.kind = $2 ORDER BY c.created_at`, app, kind)
+	ctx := context.Background()
+	stored, err := s.st.AppByName(ctx, app)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var status string
-		if err := rows.Scan(&status); err != nil {
-			s.t.Fatal(err)
-		}
-		out = append(out, status)
+	deployments, err := s.st.ListDeployments(ctx, stored.ID, deploymentID+1, 1)
+	if err != nil || len(deployments) != 1 || deployments[0].ID != deploymentID {
+		s.t.Fatalf("read deployment %d: %v, %v", deploymentID, deployments, err)
 	}
-	return out
+	return string(deployments[0].Status)
 }
 
-// commandStatuses는 배포 기록에 만들어진 kind 명령들의 상태다.
-func (s *system) commandStatuses(deploymentID int64, kind string) []string {
-	s.t.Helper()
-	rows, err := s.st.Pool().Query(context.Background(),
-		`SELECT status FROM commands WHERE deployment_id = $1 AND kind = $2 ORDER BY created_at`, deploymentID, kind)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var status string
-		if err := rows.Scan(&status); err != nil {
-			s.t.Fatal(err)
-		}
-		out = append(out, status)
-	}
-	return out
+// sent는 서버가 에이전트에 보낸 그 배포 기록의 kind 명령이다(중계기 기록). kind가 비면 종류를 가리지 않는다.
+// 내용에 배포 ID가 있는 build, start, switch만 배포 기록으로 찾을 수 있다.
+func (s *system) sent(deploymentID int64, kind string) []relayed {
+	return s.relay.sent(func(c relayed) bool {
+		return c.Deployment == deploymentID && (kind == "" || c.Kind == kind)
+	})
 }
 
-// commandTotal은 배포 기록에 만들어진 모든 명령의 수다.
+// appSent는 서버가 에이전트에 보낸 그 앱의 kind 명령이다(배포 기록에 속하지 않는 것 포함).
+func (s *system) appSent(app, kind string) []relayed {
+	return s.relay.sent(func(c relayed) bool { return c.App == app && c.Kind == kind })
+}
+
+// commandTotal은 에이전트가 받은 그 배포 기록의 build, start, switch 명령 수다.
 func (s *system) commandTotal(deploymentID int64) int {
-	s.t.Helper()
-	var n int
-	if err := s.st.Pool().QueryRow(context.Background(),
-		`SELECT count(*) FROM commands WHERE deployment_id = $1`, deploymentID).Scan(&n); err != nil {
-		s.t.Fatal(err)
-	}
-	return n
+	return len(s.sent(deploymentID, ""))
 }
 
-// appCommands는 앱에 만들어진 kind 명령의 수다(배포 기록에 속하지 않는 것 포함).
+// appCommands는 에이전트가 받은 그 앱의 kind 명령 수다(배포 기록에 속하지 않는 것 포함).
 func (s *system) appCommands(app, kind string) int {
+	return len(s.appSent(app, kind))
+}
+
+// waitChecks는 지금부터 그 앱의 주기 점검 조회가 n번 더 에이전트에 갈 때까지 기다린다.
+func (s *system) waitChecks(app string, n int) {
 	s.t.Helper()
-	var n int
-	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT count(*) FROM commands c JOIN apps a ON a.id = c.app_id WHERE a.name = $1 AND c.kind = $2`, app, kind).Scan(&n); err != nil {
-		s.t.Fatal(err)
-	}
-	return n
+	before := s.appCommands(app, "observe")
+	eventually(s.t, deployWait, fmt.Sprintf("%d more checks of %s", n, app), func() bool {
+		return s.appCommands(app, "observe") >= before+n
+	})
 }
 
 // proxyMismatch는 이력 API가 그 앱의 프록시 불일치를 표시하는지다.
@@ -683,62 +644,43 @@ func (s *system) state(app string) string {
 	return out
 }
 
-// image는 배포 기록이 쓴 이미지 ID다.
+// image는 그 배포 기록의 빌드가 만들었다고 에이전트가 서버에 알린 이미지 ID다. 없으면 빈 문자열이다.
 func (s *system) image(deploymentID int64) string {
 	s.t.Helper()
-	var image *string
-	if err := s.st.Pool().QueryRow(context.Background(), `SELECT image FROM deployments WHERE id = $1`, deploymentID).Scan(&image); err != nil {
-		s.t.Fatal(err)
+	for _, c := range s.sent(deploymentID, "build") {
+		var built struct {
+			Image string `json:"image"`
+		}
+		if json.Unmarshal(c.Result, &built) == nil && built.Image != "" {
+			return built.Image
+		}
 	}
-	if image == nil {
-		return ""
-	}
-	return *image
+	return ""
 }
 
-// buildCommands는 앱의 모든 기록에 만들어진 빌드 명령의 수다.
-func (s *system) buildCommands(app string) int {
-	s.t.Helper()
-	var n int
-	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT count(*) FROM commands c JOIN apps a ON a.id = c.app_id WHERE a.name = $1 AND c.kind = 'build'`, app).Scan(&n); err != nil {
-		s.t.Fatal(err)
-	}
-	return n
-}
-
-// buildHeld는 그 기록의 빌드 명령을 에이전트가 허락받은 뒤 붙잡고 있는지다(hold("build")를 건 뒤에 쓴다).
+// buildHeld는 그 기록의 빌드 명령을 에이전트가 허락받았는지다. hold("build")를 건 뒤라면 허락받은 빌드는 그 지점에 붙잡힌다.
 func (s *system) buildHeld(deploymentID int64) bool {
-	s.t.Helper()
-	var n int
-	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT count(*) FROM commands WHERE deployment_id = $1 AND kind = 'build' AND status = 'started'`,
-		deploymentID).Scan(&n); err != nil {
-		s.t.Fatal(err)
-	}
-	return n == 1
+	builds := s.sent(deploymentID, "build")
+	return len(builds) == 1 && builds[0].granted()
 }
 
-// commandCount는 배포 기록에 만들어진 kind 명령의 수다.
+// commandCount는 에이전트가 받은 그 배포 기록의 kind 명령 수다.
 func (s *system) commandCount(deploymentID int64, kind string) int {
-	s.t.Helper()
-	var n int
-	if err := s.st.Pool().QueryRow(context.Background(),
-		`SELECT count(*) FROM commands WHERE deployment_id = $1 AND kind = $2`, deploymentID, kind).Scan(&n); err != nil {
-		s.t.Fatal(err)
-	}
-	return n
+	return len(s.sent(deploymentID, kind))
 }
 
-// agentConnected는 기본 머신의 에이전트를 서버가 연결된 것으로 보는지다.
-func (s *system) agentConnected() bool {
+// waitAgentTimeout은 에이전트를 멈춘 뒤 서버가 그 에이전트를 연결되지 않은 것으로 볼 때까지 기다린다.
+// 대기 기록이 생기기 전에는 연결 상태가 API에 보이지 않아, 마지막 폴링에서 연결 기한이 지나기를 기다린다.
+// 멈춘 에이전트는 다시 폴링하지 않으므로 더 늦어져도 결과는 같다. 판정은 그 뒤에 만든 기록의 대기 사유로 한다.
+func (s *system) waitAgentTimeout() {
+	time.Sleep(queue.AgentTimeout + time.Second)
+}
+
+// waitsForAgent는 그 기록이 에이전트가 연결되지 않았다는 사유로 대기 중인지다.
+func (s *system) waitsForAgent(app string, id int64) bool {
 	s.t.Helper()
-	var connected bool
-	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT COALESCE(agent_seen_at > now() - interval '5 seconds', false) FROM machines WHERE name = 'default'`).Scan(&connected); err != nil {
-		s.t.Fatal(err)
-	}
-	return connected
+	rec := s.record(app, id)
+	return rec.Status == "queued" && rec.WaitingReason != nil && strings.Contains(*rec.WaitingReason, "is not connected")
 }
 
 // cleanupApps는 시험이 만든 앱의 컨테이너, 프록시 서비스, 앱 네트워크, 이미지와 전환 호출의 결과 파일을 지운다.
@@ -766,24 +708,15 @@ func (s *system) cleanupApps() {
 			tryDocker(append([]string{"rmi", "-f"}, strings.Fields(ids)...)...)
 		}
 	}
-	// 결과 파일은 이 시험의 전환·재등록 호출 것만 지운다. 같은 프록시를 쓰는 다른 실행이 아직 읽지 않은 결과를 지우지 않는다.
+	// 결과 파일은 이 시험의 에이전트가 받은 전환·재등록 호출 것만 지운다. 같은 프록시를 쓰는 다른 실행이 아직 읽지 않은 결과를 지우지 않는다.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	rows, err := s.st.Pool().Query(ctx, `SELECT id::text FROM commands WHERE kind IN ('switch', 'register')`)
-	if err != nil {
-		s.t.Logf("list switch calls to forget: %v", err)
-		return
-	}
-	defer rows.Close()
 	driver := kamalproxy.New(dockerClient(s.t), proxy)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			s.t.Logf("list switch calls to forget: %v", err)
-			return
-		}
-		if err := driver.Forget(ctx, id); err != nil {
-			s.t.Logf("forget switch call %s: %v", id, err)
+	for _, r := range s.relays {
+		for _, c := range r.sent(func(c relayed) bool { return c.Kind == "switch" || c.Kind == "register" }) {
+			if err := driver.Forget(ctx, c.ID); err != nil {
+				s.t.Logf("forget switch call %s: %v", c.ID, err)
+			}
 		}
 	}
 }
