@@ -7,9 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 func TestAgentRetriesPollAfterHTTPTimeout(t *testing.T) {
@@ -60,5 +66,116 @@ func TestAgentRetriesPollAfterHTTPTimeout(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("timed out waiting for %s", event.name)
 		}
+	}
+}
+
+const stalledRequest = -1
+
+// 결과만 실제 HTTP 클라이언트로 보내고 전송 계층에서 응답을 차례로 돌려준다.
+type resultServer struct {
+	*pollRecorder
+	client   *HTTPServer
+	statuses []int
+	attempts int
+}
+
+func (s *resultServer) Result(ctx context.Context, id string, req protocol.ResultRequest) error {
+	return s.client.Result(ctx, id, req)
+}
+
+func (s *resultServer) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	status := s.statuses[min(s.attempts, len(s.statuses)-1)]
+	s.attempts++
+	switch status {
+	case stalledRequest:
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	case 0:
+		return nil, io.ErrUnexpectedEOF
+	}
+	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+}
+
+func TestAgentResultRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses []int
+		shutdown bool
+		want     int // 0이면 기한까지 일시적 오류가 계속된다.
+	}{
+		{"bad request", []int{400}, false, 1},
+		{"payload too large", []int{413}, false, 1},
+		{"persistent server error", []int{500}, false, 0},
+		{"first request stalls", []int{stalledRequest, 200}, false, 2},
+		{"transient failures", []int{0, 408, 429, 503, 200}, false, 5},
+		{"shutdown recovers", []int{503, 200}, true, 2},
+		{"shutdown times out", []int{500}, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				server := &resultServer{
+					pollRecorder: &pollRecorder{
+						fakeServer: newFakeServer(true),
+						polls:      make(chan protocol.PollRequest, 1),
+						replies:    make(chan protocol.PollResponse, 1),
+					},
+					client:   NewHTTPServer("http://agent.test", "token"),
+					statuses: tc.statuses,
+				}
+				server.client.Client.Transport = server
+				builder := &deploytest.FakeBuilder{}
+				a := &Agent{Server: server, Builder: builder, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+				stopped := make(chan struct{})
+				go func() { defer close(stopped); a.Run(ctx) }()
+				<-server.polls
+				cmd := command(t, "build", protocol.KindBuild, deploy.BuildRequest{CommitSHA: "abc"})
+				poll := func(commands ...protocol.CommandMessage) protocol.PollRequest {
+					server.replies <- protocol.PollResponse{Commands: commands}
+					return <-server.polls
+				}
+				started := time.Now()
+				poll(cmd)
+				synctest.Wait()
+				if tc.shutdown {
+					cancel()
+					select {
+					case <-stopped:
+					case <-time.After(31 * time.Second):
+						t.Fatal("shutdown blocked by result retries")
+					}
+				} else {
+					// 다시 받은 ID는 실행하지 않는다. 종료된 보고는 다음 요청부터 사라져야 한다.
+					req := poll(cmd)
+					if tc.want == 1 && len(req.Running) != 0 {
+						t.Fatalf("still reporting after permanent rejection: %v", req.Running)
+					}
+					if tc.want != 1 && !slices.Equal(req.Running, []string{cmd.ID}) {
+						t.Fatalf("missing ACK while retrying: %v", req.Running)
+					}
+					for len(req.Running) > 0 && time.Since(started) < 31*time.Second {
+						req = poll()
+					}
+					if len(req.Running) != 0 {
+						t.Fatalf("still reporting %v", req.Running)
+					}
+					poll(cmd)
+					synctest.Wait()
+				}
+				elapsed := time.Since(started)
+				if tc.want == 0 {
+					if server.attempts < 2 || server.attempts > 10 || elapsed < 30*time.Second || elapsed > 31*time.Second {
+						t.Fatalf("persistent error: %d attempts over %s, want bounded retries for 30s", server.attempts, elapsed)
+					}
+				} else if server.attempts != tc.want {
+					t.Fatalf("sent %d results, want %d", server.attempts, tc.want)
+				}
+				if got := len(builder.Builds()); got != 1 {
+					t.Fatalf("executed %d times, want once", got)
+				}
+			})
+		})
 	}
 }

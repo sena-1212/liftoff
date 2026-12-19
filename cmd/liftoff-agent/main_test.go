@@ -18,6 +18,7 @@ import (
 func TestRunRejectsInvalidLimits(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
 		{"LIFTOFF_MAX_COMMANDS", "0"},
+		{"LIFTOFF_COMMAND_SILENCE", "0s"},
 		{"LIFTOFF_MAX_COMMANDS", "many"},
 		{"LIFTOFF_MAX_BUILDS", "-1"},
 		{"LIFTOFF_MAX_BUILDS", "9"},
@@ -40,6 +41,7 @@ func TestRunRejectsInvalidLimits(t *testing.T) {
 			// 검증을 통과했다면 잘못된 Docker 주소에서 멈춰 폴링을 시작하지 않는다.
 			t.Setenv("DOCKER_HOST", "invalid")
 			t.Setenv("LIFTOFF_MAX_COMMANDS", "8")
+			t.Setenv("LIFTOFF_COMMAND_SILENCE", "")
 			t.Setenv("LIFTOFF_MAX_BUILDS", "2")
 			t.Setenv("LIFTOFF_APP_MEMORY", "")
 			t.Setenv("LIFTOFF_APP_CPUS", "")

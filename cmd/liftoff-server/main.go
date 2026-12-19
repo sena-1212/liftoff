@@ -171,8 +171,9 @@ func run(logger *slog.Logger) error {
 	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	access := appaccess.Worker{Log: logger.With("component", "appaccess"), Store: st, App: apiServer.GitHubApp, AdminIDs: login.adminGitHubIDs}
 	runner := &remote.Runner{
-		Gate:  access,
-		Queue: q, Log: logger.With("component", "runner"),
+		Gate:         access,
+		RestartRetry: q.RestartRetry,
+		Queue:        q, Log: logger.With("component", "runner"),
 		AppDomain:      domain,
 		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",
 		MaxDeployments: limits.maxDeployments, MaxMaintenance: limits.maxMaintenance, ImageRetain: limits.imageRetain,
@@ -192,8 +193,8 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ln) }()
+	errc := make(chan error, 2)
+	go func() { errc <- fmt.Errorf("listen: %w", srv.Serve(ln)) }()
 	logger.Info("liftoff-server listening", "addr", ln.Addr().String())
 
 	logger.Info("liftoff-server runner started", "server", serverID, "lease", q.Lease, "check_interval", runner.CheckInterval,
@@ -202,12 +203,17 @@ func run(logger *slog.Logger) error {
 	var workers sync.WaitGroup
 	workers.Go(func() { pruneDaily(ctx, logger.With("component", "prune"), st) })
 	workers.Go(func() { access.Run(ctx) })
-	workers.Go(func() { runner.Run(ctx) })
+	workers.Go(func() {
+		if err := runner.Run(ctx); err != nil {
+			errc <- fmt.Errorf("runner: %w", err)
+		}
+	})
 	defer func() { stop(); workers.Wait() }()
 
 	select {
 	case err := <-errc:
-		return fmt.Errorf("listen: %w", err)
+		_ = srv.Close()
+		return err
 	case <-ctx.Done():
 	}
 	// 새 작업은 가져가지 않는다. 진행 중인 작업이 결과를 기록할 수 있게, 에이전트가 쓰는 API는 그동안 열어 둔다.

@@ -17,7 +17,7 @@ import (
 // Executor는 가져간 배포 기록 한 건의 일을 에이전트에게 시킨다.
 // deploy.Builder, deploy.Runtime, deploy.Proxy, deploy.Recorder를 구현한다.
 type Executor struct {
-	q   *queue.Queue
+	q   ExecutionQueue
 	job queue.Job
 	// deliverWithin이 0보다 크면 에이전트가 그 안에 가져가지 않은 명령을 무효로 하고 기다리지 않는다.
 	// 확정·점검·정리에만 쓴다. 배포는 에이전트의 자리를 기다리는 것이 정상이다.
@@ -27,7 +27,7 @@ type Executor struct {
 }
 
 // For는 job을 위한 Executor를 만든다.
-func For(q *queue.Queue, job queue.Job) *Executor { return &Executor{q: q, job: job} }
+func For(q ExecutionQueue, job queue.Job) *Executor { return &Executor{q: q, job: job} }
 
 // Undelivered는 에이전트가 기한 안에 가져가지 않아 무효로 한 명령이 있었는지다.
 func (e *Executor) Undelivered() bool { return e.undelivered }

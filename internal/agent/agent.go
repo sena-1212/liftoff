@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -18,17 +19,19 @@ import (
 )
 
 const (
-	pollInterval       = 500 * time.Millisecond
-	DefaultMaxCommands = 8
-	DefaultMaxBuilds   = 2
+	pollInterval          = 500 * time.Millisecond
+	DefaultMaxCommands    = 8
+	DefaultMaxBuilds      = 2
+	DefaultCommandSilence = 20 * time.Second
 	// grantWindow는 허락을 요청한 때부터 실행을 시작할 수 있는 시간이다. 서버의 허락 제한 시간보다 짧다.
 	grantWindow     = 5 * time.Second
 	observeInterval = 300 * time.Millisecond
 	// grantRetryDelay는 허락 요청이 실패했을 때 한 번 더 묻기 전에 기다리는 시간이다.
 	grantRetryDelay = 200 * time.Millisecond
 	// grantAttemptTimeout은 허락 요청 한 번을 기다리는 시간이다. 응답이 오지 않을 때 다시 묻는 것까지 grantWindow 안에 끝나야 한다.
-	grantAttemptTimeout = 2 * time.Second
-	reportTimeout       = 30 * time.Second
+	grantAttemptTimeout  = 2 * time.Second
+	reportTimeout        = 30 * time.Second
+	reportAttemptTimeout = 10 * time.Second
 	// abortTimeout은 허락받은 abort를 끝내는 데 쓰는 시간이다. 에이전트가 멈추는 중에도 정지한 컨테이너를 그대로 두지 않는다.
 	abortTimeout = 30 * time.Second
 	unpauseTries = 3
@@ -127,13 +130,15 @@ type Agent struct {
 	Log           *slog.Logger
 	testHooks
 
-	mu      sync.Mutex
-	running map[string]bool // 명령 ID → 빌드 여부
-	wg      sync.WaitGroup
+	// Tracker는 인스턴스별 중복 실행을 막는다. 기본값은 메모리 저장소다.
+	Tracker CommandTracker
+	// CommandSilence는 서버의 명령 침묵 한도다. 결과 전송 뒤에도 이만큼 ID를 기억한다.
+	CommandSilence time.Duration
+
+	commands, builds chan struct{}
 }
 
-// Run은 ctx가 끝날 때까지 명령을 가져와 실행한다. 명령은 동시에 실행하므로 오래 걸리는 빌드가 다른 명령을 막지 않는다.
-func (a *Agent) Run(ctx context.Context) {
+func (a *Agent) initCommands() {
 	maxCommands, maxBuilds := a.MaxCommands, a.MaxBuilds
 	if maxCommands == 0 {
 		maxCommands = DefaultMaxCommands
@@ -141,10 +146,21 @@ func (a *Agent) Run(ctx context.Context) {
 	if maxBuilds == 0 {
 		maxBuilds = min(DefaultMaxBuilds, maxCommands)
 	}
-	commands, builds := make(chan struct{}, maxCommands), make(chan struct{}, maxBuilds)
-	a.running = map[string]bool{}
+	a.commands, a.builds = make(chan struct{}, maxCommands), make(chan struct{}, maxBuilds)
+	if a.Tracker == nil {
+		a.Tracker = &memoryCommands{entries: make(map[string]commandState)}
+	}
+	if a.CommandSilence == 0 {
+		a.CommandSilence = DefaultCommandSilence
+	}
+}
+
+// Run은 ctx가 끝날 때까지 명령을 가져와 실행한다.
+func (a *Agent) Run(ctx context.Context) {
+	a.initCommands()
+	var wg sync.WaitGroup
 	for ctx.Err() == nil {
-		resp, err := a.Server.Poll(ctx, a.pollRequest(maxCommands, maxBuilds))
+		resp, err := a.Server.Poll(ctx, a.pollRequest(cap(a.commands), cap(a.builds)))
 		if err != nil {
 			if ctx.Err() == nil {
 				a.Log.Warn("poll failed", "error", err)
@@ -153,65 +169,28 @@ func (a *Agent) Run(ctx context.Context) {
 			continue
 		}
 		for _, cmd := range resp.Commands {
-			isBuild := cmd.Kind == protocol.KindBuild
-			a.mu.Lock()
-			if _, held := a.running[cmd.ID]; held {
-				a.mu.Unlock()
-				continue
+			// 다음 폴링보다 먼저 등록해야 실행 자리를 기다리는 명령도 ACK에 포함된다.
+			if a.Tracker.Start(cmd.ID, cmd.Kind == protocol.KindBuild) {
+				wg.Go(func() { a.runCommand(ctx, cmd) })
 			}
-			a.running[cmd.ID] = isBuild
-			a.mu.Unlock()
-			a.wg.Add(1)
-			go func() {
-				defer a.wg.Done()
-				defer func() {
-					a.mu.Lock()
-					delete(a.running, cmd.ID)
-					a.mu.Unlock()
-				}()
-				// 빌드 자리를 기다리는 동안 다른 종류의 명령이 쓸 전체 자리를 잡지 않는다.
-				if isBuild {
-					select {
-					case builds <- struct{}{}:
-						defer func() { <-builds }()
-					case <-ctx.Done():
-						return
-					}
-				}
-				select {
-				case commands <- struct{}{}:
-					defer func() { <-commands }()
-				case <-ctx.Done():
-					return
-				}
-				if ctx.Err() == nil {
-					a.execute(ctx, cmd)
-				}
-			}()
 		}
 		if len(resp.Commands) == 0 {
 			sleep(ctx, pollInterval)
 		}
 	}
-	a.wg.Wait()
+	wg.Wait()
 }
 
 func (a *Agent) pollRequest(maxCommands, maxBuilds int) protocol.PollRequest {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	ids := make([]string, 0, len(a.running))
-	builds := 0
-	for id, isBuild := range a.running {
-		ids = append(ids, id)
-		if isBuild {
-			builds++
-		}
-	}
+	ids, commands, builds := a.Tracker.Active()
+	if ids == nil {
+		ids = []string{}
+	} // 빈 목록도 기존 JSON 형식([])으로 보낸다.
 	return protocol.PollRequest{
 		InstanceID: a.InstanceID,
 		Running:    ids,
 		Capacity: &protocol.Capacity{
-			Commands: max(0, maxCommands-len(ids)),
+			Commands: max(0, maxCommands-commands),
 			Builds:   max(0, maxBuilds-builds),
 		},
 	}
@@ -224,14 +203,39 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-func (a *Agent) execute(ctx context.Context, cmd protocol.CommandMessage) {
+func (a *Agent) runCommand(ctx context.Context, cmd protocol.CommandMessage) {
 	log := a.Log.With("command", cmd.ID, "kind", cmd.Kind)
 	log.Info("command received")
-	var (
-		result  any
-		err     error
-		skipped bool // 허락받지 못해 실행하지 않았다. 결과를 보내지 않는다.
-	)
+	result, skipped, err := a.perform(ctx, cmd)
+	if skipped {
+		a.Tracker.Forget(cmd.ID)
+		log.Info("command not started; nothing was done")
+		return
+	}
+	a.Tracker.Reporting(cmd.ID)
+	a.report(ctx, log, cmd.ID, result, err)
+	a.Tracker.Remember(cmd.ID, a.CommandSilence)
+}
+
+// perform은 실행하는 동안만 자리를 쓴다. 빌드 자리를 기다리면서 전체 자리를 차지하지 않는다.
+func (a *Agent) perform(ctx context.Context, cmd protocol.CommandMessage) (result any, skipped bool, err error) {
+	if cmd.Kind == protocol.KindBuild {
+		select {
+		case a.builds <- struct{}{}:
+			defer func() { <-a.builds }()
+		case <-ctx.Done():
+			return nil, true, nil
+		}
+	}
+	select {
+	case a.commands <- struct{}{}:
+		defer func() { <-a.commands }()
+	case <-ctx.Done():
+		return nil, true, nil
+	}
+	if ctx.Err() != nil {
+		return nil, true, nil
+	}
 	switch cmd.Kind {
 	case protocol.KindBuild:
 		result, skipped, err = a.build(ctx, cmd)
@@ -254,11 +258,7 @@ func (a *Agent) execute(ctx context.Context, cmd protocol.CommandMessage) {
 	default:
 		err = deploy.Failf("unknown command kind %q", cmd.Kind)
 	}
-	if skipped {
-		log.Info("command not granted; nothing was done")
-		return
-	}
-	a.report(ctx, log, cmd.ID, result, err)
+	return result, skipped, err
 }
 
 func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result any, skipped bool, err error) {
@@ -782,7 +782,7 @@ func elapsedSince(start time.Time) time.Duration {
 	return max(monotonic, wall)
 }
 
-// report는 결과를 서버에 보낸다. 서버가 같은 결과를 한 번만 반영하므로 성공할 때까지 다시 보낸다.
+// report는 결과를 보낸다. 같은 명령의 결과는 한 번만 반영되므로 일시적 오류에 한해 다시 보낸다.
 func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, result any, execErr error) {
 	req := protocol.ResultRequest{InstanceID: a.InstanceID, Outcome: protocol.OutcomeOK}
 	var failure *deploy.Failure
@@ -797,19 +797,26 @@ func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, 
 	}
 	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)
 
-	// 에이전트가 멈추는 중에도 이미 끝난 일의 결과는 보낸다.
+	// 종료 중에도 전송을 마칠 기회를 주되 모든 요청과 대기를 합쳐 기한을 제한한다.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
 	defer cancel()
-	for attempt := 0; ; attempt++ {
-		err := a.Server.Result(sendCtx, commandID, req)
+	backoff := time.Second
+	for attempt := 1; sendCtx.Err() == nil; attempt++ {
+		attemptCtx, stop := context.WithTimeout(sendCtx, reportAttemptTimeout)
+		err := a.Server.Result(attemptCtx, commandID, req)
+		stop()
 		if err == nil {
 			return
 		}
-		log.Warn("sending result failed", "attempt", attempt+1, "error", err)
-		select {
-		case <-sendCtx.Done():
+		if !retryable(err) {
+			log.Warn("giving up sending result", "attempt", attempt, "error", err)
 			return
-		case <-time.After(time.Second):
 		}
+		log.Warn("sending result failed", "attempt", attempt, "error", err)
+		// 여러 에이전트가 한꺼번에 재시도하지 않게 대기 구간의 후반부에서 고른다.
+		delay := backoff/2 + rand.N(backoff/2) // #nosec G404 -- 재시도 지터에는 암호학적 난수가 필요 없다.
+		sleep(sendCtx, delay)
+		backoff = min(2*backoff, 8*time.Second)
 	}
+	log.Warn("result delivery deadline exceeded")
 }

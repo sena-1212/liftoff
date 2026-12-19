@@ -18,7 +18,7 @@ func TestRunnerExternalBuildSurvivesServerLoss(t *testing.T) {
 	f := startTimedRunner(t, func(r *Runner) {
 		r.Builder = b
 		r.Grace = time.Minute
-		r.Queue.Lease = time.Minute // 차례를 잃은 것을 알기 전에 빌드가 성공하게 한다
+		fixtureQueue(r).Lease = time.Minute // 차례를 잃은 것을 알기 전에 빌드가 성공하게 한다
 	})
 	app := f.app("blog")
 	first := f.push(app)
@@ -107,7 +107,7 @@ func TestRunnerShutdownDuringExternalBuild(t *testing.T) {
 			f := startRunner(t, func(r *Runner) {
 				r.Builder, r.Grace = b, tc.grace
 				if tc.ignoreCancel {
-					r.Queue.Lease = 3 * time.Second // 이 경우만 임대가 저절로 만료되기를 기다린다
+					fixtureQueue(r).Lease = 3 * time.Second // 이 경우만 임대가 저절로 만료되기를 기다린다
 				}
 			})
 			exited := func() bool {

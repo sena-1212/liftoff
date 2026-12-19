@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
 
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
@@ -206,5 +207,115 @@ func TestMigrateExternalBuild(t *testing.T) {
 		SELECT (SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'deployments' AND column_name = 'agent_build'),
 		       (SELECT count(*) FROM deployments)`).Scan(&columns, &deployments); err != nil || columns != 0 || deployments != 2 {
 		t.Fatalf("after migrating down: %d agent_build columns, %d deployments (%v); want 0 and 2", columns, deployments, err)
+	}
+}
+
+// 구버전이 넘긴 명령을 A가 이어받고, A가 넘긴 명령을 구버전이 보고할 수 있다.
+func TestMigrateCommandAck(t *testing.T) {
+	st, _ := storetest.NewEmpty(t)
+	clock := storetest.Freeze(st)
+	ctx := t.Context()
+	if err := st.MigrateTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	var app, machine int64
+	if err := st.Pool().QueryRow(ctx, `INSERT INTO apps(name,repo_url,repo_key,branch,health_path,port,machine_id)
+ VALUES('blog','/blog','/blog','main','/',80,(SELECT id FROM machines WHERE name='default'))
+ RETURNING id,machine_id`).Scan(&app, &machine); err != nil {
+		t.Fatal(err)
+	}
+	legacyDelivery := func() string {
+		t.Helper()
+		var id string
+		if err := st.Pool().QueryRow(ctx, `INSERT INTO commands(machine_id,app_id,generation,kind,payload,status,agent_instance_id,delivered_at,reported_at)
+  VALUES($1,$2,1,'start','{}','delivered','agent',$3,$3) RETURNING id::text`, machine, app, clock.Now()).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	old := legacyDelivery()
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- st.Migrate(ctx) }()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	q := queue.New(st, "A")
+	poll := func(running []string, want string) {
+		t.Helper()
+		got, err := q.Poll(ctx, machine, "agent", running, nil)
+		if err != nil || (want == "" && len(got) != 0) || (want != "" && (len(got) != 1 || got[0].ID != want)) {
+			t.Fatalf("poll = %+v, %v, want %q", got, err, want)
+		}
+	}
+	poll(nil, old)
+	poll([]string{old}, "")
+	mixed := legacyDelivery()
+	poll(nil, mixed)
+	poll([]string{mixed}, "")
+	var id string
+	if err := st.Pool().QueryRow(ctx, `INSERT INTO commands(machine_id,app_id,generation,kind,payload)
+ VALUES($1,$2,1,'observe','{}') RETURNING id::text`, machine, app).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	poll(nil, id)
+	poll(nil, id) // A의 최초 전달에는 아직 기한이 없다.
+	clock.Advance(time.Second)
+	if _, err := st.Pool().Exec(ctx, `UPDATE commands SET reported_at=$2 WHERE id=$1`, id, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	poll(nil, "")
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	legacyDelivery()
+}
+
+// CREATE INDEX CONCURRENTLY가 끝난 뒤 적용 기록을 쓰기 전에 중단돼도 재시작만으로 복구한다.
+func TestMigrateCommandIndexAfterInterruption(t *testing.T) {
+	st, _ := storetest.NewEmpty(t)
+	ctx := t.Context()
+	if err := st.MigrateTo(ctx, 15); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, "CREATE INDEX CONCURRENTLY commands_unacked_idx ON commands (machine_id)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("resume migration: %v", err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+
+	// 같은 테이블에 기대하는 정의를 만들어 PostgreSQL이 정규화한 컬럼 순서와 조건을 비교한다.
+	if _, err := st.Pool().Exec(ctx, `
+		CREATE INDEX expected_unacked_idx ON commands (machine_id, agent_instance_id, ack_deadline)
+		WHERE status = 'delivered' AND granted_at IS NULL AND acknowledged IS NOT TRUE`); err != nil {
+		t.Fatal(err)
+	}
+	var matches bool
+	if err := st.Pool().QueryRow(ctx, `
+		SELECT a.indisvalid AND a.indkey = e.indkey AND a.indnkeyatts = e.indnkeyatts
+		  AND pg_get_expr(a.indpred, a.indrelid) IS NOT DISTINCT FROM pg_get_expr(e.indpred, e.indrelid)
+		FROM pg_index a JOIN pg_index e ON a.indrelid = e.indrelid
+		WHERE a.indexrelid = 'commands_unacked_idx'::regclass
+		  AND e.indexrelid = 'expected_unacked_idx'::regclass`).Scan(&matches); err != nil {
+		t.Fatal(err)
+	}
+	if !matches {
+		t.Fatal("recovered commands_unacked_idx is invalid or has the wrong keys or predicate")
 	}
 }

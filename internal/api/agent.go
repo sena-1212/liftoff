@@ -1,16 +1,25 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/sena-1212/liftoff/internal/protocol"
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
 // 에이전트용 API. 에이전트가 서버로 연결해 명령을 가져가고 결과를 보낸다.
+
+// AgentCommands는 머신 인증 뒤 에이전트가 쓰는 명령 API다.
+type AgentCommands interface {
+	Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *protocol.Capacity) ([]queue.Command, error)
+	Grant(ctx context.Context, machineID int64, commandID, instanceID, handle string, info json.RawMessage) (bool, error)
+	FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error)
+}
 
 // machineID는 요청의 토큰으로 에이전트의 머신을 찾는다. 토큰이 없거나 틀리면 401을 쓴다.
 // 에이전트는 자기 머신의 명령만 받는다.
@@ -56,7 +65,7 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 남은 자리를 알리지 않는 옛 에이전트에는 지금처럼 넘긴다(nil).
-	commands, err := s.queue.Poll(r.Context(), machine, req.InstanceID, req.Running, req.Capacity)
+	commands, err := s.commands.Poll(r.Context(), machine, req.InstanceID, req.Running, req.Capacity)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -81,7 +90,7 @@ func (s *Server) handleAgentGrant(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	granted, err := s.queue.Grant(r.Context(), machine, commandID, req.InstanceID, req.Handle, req.Info)
+	granted, err := s.commands.Grant(r.Context(), machine, commandID, req.InstanceID, req.Handle, req.Info)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -108,7 +117,7 @@ func (s *Server) handleAgentResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	accepted, err := s.queue.FinishCommand(r.Context(), machine, commandID, req.InstanceID, req.Outcome, req.Reason, req.Result)
+	accepted, err := s.commands.FinishCommand(r.Context(), machine, commandID, req.InstanceID, req.Outcome, req.Reason, req.Result)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
