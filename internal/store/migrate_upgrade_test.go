@@ -248,7 +248,7 @@ func TestMigrateCommandAck(t *testing.T) {
 		return
 	}
 	q := queue.New(st, "B")
-	const ackWait = 2 * time.Second // 기본 침묵 한도에서 수신 확인을 기다리는 시간
+	const ackWait = 2 * time.Second // 기본 침묵 한도에서 수신 확인을 기다리는 시간(queue의 ackLease: min(2초, CommandSilence/2))
 	poll := func(running []string, want string) {
 		t.Helper()
 		got, err := q.Poll(ctx, machine, "agent", running, nil)

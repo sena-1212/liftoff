@@ -748,7 +748,7 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 		), delivered AS (
 			UPDATE commands SET status = 'delivered', agent_instance_id = $2,
 			    delivered_at = coalesce($5::timestamptz, now()), reported_at = coalesce($5::timestamptz, now()),
-			    acknowledged = false, ack_deadline = coalesce($5::timestamptz, now()) + make_interval(secs => $6)
+			    acknowledged = false, ack_deadline = coalesce($5::timestamptz, statement_timestamp()) + make_interval(secs => $6)
 			WHERE id IN (SELECT id FROM picked)
 			RETURNING *
 		)

@@ -10,7 +10,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/queue"
 )
 
-// ackWait는 기본 침묵 한도에서 전달한 명령의 수신 확인을 기다리는 시간이다. 이 시간이 지나야 다시 넘긴다.
+// ackWait는 기본 침묵 한도에서 전달한 명령의 수신 확인을 기다리는 시간이다(Queue.ackLease: min(2초, CommandSilence/2)). 이 시간이 지나야 다시 넘긴다.
 const ackWait = 2 * time.Second
 
 // create는 job의 명령을 종류마다 하나씩 만들고 ID를 차례대로 돌려준다.

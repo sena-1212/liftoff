@@ -948,7 +948,7 @@ func TestRunnerSkipsPostDeploymentPruneWhileMachineReportsNoFreeSlots(t *testing
 // 빌드·실행·전환 명령을 넘긴 폴링의 응답이 한 번씩 유실돼도 확인 기한 뒤의 폴링에서 같은 명령을 받아 배포가 성공한다.
 func TestRunnerDeploysDespiteLostPollResponses(t *testing.T) {
 	f := startTimedRunner(t, func(*Runner) {})
-	const ackWait = 2 * time.Second // 기본 침묵 한도에서 서버가 수신 확인을 기다리는 시간
+	const ackWait = 2 * time.Second // 기본 침묵 한도에서 서버가 수신 확인을 기다리는 시간(queue의 ackLease: min(2초, CommandSilence/2))
 	var mu sync.Mutex
 	dropped := map[queue.CommandKind]string{}
 	f.agent.mu.Lock()
