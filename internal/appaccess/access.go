@@ -19,6 +19,14 @@ type Worker struct {
 	AdminIDs []int64
 }
 
+// log는 Log를 넣지 않은 Worker도 쓸 수 있게 기본 로거로 대신한다.
+func (w Worker) log() *slog.Logger {
+	if w.Log != nil {
+		return w.Log
+	}
+	return slog.Default()
+}
+
 const (
 	removed   = "repository_removed"
 	deleted   = "installation_deleted"
@@ -127,7 +135,7 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 			return queue.Decision{Failure: "branch not found"}, nil
 		}
 		if errors.Is(branchErr, github.ErrUnauthorized) {
-			w.Log.ErrorContext(ctx, "GitHub App 설치 토큰 인증 실패")
+			w.log().ErrorContext(ctx, "GitHub App 설치 토큰 인증 실패")
 		}
 		err = branchErr
 	}
@@ -161,7 +169,7 @@ func (w Worker) Run(ctx context.Context) {
 			continue
 		}
 		if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
-			w.Log.ErrorContext(ctx, "저장소 접근 확인 실패", "error", err)
+			w.log().ErrorContext(ctx, "저장소 접근 확인 실패", "error", err)
 		}
 		select {
 		case <-ctx.Done():
