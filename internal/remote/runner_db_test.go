@@ -534,7 +534,6 @@ func fixtureQueue(r *Runner) *queue.Queue { return r.Queue.(*queue.Queue) }
 // startServer는 에이전트와 별도로 Runner에 종료 신호를 보낼 수 있게 띄운다.
 func (f *runnerFixture) startServer(r *Runner) (context.CancelFunc, <-chan struct{}) {
 	q := fixtureQueue(r)
-	q.ExternalBuilds = r.Builder != nil
 	r.RenewInterval, r.RestartRetry = q.Lease/3, q.RestartRetry
 	l := &turnLog{open: map[int64]int{}, ended: map[int64]int{}}
 	r.turnStarted = l.started

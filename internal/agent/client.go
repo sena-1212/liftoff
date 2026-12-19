@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,6 +61,24 @@ func (s *HTTPServer) Result(ctx context.Context, commandID string, req protocol.
 	return s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/result", req, nil)
 }
 
+type responseError struct {
+	status int
+	body   string
+}
+
+func (e *responseError) Error() string {
+	return fmt.Sprintf("server answered %d: %s", e.status, e.body)
+}
+
+func retryable(err error) bool {
+	var response *responseError
+	if errors.As(err, &response) {
+		return response.status == http.StatusRequestTimeout || response.status == http.StatusTooManyRequests || response.status/100 == 5
+	}
+	var network net.Error
+	return errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 func (s *HTTPServer) post(ctx context.Context, path string, in, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
@@ -78,11 +98,11 @@ func (s *HTTPServer) post(ctx context.Context, path string, in, out any) error {
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode/100 != 2 {
+		return &responseError{status: resp.StatusCode, body: strings.TrimSpace(string(data))}
+	}
 	if err != nil {
 		return err
-	}
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("server answered %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
 	}
 	if out == nil {
 		return nil

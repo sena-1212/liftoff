@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -212,6 +213,7 @@ func (a *Agent) runCommand(ctx context.Context, cmd protocol.CommandMessage) {
 	}
 	a.Tracker.Reporting(cmd.ID)
 	a.report(ctx, log, cmd.ID, result, err)
+	a.Tracker.Remember(cmd.ID, a.CommandSilence)
 }
 
 // perform은 실행하는 동안만 자리를 쓴다. 빌드 자리를 기다리면서 전체 자리를 차지하지 않는다.
@@ -779,7 +781,7 @@ func elapsedSince(start time.Time) time.Duration {
 	return max(monotonic, wall)
 }
 
-// report는 결과를 서버에 보낸다. 서버가 같은 결과를 한 번만 반영하므로 성공할 때까지 다시 보낸다.
+// report는 결과를 보낸다. 같은 명령의 결과는 한 번만 반영되므로 일시적 오류에 한해 다시 보낸다.
 func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, result any, execErr error) {
 	req := protocol.ResultRequest{InstanceID: a.InstanceID, Outcome: protocol.OutcomeOK}
 	var failure *deploy.Failure
@@ -794,20 +796,24 @@ func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, 
 	}
 	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)
 
-	// 각 전송만 제한한다. 종료 중에도 이미 끝낸 작업은 전송하되 재시도로 종료를 막지 않는다.
-	for attempt := 1; ; attempt++ {
-		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
+	// 종료 중에도 전송을 마칠 기회를 주되 요청과 대기를 합쳐 한 번만 기한을 건다.
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
+	defer cancel()
+	backoff := time.Second
+	for attempt := 1; sendCtx.Err() == nil; attempt++ {
 		err := a.Server.Result(sendCtx, commandID, req)
-		cancel()
 		if err == nil {
-			a.Tracker.Reported(commandID, a.CommandSilence)
+			return
+		}
+		if !retryable(err) {
+			log.Warn("giving up sending result", "attempt", attempt, "error", err)
 			return
 		}
 		log.Warn("sending result failed", "attempt", attempt, "error", err)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
-		}
+		// 여러 에이전트가 한꺼번에 재시도하지 않게 대기 구간의 후반부에서 고른다.
+		delay := backoff/2 + rand.N(backoff/2) // #nosec G404 -- 재시도 지터에는 암호학적 난수가 필요 없다.
+		sleep(sendCtx, delay)
+		backoff = min(2*backoff, 8*time.Second)
 	}
+	log.Warn("result delivery deadline exceeded")
 }

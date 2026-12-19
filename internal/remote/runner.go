@@ -207,6 +207,8 @@ func (r *Runner) keepLease(ctx context.Context, job queue.Job, cancel context.Ca
 // Run은 ctx가 끝날 때까지(종료 신호) 돈다. 그 뒤에는 새 작업을 가져가지 않고, 진행 중인 배포와 롤백이
 // 끝나기를 Grace까지 기다린다. 확정과 점검은 기다리지 않고 멈춘다. 한도를 넘긴 작업은 멈추고 확인 중으로 둔다.
 func (r *Runner) Run(ctx context.Context) {
+	// 첫 차례를 잡기 전에 실제 빌더에 맞춰 머신의 빌드 자리 예약 여부를 정한다.
+	r.Queue.SetExternalBuilds(r.Builder != nil)
 	interval := r.Interval
 	if interval <= 0 {
 		interval = 500 * time.Millisecond

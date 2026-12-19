@@ -19,6 +19,7 @@ type ExecutionQueue interface {
 
 // RunnerQueue는 Runner가 작업 차례를 관리하고 그 차례에 사용하는 작업들이다.
 type RunnerQueue interface {
+	SetExternalBuilds(enabled bool)
 	ExecutionQueue
 	ClaimTurn(context.Context, queue.ClaimFilter) (*queue.Turn, error)
 	Renew(context.Context, queue.Job) error

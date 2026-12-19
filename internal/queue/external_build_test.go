@@ -12,7 +12,7 @@ func TestExternalBuildsDoNotUseAgentBuildSlots(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	external := queue.New(f.st, "server-2")
-	external.ExternalBuilds = true
+	external.SetExternalBuilds(true)
 	poll := func(builds int) {
 		t.Helper()
 		if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 8, Builds: builds}); err != nil {

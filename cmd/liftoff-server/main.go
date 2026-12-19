@@ -155,7 +155,6 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	q.PruneInterval = limits.pruneInterval
-	q.ExternalBuilds = builder != nil
 	apiLog := logger.With("component", "api")
 	apiServer := api.New(st, q, []byte(webhookSecret), opToken, apiLog)
 	apiServer.DeployLatestEnabled = os.Getenv("LIFTOFF_DEPLOY_LATEST_ENABLED") == "true"

@@ -282,3 +282,21 @@ func TestMigrateCommandAck(t *testing.T) {
 	}
 	legacyDelivery()
 }
+
+// CREATE INDEX CONCURRENTLY가 끝난 뒤 적용 기록을 쓰기 전에 중단돼도 재시작만으로 복구한다.
+func TestMigrateCommandIndexAfterInterruption(t *testing.T) {
+	st, _ := storetest.NewEmpty(t)
+	ctx := t.Context()
+	if err := st.MigrateTo(ctx, 15); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, "CREATE INDEX CONCURRENTLY commands_unacked_idx ON commands (machine_id)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("resume migration: %v", err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+}

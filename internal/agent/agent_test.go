@@ -395,7 +395,7 @@ func (s *retryServer) Result(ctx context.Context, id string, req protocol.Result
 			case s.failed <- struct{}{}:
 			default:
 			}
-			return errors.New("result upload failed")
+			return io.ErrUnexpectedEOF
 		}
 	}
 	return s.fakeServer.Result(ctx, id, req)
@@ -429,8 +429,7 @@ func TestAgentDeduplicatesWhileReportingAndAfterSuccess(t *testing.T) {
 		deliver(first)
 		<-server.failed
 		checkPoll("first")
-		// 결과 전송 한 번의 제한 시간을 넘어도 ID를 유지하고 다른 빌드는 실행한다.
-		<-time.After(31 * time.Second)
+		// 첫 결과를 전송하는 동안에도 다른 빌드는 실행한다.
 		deliver(first, next)
 		<-server.done
 		synctest.Wait()

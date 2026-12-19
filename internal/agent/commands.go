@@ -10,7 +10,7 @@ import (
 type CommandTracker interface {
 	Start(id string, build bool) bool
 	Reporting(id string)
-	Reported(id string, keep time.Duration)
+	Remember(id string, keep time.Duration)
 	Forget(id string)
 	Active() (ids []string, commands, builds int)
 }
@@ -42,7 +42,7 @@ func (m *memoryCommands) Reporting(id string) {
 	m.entries[id] = commandState{reporting: true}
 }
 
-func (m *memoryCommands) Reported(id string, keep time.Duration) {
+func (m *memoryCommands) Remember(id string, keep time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.entries[id] = commandState{expires: time.Now().Add(keep)}
@@ -55,7 +55,7 @@ func (m *memoryCommands) Forget(id string) {
 }
 
 // Active는 결과 전송 중에도 ID를 보고하되 실행 자리에는 세지 않는다.
-// 전송을 마친 ID는 폴링할 때 만료시켜 별도 정리 작업이 필요 없다.
+// 전송에 성공하거나 포기한 ID는 폴링할 때 만료시켜 별도 정리 작업이 필요 없다.
 func (m *memoryCommands) Active() (ids []string, commands, builds int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

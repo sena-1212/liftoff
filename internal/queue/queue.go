@@ -77,9 +77,9 @@ type Queue struct {
 	// RestartRetry는 앱마다 restart 명령의 실행을 허락하는 최소 간격이다(마지막으로 허락한 때부터). 허락(Grant)과
 	// 명령을 만들기 전의 확인(RestartDue)이 함께 쓴다.
 	RestartRetry time.Duration
-	// ExternalBuilds는 이 서버가 시작하는 배포를 에이전트가 아닌 외부에서 빌드하는지다. 참이면 머신의 빌드 자리를
+	// externalBuilds는 이 서버가 시작하는 배포를 에이전트가 아닌 외부에서 빌드하는지다. 참이면 머신의 빌드 자리를
 	// 보지도 예약하지도 않는다. Runner가 시작할 때 정한다.
-	ExternalBuilds bool
+	externalBuilds bool
 	// Log는 명령 결과 조회의 DB 장애와 복구를 남긴다.
 	Log *slog.Logger
 
@@ -94,6 +94,9 @@ func New(st *store.Store, owner string) *Queue {
 		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry, Log: slog.Default(),
 		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout}
 }
+
+// SetExternalBuilds는 Runner가 작업을 시작하기 전에 한 번 호출한다.
+func (q *Queue) SetExternalBuilds(enabled bool) { q.externalBuilds = enabled }
 
 // Job은 가져간 배포 기록 한 건이다.
 type Job struct {
