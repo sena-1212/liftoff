@@ -64,7 +64,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-go
+      # 운영 빌드(태그 없음)와 시험 빌드(`make test`와 같은 liftoff_test 태그)를 모두 본다.
       - run: go vet ./...
+      - run: go vet -tags liftoff_test ./...
       # e2e 시험은 빌드 태그 뒤에 있어 위 명령이 보지 않는다. CI에서 실행하지 않으므로 컴파일·vet만 확인한다.
       - run: go vet -tags e2e ./test/e2e/
 
@@ -115,7 +117,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-go
-      - run: go test -race -coverprofile=coverage.out ./...
+      # `make test`와 같은 태그로 돌린다. 태그가 없으면 시험용 중단 지점을 쓰는 에이전트 시험이 빠진다.
+      - run: go test -tags liftoff_test -race -coverprofile=coverage.out ./...
       # 검증 앱은 다른 저장소 루트에 복사해 쓰는 별도 모듈이라 위 명령에 들어가지 않는다.
       - run: go test -race ./...
         working-directory: test/cloudverify
