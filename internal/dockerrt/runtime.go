@@ -74,7 +74,6 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 			}),
 		},
 		HostConfig: &container.HostConfig{
-			Init:          new(true),
 			SecurityOpt:   []string{"no-new-privileges"},
 			NetworkMode:   container.NetworkMode(networkID),
 			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},

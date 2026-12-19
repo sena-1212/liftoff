@@ -79,6 +79,14 @@ GitHub App에서 만든 RSA 개인 키의 PEM 전체를 base64 한 줄로 인코
 
 사용자 한 명이 만들 수 있는 앱은 기본 3개다. `LIFTOFF_USER_APP_LIMIT`을 바꿀 때는 모든 서버에 같은 양의 정수를 넣는다. 상한을 낮춰도 이미 만든 앱은 유지된다.
 
+### 웹훅 비밀값 교체
+서버는 웹훅 서명을 현재 비밀값으로 확인하고, 맞지 않으면 이전 비밀값 하나로 다시 확인한다. 이전 비밀값은 운영자 웹훅이 `LIFTOFF_WEBHOOK_SECRET_PREVIOUS`, GitHub App 웹훅이 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS`다. 비워 두면 쓰지 않는다. 값이 있는데 앞뒤 공백이나 제어 문자가 있으면 서버가 시작하지 않는다.
+
+GitHub는 비밀값을 하나만 가지므로 서버가 먼저 두 값을 모두 받게 한 뒤 GitHub 쪽을 바꾼다.
+1. 모든 서버에서 지금 값을 `_PREVIOUS`에, 새 값을 현재 변수에 넣고 다시 시작한다. 한 대라도 빠지면 그 서버는 교체 뒤의 웹훅을 거절한다.
+2. GitHub(저장소 웹훅 또는 GitHub App 설정)의 Webhook secret을 새 값으로 바꾼다.
+3. 새 값으로 서명한 웹훅이 받아들여지는 것을 확인한 뒤 모든 서버에서 `_PREVIOUS`를 지우고 다시 시작한다. 남겨 두면 이전 값으로 서명한 요청이 계속 통한다.
+
 ### 개발용 웹훅 전달
 [GitHub의 로컬 웹훅 시험 방법](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/testing-webhooks)에 따라 [smee.io](https://smee.io/)에서 새 채널을 만들고 개발용 App의 Webhook URL에 채널 주소를 넣는다. 웹훅 본문이 외부 중계기를 거치므로 개발용 시험 저장소에만 쓴다.
 
@@ -144,6 +152,9 @@ Cloud SQL의 `max_connections` 기본값은 등급의 메모리로 정해지고(
 재시작 요청의 결과가 확실해질 때까지 그 앱의 다음 배포·롤백은 기다린다. 에이전트가 결과를 끝내 알리지 못하면 약 2분 뒤 결과 모름으로 확정하고 진행한다.
 
 상태는 에이전트가 실제로 읽은 값만 적는다. 다시 시작한 뒤 상태를 읽지 못했으면 `stopped`가 남는다. 프록시 컨테이너를 조회하지 못하면 확인 시각이 그대로다. 앱의 대상만 읽지 못하면 상태와 확인 시각은 새로 적지만 다시 시작하지 않는다.
+
+## 앱 컨테이너 실행 조건
+앱 컨테이너는 `no-new-privileges`로 실행한다. 컨테이너 안에서 `sudo`, `su`나 setuid 실행 파일로 권한을 올리는 앱은 그 부분이 동작하지 않는다. 시작할 때 root에서 다른 사용자로 내려가는 것(`gosu`, `su-exec`, `USER`)은 그대로 된다. Docker의 `--init`은 넣지 않는다. 자체 init이 PID 1이어야 하는 이미지(s6-overlay 등)가 시작하지 못하기 때문이다. 자식 프로세스를 거두거나 신호를 넘겨야 하는 앱은 이미지에 tini 같은 init을 넣는다.
 
 ## 머신 설정 전제
 Liftoff는 앱마다 Docker 네트워크를 하나씩 만든다. 아래 항목은 `liftoff-infra/app-runtime/aws/cloud-init.yaml`에서 설정한다.

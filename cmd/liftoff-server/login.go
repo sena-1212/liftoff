@@ -57,11 +57,8 @@ func readLoginConfig(getenv func(string) string) (loginConfig, error) {
 	if c.webhookSecret, err = requiredToken(getenv, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET"); err != nil {
 		return loginConfig{}, err
 	}
-	const previous = "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS"
-	if getenv(previous) != "" {
-		if c.previousWebhookSecret, err = requiredToken(getenv, previous); err != nil {
-			return loginConfig{}, err
-		}
+	if c.previousWebhookSecret, err = optionalToken(getenv, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS"); err != nil {
+		return loginConfig{}, err
 	}
 	c.userAppLimit = 3
 	if v := getenv("LIFTOFF_USER_APP_LIMIT"); v != "" {

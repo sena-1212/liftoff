@@ -95,6 +95,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	previousWebhookSecret, err := optionalToken(os.Getenv, "LIFTOFF_WEBHOOK_SECRET_PREVIOUS")
+	if err != nil {
+		return err
+	}
 	ipHeader, err := clientIPHeader(os.Getenv)
 	if err != nil {
 		return err
@@ -160,7 +164,7 @@ func run(logger *slog.Logger) error {
 	apiServer.GitHubLogin = login.github
 	apiServer.GitHubApp = login.app
 	apiServer.AppWebhookSecret = []byte(login.webhookSecret)
-	apiServer.PreviousWebhookSecret = []byte(os.Getenv("LIFTOFF_WEBHOOK_SECRET_PREVIOUS"))
+	apiServer.PreviousWebhookSecret = []byte(previousWebhookSecret)
 	apiServer.PreviousAppWebhookSecret = []byte(login.previousWebhookSecret)
 	apiServer.UserAppLimit = login.userAppLimit
 	apiServer.Secrets = login.secrets
@@ -300,6 +304,14 @@ func requiredToken(getenv func(string) string, key string) (string, error) {
 		return "", fmt.Errorf("%s must not contain control characters", key)
 	}
 	return v, nil
+}
+
+// optionalToken은 비어 있어도 되는 값을 requiredToken과 같은 규칙으로 확인한다.
+func optionalToken(getenv func(string) string, key string) (string, error) {
+	if getenv(key) == "" {
+		return "", nil
+	}
+	return requiredToken(getenv, key)
 }
 
 // clientIPHeader는 요청 로그의 client_ip를 읽을 헤더 이름(LIFTOFF_CLIENT_IP_HEADER)을 읽는다. 비어 있으면

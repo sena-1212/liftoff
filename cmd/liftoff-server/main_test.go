@@ -60,6 +60,38 @@ func TestRunRejectsBadOperatorToken(t *testing.T) {
 	}
 }
 
+// 교체 기간에 쓰는 이전 웹훅 비밀값은 비워 둘 수 있다. 값이 있으면 앞뒤 공백이나 제어 문자가 있을 때
+// 시작하지 않고, 오류에 값이 없다. 운영자 웹훅과 GitHub App 웹훅이 같은 규칙을 쓴다.
+func TestRunRejectsBadPreviousWebhookSecret(t *testing.T) {
+	const key = "LIFTOFF_WEBHOOK_SECRET_PREVIOUS"
+	for _, c := range []struct{ name, value, want string }{
+		{"trailing newline", "old-secret\n", key + " must not have leading or trailing whitespace"},
+		{"leading space", " old-secret", key + " must not have leading or trailing whitespace"},
+		{"middle tab", "old\tsecret", key + " must not contain control characters"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
+			t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
+			t.Setenv("LIFTOFF_LISTEN_ADDR", "127.0.0.1:0")
+			t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
+			t.Setenv(key, c.value)
+			err := run(discardLogger())
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("run() = %v, want %q", err, c.want)
+			}
+		})
+	}
+	for _, key := range []string{key, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS"} {
+		getenv := func(name string) string { return map[string]string{key: "old-secret"}[name] }
+		if got, err := optionalToken(getenv, key); err != nil || got != "old-secret" {
+			t.Errorf("%s = %q, %v, want the value", key, got, err)
+		}
+		if got, err := optionalToken(func(string) string { return "" }, key); err != nil || got != "" {
+			t.Errorf("empty %s = %q, %v, want it accepted as unset", key, got, err)
+		}
+	}
+}
+
 // 요구 6: 운영자 토큰을 설정한 채 다른 필수 설정이 없어 시작에 실패해도, 오류에 토큰 값이 없다.
 func TestRunFailureDoesNotShowOperatorToken(t *testing.T) {
 	t.Setenv("LIFTOFF_DATABASE_URL", "")
