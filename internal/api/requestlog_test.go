@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sena-1212/liftoff/internal/logging"
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
@@ -314,7 +315,7 @@ func TestRequestLogOmitsOperatorToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(New(st, []byte("webhook-secret"), token, logger).Handler())
+	srv := httptest.NewServer(New(st, queue.New(st, "api"), []byte("webhook-secret"), token, logger).Handler())
 	defer srv.Close()
 
 	send := func(method, path, body, auth string) *http.Response {

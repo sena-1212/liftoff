@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -131,29 +132,6 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	go pruneDaily(ctx, logger.With("component", "prune"), st)
-
-	apiLog := logger.With("component", "api")
-	apiServer := api.New(st, []byte(webhookSecret), opToken, apiLog)
-	apiServer.DeployLatestEnabled = os.Getenv("LIFTOFF_DEPLOY_LATEST_ENABLED") == "true"
-	apiServer.ClientIPHeader = ipHeader
-	apiServer.AppDomain = domain
-	apiServer.WebURL = login.webURL
-	apiServer.GitHubLogin = login.github
-	apiServer.GitHubApp = login.app
-	apiServer.AppWebhookSecret = []byte(login.webhookSecret)
-	apiServer.UserAppLimit = login.userAppLimit
-	apiServer.Secrets = login.secrets
-	apiServer.AdminGitHubIDs = login.adminGitHubIDs
-	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
-	ln, err := listen(listenAddr, os.Getenv("LIFTOFF_LISTEN_ADDR_FILE"))
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ln) }()
-	logger.Info("liftoff-server listening", "addr", ln.Addr().String())
-
 	// 앱마다 작업 차례를 잡아 배포 기록을 실행하고, 중단된 작업을 확정하고, 프록시를 점검한다.
 	// 서버 프로세스마다 다른 ID를 쓴다. 앱의 작업 차례를 누가 잡았는지 구별한다.
 	serverID := os.Getenv("LIFTOFF_SERVER_ID")
@@ -173,8 +151,19 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	q.PruneInterval = limits.pruneInterval
+	apiLog := logger.With("component", "api")
+	apiServer := api.New(st, q, []byte(webhookSecret), opToken, apiLog)
+	apiServer.DeployLatestEnabled = os.Getenv("LIFTOFF_DEPLOY_LATEST_ENABLED") == "true"
+	apiServer.ClientIPHeader = ipHeader
+	apiServer.AppDomain = domain
+	apiServer.WebURL = login.webURL
+	apiServer.GitHubLogin = login.github
+	apiServer.GitHubApp = login.app
+	apiServer.AppWebhookSecret = []byte(login.webhookSecret)
+	apiServer.UserAppLimit = login.userAppLimit
+	apiServer.Secrets = login.secrets
+	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	access := appaccess.Worker{Store: st, App: apiServer.GitHubApp, AdminIDs: login.adminGitHubIDs}
-	go access.Run(ctx)
 	runner := &remote.Runner{
 		Gate:  access,
 		Queue: q, Log: logger.With("component", "runner"),
@@ -192,14 +181,23 @@ func run(logger *slog.Logger) error {
 	if runner.Grace, err = envDuration("LIFTOFF_SHUTDOWN_GRACE", remote.DefaultGrace, time.Second); err != nil {
 		return err
 	}
+	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
+	ln, err := listen(listenAddr, os.Getenv("LIFTOFF_LISTEN_ADDR_FILE"))
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	logger.Info("liftoff-server listening", "addr", ln.Addr().String())
+
 	logger.Info("liftoff-server runner started", "server", serverID, "lease", q.Lease, "check_interval", runner.CheckInterval,
 		"max_deployments", runner.MaxDeployments, "max_maintenance", runner.MaxMaintenance,
 		"image_retain", runner.ImageRetain, "image_prune_interval", q.PruneInterval)
-	runnerDone := make(chan struct{})
-	go func() {
-		defer close(runnerDone)
-		runner.Run(ctx)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { pruneDaily(ctx, logger.With("component", "prune"), st) })
+	workers.Go(func() { access.Run(ctx) })
+	workers.Go(func() { runner.Run(ctx) })
+	defer func() { stop(); workers.Wait() }()
 
 	select {
 	case err := <-errc:
@@ -208,7 +206,7 @@ func run(logger *slog.Logger) error {
 	}
 	// 새 작업은 가져가지 않는다. 진행 중인 작업이 결과를 기록할 수 있게, 에이전트가 쓰는 API는 그동안 열어 둔다.
 	logger.Info("shutting down; waiting for the work in progress", "limit", runner.Grace)
-	<-runnerDone
+	workers.Wait()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
@@ -231,7 +229,7 @@ func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error
 }
 
 // 요청을 읽는 시간 상한이다. readTimeout은 헤더와 본문을 합친 값이며, 웹훅이 서명 검사 전에 본문을 최대 25 MiB까지
-// 읽으므로 느리게 보내는 연결을 끊는다. 쓰기에는 상한을 두지 않고, keep-alive 대기는 IdleTimeout이 없어 readTimeout을 따른다.
+// 읽으므로 느리게 보내는 연결을 끊는다. keep-alive 대기는 IdleTimeout이 없어 readTimeout을 따른다.
 const (
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 20 * time.Second
@@ -245,6 +243,7 @@ func newHTTPServer(listenAddr string, handler http.Handler, errorLog *log.Logger
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
+		WriteTimeout:      time.Minute, // 요청 처리 후 응답을 보낼 여유를 둔다.
 		ErrorLog:          errorLog,
 	}
 }

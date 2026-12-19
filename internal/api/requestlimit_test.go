@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sena-1212/liftoff/internal/api"
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
@@ -21,7 +22,7 @@ func TestOversizedBodyIs413ForAgentAndActionRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, logger).Handler())
+	srv := httptest.NewServer(api.New(st, queue.New(st, "api"), []byte(testSecret), testOperatorToken, logger).Handler())
 	t.Cleanup(srv.Close)
 	registerBlog(t, srv)
 

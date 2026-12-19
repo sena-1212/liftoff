@@ -22,6 +22,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/logging"
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/secretbox"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
@@ -222,7 +223,7 @@ func startWebServerOn(t *testing.T, st *store.Store, gh *fakeGitHub, configure f
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := New(st, []byte("webhook-secret"), testOperator, logger)
+	s := New(st, queue.New(st, "api"), []byte("webhook-secret"), testOperator, logger)
 	s.WebURL = testWebURL
 	s.GitHubLogin = github.Login{ClientID: testClientID, ClientSecret: testClientSecret, AppSlug: "liftoff-test", WebURL: gh.URL, APIURL: gh.URL}
 	s.Secrets = testSecrets(t, 1)

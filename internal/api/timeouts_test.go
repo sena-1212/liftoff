@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sena-1212/liftoff/internal/api"
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
@@ -27,7 +28,7 @@ func patchJSON(t *testing.T, url, body string) (int, map[string]any) {
 func newStoreServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
 	st, _ := storetest.New(t)
-	srv := httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	srv := httptest.NewServer(api.New(st, queue.New(st, "api"), []byte(testSecret), testOperatorToken, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
 	t.Cleanup(srv.Close)
 	return srv, st
 }
