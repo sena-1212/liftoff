@@ -195,6 +195,9 @@ func TestOperatorToken(t *testing.T) {
 // 요구 11: 서버 구성의 읽기 상한은 헤더 10초, 헤더와 본문을 합쳐 20초다.
 func TestHTTPServerReadTimeouts(t *testing.T) {
 	srv := newHTTPServer("127.0.0.1:0", http.NotFoundHandler(), nil)
+	if srv.WriteTimeout <= srv.ReadTimeout {
+		t.Fatalf("write timeout %v leaves no room after reading the request", srv.WriteTimeout)
+	}
 	if srv.ReadHeaderTimeout != 10*time.Second || srv.ReadTimeout != 20*time.Second {
 		t.Fatalf("ReadHeaderTimeout = %v, ReadTimeout = %v, want 10s and 20s", srv.ReadHeaderTimeout, srv.ReadTimeout)
 	}

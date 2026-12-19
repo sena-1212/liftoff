@@ -638,10 +638,7 @@ func (q *Queue) voidPending(ctx context.Context, id string) (bool, error) {
 const MaxPollCommands = 16
 
 // Capacity는 에이전트가 지금 더 받을 수 있는 명령 수(Commands)와 그 가운데 빌드 수(Builds)다.
-type Capacity struct {
-	Commands int
-	Builds   int
-}
+type Capacity = protocol.Capacity
 
 // HasFreeCommands는 마지막 폴링에서 전체 자리가 0이라고 알렸는지 본다. 모르는 경우에는 명령을 보낼 수 있다.
 func (q *Queue) HasFreeCommands(ctx context.Context, machineID int64) (bool, error) {

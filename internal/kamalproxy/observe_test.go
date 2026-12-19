@@ -27,6 +27,7 @@ func proxyDriver(t *testing.T, inspect string, results []string, list string) *k
 	t.Helper()
 	var mu sync.Mutex
 	execs := map[string]dockerExec{}
+	instance := "old"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -42,6 +43,12 @@ func proxyDriver(t *testing.T, inspect string, results []string, list string) *k
 			}
 			var reply dockerExec
 			switch {
+			case strings.Contains(req.Cmd[2], "kamal-proxy deploy"):
+				w.WriteHeader(201)
+				fmt.Fprint(w, `{"Id":"switch"}`)
+				return
+			case strings.HasPrefix(req.Cmd[2], "rm -f"):
+				results = nil
 			case req.Cmd[0] == "kamal-proxy":
 				reply.output = list
 			case strings.Contains(req.Cmd[2], ".rc"):
@@ -55,13 +62,22 @@ func proxyDriver(t *testing.T, inspect string, results []string, list string) *k
 				}
 			case strings.Contains(req.Cmd[2], ".proxy"):
 				reply.output = "old\r\n"
+				instance = "now" // 호출 기록을 읽는 동안 프록시가 교체된다.
 			default:
-				reply.output = "now\r\n"
+				reply.output = instance + "\r\n"
 			}
 			id := fmt.Sprint(len(execs) + 1)
 			execs[id] = reply
 			w.WriteHeader(201)
 			fmt.Fprintf(w, `{"Id":%q}`, id)
+		case "/exec/switch/start":
+			var options struct{ Detach bool }
+			if err := json.NewDecoder(r.Body).Decode(&options); err != nil || !options.Detach {
+				w.WriteHeader(400)
+				return
+			}
+			results = []string{"0\n---\n"}
+			w.WriteHeader(200)
 		case "/exec/switch/json":
 			if inspect == "missing" {
 				w.WriteHeader(404)
@@ -155,5 +171,26 @@ func TestObserve(t *testing.T) {
 	d := proxyDriver(t, "error", nil, targets)
 	if _, err := d.Observe(t.Context(), "call", "switch", "app"); err == nil {
 		t.Fatal("inspect failure was ignored")
+	}
+}
+
+func TestSwitchLifecycle(t *testing.T) {
+	ctx := t.Context()
+	d := proxyDriver(t, "missing", nil, "{}")
+	handle, err := d.PrepareSwitch(ctx, "call", deploy.SwitchRequest{AppName: "app", Containers: []string{"new"}, Port: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartSwitch(ctx, handle); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := d.Observe(ctx, "call", handle, "app"); err != nil || obs.Call != deploy.CallSucceeded {
+		t.Fatalf("after start: %+v, %v", obs, err)
+	}
+	if err := d.Forget(ctx, "call"); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := d.Observe(ctx, "call", handle, "app"); err != nil || obs.Call != deploy.CallMissing {
+		t.Fatalf("after forgetting: %+v, %v", obs, err)
 	}
 }

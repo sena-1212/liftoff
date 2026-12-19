@@ -9,7 +9,7 @@ type testHooks struct {
 	Hold func(ctx context.Context, point string)
 }
 
-func (a *Agent) hold(ctx context.Context, point string) {
+func (a *testHooks) hold(ctx context.Context, point string) {
 	if a.Hold != nil {
 		a.Hold(ctx, point)
 	}

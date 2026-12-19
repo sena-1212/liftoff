@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sena-1212/liftoff/internal/protocol"
-	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
@@ -57,11 +56,7 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 남은 자리를 알리지 않는 옛 에이전트에는 지금처럼 넘긴다(nil).
-	var capacity *queue.Capacity
-	if req.Capacity != nil {
-		capacity = &queue.Capacity{Commands: req.Capacity.Commands, Builds: req.Capacity.Builds}
-	}
-	commands, err := s.queue.Poll(r.Context(), machine, req.InstanceID, req.Running, capacity)
+	commands, err := s.queue.Poll(r.Context(), machine, req.InstanceID, req.Running, req.Capacity)
 	if err != nil {
 		s.internalError(w, r, err)
 		return

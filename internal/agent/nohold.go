@@ -6,4 +6,4 @@ import "context"
 
 type testHooks struct{}
 
-func (*Agent) hold(context.Context, string) {}
+func (*testHooks) hold(context.Context, string) {}
