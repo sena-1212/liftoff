@@ -60,8 +60,8 @@ func TestRunRejectsBadOperatorToken(t *testing.T) {
 	}
 }
 
-// 교체 기간에 쓰는 이전 웹훅 비밀값은 비워 둘 수 있다. 값이 있으면 앞뒤 공백이나 제어 문자가 있을 때
-// 시작하지 않고, 오류에 값이 없다. 운영자 웹훅과 GitHub App 웹훅이 같은 규칙을 쓴다.
+// 교체 기간에 쓰는 운영자 웹훅의 이전 비밀값에 앞뒤 공백이나 제어 문자가 있으면 시작하지 않는다.
+// GitHub App 웹훅의 이전 비밀값과 받아들이는 경우는 login_test.go에 있다.
 func TestRunRejectsBadPreviousWebhookSecret(t *testing.T) {
 	const key = "LIFTOFF_WEBHOOK_SECRET_PREVIOUS"
 	for _, c := range []struct{ name, value, want string }{
@@ -80,15 +80,6 @@ func TestRunRejectsBadPreviousWebhookSecret(t *testing.T) {
 				t.Fatalf("run() = %v, want %q", err, c.want)
 			}
 		})
-	}
-	for _, key := range []string{key, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS"} {
-		getenv := func(name string) string { return map[string]string{key: "old-secret"}[name] }
-		if got, err := optionalToken(getenv, key); err != nil || got != "old-secret" {
-			t.Errorf("%s = %q, %v, want the value", key, got, err)
-		}
-		if got, err := optionalToken(func(string) string { return "" }, key); err != nil || got != "" {
-			t.Errorf("empty %s = %q, %v, want it accepted as unset", key, got, err)
-		}
 	}
 }
 
