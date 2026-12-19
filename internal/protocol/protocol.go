@@ -1,6 +1,5 @@
-// Package agent는 머신에서 도는 Liftoff 에이전트다. 서버로 나가는 연결만 써서 명령을 가져가고,
-// Docker와 프록시로 실행한 뒤 결과를 보낸다.
-package agent
+// Package protocol은 서버와 에이전트가 주고받는 메시지와 명령을 정의한다.
+package protocol
 
 import (
 	"encoding/json"
@@ -57,7 +56,7 @@ type ResultRequest struct {
 	Result     json.RawMessage `json:"result,omitempty"`
 }
 
-// 명령 종류. queue 패키지의 값과 같다.
+// 명령 종류.
 const (
 	KindBuild  = "build"
 	KindStart  = "start"
@@ -95,7 +94,7 @@ const (
 	ContainerRestarting = "restarting"
 )
 
-// 결과 종류. queue 패키지의 값과 같다.
+// 결과 종류.
 const (
 	OutcomeOK      = "ok"
 	OutcomeFailed  = "failed"

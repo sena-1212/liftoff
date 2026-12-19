@@ -22,6 +22,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 func dockerAPI(t *testing.T, handler http.HandlerFunc) *client.Client {
@@ -251,7 +252,7 @@ func TestPruneImages(t *testing.T) {
 
 func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 	var granted, sent atomic.Bool
-	result := make(chan agent.ResultRequest, 1)
+	result := make(chan protocol.ResultRequest, 1)
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
 		case "POST /agent/v1/poll":
@@ -263,7 +264,7 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 		case "POST /agent/v1/commands/prune/grant":
 			fmt.Fprint(w, `{"granted":true}`)
 		case "POST /agent/v1/commands/prune/result":
-			var got agent.ResultRequest
+			var got protocol.ResultRequest
 			if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
 				t.Error(err)
 			}
@@ -299,8 +300,8 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	select {
 	case got := <-result:
-		var images agent.PruneResult
-		if err := json.Unmarshal(got.Result, &images); err != nil || got.Outcome != agent.OutcomeOK ||
+		var images protocol.PruneResult
+		if err := json.Unmarshal(got.Result, &images); err != nil || got.Outcome != protocol.OutcomeOK ||
 			!slices.Equal(images.Removed, []string{"sha256:old"}) || !granted.Load() {
 			t.Fatalf("prune result = %+v, images = %+v, decode error = %v", got, images, err)
 		}
@@ -314,9 +315,9 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 // Docker에 닿지 못하면 오류다.
 func TestStateMapsDockerStatus(t *testing.T) {
 	cases := map[string]string{
-		"running": agent.ContainerRunning, "paused": agent.ContainerPaused, "restarting": agent.ContainerRestarting,
-		"exited": agent.ContainerStopped, "created": agent.ContainerStopped, "dead": agent.ContainerDead,
-		"removing": agent.ContainerRemoving,
+		"running": protocol.ContainerRunning, "paused": protocol.ContainerPaused, "restarting": protocol.ContainerRestarting,
+		"exited": protocol.ContainerStopped, "created": protocol.ContainerStopped, "dead": protocol.ContainerDead,
+		"removing": protocol.ContainerRemoving,
 	}
 	for status, want := range cases {
 		t.Run(status, func(t *testing.T) {
@@ -337,7 +338,7 @@ func TestStateMapsDockerStatus(t *testing.T) {
 			http.Error(w, `{"message":"No such container: blog-1"}`, http.StatusNotFound)
 		})
 		r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if got, err := r.State(t.Context(), "blog-1"); err != nil || got != agent.ContainerMissing {
+		if got, err := r.State(t.Context(), "blog-1"); err != nil || got != protocol.ContainerMissing {
 			t.Fatalf("State() = %q, %v; want missing", got, err)
 		}
 	})

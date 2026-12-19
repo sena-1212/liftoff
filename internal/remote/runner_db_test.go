@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
@@ -45,7 +45,7 @@ type fakeAgent struct {
 	// targetUnknown이 참이면 조회는 되지만 프록시의 대상을 읽지 못했다고 답한다.
 	targetUnknown bool
 	// restart가 있으면 restart 명령의 결과를 정한다(ok가 false면 실패로 답한다). 없으면 시작해 running이 된다.
-	restart func(container string) (result agent.RestartResult, ok bool)
+	restart func(container string) (result protocol.RestartResult, ok bool)
 	// restartUnknown이 참이면 restart를 허락받은 뒤 결과를 unknown으로 알린다(Docker 시작이 답하지 않은 것).
 	restartUnknown bool
 	// loseSwitch가 참이면 전환을 허락받은 뒤 대상을 바꾸지 않고 결과를 unknown으로 알린다(전환 호출을 잃은 것).
@@ -236,7 +236,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		a.mu.Unlock()
 	}()
 	if cmd.Kind.NeedsGrant() {
-		info, _ := json.Marshal(agent.SwitchGrantInfo{ProxyInstance: fakeProxy, DrainTimeout: drainTimeout})
+		info, _ := json.Marshal(protocol.SwitchGrantInfo{ProxyInstance: fakeProxy, DrainTimeout: drainTimeout})
 		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", "", info)
 		if err != nil || !granted {
 			a.mu.Lock()
@@ -264,7 +264,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 				return
 			}
 		}
-		built := agent.BuildResult{}
+		built := protocol.BuildResult{}
 		if req.CommitSHA == "" && req.AppName != "legacy" {
 			built.CommitSHA = fakeBranchHead
 		}
@@ -278,7 +278,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		}
 		result = built
 	case queue.CommandSwitch, queue.CommandRegister:
-		var req agent.SwitchPayload
+		var req protocol.SwitchPayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
 		if a.loseSwitch {
@@ -299,10 +299,10 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 				t.Errorf("starve: %v", err)
 			}
 		}
-		result = agent.SwitchResult{Call: deploy.CallSucceeded, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
+		result = protocol.SwitchResult{Call: deploy.CallSucceeded, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
 			TargetKnown: true, Target: req.Container}
 	case queue.CommandObserve:
-		var req agent.ObservePayload
+		var req protocol.ObservePayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
 		fails := a.observeFails || a.failNextObserve
@@ -320,13 +320,13 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		if !targetKnown {
 			target = ""
 		}
-		res := agent.ObserveResult{SwitchResult: agent.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
+		res := protocol.ObserveResult{SwitchResult: protocol.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
 		if req.InspectContainer != "" && known {
-			res.Container = &agent.ContainerStatus{State: state}
+			res.Container = &protocol.ContainerStatus{State: state}
 		}
 		result = res
 	case queue.CommandRestart:
-		var req agent.RestartPayload
+		var req protocol.RestartPayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
 		hook, unknown := a.restart, a.restartUnknown
@@ -335,12 +335,12 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 			a.finish(ctx, t, cmd, queue.OutcomeUnknown, "docker start did not answer", nil)
 			return
 		}
-		res, ok := agent.RestartResult{Started: true, State: agent.ContainerRunning}, true
+		res, ok := protocol.RestartResult{Started: true, State: protocol.ContainerRunning}, true
 		if hook != nil {
 			res, ok = hook(req.Container)
 		} else {
 			a.mu.Lock()
-			a.containers[req.Container] = agent.ContainerRunning
+			a.containers[req.Container] = protocol.ContainerRunning
 			a.mu.Unlock()
 		}
 		if !ok {
@@ -349,13 +349,13 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		}
 		result = res
 	case queue.CommandSweep:
-		var req agent.SweepPayload
+		var req protocol.SweepPayload
 		json.Unmarshal(cmd.Payload, &req)
-		result = agent.SweepResult{Removed: req.Remove, Absent: []string{}}
+		result = protocol.SweepResult{Removed: req.Remove, Absent: []string{}}
 	case queue.CommandPrune:
-		var req agent.PrunePayload
+		var req protocol.PrunePayload
 		json.Unmarshal(cmd.Payload, &req)
-		res := agent.PruneResult{Removed: []string{}, InUse: []string{}}
+		res := protocol.PruneResult{Removed: []string{}, InUse: []string{}}
 		a.mu.Lock()
 		if a.pruneFails {
 			outcome, reason = queue.OutcomeFailed, "docker refused"
@@ -611,7 +611,7 @@ func (f *runnerFixture) startedOrSwitched(app store.App, id int64) bool {
 		}
 	}
 	for _, cmd := range f.agent.commandsOf(queue.CommandSwitch, app.Name) {
-		if payloadOf[agent.SwitchPayload](f.t, cmd).DeploymentID == id {
+		if payloadOf[protocol.SwitchPayload](f.t, cmd).DeploymentID == id {
 			return true
 		}
 	}
@@ -652,7 +652,7 @@ func TestRunnerSwitchAndRegisterUseAppDomain(t *testing.T) {
 				if len(cmds) != 1 {
 					t.Fatalf("%s commands = %d, want 1", kind, len(cmds))
 				}
-				var req agent.SwitchPayload
+				var req protocol.SwitchPayload
 				if err := json.Unmarshal(cmds[0].Payload, &req); err != nil {
 					t.Fatal(err)
 				}
@@ -996,12 +996,12 @@ func TestRunnerWaitsForDrainAfterLostSwitchResult(t *testing.T) {
 	<-f.done
 	removed := func() bool {
 		for _, cmd := range f.agent.commandsOf(queue.CommandRemove, app.Name) {
-			if payloadOf[agent.RemovePayload](t, cmd).Container == old {
+			if payloadOf[protocol.RemovePayload](t, cmd).Container == old {
 				return true
 			}
 		}
 		for _, cmd := range f.agent.commandsOf(queue.CommandSweep, app.Name) {
-			if slices.Contains(payloadOf[agent.SweepPayload](t, cmd).Remove, old) {
+			if slices.Contains(payloadOf[protocol.SweepPayload](t, cmd).Remove, old) {
 				return true
 			}
 		}

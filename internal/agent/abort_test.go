@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 // fakeFreezer는 불린 순서를 적는다.
@@ -58,13 +59,13 @@ func (p abortProxy) Targets(ctx context.Context, appName string) ([]string, erro
 	return p.fakeProxy.Targets(ctx, appName)
 }
 
-func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFreezer) ResultRequest {
+func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFreezer) protocol.ResultRequest {
 	t.Helper()
 	oldSettle, oldUnpause := abortSettleDelay, unpauseDelay
 	abortSettleDelay, unpauseDelay = 10*time.Millisecond, time.Millisecond
 	t.Cleanup(func() { abortSettleDelay, unpauseDelay = oldSettle, oldUnpause })
 
-	server := newFakeServer(granted, command(t, "c-abort", KindAbort, AbortPayload{Container: "liftoff-blog-2", AppName: "blog"}))
+	server := newFakeServer(granted, command(t, "c-abort", protocol.KindAbort, protocol.AbortPayload{Container: "liftoff-blog-2", AppName: "blog"}))
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: &deploy.FakeRuntime{}, Proxy: proxy,
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -97,40 +98,40 @@ func TestAbort(t *testing.T) {
 		{
 			// 지우는 것은 서버가 결과를 기록한 뒤의 일이다. 그때까지 정지한 채로 둔다.
 			name: "not the target after pausing: left paused", target: "liftoff-blog-1",
-			wantOutcome: OutcomeOK, wantSwitched: false,
+			wantOutcome: protocol.OutcomeOK, wantSwitched: false,
 			wantOps: []string{"target", "pause " + container, "target"},
 		},
 		{
 			name: "became the target just before the pause: unpaused and kept", target: "liftoff-blog-1", afterPause: container,
-			wantOutcome: OutcomeOK, wantSwitched: true,
+			wantOutcome: protocol.OutcomeOK, wantSwitched: true,
 			wantOps: []string{"target", "pause " + container, "target", unpause},
 		},
 		{
 			// 앞선 abort가 정지한 채 중단됐을 수 있으므로, 이미 대상이어도 푼다.
 			name: "already the target: unpaused, not paused again", target: container,
-			wantOutcome: OutcomeOK, wantSwitched: true,
+			wantOutcome: protocol.OutcomeOK, wantSwitched: true,
 			wantOps: []string{"target", unpause},
 		},
 		{
 			name: "pause failed: unpaused, nothing changed", target: "liftoff-blog-1", pauseErr: errors.New("container is not running"),
-			wantOutcome: OutcomeFailed,
+			wantOutcome: protocol.OutcomeFailed,
 			wantOps:     []string{"target", "pause " + container, unpause},
 		},
 		{
 			name: "target unreadable after pausing: unpaused, nothing changed", target: "liftoff-blog-1", failOnPause: true,
-			wantOutcome: OutcomeFailed,
+			wantOutcome: protocol.OutcomeFailed,
 			wantOps:     []string{"target", "pause " + container, "target", unpause},
 		},
 		{
 			// 서비스 중인 컨테이너가 멈춰 있을 수 있으므로 끝난 결과로 보내지 않는다.
 			name: "the target could not be unpaused: outcome unknown", target: container, unpauseErr: errors.New("docker is not answering"),
-			wantOutcome: OutcomeUnknown,
+			wantOutcome: protocol.OutcomeUnknown,
 			wantOps:     []string{"target", unpause, unpause, unpause},
 		},
 		{
 			name: "target unreadable after pausing and unpause failed: outcome unknown", target: "liftoff-blog-1", failOnPause: true,
 			unpauseErr:  errors.New("docker is not answering"),
-			wantOutcome: OutcomeUnknown,
+			wantOutcome: protocol.OutcomeUnknown,
 			wantOps:     []string{"target", "pause " + container, "target", unpause, unpause, unpause},
 		},
 	}
@@ -145,10 +146,10 @@ func TestAbort(t *testing.T) {
 			if !slices.Equal(freezer.ops, tt.wantOps) {
 				t.Fatalf("steps = %v, want %v", freezer.ops, tt.wantOps)
 			}
-			if tt.wantOutcome != OutcomeOK {
+			if tt.wantOutcome != protocol.OutcomeOK {
 				return
 			}
-			var got AbortResult
+			var got protocol.AbortResult
 			if err := json.Unmarshal(res.Result, &got); err != nil || got.Switched != tt.wantSwitched {
 				t.Fatalf("result = %s (%v), want switched %v", res.Result, err, tt.wantSwitched)
 			}
@@ -163,7 +164,7 @@ func TestAbortDoesNothingWithoutGrantOrFreezer(t *testing.T) {
 	if res := runAbort(t, false, proxy, freezer); res.Outcome != "" || len(freezer.ops) != 0 {
 		t.Fatalf("without a grant: result %+v, steps %v; want neither", res, freezer.ops)
 	}
-	if res := runAbort(t, true, proxy, nil); res.Outcome != OutcomeFailed || len(freezer.ops) != 0 {
+	if res := runAbort(t, true, proxy, nil); res.Outcome != protocol.OutcomeFailed || len(freezer.ops) != 0 {
 		t.Fatalf("without a freezer: result %+v, steps %v; want a definite failure and no steps", res, freezer.ops)
 	}
 }
@@ -179,7 +180,7 @@ func TestRemoveUnpausesContainerThatIsTheTarget(t *testing.T) {
 	runtime := &deploy.FakeRuntime{}
 	runtime.Start(context.Background(), deploy.ContainerSpec{Name: container, AppID: 7, AppName: "blog"})
 	freezer := &fakeFreezer{}
-	server := newFakeServer(true, command(t, "c-remove", KindRemove, RemovePayload{Container: container, AppName: "blog"}))
+	server := newFakeServer(true, command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: container, AppName: "blog"}))
 	a := &Agent{
 		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Freezer: freezer,
 		Proxy:      abortProxy{fakeProxy: &fakeProxy{targets: []string{container}}, freezer: freezer},
@@ -187,7 +188,7 @@ func TestRemoveUnpausesContainerThatIsTheTarget(t *testing.T) {
 	}
 	runUntil(t, a, server.done, 1, 5*time.Second)
 
-	if got := server.results["c-remove"]; got.Outcome != OutcomeFailed {
+	if got := server.results["c-remove"]; got.Outcome != protocol.OutcomeFailed {
 		t.Fatalf("remove result = %+v, want a definite failure for the current target", got)
 	}
 	if _, ok := runtime.Containers()[container]; !ok {

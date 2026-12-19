@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 // blindProxy는 전환을 시작한 뒤의 조회를 observe가 정하는 프록시다. observe는 전환을 시작한 때부터 흐른 시간을 받는다.
@@ -58,22 +59,22 @@ func TestSwitchReportsUnknownWhenNoObservationByDeadline(t *testing.T) {
 		observe     func(context.Context, time.Duration) (deploy.SwitchObservation, error)
 		wantOutcome string
 	}{
-		{"observe fails", failingObserve, OutcomeUnknown},
+		{"observe fails", failingObserve, protocol.OutcomeUnknown},
 		{"target unknown", func(ctx context.Context, _ time.Duration) (deploy.SwitchObservation, error) {
 			return deploy.SwitchObservation{Call: deploy.CallRunning, ProxyInstance: "proxy-1"}, nil
-		}, OutcomeUnknown},
+		}, protocol.OutcomeUnknown},
 		{"observe never returns", func(ctx context.Context, _ time.Duration) (deploy.SwitchObservation, error) {
 			<-ctx.Done()
 			return deploy.SwitchObservation{}, ctx.Err()
-		}, OutcomeUnknown},
-		{"recovers just before the deadline", recoversAt(limit - time.Second), OutcomeOK},
-		{"recovers just after the deadline", recoversAt(limit + 500*time.Millisecond), OutcomeUnknown},
+		}, protocol.OutcomeUnknown},
+		{"recovers just before the deadline", recoversAt(limit - time.Second), protocol.OutcomeOK},
+		{"recovers just after the deadline", recoversAt(limit + 500*time.Millisecond), protocol.OutcomeUnknown},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				req := SwitchPayload{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
-				server := newFakeServer(true, command(t, "c-switch", KindSwitch, req))
+				req := protocol.SwitchPayload{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost"}
+				server := newFakeServer(true, command(t, "c-switch", protocol.KindSwitch, req))
 				proxy := blindProxy{fakeProxy: &fakeProxy{targets: []string{"liftoff-blog-1"}}, start: time.Now(), observe: tc.observe}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel() // 시험이 중간에 멈춰도 에이전트가 끝나야 synctest.Test가 돌아온다

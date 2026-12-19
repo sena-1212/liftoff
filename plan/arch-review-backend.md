@@ -5,7 +5,7 @@
 - [x] B11 테스트 DB 격리 `cmd/` `internal/` `test/e2e/` — `make test PKG=./internal/store/...`
 - [x] B1·B4·B7 서버 조립과 종료 `cmd/` `internal/` `test/e2e/` — `make test PKG='./cmd/... ./internal/api'`
 - [x] B3·B5 접근 확인과 서명 `cmd/` `internal/` `test/e2e/` — `make test PKG='./internal/api ./internal/appaccess ./internal/store ./cmd/liftoff-server'`
-- [ ] B2 프로토콜 통합 `internal/` `cmd/` `test/e2e/` — `make test`
+- [x] B2 프로토콜 통합 `internal/` `cmd/` `test/e2e/` — `make test`
 - [ ] B6 시험 전용 빌드 `cmd/` `internal/` `Makefile` — `make build`, `make test`
 - [ ] B8 프록시 동작 시험 `internal/` — `make test PKG=./internal/kamalproxy`
 - [ ] B12·B13 컨테이너와 풀 오류 `internal/` `cmd/` — `make test PKG=./internal/dockerrt`

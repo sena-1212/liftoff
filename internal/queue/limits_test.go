@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -60,7 +60,7 @@ func TestPollRespectsCapacity(t *testing.T) {
 		builds = append(builds, id)
 		f.clock.Advance(time.Microsecond)
 	}
-	observe, err := f.q.CreateCommand(ctx, *job, queue.CommandObserve, agent.ObservePayload{AppName: "blog"})
+	observe, err := f.q.CreateCommand(ctx, *job, queue.CommandObserve, protocol.ObservePayload{AppName: "blog"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestPollRespectsCapacity(t *testing.T) {
 		t.Fatal("agent heartbeat not recorded")
 	}
 	// 남은 자리를 알리지 않는 옛 에이전트에는 오래된 순으로 16개를 넘긴다.
-	if _, err := f.q.CreateCommand(ctx, *job, queue.CommandObserve, agent.ObservePayload{AppName: "blog"}); err != nil {
+	if _, err := f.q.CreateCommand(ctx, *job, queue.CommandObserve, protocol.ObservePayload{AppName: "blog"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err = f.q.Poll(ctx, machine, "agent-1", nil, nil)
@@ -519,7 +519,7 @@ func TestPruneCommandOfLostTurnIsRefused(t *testing.T) {
 	blog := f.app("blog")
 	f.serve(blog)
 	turn := f.pruneTurn(blog)
-	id, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandPrune, agent.PrunePayload{AppID: blog.ID, AppName: blog.Name, Keep: []string{}})
+	id, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandPrune, protocol.PrunePayload{AppID: blog.ID, AppName: blog.Name, Keep: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +612,7 @@ func TestGrantNeedsTheTurnHeld(t *testing.T) {
 			blog := f.app("blog")
 			f.serve(blog)
 			turn := f.pruneTurn(blog)
-			id, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandSweep, agent.SweepPayload{AppID: blog.ID, AppName: blog.Name})
+			id, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandSweep, protocol.SweepPayload{AppID: blog.ID, AppName: blog.Name})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -642,7 +642,7 @@ func TestWaitCommandWithinVoidsUndelivered(t *testing.T) {
 	blog := f.app("blog")
 	f.serve(blog)
 	turn := f.pruneTurn(blog)
-	pending, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandObserve, agent.ObservePayload{AppName: blog.Name})
+	pending, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandObserve, protocol.ObservePayload{AppName: blog.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +662,7 @@ func TestWaitCommandWithinVoidsUndelivered(t *testing.T) {
 		t.Fatalf("the voided command was delivered: %v, %v", kinds(got), err)
 	}
 
-	delivered, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandObserve, agent.ObservePayload{AppName: blog.Name})
+	delivered, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandObserve, protocol.ObservePayload{AppName: blog.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +684,7 @@ func TestGrantSeesLeaseExpiredWhileWaitingForTheLock(t *testing.T) {
 	blog := f.app("blog")
 	f.serve(blog)
 	turn := f.pruneTurn(blog)
-	id, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandSweep, agent.SweepPayload{AppID: blog.ID, AppName: blog.Name})
+	id, err := f.q.CreateCommand(ctx, turn.Job(), queue.CommandSweep, protocol.SweepPayload{AppID: blog.ID, AppName: blog.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -775,7 +775,7 @@ func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.q.CreateCommand(ctx, queue.Job{AppID: blog.ID, MachineID: f.machine(), Generation: generation, AppName: "blog"},
-		queue.CommandObserve, agent.ObservePayload{AppName: "blog"}); err != nil {
+		queue.CommandObserve, protocol.ObservePayload{AppName: "blog"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 3, Builds: 1}); err != nil || len(got) != 1 {

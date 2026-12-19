@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/dockerrt"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 const registryTestUser = "registry-test"
@@ -46,13 +46,13 @@ func TestRegistry(t *testing.T) {
 	config := t.TempDir()
 	control := startRegistryAgent(t, config)
 	httpClient := &http.Client{Timeout: time.Minute}
-	run := func(kind string, payload any, wantOutcome string) agent.ResultRequest {
+	run := func(kind string, payload any, wantOutcome string) protocol.ResultRequest {
 		t.Helper()
 		data, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd, err := json.Marshal(agent.CommandMessage{ID: uniqueName(kind), Kind: kind, Payload: data})
+		cmd, err := json.Marshal(protocol.CommandMessage{ID: uniqueName(kind), Kind: kind, Payload: data})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestRegistry(t *testing.T) {
 			t.Fatal(err)
 		}
 		var wantGrants int64
-		if wantOutcome == agent.OutcomeOK {
+		if wantOutcome == protocol.OutcomeOK {
 			wantGrants = 1
 		}
 		if got.Result.Outcome != wantOutcome || got.Grants != wantGrants {
@@ -74,13 +74,13 @@ func TestRegistry(t *testing.T) {
 		}
 		return got.Result
 	}
-	start := func(name, ref, outcome string) agent.ResultRequest {
+	start := func(name, ref, outcome string) protocol.ResultRequest {
 		t.Helper()
-		return run(agent.KindStart, deploy.ContainerSpec{AppID: appID, AppName: app, Name: name, Image: ref}, outcome)
+		return run(protocol.KindStart, deploy.ContainerSpec{AppID: appID, AppName: app, Name: name, Image: ref}, outcome)
 	}
 	wantFailure := func(ref, reason string) {
 		t.Helper()
-		result := start(keepContainer, ref, agent.OutcomeFailed)
+		result := start(keepContainer, ref, protocol.OutcomeFailed)
 		if !strings.Contains(result.Reason, ref) || !strings.Contains(result.Reason, reason) ||
 			strings.Contains(result.Reason, registryTestPassword) || strings.Contains(result.Reason, "wrong-password") {
 			t.Fatalf("pull failure reason did not match the expected credential-free reason for %s", ref)
@@ -93,8 +93,8 @@ func TestRegistry(t *testing.T) {
 	writeRegistryConfig(t, config, host, "wrong-password")
 	wantFailure(keep, "authentication or access denied")
 	writeRegistryConfig(t, config, host, registryTestPassword)
-	start(keepContainer, keep, agent.OutcomeOK)
-	start(retireContainer, retire, agent.OutcomeOK)
+	start(keepContainer, keep, protocol.OutcomeOK)
+	start(retireContainer, retire, protocol.OutcomeOK)
 	for name, ref := range map[string]string{keepContainer: keep, retireContainer: retire} {
 		if got := docker(t, "inspect", "--format", "{{.Config.Image}} {{.State.Running}}", name); got != ref+" true" {
 			t.Fatalf("container %s image and running state = %q, want %s true", name, got, ref)
@@ -108,11 +108,11 @@ func TestRegistry(t *testing.T) {
 	missing := host + "/" + app + "@sha256:" + strings.Repeat("0", 64)
 	wantFailure(missing, "image not found")
 
-	result := run(agent.KindPrune, agent.PrunePayload{AppID: appID, AppName: app, Keep: []string{keep}}, agent.OutcomeOK)
+	result := run(protocol.KindPrune, protocol.PrunePayload{AppID: appID, AppName: app, Keep: []string{keep}}, protocol.OutcomeOK)
 	if kept, retired, retiredByID := imageID(keep), imageID(retire), imageID(retireID); kept != keepID || retired != "" || retiredByID != "" {
 		t.Fatalf("prune result=%s, keep=%q want %q, retired digest=%q ID=%q", result.Result, kept, keepID, retired, retiredByID)
 	}
-	start(retireContainer, retire, agent.OutcomeOK)
+	start(retireContainer, retire, protocol.OutcomeOK)
 	if got := imageID(retire); got != retireID {
 		t.Fatalf("image ID after pulling again = %q, want %q", got, retireID)
 	}
@@ -233,19 +233,19 @@ func startRegistryAgent(t *testing.T, config string) string {
 }
 
 type registryCommandResult struct {
-	Result agent.ResultRequest
+	Result protocol.ResultRequest
 	Grants int64
 }
 
 // 시험 서버와 에이전트를 같은 컨테이너에 두어 Docker 데몬과 시험 실행기의 루프백이 달라도 연결한다.
 func serveRegistryAgent(t *testing.T) {
-	commands := make(chan agent.CommandMessage, 1)
-	results := make(chan agent.ResultRequest, 1)
+	commands := make(chan protocol.CommandMessage, 1)
+	results := make(chan protocol.ResultRequest, 1)
 	var grants atomic.Int64
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /test/command", func(w http.ResponseWriter, r *http.Request) {
-		var command agent.CommandMessage
+		var command protocol.CommandMessage
 		if err := json.NewDecoder(r.Body).Decode(&command); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -259,20 +259,20 @@ func serveRegistryAgent(t *testing.T) {
 		}
 	})
 	mux.HandleFunc("POST /agent/v1/poll", func(w http.ResponseWriter, r *http.Request) {
-		var response agent.PollResponse
+		var response protocol.PollResponse
 		select {
 		case cmd := <-commands:
-			response.Commands = []agent.CommandMessage{cmd}
+			response.Commands = []protocol.CommandMessage{cmd}
 		default:
 		}
 		json.NewEncoder(w).Encode(response)
 	})
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", func(w http.ResponseWriter, r *http.Request) {
 		grants.Add(1)
-		json.NewEncoder(w).Encode(agent.GrantResponse{Granted: true})
+		json.NewEncoder(w).Encode(protocol.GrantResponse{Granted: true})
 	})
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", func(w http.ResponseWriter, r *http.Request) {
-		var result agent.ResultRequest
+		var result protocol.ResultRequest
 		if err := json.NewDecoder(r.Body).Decode(&result); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return

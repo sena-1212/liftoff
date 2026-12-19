@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
@@ -418,16 +419,16 @@ func (q *Queue) bumpGeneration(ctx context.Context, tx pgx.Tx, appID int64) erro
 type CommandKind string
 
 const (
-	CommandBuild    CommandKind = "build"
-	CommandStart    CommandKind = "start"
-	CommandSwitch   CommandKind = "switch"
-	CommandRemove   CommandKind = "remove"
-	CommandObserve  CommandKind = "observe"  // 전환 호출과 프록시 대상의 조회
-	CommandRegister CommandKind = "register" // 프록시가 잃은 대상의 재등록
-	CommandSweep    CommandKind = "sweep"    // 남은 컨테이너 정리
-	CommandAbort    CommandKind = "abort"    // 끝났는지 모르는 전환의 새 컨테이너를 멈춰 결과를 확정
-	CommandPrune    CommandKind = "prune"    // 앱의 쓰지 않는 이미지 정리
-	CommandRestart  CommandKind = "restart"  // 멈춘 채 남은 서비스 중인 컨테이너를 다시 시작
+	CommandBuild    CommandKind = protocol.KindBuild
+	CommandStart    CommandKind = protocol.KindStart
+	CommandSwitch   CommandKind = protocol.KindSwitch
+	CommandRemove   CommandKind = protocol.KindRemove
+	CommandObserve  CommandKind = protocol.KindObserve  // 전환 호출과 프록시 대상의 조회
+	CommandRegister CommandKind = protocol.KindRegister // 프록시가 잃은 대상의 재등록
+	CommandSweep    CommandKind = protocol.KindSweep    // 남은 컨테이너 정리
+	CommandAbort    CommandKind = protocol.KindAbort    // 끝났는지 모르는 전환의 새 컨테이너를 멈춰 결과를 확정
+	CommandPrune    CommandKind = protocol.KindPrune    // 앱의 쓰지 않는 이미지 정리
+	CommandRestart  CommandKind = protocol.KindRestart  // 멈춘 채 남은 서비스 중인 컨테이너를 다시 시작
 )
 
 // NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령과, 무효가 된 채 빌드 자리를 잡지 않도록 빌드가 그렇다.
@@ -456,9 +457,9 @@ const (
 
 // 명령의 결과.
 const (
-	OutcomeOK      = "ok"
-	OutcomeFailed  = "failed"  // 확실히 실패했고 효력이 남지 않았다
-	OutcomeUnknown = "unknown" // 실행됐는지 알 수 없다
+	OutcomeOK      = protocol.OutcomeOK
+	OutcomeFailed  = protocol.OutcomeFailed  // 확실히 실패했고 효력이 남지 않았다
+	OutcomeUnknown = protocol.OutcomeUnknown // 실행됐는지 알 수 없다
 )
 
 // Command는 명령 한 건이다.

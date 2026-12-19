@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 type imagePullFunc func(context.Context, string) error
@@ -53,7 +54,7 @@ func TestStartPullsBeforeGrant(t *testing.T) {
 						return nil
 					})
 				}
-				a.execute(t.Context(), command(t, "start", KindStart, deploy.ContainerSpec{Name: "blog", Image: test.ref}))
+				a.execute(t.Context(), command(t, "start", protocol.KindStart, deploy.ContainerSpec{Name: "blog", Image: test.ref}))
 				_, started := runtime.Containers()["blog"]
 				_, reported := server.results["start"]
 				if attempts != test.wantAttempts || len(server.grants) != 1 || started == test.void || reported == test.void {
@@ -89,9 +90,9 @@ func TestStartReportsDefinitePullFailure(t *testing.T) {
 					Server: server, Runtime: runtime, ImagePuller: pull,
 					Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 				}
-				a.execute(ctx, command(t, "start", KindStart, deploy.ContainerSpec{Name: "blog", Image: ref}))
+				a.execute(ctx, command(t, "start", protocol.KindStart, deploy.ContainerSpec{Name: "blog", Image: ref}))
 				got := server.results["start"]
-				if got.Outcome != OutcomeFailed || !strings.Contains(got.Reason, ref) || !strings.Contains(got.Reason, reason) ||
+				if got.Outcome != protocol.OutcomeFailed || !strings.Contains(got.Reason, ref) || !strings.Contains(got.Reason, reason) ||
 					len(server.grants) != 0 || len(runtime.Containers()) != 0 {
 					t.Fatalf("result=%+v grants=%v containers=%v", got, server.grants, runtime.Containers())
 				}

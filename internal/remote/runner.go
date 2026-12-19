@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 )
 
@@ -600,7 +600,7 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 
 // checkContainers는 서비스 중인 컨테이너마다 checkContainer를 한다. first는 대상과 함께 읽은 첫 컨테이너의 상태이고,
 // 나머지는 하나씩 조회한다. 다시 시작했는데 끝났는지 모르는 것이 생기면 거기서 멈추고 true를 돌려준다.
-func (r *Runner) checkContainers(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, first *agent.ContainerStatus, restartable bool) (restartOpen bool) {
+func (r *Runner) checkContainers(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, first *protocol.ContainerStatus, restartable bool) (restartOpen bool) {
 	for i, container := range turn.ServingContainers {
 		seen := first
 		if i > 0 {
@@ -624,14 +624,14 @@ func (r *Runner) checkContainers(ctx context.Context, log *slog.Logger, turn que
 // 일시 정지(끝났는지 모르는 전환을 막으려고 abort가 건 것일 수 있다)와 Docker가 다시 시작하는 중인 것은 그대로 둔다.
 // 없거나 지울 수만 있는 컨테이너는 새로 만들지 않고 경고만 남긴다. 상태를 알리지 않은 옛 에이전트면 아무것도 하지 않는다.
 // 다시 시작했는데 끝났는지 모르면 true를 돌려준다.
-func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, container string, seen *agent.ContainerStatus, restartable bool) (restartOpen bool) {
+func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, container string, seen *protocol.ContainerStatus, restartable bool) (restartOpen bool) {
 	if seen == nil || seen.State == "" {
 		return false
 	}
 	log = log.With("container", container)
 	r.recordContainer(ctx, log, turn, container, seen.State)
 	switch seen.State {
-	case agent.ContainerStopped:
+	case protocol.ContainerStopped:
 		if !restartable {
 			log.Warn("the serving container is stopped, but the proxy target is not it or could not be read; not starting it")
 			return false
@@ -644,12 +644,12 @@ func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queu
 		default:
 			return r.restartContainer(ctx, log, turn, exec, container)
 		}
-	case agent.ContainerMissing, agent.ContainerRemoving:
+	case protocol.ContainerMissing, protocol.ContainerRemoving:
 		log.Warn("the serving container does not exist or is being removed; it is not recreated automatically. Redeploy or roll back the app",
 			"state", seen.State)
-	case agent.ContainerDead:
+	case protocol.ContainerDead:
 		log.Warn("the serving container is dead and Docker can only remove it; remove it and redeploy, or roll back the app")
-	case agent.ContainerRestarting:
+	case protocol.ContainerRestarting:
 		log.Warn("the serving container is being restarted by Docker")
 	}
 	return false
@@ -964,7 +964,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 // 보고, 컨테이너 상태를 읽어 결과로 남긴다. 읽지 못해도 확정한다. 늦은 시작이 없다는 근거는 읽은 상태가 아니라 시간이고,
 // 읽힐 때까지 막으면 프록시나 에이전트가 고쳐질 때까지 배포가 멈춘다. 확정했으면 true다.
 func (r *Runner) settleRestart(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, cmd queue.Command) bool {
-	var payload agent.RestartPayload
+	var payload protocol.RestartPayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		log.Warn("settle: the restart command has no container", "command", cmd.ID, "error", err)
 	}

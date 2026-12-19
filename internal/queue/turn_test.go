@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -40,7 +40,7 @@ func (f *fixture) grantSwitch(job queue.Job, proxyInstance string) string {
 func (f *fixture) grantCommand(job queue.Job, kind queue.CommandKind, proxyInstance string) string {
 	f.t.Helper()
 	ctx := context.Background()
-	id, err := f.q.CreateCommand(ctx, job, kind, agent.SwitchPayload{
+	id, err := f.q.CreateCommand(ctx, job, kind, protocol.SwitchPayload{
 		Container: deploy.ContainerName(job.AppName, job.DeploymentID),
 	})
 	if err != nil {
@@ -436,7 +436,7 @@ func TestSweepPlanUsesTheProxyTheCallRanIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := f.turn()
-	observation, err := json.Marshal(agent.SwitchResult{Call: deploy.CallLost, CallProxy: "proxy-2", ProxyInstance: "proxy-2", TargetKnown: true})
+	observation, err := json.Marshal(protocol.SwitchResult{Call: deploy.CallLost, CallProxy: "proxy-2", ProxyInstance: "proxy-2", TargetKnown: true})
 	if err != nil {
 		t.Fatal(err)
 	}

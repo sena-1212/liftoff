@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 // 아래 JSON은 커밋 3f38473의 서버와 에이전트가 보내던 그대로다. 옛 서버·에이전트와 섞여 돌고 DB에도 남아 있으므로 바꾸지 않는다.
@@ -34,14 +35,14 @@ func TestSwitchPayloadKeepsTheOldJSON(t *testing.T) {
 		Containers: []string{"liftoff-blog-7"}, Added: []string{"liftoff-blog-7"},
 		Port: 8080, HealthPath: "/up", DeployTimeout: 45 * time.Second,
 	}
-	payload, err := NewSwitchPayload(req)
+	payload, err := protocol.NewSwitchPayload(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := mustMarshal(t, payload); got != oldSwitchPayload {
 		t.Fatalf("payload = %s\nwant %s", got, oldSwitchPayload)
 	}
-	var read SwitchPayload
+	var read protocol.SwitchPayload
 	if err := json.Unmarshal([]byte(oldSwitchPayload), &read); err != nil {
 		t.Fatal(err)
 	}
@@ -53,14 +54,14 @@ func TestSwitchPayloadKeepsTheOldJSON(t *testing.T) {
 // 컨테이너가 하나가 아니면 보낼 수 없다. 결과를 모르는 오류가 아니라 확실한 실패여야 그 앱이 확인 중에 걸리지 않는다.
 func TestSwitchPayloadCarriesExactlyOneContainer(t *testing.T) {
 	for _, containers := range [][]string{nil, {"liftoff-blog-7", "liftoff-blog-6"}} {
-		_, err := NewSwitchPayload(deploy.SwitchRequest{AppName: "blog", Containers: containers})
+		_, err := protocol.NewSwitchPayload(deploy.SwitchRequest{AppName: "blog", Containers: containers})
 		var failure *deploy.Failure
 		if !errors.As(err, &failure) {
-			t.Errorf("NewSwitchPayload(%v) error = %v, want a deploy.Failure", containers, err)
+			t.Errorf("protocol.NewSwitchPayload(%v) error = %v, want a deploy.Failure", containers, err)
 		}
 	}
 	// 컨테이너 이름이 빈 내용은 이름이 빈 컨테이너가 아니라 컨테이너가 없는 요청이다.
-	if req := (SwitchPayload{AppName: "blog"}).Request(); len(req.Containers) != 0 || len(req.Added) != 0 {
+	if req := (protocol.SwitchPayload{AppName: "blog"}).Request(); len(req.Containers) != 0 || len(req.Added) != 0 {
 		t.Errorf("request without a container = %+v", req)
 	}
 }
@@ -78,10 +79,10 @@ func TestSwitchResultKeepsTheOldJSON(t *testing.T) {
 		"unknown target": {oldUnknownTarget, deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: "p1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := mustMarshal(t, NewSwitchResult(tt.obs)); got != tt.json {
+			if got := mustMarshal(t, protocol.NewSwitchResult(tt.obs)); got != tt.json {
 				t.Errorf("result = %s\nwant %s", got, tt.json)
 			}
-			var read SwitchResult
+			var read protocol.SwitchResult
 			if err := json.Unmarshal([]byte(tt.json), &read); err != nil {
 				t.Fatal(err)
 			}
@@ -97,7 +98,7 @@ func TestSwitchResultReportsSeveralTargetsAsUnknown(t *testing.T) {
 	obs := deploy.SwitchObservation{
 		Call: deploy.CallMissing, ProxyInstance: "p1", TargetKnown: true, Targets: []string{"liftoff-blog-6", "liftoff-blog-7"},
 	}
-	if got := mustMarshal(t, NewSwitchResult(obs)); got != oldUnknownTarget {
+	if got := mustMarshal(t, protocol.NewSwitchResult(obs)); got != oldUnknownTarget {
 		t.Fatalf("result = %s\nwant %s", got, oldUnknownTarget)
 	}
 }
@@ -105,19 +106,19 @@ func TestSwitchResultReportsSeveralTargetsAsUnknown(t *testing.T) {
 // observe의 결과에는 조회 결과와 컨테이너 상태가 같은 단계에 놓인다.
 func TestObserveResultKeepsTheOldJSON(t *testing.T) {
 	obs := deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: "p1", TargetKnown: true, Targets: []string{"liftoff-blog-7"}}
-	res := ObserveResult{SwitchResult: NewSwitchResult(obs), Container: &ContainerStatus{State: ContainerRunning}}
+	res := protocol.ObserveResult{SwitchResult: protocol.NewSwitchResult(obs), Container: &protocol.ContainerStatus{State: protocol.ContainerRunning}}
 	if got := mustMarshal(t, res); got != oldObserveResult {
 		t.Fatalf("result = %s\nwant %s", got, oldObserveResult)
 	}
-	var read ObserveResult
+	var read protocol.ObserveResult
 	if err := json.Unmarshal([]byte(oldObserveResult), &read); err != nil {
 		t.Fatal(err)
 	}
-	if got := read.Observation(); !reflect.DeepEqual(got, obs) || read.Container == nil || read.Container.State != ContainerRunning {
+	if got := read.Observation(); !reflect.DeepEqual(got, obs) || read.Container == nil || read.Container.State != protocol.ContainerRunning {
 		t.Fatalf("read = %+v (container %+v), want %+v", got, read.Container, obs)
 	}
 	// 컨테이너 상태가 없으면 필드도 없다.
-	if got := mustMarshal(t, ObserveResult{SwitchResult: NewSwitchResult(deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: "p1"})}); got != oldUnknownTarget {
+	if got := mustMarshal(t, protocol.ObserveResult{SwitchResult: protocol.NewSwitchResult(deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: "p1"})}); got != oldUnknownTarget {
 		t.Fatalf("result without a container = %s\nwant %s", got, oldUnknownTarget)
 	}
 }
@@ -125,7 +126,7 @@ func TestObserveResultKeepsTheOldJSON(t *testing.T) {
 // 프록시의 대상이 여럿이면 그 가운데 하나여도 서비스 중인 컨테이너다: 지우지 않고, 멈춰 있으면 다시 시작하고, 일시 정지하지 않는다.
 func TestAgentTreatsEveryTargetAsServing(t *testing.T) {
 	const container = "liftoff-blog-2"
-	run := func(t *testing.T, a *Agent, kind string, payload any) ResultRequest {
+	run := func(t *testing.T, a *Agent, kind string, payload any) protocol.ResultRequest {
 		t.Helper()
 		server := newFakeServer(true)
 		a.Server = server
@@ -138,25 +139,25 @@ func TestAgentTreatsEveryTargetAsServing(t *testing.T) {
 
 	a := quietAgent(nil, nil)
 	a.Runtime, a.Containers = runtime, runtime
-	if got := run(t, a, KindRemove, RemovePayload{Container: container, AppName: "blog"}); got.Outcome != OutcomeFailed {
+	if got := run(t, a, protocol.KindRemove, protocol.RemovePayload{Container: container, AppName: "blog"}); got.Outcome != protocol.OutcomeFailed {
 		t.Errorf("remove = %+v, want a refusal", got)
 	}
-	if got := run(t, a, KindSweep, SweepPayload{AppID: 7, AppName: "blog", Remove: []string{container}}); string(got.Result) != `{"removed":[],"absent":[]}` {
+	if got := run(t, a, protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog", Remove: []string{container}}); string(got.Result) != `{"removed":[],"absent":[]}` {
 		t.Errorf("sweep = %+v, want nothing removed", got)
 	}
 	if _, ok := runtime.Containers()[container]; !ok {
 		t.Error("a proxy target was removed")
 	}
 
-	states := &fakeStates{states: map[string]string{container: ContainerStopped}}
-	if run(t, quietAgent(nil, states), KindRestart, RestartPayload{Container: container, AppName: "blog"}); len(states.started) != 1 {
+	states := &fakeStates{states: map[string]string{container: protocol.ContainerStopped}}
+	if run(t, quietAgent(nil, states), protocol.KindRestart, protocol.RestartPayload{Container: container, AppName: "blog"}); len(states.started) != 1 {
 		t.Errorf("started = %v, want the stopped target", states.started)
 	}
 
 	freezer := &fakeFreezer{}
 	a = quietAgent(nil, nil)
 	a.Freezer = freezer
-	got := run(t, a, KindAbort, AbortPayload{Container: container, AppName: "blog"})
+	got := run(t, a, protocol.KindAbort, protocol.AbortPayload{Container: container, AppName: "blog"})
 	if string(got.Result) != `{"switched":true}` || !reflect.DeepEqual(freezer.ops, []string{"unpause " + container}) {
 		t.Errorf("abort = %+v, steps %v; want it left running", got, freezer.ops)
 	}

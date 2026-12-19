@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -27,7 +27,7 @@ func (f *runnerFixture) setContainer(name, state string) {
 	f.agent.containers[name] = state
 }
 
-func (f *runnerFixture) setRestart(hook func(container string) (agent.RestartResult, bool)) {
+func (f *runnerFixture) setRestart(hook func(container string) (protocol.RestartResult, bool)) {
 	f.agent.mu.Lock()
 	defer f.agent.mu.Unlock()
 	f.agent.restart = hook
@@ -85,20 +85,20 @@ func TestRunnerRestartsStoppedServingContainer(t *testing.T) {
 	f := startTimedRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
 	app := f.app("blog")
 	container := f.serving(app)
-	f.setContainer(container, agent.ContainerRunning)
+	f.setContainer(container, protocol.ContainerRunning)
 	f.checkNow(app)
-	f.eventually("the running state is recorded", func() bool { return f.containerState(app).State == agent.ContainerRunning })
+	f.eventually("the running state is recorded", func() bool { return f.containerState(app).State == protocol.ContainerRunning })
 	if got := f.containerState(app); got.Name != container || got.RestartAt != nil || f.restarts(app) != 0 {
 		t.Fatalf("container = %+v, restarts = %d before it stopped", got, f.restarts(app))
 	}
 
-	f.setContainer(container, agent.ContainerStopped)
+	f.setContainer(container, protocol.ContainerStopped)
 	f.advanceBeforeRestartGrant(time.Second)
 	f.checkNow(app)
 	granted := f.clock.Now().Add(time.Second)
 	f.eventually("the container is started again", func() bool {
 		got := f.containerState(app)
-		return got.State == agent.ContainerRunning && got.RestartAt != nil
+		return got.State == protocol.ContainerRunning && got.RestartAt != nil
 	})
 	f.checkedTwice(app)
 	if n := f.restarts(app); n != 1 {
@@ -116,8 +116,8 @@ func TestRunnerRetriesFailedRestartAtInterval(t *testing.T) {
 	f := startTimedRunner(t, func(r *Runner) { r.Queue.RestartRetry = retry; r.CheckInterval = time.Second })
 	app := f.app("blog")
 	container := f.serving(app)
-	f.setRestart(func(string) (agent.RestartResult, bool) { return agent.RestartResult{}, false })
-	f.setContainer(container, agent.ContainerStopped)
+	f.setRestart(func(string) (protocol.RestartResult, bool) { return protocol.RestartResult{}, false })
+	f.setContainer(container, protocol.ContainerStopped)
 	f.advanceBeforeRestartGrant(time.Second)
 	failed := func() int { return len(f.agent.answeredOf(queue.CommandRestart, app.Name, queue.OutcomeFailed)) }
 
@@ -129,7 +129,7 @@ func TestRunnerRetriesFailedRestartAtInterval(t *testing.T) {
 	before := f.containerState(app).CheckedAt
 	f.clock.Advance(retry - 2*f.checkInterval - time.Microsecond)
 	f.eventually("a check just before the retry interval ends", func() bool { return f.containerState(app).CheckedAt.After(before) })
-	if got := f.containerState(app); got.State != agent.ContainerStopped || f.restarts(app) != 1 {
+	if got := f.containerState(app); got.State != protocol.ContainerStopped || f.restarts(app) != 1 {
 		t.Fatalf("container = %+v, restarts = %d within the retry interval; want stopped and 1", got, f.restarts(app))
 	}
 	f.checkNow(app)
@@ -139,7 +139,7 @@ func TestRunnerRetriesFailedRestartAtInterval(t *testing.T) {
 	f.waitReleased(app)
 	f.clock.Advance(retry)
 	f.eventually("the restart succeeds after the next interval", func() bool {
-		return f.containerState(app).State == agent.ContainerRunning
+		return f.containerState(app).State == protocol.ContainerRunning
 	})
 }
 
@@ -164,8 +164,8 @@ func TestRunnerDoesNotRestartWithoutProxyTarget(t *testing.T) {
 				f.agent.targetUnknown = true
 			}
 			f.agent.mu.Unlock()
-			f.setContainer(container, agent.ContainerStopped)
-			f.eventually("the stopped state is recorded", func() bool { return f.containerState(app).State == agent.ContainerStopped })
+			f.setContainer(container, protocol.ContainerStopped)
+			f.eventually("the stopped state is recorded", func() bool { return f.containerState(app).State == protocol.ContainerStopped })
 			f.checkedTwice(app)
 			if n := f.restarts(app); n != 0 {
 				t.Fatalf("%d restart commands, want 0", n)
@@ -186,18 +186,18 @@ func TestRunnerDoesNotRestartWithoutProxyTarget(t *testing.T) {
 func TestRunnerRecordsOnlyStatesTheRestartRead(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		result agent.RestartResult
+		result protocol.RestartResult
 		want   string
 	}{
-		{"started but not read", agent.RestartResult{Started: true}, agent.ContainerStopped},
-		{"removed before the grant", agent.RestartResult{State: agent.ContainerMissing}, agent.ContainerMissing},
+		{"started but not read", protocol.RestartResult{Started: true}, protocol.ContainerStopped},
+		{"removed before the grant", protocol.RestartResult{State: protocol.ContainerMissing}, protocol.ContainerMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := startTimedRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
 			app := f.app("blog")
 			container := f.serving(app)
-			f.setContainer(container, agent.ContainerStopped)
-			f.setRestart(func(string) (agent.RestartResult, bool) { return tc.result, true })
+			f.setContainer(container, protocol.ContainerStopped)
+			f.setRestart(func(string) (protocol.RestartResult, bool) { return tc.result, true })
 			f.checkNow(app)
 			f.eventually("the restart finishes", func() bool {
 				return len(f.agent.answeredOf(queue.CommandRestart, app.Name, queue.OutcomeOK)) == 1
@@ -213,8 +213,8 @@ func TestRunnerRecordsOnlyStatesTheRestartRead(t *testing.T) {
 // 없거나, 지우다 실패했거나(dead), 지우는 중이거나, 일시 정지됐거나, Docker가 다시 시작하는 중인 컨테이너는 다시
 // 시작하지 않고 상태만 적는다. 상태를 알리지 않는 옛 에이전트면 아무것도 적지 않는다.
 func TestRunnerLeavesOtherContainerStates(t *testing.T) {
-	states := []string{agent.ContainerMissing, agent.ContainerDead, agent.ContainerRemoving, agent.ContainerPaused,
-		agent.ContainerRestarting, ""}
+	states := []string{protocol.ContainerMissing, protocol.ContainerDead, protocol.ContainerRemoving, protocol.ContainerPaused,
+		protocol.ContainerRestarting, ""}
 	for _, state := range states {
 		name := state
 		if name == "" {
@@ -252,8 +252,8 @@ func TestRunnerObservesStoppedContainerWithRestartDisabled(t *testing.T) {
 	f := startRunner(t, func(r *Runner) { r.RestartEnabled = false })
 	app := f.app("blog")
 	container := f.serving(app)
-	f.setContainer(container, agent.ContainerStopped)
-	f.eventually("the stopped state is recorded", func() bool { return f.containerState(app).State == agent.ContainerStopped })
+	f.setContainer(container, protocol.ContainerStopped)
+	f.eventually("the stopped state is recorded", func() bool { return f.containerState(app).State == protocol.ContainerStopped })
 	f.checkedTwice(app)
 	if got := f.containerState(app); got.RestartAt != nil || f.restarts(app) != 0 {
 		t.Fatalf("disabled restart: container = %+v, commands = %d", got, f.restarts(app))
@@ -290,7 +290,7 @@ func TestRunnerSettlesLostRestartAfterDeadline(t *testing.T) {
 			inspected := func() (n int) {
 				for _, cmd := range f.agent.answeredOf(queue.CommandObserve, app.Name, "") {
 					// 확정의 조회는 프록시의 네트워크 연결을 바꾸지 않는다(주기 점검의 조회와 다르다).
-					if p := payloadOf[agent.ObservePayload](t, cmd); p.InspectContainer == container && p.EnsureNetworkFor == "" {
+					if p := payloadOf[protocol.ObservePayload](t, cmd); p.InspectContainer == container && p.EnsureNetworkFor == "" {
 						n++
 					}
 				}
@@ -314,7 +314,7 @@ func (f *runnerFixture) openLostRestart(app store.App) (container string, id int
 	f.t.Helper()
 	container = f.serving(app)
 	f.agent.set(func(fa *fakeAgent) { fa.restartUnknown = true })
-	f.setContainer(container, agent.ContainerStopped)
+	f.setContainer(container, protocol.ContainerStopped)
 	f.checkNow(app)
 	f.eventually("the restart result is unknown", func() bool {
 		return len(f.agent.answeredOf(queue.CommandRestart, app.Name, queue.OutcomeUnknown)) == 1
@@ -356,7 +356,7 @@ func TestRunnerDefiniteRestartResultUnblocksBeforeDeadline(t *testing.T) {
 	f.eventually("the queued deployment succeeds before the restart deadline", func() bool { return f.status(id) == "succeeded" })
 	// 확정 차례가 에이전트의 결과를 바꿨다면 컨테이너 상태를 읽었을 것이다.
 	for _, cmd := range f.agent.commandsOf(queue.CommandObserve, app.Name) {
-		if p := payloadOf[agent.ObservePayload](t, cmd); p.InspectContainer == container && p.EnsureNetworkFor == "" {
+		if p := payloadOf[protocol.ObservePayload](t, cmd); p.InspectContainer == container && p.EnsureNetworkFor == "" {
 			t.Fatal("the restart was settled although the agent had reported its result")
 		}
 	}
@@ -373,7 +373,7 @@ func TestRunnerTurnWithUnknownRestartDoesNotSweepOrPrune(t *testing.T) {
 	f.waitReleased(app)
 	f.clock.Advance(time.Microsecond)
 	f.agent.set(func(fa *fakeAgent) { fa.restartUnknown = true })
-	f.setContainer(container, agent.ContainerStopped)
+	f.setContainer(container, protocol.ContainerStopped)
 	before := len(f.agent.commandsOf(queue.CommandSweep, app.Name)) + len(f.agent.commandsOf(queue.CommandPrune, app.Name))
 	f.checkNow(app)
 	f.eventually("the restart result is unknown", func() bool {

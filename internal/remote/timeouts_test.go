@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -43,12 +43,12 @@ func TestRunnerSendsAppTimeoutsToTheAgent(t *testing.T) {
 		t.Fatalf("%d switch commands, want 2", len(switches))
 	}
 	for _, cmd := range switches {
-		if got := payloadOf[agent.SwitchPayload](t, cmd).DeployTimeout; got != 45*time.Second {
+		if got := payloadOf[protocol.SwitchPayload](t, cmd).DeployTimeout; got != 45*time.Second {
 			t.Errorf("switch DeployTimeout = %s, want 45s", got)
 		}
 	}
 	for _, cmd := range f.agent.commandsOf(queue.CommandRemove, app.Name) {
-		if got := payloadOf[agent.RemovePayload](t, cmd).StopTimeout; got != 20*time.Second {
+		if got := payloadOf[protocol.RemovePayload](t, cmd).StopTimeout; got != 20*time.Second {
 			t.Errorf("remove StopTimeout = %s, want 20s", got)
 		}
 	}

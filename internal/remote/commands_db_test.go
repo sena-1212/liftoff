@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 )
 
@@ -73,7 +73,7 @@ func TestRunnerCommandsForOneContainer(t *testing.T) {
 	f.checkNow(app)
 	expect("a check that sweeps", "observe "+b, `sweep ["`+a+`"]`)
 
-	f.setContainer(b, agent.ContainerStopped)
+	f.setContainer(b, protocol.ContainerStopped)
 	f.checkNow(app)
 	expect("a check of a stopped container", "observe "+b, "restart "+b)
 
