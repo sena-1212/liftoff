@@ -4,13 +4,20 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	"github.com/sena-1212/liftoff/internal/queue"
 )
 
 // 요구 13: 롤백할 수 없는 이미지로 적힌 기록으로 롤백을 요청하면 409 image_not_retained이고 아무것도 바뀌지 않는다.
 func TestRollbackToRetiredImageIsConflict(t *testing.T) {
-	srv, dsn, _ := newAuthServer(t)
-	execSQL(t, dsn, actionSetup["rollback"]+`;
-		INSERT INTO retired_images (app_id, image) SELECT app_id, image FROM deployments WHERE id = 1`)
+	srv, st, dsn, _ := newAuthServerWithStore(t)
+	q := agentQueue(t, st)
+	turn := serveTwo(t, srv, q)
+	// 이전 이미지를 하나도 남기지 않는 정리가 배포 1의 이미지를 롤백할 수 없는 이미지로 적는다.
+	if _, retired, err := q.PrunePlan(t.Context(), *turn, 0); err != nil || len(retired) != 1 {
+		t.Fatalf("prune plan retired %v, %v, want the image of deployment 1", retired, err)
+	}
+	releaseTurn(t, q, turn)
 	before := dbSnapshot(t, dsn)
 	status, _, raw := sendManagement(t, srv, http.MethodPost, "/apps/blog/rollbacks", `{"deployment_id":1}`, "Bearer "+testOperatorToken)
 	var body map[string]any
@@ -26,12 +33,33 @@ func TestRollbackToRetiredImageIsConflict(t *testing.T) {
 // 요구 6: 에이전트가 알린 남은 자리를 Poll에 넘긴다. 빌드 자리가 없으면 빌드가 아닌 명령만 받고,
 // 남은 자리를 알리지 않으면 지금처럼 받는다.
 func TestAgentPollPassesCapacity(t *testing.T) {
-	srv, dsn, agentToken := newAuthServer(t)
-	execSQL(t, dsn, `
-		INSERT INTO commands (machine_id, app_id, generation, kind, payload, created_at)
-		SELECT m.id, a.id, a.generation, k.kind, '{}', now() + k.n * interval '1 second'
-		FROM machines m, apps a, (VALUES ('build', 0), ('observe', 1)) AS k (kind, n)
-		WHERE m.name = 'edge' AND a.name = 'blog'`)
+	srv, st, _, _ := newAuthServerWithStore(t)
+	ctx := t.Context()
+	agentToken, err := st.IssueMachineToken(ctx, "default") // 앱이 놓인 머신의 에이전트
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, err := st.MachineByToken(ctx, agentToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(st, "server")
+	if _, err := q.Poll(ctx, machine, "i-1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil {
+		t.Fatalf("claim: %v, %v", turn, err)
+	}
+	job, err := q.StartNext(ctx, *turn)
+	if err != nil || job == nil {
+		t.Fatalf("start: %v, %v", job, err)
+	}
+	for _, kind := range []queue.CommandKind{queue.CommandBuild, queue.CommandObserve} {
+		if _, err := q.CreateCommand(ctx, *job, kind, struct{}{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var observe string // 받은 조회 명령의 ID
 	poll := func(body string) []string {
 		t.Helper()

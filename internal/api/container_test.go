@@ -71,41 +71,18 @@ func sameTime(got any, want time.Time) bool {
 	return err == nil && parsed.Equal(want)
 }
 
-// deployBlog은 배포를 성공으로 기록하고 아직 놓지 않은 차례를 돌려준다.
+// deployBlog은 최신 배포를 접수해 성공으로 기록하고 아직 놓지 않은 차례를 돌려준다.
 func deployBlog(t *testing.T, st *store.Store) (*queue.Queue, *queue.Turn, string) {
 	t.Helper()
 	ctx := t.Context()
-	token, err := st.IssueMachineToken(ctx, "default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	machine, err := st.MachineByToken(ctx, token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := queue.New(st, "server")
-	if _, err := q.Poll(ctx, machine, "agent", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	q := agentQueue(t, st)
 	app, err := st.AppByName(ctx, "blog")
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, _, err := q.RequestDeployLatest(ctx, app.ID)
-	if err != nil {
+	if _, _, err := q.RequestDeployLatest(ctx, app.ID); err != nil {
 		t.Fatal(err)
 	}
-	turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
-	if err != nil || turn == nil {
-		t.Fatalf("claim: %v, %v", turn, err)
-	}
-	job, err := q.StartNext(ctx, *turn)
-	if err != nil || job == nil {
-		t.Fatalf("start: %v, %v", job, err)
-	}
-	name := deploy.ContainerName(app.Name, id)
-	if err := q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded, Image: "image", CommitSHA: sha1, Containers: []string{name}}); err != nil {
-		t.Fatal(err)
-	}
-	return q, turn, name
+	turn, job := runNext(t, q, deploy.Result{Outcome: deploy.Succeeded, Image: "image", CommitSHA: sha1})
+	return q, turn, deploy.ContainerName(app.Name, job.DeploymentID)
 }

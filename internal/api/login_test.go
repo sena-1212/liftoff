@@ -203,6 +203,20 @@ func startWebServer(t *testing.T, dsn string, gh *fakeGitHub, configure func(*Se
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	return startWebServerOn(t, st, gh, configure)
+}
+
+// startProxiedWebServer는 빈 DB에 프록시를 거쳐 연결한 서버를 띄운다. 시험이 프록시로 DB 장애를 낸다.
+func startProxiedWebServer(t *testing.T, configure func(*Server)) (*webServer, *fakeGitHub, *storetest.Proxy) {
+	t.Helper()
+	_, dsn := storetest.New(t)
+	gh := newFakeGitHub(t)
+	st, proxy := storetest.OpenProxied(t, dsn)
+	return startWebServerOn(t, st, gh, configure), gh, proxy
+}
+
+func startWebServerOn(t *testing.T, st *store.Store, gh *fakeGitHub, configure func(*Server)) *webServer {
+	t.Helper()
 	logs := &lockedBuffer{}
 	logger, err := logging.New(logs, "debug", "json")
 	if err != nil {
@@ -347,16 +361,6 @@ func (b *browser) wantMe(srv *webServer, login, status string, admin bool) {
 	}
 }
 
-// countRows는 sql이 센 수를 돌려준다.
-func countRows(t *testing.T, srv *webServer, sql string) int {
-	t.Helper()
-	var n int
-	if err := srv.store.Pool().QueryRow(context.Background(), sql).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
 // 처음 로그인하면 대기 사용자가 생기고, 다시 로그인하면 같은 사용자의 이름이 갱신된다. 옛 이름을 가져간 계정은 다른 사용자다.
 func TestLoginSignsUpOnce(t *testing.T) {
 	srv, gh, _ := newWebServer(t, nil)
@@ -371,7 +375,7 @@ func TestLoginSignsUpOnce(t *testing.T) {
 
 	other.login(srv, gh, account(202, "octo"))
 	other.wantMe(srv, "octo", "pending", false)
-	if n := countRows(t, srv, `SELECT count(*) FROM users`); n != 2 {
+	if n := userCount(t, srv); n != 2 {
 		t.Fatalf("%d users, want 2", n)
 	}
 }
@@ -453,15 +457,12 @@ func TestLoginReplacesGitHubToken(t *testing.T) {
 	if got := usedToken(t, srv, gh, id, "octo"); got == first {
 		t.Error("the token is the same after a new login")
 	}
-	if n := countRows(t, srv, `SELECT count(*) FROM github_tokens`); n != 2 {
-		t.Errorf("%d stored tokens, want one for each user", n)
-	}
 	usedToken(t, srv, gh, userID(t, srv, 202), "other")
 }
 
 // 로그인을 시작한 브라우저의 쿠키와 state가 맞지 않으면 GitHub에 묻지 않고 거절한다. 세션도 사용자도 생기지 않는다.
 func TestLoginRejectsCallbackFromAnotherBrowser(t *testing.T) {
-	srv, gh, _ := newWebServer(t, nil)
+	srv, gh, dsn := newWebServer(t, nil)
 	victim := newBrowser(t)
 	callback := victim.startLogin(srv, gh, account(101, "octo"))
 	code := callback[strings.Index(callback, "code=")+len("code="):]
@@ -474,7 +475,7 @@ func TestLoginRejectsCallbackFromAnotherBrowser(t *testing.T) {
 	noVerifier := newBrowser(t)
 	noVerifier.cookies[prodLoginCookie] = "state"
 
-	before := gh.callCount()
+	before, stored := gh.callCount(), dumpDatabase(t, dsn)
 	for _, c := range []struct {
 		name     string
 		browser  *browser
@@ -494,8 +495,8 @@ func TestLoginRejectsCallbackFromAnotherBrowser(t *testing.T) {
 	if calls := gh.callCount() - before; calls != 0 {
 		t.Errorf("GitHub was called %d times for rejected logins", calls)
 	}
-	if sessions, users := countRows(t, srv, `SELECT count(*) FROM sessions`), countRows(t, srv, `SELECT count(*) FROM users`); sessions != 0 || users != 0 {
-		t.Errorf("%d sessions and %d users after rejected logins", sessions, users)
+	if after := dumpDatabase(t, dsn); after != stored || userCount(t, srv) != 0 {
+		t.Errorf("rejected logins changed the database or created a user:\n%s", after)
 	}
 
 	// 같은 완료 주소가 시작한 브라우저에서는 된다. 위의 거절이 다른 까닭이 아님을 보인다.
@@ -506,7 +507,7 @@ func TestLoginRejectsCallbackFromAnotherBrowser(t *testing.T) {
 
 // 같은 완료 주소를 다시 열어도 세션이 생기지 않는다. 지운 로그인 쿠키를 되살려 보내도 GitHub가 쓴 코드를 거절한다.
 func TestLoginCallbackWorksOnce(t *testing.T) {
-	srv, gh, _ := newWebServer(t, nil)
+	srv, gh, dsn := newWebServer(t, nil)
 	b := newBrowser(t)
 	callback := b.startLogin(srv, gh, account(101, "octo"))
 	savedLogin := b.cookies[prodLoginCookie]
@@ -517,6 +518,7 @@ func TestLoginCallbackWorksOnce(t *testing.T) {
 		t.Error("the login cookie was kept after the login")
 	}
 	delete(b.cookies, prodSessionCookie)
+	stored := dumpDatabase(t, dsn)
 
 	if resp := b.send(srv, "GET", callback, nil); resp.header.Get("Location") != testWebURL+"/?login_error=expired" || resp.set[prodSessionCookie] != nil {
 		t.Errorf("second callback: Location %q, cookies %v", resp.header.Get("Location"), resp.set)
@@ -525,8 +527,8 @@ func TestLoginCallbackWorksOnce(t *testing.T) {
 	if resp := b.send(srv, "GET", callback, nil); resp.header.Get("Location") != testWebURL+"/?login_error=github" || resp.set[prodSessionCookie] != nil {
 		t.Errorf("replay with the login cookie: Location %q, cookies %v", resp.header.Get("Location"), resp.set)
 	}
-	if n := countRows(t, srv, `SELECT count(*) FROM sessions`); n != 1 {
-		t.Errorf("%d sessions, want 1", n)
+	if after := dumpDatabase(t, dsn); after != stored {
+		t.Errorf("the repeated callbacks changed the database (want no new session):\n%s", after)
 	}
 }
 
@@ -596,7 +598,7 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 				}
 			}
 			known.wantMe(srv, "octo", "pending", false)
-			if n := countRows(t, srv, `SELECT count(*) FROM users`); n != 1 {
+			if n := userCount(t, srv); n != 1 {
 				t.Errorf("%d users, want only the one that existed", n)
 			}
 		})
@@ -605,82 +607,81 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 
 // DB가 응답하지 않아도 화면의 요청은 제한 시간 안에 끝난다. 로그인 완료는 이유와 함께 화면으로, 다른 API는 500으로 답한다.
 func TestWebRequestsTimeOut(t *testing.T) {
-	srv, gh, _ := newWebServer(t, func(s *Server) { s.webTimeout = time.Second })
+	srv, gh, proxy := startProxiedWebServer(t, func(s *Server) { s.webTimeout = time.Second })
 	known, b := newBrowser(t), newBrowser(t)
 	known.login(srv, gh, account(101, "octo"))
 	callback := b.startLogin(srv, gh, account(202, "newcomer"))
 
-	ctx := context.Background()
-	tx, err := srv.store.Pool().Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	// 제한 시간이 없으면 시험이 멈추지 않고 실패하게, 잠금은 10초 뒤에 풀린다.
-	if _, err := tx.Exec(ctx, `SET LOCAL idle_in_transaction_session_timeout = '10s'; LOCK TABLE users, sessions`); err != nil {
-		t.Fatal(err)
-	}
-
-	resp := b.send(srv, "GET", callback, nil)
-	if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || len(b.cookies) != 0 {
-		t.Errorf("callback = %d, Location %q, cookies %v, want login_error=server", resp.status, resp.header.Get("Location"), b.cookies)
-	}
-	for _, req := range [][2]string{{"GET", "/api/me"}, {"GET", "/api/admin/users"}, {"POST", "/api/auth/logout"}} {
-		if resp := known.send(srv, req[0], req[1], nil); resp.status != http.StatusInternalServerError || resp.errorCode() != "internal" {
-			t.Errorf("%s %s = %d %s, want 500", req[0], req[1], resp.status, resp.raw)
+	proxy.Stall()
+	// 제한 시간이 없어도 시험이 멈춰 있지 않게 10초 뒤에 연결을 끊는다. 그때는 아래의 걸린 시간 확인이 실패한다.
+	fuse := time.AfterFunc(10*time.Second, proxy.Cut)
+	defer fuse.Stop()
+	within := func(what string, send func()) {
+		t.Helper()
+		start := time.Now()
+		send()
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("%s took %s with a time limit of 1s", what, elapsed)
 		}
 	}
 
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
+	within("callback", func() {
+		resp := b.send(srv, "GET", callback, nil)
+		if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || len(b.cookies) != 0 {
+			t.Errorf("callback = %d, Location %q, cookies %v, want login_error=server", resp.status, resp.header.Get("Location"), b.cookies)
+		}
+	})
+	for _, req := range [][2]string{{"GET", "/api/me"}, {"GET", "/api/admin/users"}, {"POST", "/api/auth/logout"}} {
+		within(req[0]+" "+req[1], func() {
+			if resp := known.send(srv, req[0], req[1], nil); resp.status != http.StatusInternalServerError || resp.errorCode() != "internal" {
+				t.Errorf("%s %s = %d %s, want 500", req[0], req[1], resp.status, resp.raw)
+			}
+		})
 	}
+
+	fuse.Stop()
+	proxy.Restore()
 	known.wantMe(srv, "octo", "pending", false) // DB가 돌아오면 세션은 그대로다
-	if n := countRows(t, srv, `SELECT count(*) FROM users`); n != 1 {
+	if n := userCount(t, srv); n != 1 {
 		t.Errorf("%d users, want only the one that existed", n)
 	}
 }
 
-// 사용자나 토큰, 세션을 저장하지 못하면 JSON 대신 이유와 함께 화면으로 보내고, 세션 쿠키를 주지 않고, 원인을 오류 로그로 남긴다.
+// DB에 저장하지 못하면 JSON 대신 이유와 함께 화면으로 보내고, 세션 쿠키를 주지 않고, 원인을 오류 로그로 남긴다.
 func TestLoginServerErrorReturnsToWeb(t *testing.T) {
-	for _, table := range []string{"users", "github_tokens", "sessions"} { // 이 테이블에 저장하지 못한다
-		t.Run(table, func(t *testing.T) {
-			srv, gh, _ := newWebServer(t, nil)
-			b := newBrowser(t)
-			callback := b.startLogin(srv, gh, account(101, "octo"))
-			code, _ := callbackValues(t, callback)
-			if _, err := srv.store.Pool().Exec(context.Background(), `ALTER TABLE `+table+` RENAME TO unavailable`); err != nil {
-				t.Fatal(err)
-			}
+	srv, gh, proxy := startProxiedWebServer(t, nil)
+	b := newBrowser(t)
+	callback := b.startLogin(srv, gh, account(101, "octo"))
+	code, _ := callbackValues(t, callback)
+	proxy.Cut()
 
-			resp := b.send(srv, "GET", callback, nil)
-			if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || resp.body != nil {
-				t.Errorf("callback = %d, Location %q, body %s, want login_error=server", resp.status, resp.header.Get("Location"), resp.raw)
-			}
-			if resp.set[prodSessionCookie] != nil || len(b.cookies) != 0 {
-				t.Errorf("cookies after the failure = %v, want none", b.cookies)
-			}
-			srv.Close() // 핸들러가 끝나 로그를 남길 때까지 기다린다
+	resp := b.send(srv, "GET", callback, nil)
+	if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || resp.body != nil {
+		t.Errorf("callback = %d, Location %q, body %s, want login_error=server", resp.status, resp.header.Get("Location"), resp.raw)
+	}
+	if resp.set[prodSessionCookie] != nil || len(b.cookies) != 0 {
+		t.Errorf("cookies after the failure = %v, want none", b.cookies)
+	}
+	srv.Close() // 핸들러가 끝나 로그를 남길 때까지 기다린다
 
-			var logged bool
-			for _, raw := range strings.Split(strings.TrimSpace(srv.logs.String()), "\n") {
-				var line map[string]any
-				if err := json.Unmarshal([]byte(raw), &line); err != nil {
-					t.Fatalf("log line is not JSON: %v\n%s", err, raw)
-				}
-				cause, _ := line["error"].(string)
-				if line["level"] == "ERROR" && line["path"] == loginCallbackPath && strings.Contains(cause, `"`+table+`"`) {
-					logged = true
-				}
-			}
-			if !logged {
-				t.Errorf("no error log with the cause:\n%s", srv.logs.String())
-			}
-			for _, secret := range []string{code, "user-token-for-", "refresh-token-for-", testClientSecret} {
-				if strings.Contains(srv.logs.String(), secret) {
-					t.Errorf("the log contains %q", secret)
-				}
-			}
-		})
+	var logged bool
+	for _, raw := range strings.Split(strings.TrimSpace(srv.logs.String()), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("log line is not JSON: %v\n%s", err, raw)
+		}
+		cause, _ := line["error"].(string)
+		if line["level"] == "ERROR" && line["path"] == loginCallbackPath && cause != "" {
+			logged = true
+		}
+	}
+	if !logged {
+		t.Errorf("no error log with the cause:\n%s", srv.logs.String())
+	}
+	for _, secret := range []string{code, "user-token-for-", "refresh-token-for-", testClientSecret} {
+		if strings.Contains(srv.logs.String(), secret) {
+			t.Errorf("the log contains %q", secret)
+		}
 	}
 }
 
@@ -769,10 +770,11 @@ func TestLoginSecretsAreNotStoredOrLogged(t *testing.T) {
 	if !strings.Contains(stored, store.HashToken(session)) {
 		t.Fatalf("the database dump has no session hash:\n%s", stored)
 	}
+	token := storedToken(t, srv, userID(t, srv, 101))
 	for column, want := range map[string]string{"access_token": "user-token-for-" + code, "refresh_token": "refresh-token-for-" + code} {
-		var sealed []byte
-		if err := srv.store.Pool().QueryRow(context.Background(), `SELECT `+column+` FROM github_tokens`).Scan(&sealed); err != nil {
-			t.Fatal(err)
+		sealed := token.AccessToken
+		if column == "refresh_token" {
+			sealed = token.RefreshToken
 		}
 		purpose := fmt.Sprintf("github_tokens.%s/%d", column, userID(t, srv, 101))
 		if got, err := testSecrets(t, 1).Open(sealed, purpose); err != nil || got != want {

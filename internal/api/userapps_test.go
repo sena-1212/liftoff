@@ -94,8 +94,10 @@ func TestUserApps(t *testing.T) {
 			t.Fatalf("%+v: %d %s", tc, w.Code, w.Body)
 		}
 	}
-	if countRows(t, a, "SELECT count(*) FROM apps") != 0 || countRows(t, a, "SELECT count(*) FROM deployments") != 0 {
-		t.Fatal("created on failure")
+	for _, who := range []*browser{user, other} {
+		if got := who.send(a, "GET", "/api/apps", nil); got.status != 200 || got.body["count"] != float64(0) {
+			t.Fatalf("created on failure: %s", got.raw)
+		}
 	}
 	for _, tc := range []struct {
 		who                 *browser

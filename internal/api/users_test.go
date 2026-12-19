@@ -16,11 +16,27 @@ import (
 // userID는 로그인한 계정의 사용자 ID다.
 func userID(t *testing.T, srv *webServer, githubID int64) int64 {
 	t.Helper()
-	var id int64
-	if err := srv.store.Pool().QueryRow(context.Background(), `SELECT id FROM users WHERE github_id = $1`, githubID).Scan(&id); err != nil {
+	users, _, err := srv.store.ListUsers(context.Background(), store.UserFilter{Limit: 1000})
+	if err != nil {
 		t.Fatal(err)
 	}
-	return id
+	for _, u := range users {
+		if u.GitHubID == githubID {
+			return u.ID
+		}
+	}
+	t.Fatalf("no user with GitHub ID %d", githubID)
+	return 0
+}
+
+// userCount는 가입한 사용자 수다.
+func userCount(t *testing.T, srv *webServer) int {
+	t.Helper()
+	_, total, err := srv.store.ListUsers(context.Background(), store.UserFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
 }
 
 func approvePath(id int64) string { return fmt.Sprintf("/api/admin/users/%d/approve", id) }
@@ -148,8 +164,8 @@ func TestUserAdminRequiresAdmin(t *testing.T) {
 	approved.wantMe(srv, "approved-user", "approved", false)
 }
 
-// 승인과 취소마다 대상, 처리한 관리자, 시각이 남는다. 이미 그 상태면 그대로 200이고, 승인된 적 없는 사용자의 취소와
-// 관리자의 취소는 409다.
+// 이미 그 상태면 그대로 200이고, 승인된 적 없는 사용자의 취소와 관리자의 취소는 409다.
+// 승인과 취소마다 남는 이력은 store 시험(TestUserStatusChanges)이 확인한다.
 func TestApproveAndRevoke(t *testing.T) {
 	srv, gh, _ := newWebServer(t, withAdmins(1, 2))
 	one, two, user := newBrowser(t), newBrowser(t), newBrowser(t)
@@ -181,16 +197,6 @@ func TestApproveAndRevoke(t *testing.T) {
 				t.Errorf("%s of user %s = %d %s, want 404", action, bad, resp.status, resp.raw)
 			}
 		}
-	}
-
-	var history string
-	if err := srv.store.Pool().QueryRow(context.Background(), `
-		SELECT string_agg(format('%s %s by %s', user_id, status, changed_by), ', ' ORDER BY id)
-		FROM user_status_changes WHERE changed_at > now() - interval '1 minute'`).Scan(&history); err != nil {
-		t.Fatal(err)
-	}
-	if want := fmt.Sprintf("%d approved by %d, %d revoked by %d", id, oneID, id, twoID); history != want {
-		t.Errorf("history = %q, want %q", history, want)
 	}
 }
 
@@ -268,16 +274,24 @@ func TestListUsersPages(t *testing.T) {
 	srv, gh, _ := newWebServer(t, withAdmins(1))
 	admin := newBrowser(t)
 	admin.login(srv, gh, account(1, "admin")) // 저장된 상태는 대기지만 승인으로 센다
-	githubID := 1000
+	adminID := userID(t, srv, 1)
+	githubID := int64(1000)
 	addUsers := func(status store.UserStatus, n int) {
 		t.Helper()
-		if _, err := srv.store.Pool().Exec(context.Background(), `
-			INSERT INTO users (github_id, github_login, avatar_url, status)
-			SELECT id, 'user-' || id, 'https://avatars.test/user', $1 FROM generate_series($2::bigint, $3::bigint) AS id`,
-			status, githubID+1, githubID+n); err != nil {
-			t.Fatal(err)
+		ctx := context.Background()
+		for range n {
+			githubID++
+			u, err := srv.store.SignInUser(ctx, githubID, fmt.Sprintf("user-%d", githubID), "https://avatars.test/user")
+			if err == nil && status != store.UserPending {
+				_, err = srv.store.ApproveUser(ctx, u.ID, adminID)
+			}
+			if err == nil && status == store.UserRevoked {
+				_, err = srv.store.RevokeUser(ctx, u.ID, adminID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
-		githubID += n
 	}
 	// wantPages는 1페이지부터 차례로 사용자 수를 보고, 겹치거나 빠진 사용자가 없는지 본다.
 	wantPages := func(query string, total int, pages ...int) {

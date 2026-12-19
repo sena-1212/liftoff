@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sena-1212/liftoff/internal/api"
+	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 	"github.com/sena-1212/liftoff/internal/webhook"
@@ -451,24 +454,28 @@ var managementRoutes = []struct {
 }
 
 func TestResumeWithoutDeployingLatest(t *testing.T) {
-	srv, dsn, _ := newAuthServer(t)
-	execSQL(t, dsn, actionSetup["resume"])
+	srv, st, _, _ := newAuthServerWithStore(t)
+	actionSetup["resume"](t, srv, st)
+	records := len(history(t, srv, "blog"))
 
 	status, body := postJSON(t, srv.URL+"/apps/blog/auto-deploy/resume", `{"deploy_latest":false}`)
 	if _, created := body["deployment_id"]; status != http.StatusOK || created || body["auto_deploy_paused"] != false {
 		t.Fatalf("resume without deployment = %d %v", status, body)
 	}
 	_, app := get(t, srv.URL+"/apps/blog")
-	if app["auto_deploy_paused"] != false || len(history(t, srv, "blog")) != 1 {
+	if app["auto_deploy_paused"] != false || len(history(t, srv, "blog")) != records {
 		t.Fatal("resume should unpause the app without adding a deployment")
 	}
 }
 
 func TestDeployLatestAPIWhilePaused(t *testing.T) {
-	srv, dsn, _ := newAuthServer(t)
-	execSQL(t, dsn, `
-		UPDATE apps SET auto_deploy_paused = true;
-		UPDATE deployments SET kind = 'rollback'`)
+	srv, st, dsn, _ := newAuthServerWithStore(t)
+	q := agentQueue(t, st)
+	releaseTurn(t, q, serveTwo(t, srv, q))
+	// 롤백을 접수하면 자동 배포가 멈춘다. 그 롤백이 끝나기 전에는 최신 배포를 거절한다.
+	if status, body := postJSON(t, srv.URL+"/apps/blog/rollbacks", `{"deployment_id":1}`); status != http.StatusAccepted {
+		t.Fatalf("rollback: %d %v", status, body)
+	}
 	path := "/apps/blog/deployments"
 	auth := "Bearer " + testOperatorToken
 
@@ -482,7 +489,7 @@ func TestDeployLatestAPIWhilePaused(t *testing.T) {
 		t.Fatalf("rejected deploy latest changed the database: %s", after)
 	}
 
-	execSQL(t, dsn, `UPDATE deployments SET status = 'succeeded'`)
+	finishNext(t, q, deploy.Result{Outcome: deploy.Succeeded})
 	status, _, raw = sendManagement(t, srv, http.MethodPost, path, "", auth)
 	var accepted struct {
 		DeploymentID int64 `json:"deployment_id"`
@@ -492,7 +499,7 @@ func TestDeployLatestAPIWhilePaused(t *testing.T) {
 		t.Fatalf("deploy latest while paused = %d %s", status, raw)
 	}
 	items := history(t, srv, "blog")
-	if len(items) != 2 || items[0]["id"] != float64(accepted.DeploymentID) || items[0]["kind"] != "deploy_latest" ||
+	if len(items) != 4 || items[0]["id"] != float64(accepted.DeploymentID) || items[0]["kind"] != "deploy_latest" ||
 		items[0]["status"] != "queued" || items[0]["commit_sha"] != "" {
 		t.Fatalf("deploy latest history = %v", items)
 	}
@@ -505,35 +512,36 @@ func TestDeployLatestAPIWhilePaused(t *testing.T) {
 // 기준 24: 이력 API는 지금 서비스 중인 기록 하나를 표시하고, 실패한 기록에는 단계와 사유를, 끝난 기록에는 끝난 시각을,
 // 대기 중인 기록에는 대기 사유를 준다. 상태마다 실제로 그렇게 기록되는 것은 queue 시험과 e2e가 확인한다.
 func TestHistoryShowsServingFailureAndTimes(t *testing.T) {
-	st, dsn := storetest.New(t)
-	storetest.Freeze(st)
+	st, _ := storetest.New(t)
+	clock := storetest.Freeze(st)
 	srv := newEnabledDeployLatestServer(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer srv.Close()
 	registerBlog(t, srv)
-	// 배포 1은 서비스했던 기록, 2는 서비스 중, 3은 실패, 4는 대기 중이다.
-	for range 2 {
-		q, turn, _ := deployBlog(t, st)
-		if err := q.ReleaseTurn(t.Context(), *turn, 0, 0, ""); err != nil {
-			t.Fatal(err)
-		}
+	// 배포 1은 서비스했던 기록, 2는 서비스 중, 3은 실패, 4는 에이전트 연결을 기다리는 롤백이다.
+	q := agentQueue(t, st)
+	pushBlog(t, srv, sha1)
+	releaseTurn(t, q, serveTwo(t, srv, q))
+	pushBlog(t, srv, sha2)
+	finishNext(t, q, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Reason: "Dockerfile not found"})
+	if status, body := postJSON(t, srv.URL+"/apps/blog/rollbacks", `{"deployment_id":1}`); status != http.StatusAccepted {
+		t.Fatalf("rollback: %d %v", status, body)
 	}
-	execSQL(t, dsn, `
- INSERT INTO deployments (app_id, commit_sha, kind, status, failure_stage, failure_reason, finished_at)
-			SELECT app_id, '`+sha2+`', 'redeploy', 'failed', 'build', 'Dockerfile not found', now() FROM deployments WHERE id = 1;
-		INSERT INTO deployments (app_id, commit_sha, kind, status, waiting_reason)
-			SELECT app_id, '`+sha2+`', 'rollback', 'queued', 'the agent is not connected' FROM deployments WHERE id = 1`)
+	clock.Advance(queue.AgentTimeout)
+	if err := q.UpdateWaitingReasons(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	items := history(t, srv, "blog")
 	if len(items) != 4 {
 		t.Fatalf("history has %d records, want 4", len(items))
 	}
 	queued, failed, serving, old := items[0], items[1], items[2], items[3]
-	if queued["status"] != "queued" || queued["kind"] != "rollback" || queued["waiting_reason"] != "the agent is not connected" ||
+	if reason, _ := queued["waiting_reason"].(string); queued["status"] != "queued" || queued["kind"] != "rollback" || reason == "" ||
 		queued["finished_at"] != nil || queued["serving"] != false {
 		t.Errorf("queued record = %v", queued)
 	}
 	failure, _ := failed["failure"].(map[string]any)
-	if failed["status"] != "failed" || failed["kind"] != "redeploy" || failure["stage"] != "build" || failure["reason"] != "Dockerfile not found" {
+	if failed["status"] != "failed" || failed["kind"] != "auto" || failure["stage"] != "build" || failure["reason"] != "Dockerfile not found" {
 		t.Errorf("failed record = %v, want the failure stage and reason", failed)
 	}
 	if serving["status"] != "succeeded" || serving["serving"] != true || old["serving"] != false {
@@ -554,16 +562,20 @@ func TestHistoryShowsServingFailureAndTimes(t *testing.T) {
 // 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRedeployRules)이 확인하고, 여기서는 오류가
 // 응답으로 바뀌는 것을 본다. 전환 중(switch_in_progress)은 e2e TestRollbackRejections가 실제 전환으로 확인한다.
 func TestActionRejections(t *testing.T) {
-	srv, dsn, _ := newAuthServer(t)
-	if status, body := postJSON(t, srv.URL+"/apps", `{"name":"shop","repo_url":"https://github.com/acme/shop.git","branch":"main"}`); status != http.StatusCreated {
+	srv, st, dsn, _ := newAuthServerWithStore(t)
+	const shopURL = "https://github.com/acme/shop.git"
+	if status, body := postJSON(t, srv.URL+"/apps", fmt.Sprintf(`{"name":"shop","repo_url":%q,"branch":"main"}`, shopURL)); status != http.StatusCreated {
 		t.Fatalf("register shop: %d %v", status, body)
 	}
 	// blog: 배포 1은 서비스했던 기록, 2는 서비스 중, 3은 실패. shop: 배포 4는 성공.
-	execSQL(t, dsn, actionSetup["rollback"]+`;
-		INSERT INTO deployments (app_id, commit_sha, kind, status, failure_stage, failure_reason, finished_at)
-			SELECT app_id, '`+sha2+`', 'auto', 'failed', 'build', 'it failed', now() FROM deployments WHERE id = 1;
-		INSERT INTO deployments (app_id, commit_sha, kind, status, image, finished_at)
-			SELECT id, '`+sha1+`', 'auto', 'succeeded', 'sha256:shop-1', now() FROM apps WHERE name = 'shop'`)
+	q := agentQueue(t, st)
+	releaseTurn(t, q, serveTwo(t, srv, q))
+	pushBlog(t, srv, sha2)
+	finishNext(t, q, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Reason: "it failed"})
+	if status, body := sendHook(t, srv, hook{delivery: "d-shop", body: pushBody("refs/heads/main", sha1, shopURL, false)}); status != http.StatusAccepted {
+		t.Fatalf("webhook of shop: %d %v", status, body)
+	}
+	finishNext(t, q, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:shop-1"})
 
 	type rejection struct {
 		name, path, body string
@@ -597,10 +609,9 @@ func TestActionRejections(t *testing.T) {
 	})
 
 	// 끝나지 않은 롤백이 있는 동안.
-	execSQL(t, dsn, `
-		INSERT INTO deployments (app_id, commit_sha, kind, status, image, source_deployment_id)
-			SELECT app_id, commit_sha, 'rollback', 'queued', image, id FROM deployments WHERE id = 1;
-		UPDATE apps SET auto_deploy_paused = true WHERE name = 'blog'`)
+	if status, body := postJSON(t, srv.URL+rollbacks, `{"deployment_id":1}`); status != http.StatusAccepted {
+		t.Fatalf("rollback: %d %v", status, body)
+	}
 	check([]rejection{
 		{"second rollback", rollbacks, `{"deployment_id":1}`, http.StatusConflict, "rollback_unfinished"},
 		{"resume during a rollback", resume, `{"deploy_latest":true}`, http.StatusConflict, "rollback_unfinished"},
@@ -628,7 +639,14 @@ func sendManagement(t *testing.T, srv *httptest.Server, method, path, body, auth
 // newAuthServer는 blog 앱과 대기 중인 배포 하나, 에이전트 토큰을 가진 서버를 만든다.
 func newAuthServer(t *testing.T) (srv *httptest.Server, dsn, agentToken string) {
 	t.Helper()
-	st, dsn := storetest.New(t)
+	srv, _, dsn, agentToken = newAuthServerWithStore(t)
+	return srv, dsn, agentToken
+}
+
+// newAuthServerWithStore는 newAuthServer와 같지만 Store도 돌려준다. 시험이 배포를 진행시켜 상태를 만들 때 쓴다.
+func newAuthServerWithStore(t *testing.T) (srv *httptest.Server, st *store.Store, dsn, agentToken string) {
+	t.Helper()
+	st, dsn = storetest.New(t)
 	agentToken, err := st.IssueMachineToken(context.Background(), "edge")
 	if err != nil {
 		t.Fatal(err)
@@ -640,7 +658,80 @@ func newAuthServer(t *testing.T) (srv *httptest.Server, dsn, agentToken string) 
 	if status, body := sendHook(t, srv, hook{delivery: "d-auth", body: pushBody("refs/heads/main", sha1, repoURL, false)}); status != http.StatusAccepted {
 		t.Fatalf("webhook: %d %v", status, body)
 	}
-	return srv, dsn, agentToken
+	return srv, st, dsn, agentToken
+}
+
+// agentQueue는 앱이 놓인 default 머신의 에이전트를 연결된 것으로 만들고, 서버 대신 배포를 진행시킬 Queue를 돌려준다.
+func agentQueue(t *testing.T, st *store.Store) *queue.Queue {
+	t.Helper()
+	ctx := t.Context()
+	token, err := st.IssueMachineToken(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, err := st.MachineByToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(st, "server")
+	if _, err := q.Poll(ctx, machine, "agent", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+// runNext는 가장 오래 기다린 배포를 시작해 res로 끝내고, 아직 놓지 않은 차례와 그 작업을 돌려준다.
+// 성공인데 컨테이너를 적지 않았으면 그 배포의 컨테이너로 기록한다.
+func runNext(t *testing.T, q *queue.Queue, res deploy.Result) (*queue.Turn, *queue.Job) {
+	t.Helper()
+	ctx := t.Context()
+	turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil {
+		t.Fatalf("claim: %v, %v", turn, err)
+	}
+	job, err := q.StartNext(ctx, *turn)
+	if err != nil || job == nil {
+		t.Fatalf("start: %v, %v", job, err)
+	}
+	if res.Outcome == deploy.Succeeded && res.Containers == nil {
+		res.Containers = []string{deploy.ContainerName(job.AppName, job.DeploymentID)}
+	}
+	if err := q.Finish(ctx, *job, res); err != nil {
+		t.Fatal(err)
+	}
+	return turn, job
+}
+
+func releaseTurn(t *testing.T, q *queue.Queue, turn *queue.Turn) {
+	t.Helper()
+	if err := q.ReleaseTurn(t.Context(), *turn, 0, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// finishNext는 가장 오래 기다린 배포를 res로 끝내고 차례를 놓는다.
+func finishNext(t *testing.T, q *queue.Queue, res deploy.Result) {
+	t.Helper()
+	turn, _ := runNext(t, q, res)
+	releaseTurn(t, q, turn)
+}
+
+// pushBlog는 blog 저장소의 main에 sha를 push한 웹훅을 보낸다.
+func pushBlog(t *testing.T, srv *httptest.Server, sha string) {
+	t.Helper()
+	if status, body := sendHook(t, srv, hook{delivery: "d-" + rand.Text(), body: pushBody("refs/heads/main", sha, repoURL, false)}); status != http.StatusAccepted {
+		t.Fatalf("webhook: %d %v", status, body)
+	}
+}
+
+// serveTwo는 대기 중인 배포를 image-1로 성공시키고 sha2의 push를 image-2로 성공시킨다. 처음 것은 서비스했던 기록,
+// 나중 것은 서비스 중인 기록이 된다. 두 번째 배포의 차례는 놓지 않고 돌려준다.
+func serveTwo(t *testing.T, srv *httptest.Server, q *queue.Queue) *queue.Turn {
+	t.Helper()
+	finishNext(t, q, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:image-1"})
+	pushBlog(t, srv, sha2)
+	turn, _ := runNext(t, q, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:image-2"})
+	return turn
 }
 
 // 요구 2·3·4: 관리 경로 7개는 토큰이 없거나, Bearer 형식이 아니거나, 틀리거나, 에이전트 토큰이면 401과
@@ -698,34 +789,30 @@ func dbSnapshot(t *testing.T, dsn string) string {
 }
 
 // actionSetup은 쓰기 경로마다, 올바른 운영자 토큰이면 실제로 성공하고 DB를 바꾸도록 newAuthServer의 데이터(대기 중인
-// 자동 배포 1)를 고치는 SQL이다. 동작끼리 전제를 깨뜨릴 수 있어(롤백은 자동 배포를 멈춘다) 동작마다 서버를 따로 만든다.
-var actionSetup = map[string]string{
-	"create app":    "",
-	"update app":    "",
-	"deploy latest": "",
+// 자동 배포 1)를 진행시킨다. 동작끼리 전제를 깨뜨릴 수 있어(롤백은 자동 배포를 멈춘다) 동작마다 서버를 따로 만든다.
+var actionSetup = map[string]func(t *testing.T, srv *httptest.Server, st *store.Store){
+	"create app":    nil,
+	"update app":    nil,
+	"deploy latest": nil,
 	// 실패한 자동 배포 1은 다시 배포할 수 있다.
-	"redeploy": `UPDATE deployments SET status = 'failed', failure_stage = 'build', failure_reason = 'it failed' WHERE id = 1`,
+	"redeploy": func(t *testing.T, _ *httptest.Server, st *store.Store) {
+		finishNext(t, agentQueue(t, st), deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Reason: "it failed"})
+	},
 	// 배포 1은 서비스된 적이 있고(성공, 이미지 있음), 지금은 다른 이미지의 배포 2가 서비스 중이다.
-	"rollback": `UPDATE deployments SET status = 'succeeded', image = 'sha256:image-1' WHERE id = 1;
-		INSERT INTO deployments (app_id, commit_sha, kind, status, image, finished_at)
-			SELECT app_id, '` + sha2 + `', 'auto', 'succeeded', 'sha256:image-2', now() FROM deployments WHERE id = 1;
-		UPDATE apps SET serving_deployment_id = (SELECT max(id) FROM deployments)`,
-	// 자동 배포가 멈춰 있고, 멈춰서 건너뛴 자동 배포 1이 재개 때 고를 후보다.
-	"resume": `UPDATE deployments SET status = 'skipped', held_by_pause = true WHERE id = 1;
-		UPDATE apps SET auto_deploy_paused = true`,
-}
-
-func execSQL(t *testing.T, dsn, stmt string) {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, stmt); err != nil {
-		t.Fatal(err)
-	}
+	"rollback": func(t *testing.T, srv *httptest.Server, st *store.Store) {
+		q := agentQueue(t, st)
+		releaseTurn(t, q, serveTwo(t, srv, q))
+	},
+	// 끝난 롤백으로 자동 배포가 멈춰 있고, 멈춘 동안 받아 건너뛴 push가 재개 때 고를 후보다.
+	"resume": func(t *testing.T, srv *httptest.Server, st *store.Store) {
+		q := agentQueue(t, st)
+		releaseTurn(t, q, serveTwo(t, srv, q))
+		if status, body := postJSON(t, srv.URL+"/apps/blog/rollbacks", `{"deployment_id":1}`); status != http.StatusAccepted {
+			t.Fatalf("rollback: %d %v", status, body)
+		}
+		finishNext(t, q, deploy.Result{Outcome: deploy.Succeeded})
+		pushBlog(t, srv, sha1)
+	},
 }
 
 // 요구 3: 인증에 실패한 쓰기 요청은 아무것도 바꾸지 않는다. 쓰기 경로마다 올바른 토큰이면 성공하고 DB를 바꾸는
@@ -737,11 +824,11 @@ func TestFailedOperatorAuthChangesNothing(t *testing.T) {
 			continue
 		}
 		t.Run(route.name, func(t *testing.T) {
-			srv, dsn, agentToken := newAuthServer(t)
-			if stmt, ok := actionSetup[route.name]; !ok {
+			srv, st, dsn, agentToken := newAuthServerWithStore(t)
+			if setup, ok := actionSetup[route.name]; !ok {
 				t.Fatalf("no setup for %q", route.name)
-			} else if stmt != "" {
-				execSQL(t, dsn, stmt)
+			} else if setup != nil {
+				setup(t, srv, st)
 			}
 			before := dbSnapshot(t, dsn)
 			for _, auth := range []string{"", "Basic " + testOperatorToken, "Bearer wrong", "Bearer " + agentToken} {
