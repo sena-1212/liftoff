@@ -8,7 +8,7 @@
 - `spec/local-deploy-rollback.md`, `docs/operations.md`, `plan/redeploy-any-deployment.md`
 
 ## 작업 순서
-- [ ] 1. **다시 배포 접수와 응답.** `RequestRedeploy`에서 앱 행을 잠근 뒤 그 앱의 원본을 찾고, 미완료·커밋 미정·미완료 롤백을 차례로 검사한다. `hasUnfinishedRollback`을 재사용한다. 같은 트랜잭션에서 `SkipQueuedBranchDeployments`로 이전 대기를 건너뛰고 원본 ID와 SHA로 새 다시 배포를 만든다. 공통 건너뜀 대상에 다시 배포를 넣는다.
+- [x] 1. **다시 배포 접수와 응답.** `RequestRedeploy`에서 앱 행을 잠근 뒤 그 앱의 원본을 찾고, 미완료·커밋 미정·미완료 롤백을 차례로 검사한다. `hasUnfinishedRollback`을 재사용한다. 같은 트랜잭션에서 `SkipQueuedBranchDeployments`로 이전 대기를 건너뛰고 원본 ID와 SHA로 새 다시 배포를 만든다. 공통 건너뜀 대상에 다시 배포를 넣는다.
   - `ErrNotRedeployable`을 원본 거절 사유별로 나누고 `ErrUnfinishedWork`를 지운다. `writeActionError`와 관련 주석을 고친다. `TestActionRejections`에서 접수 사례를 분리하고 롤백 대기 중 거절은 유지한다.
   - `TestRedeployRules`, `TestRedeployFailedLatestRequiresResolvedCommit`, `TestOnlyLastQueuedAutoDeploymentWaits`의 옛 기대를 바꾼다. 혼합 시험은 성공한 원본을 쓰고 다시 배포 거절은 `ErrRollbackUnfinished`만 허용한다.
   - 파일: `internal/queue/requests.go`, `internal/store/deployments.go`, `internal/api/actions.go`, `internal/queue/requests_test.go`, `internal/queue/queue_test.go`, `internal/api/api_test.go`
