@@ -217,11 +217,3 @@ export async function getApp(name: string, signal?: AbortSignal): Promise<App | 
     throw error;
   }
 }
-
-/**
- * 보낸 요청이 처리됐는지 알 수 없는 오류. 응답을 받지 못했거나(연결이 끊김·시간 초과),
- * 서버가 아닌 곳(프록시 등)이 5xx로 끊어 서버가 준 오류 코드가 없는 경우다.
- */
-export function isOutcomeUnknown(error: unknown): boolean {
-  return !(error instanceof ApiError) || (error.status >= 500 && error.code === undefined);
-}

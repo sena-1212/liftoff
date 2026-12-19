@@ -1,6 +1,5 @@
 import {
   focusManager,
-  keepPreviousData,
   MutationCache,
   type Query,
   QueryCache,
@@ -13,35 +12,18 @@ import {
 import {
   ApiError,
   type Apps,
-  changeStatus,
-  createApp,
-  getApp,
   getMe,
-  isOutcomeUnknown,
   listApps,
-  listBranches,
   listInstallations,
   listRepositories,
-  listUsers,
   logout,
   type Me,
-  type NewApp,
-  type Status,
-  type StatusAction,
-  type User,
 } from './api';
 
 export const meQuery = queryOptions({
   queryKey: ['me'],
   queryFn: ({ signal }) => getMe(signal),
 });
-
-export const usersQuery = (status: Status, page: number) =>
-  queryOptions({
-    queryKey: ['users', status, page],
-    queryFn: ({ signal }) => listUsers(status, page, signal),
-    placeholderData: keepPreviousData,
-  });
 
 /** 배포가 끝나지 않은 앱이 있으면 결과가 나올 때까지 다시 읽는다. */
 const IN_PROGRESS = new Set(['queued', 'running', 'verifying']);
@@ -60,6 +42,8 @@ const retryWait = ({ state }: Pick<Query, 'state'>): number =>
     ? Math.max(0, state.error.retryAt.getTime() - Date.now())
     : 0;
 
+const isNotWaiting = (query: Pick<Query, 'state'>) => retryWait(query) === 0;
+
 export const appsQuery = queryOptions({
   queryKey: ['apps'],
   queryFn: ({ signal }) => listApps(signal),
@@ -68,15 +52,23 @@ export const appsQuery = queryOptions({
     isDeploying(query.state.data)
       ? Math.max(Math.min(POLL_MS * 2 ** (failures.get(query) ?? 0), POLL_MAX_MS), retryWait(query))
       : false,
-  refetchOnWindowFocus: (query) => retryWait(query) === 0,
-  refetchOnReconnect: (query) => retryWait(query) === 0,
+  refetchOnWindowFocus: isNotWaiting,
+  refetchOnReconnect: isNotWaiting,
 });
 
-// 실패하면 사용자가 다시 시도할 때까지 GitHub를 부르지 않는다.
-const GITHUB = {
+/** 읽은 GitHub 목록은 이 시간 안에는 새로 읽지 않는다. 미리 읽기와 화면이 같은 값을 쓴다. */
+export const GITHUB_FRESH_MS = 30_000;
+
+// 창으로 돌아오면 GitHub에서 권한을 바꾸고 온 것일 수 있어 신선해도 다시 읽는다. 실패한 뒤에는 누를 때만 읽는다.
+const refetchUnlessFailed = (query: Pick<Query, 'state'>) =>
+  query.state.status !== 'error' && 'always';
+
+export const GITHUB = {
+  // 실패하면 사용자가 다시 시도할 때까지 GitHub를 부르지 않는다.
   retry: false,
-  refetchOnWindowFocus: (query: Pick<Query, 'state'>) => query.state.status !== 'error',
-  refetchOnReconnect: (query: Pick<Query, 'state'>) => query.state.status !== 'error',
+  staleTime: GITHUB_FRESH_MS,
+  refetchOnWindowFocus: refetchUnlessFailed,
+  refetchOnReconnect: refetchUnlessFailed,
 } as const;
 
 export const installationsQuery = queryOptions({
@@ -89,13 +81,6 @@ export const repositoriesQuery = (installationId: number) =>
   queryOptions({
     queryKey: ['github', 'repositories', installationId],
     queryFn: ({ signal }) => listRepositories(installationId, signal),
-    ...GITHUB,
-  });
-
-export const branchesQuery = (fullName: string) =>
-  queryOptions({
-    queryKey: ['github', 'branches', fullName],
-    queryFn: ({ signal }) => listBranches(fullName, signal),
     ...GITHUB,
   });
 
@@ -123,9 +108,18 @@ export function createQueryClient(): QueryClient {
     if (error.code === 'branch_not_found')
       client.invalidateQueries({ queryKey: ['github', 'branches'] });
   };
+  let identity: string | null | undefined;
   const client: QueryClient = new QueryClient({
     queryCache: new QueryCache({
-      onSuccess: (_, query) => failures.delete(query),
+      onSuccess: (data, query) => {
+        failures.delete(query);
+        // 다른 사람으로 바뀌었거나 로그아웃되면, 앞사람의 목록이 새 사람의 화면에 남지 않게 한다.
+        if (query.queryKey[0] !== meQuery.queryKey[0]) return;
+        const next = (data as Me | null)?.login ?? null;
+        const previous = identity;
+        identity = next;
+        if (previous !== undefined && previous !== next) clearPrivateData(client);
+      },
       onError: (error, query) => {
         failures.set(query, (failures.get(query) ?? 0) + 1);
         recheckMe(error, query);
@@ -148,17 +142,6 @@ export function createQueryClient(): QueryClient {
     },
   });
 
-  // 다른 사람으로 바뀌었거나 로그아웃되면, 앞사람의 목록이 새 사람의 화면에 남지 않게 한다.
-  let identity: string | null | undefined;
-  client.getQueryCache().subscribe((event) => {
-    const { query } = event as { query: Query };
-    if (event.type !== 'updated' || event.action.type !== 'success') return;
-    if (query.queryKey[0] !== meQuery.queryKey[0]) return;
-    const next = (query.state.data as Me | null | undefined)?.login ?? null;
-    const previous = identity;
-    identity = next;
-    if (previous !== undefined && previous !== next) clearPrivateData(client);
-  });
   return client;
 }
 
@@ -186,63 +169,5 @@ export function useLogout(onLoggedOut: () => void) {
       client.setQueryData(meQuery.queryKey, null);
       onLoggedOut();
     },
-  });
-}
-
-export function useChangeStatus(
-  user: User,
-  action: StatusAction,
-  callbacks: { onSuccess: () => Promise<void>; onError: (error: Error) => void },
-) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: () => changeStatus(user.id, action),
-    onSuccess: callbacks.onSuccess,
-    onError: callbacks.onError,
-    // 목록을 다시 읽을 때까지 진행 중으로 두어, 처리한 사용자의 버튼을 다시 누르지 못하게 한다.
-    onSettled: () => client.invalidateQueries({ queryKey: ['users'] }),
-  });
-}
-
-/** 앱 만들기 요청. 진행 중인지는 `useIsMutating({ mutationKey })`로 다른 곳에서도 본다. */
-export const CREATE_APP_KEY = ['apps', 'create'];
-
-export function useCreateApp() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationKey: CREATE_APP_KEY,
-    mutationFn: (app: NewApp) => createApp(app),
-    // 목록을 다 읽은 뒤에 끝나, 첫 화면에 새 앱이 바로 보인다.
-    onSuccess: () => client.invalidateQueries({ ...appsQuery, refetchType: 'all' }),
-    onError: (error) => {
-      // 결과를 모를 때도 목록을 다시 읽어 둔다. 만들어졌다면 첫 화면에 이미 보인다.
-      if (
-        isOutcomeUnknown(error) ||
-        (error instanceof ApiError && error.code === 'app_limit_reached')
-      ) {
-        client.invalidateQueries(appsQuery);
-      }
-    },
-  });
-}
-
-/** 만들기 확인의 결과. 같은 저장소의 앱이 있으면 만들어진 것이다. */
-export type CreateCheck = 'created' | 'absent' | 'other';
-
-/** 만들기 응답을 받지 못했을 때, 서버에 그 이름의 내 앱이 있는지 물어 결과를 가린다. */
-export function useCheckCreate() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: async (sent: NewApp): Promise<CreateCheck> => {
-      const found = await getApp(sent.name);
-      if (!found) return 'absent';
-      const same =
-        found.repository.full_name.toLowerCase() === `${sent.owner}/${sent.repo}`.toLowerCase();
-      return same ? 'created' : 'other';
-    },
-    onSuccess: (result) =>
-      result === 'created'
-        ? client.invalidateQueries({ ...appsQuery, refetchType: 'all' })
-        : undefined,
   });
 }

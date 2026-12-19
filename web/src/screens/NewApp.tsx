@@ -13,7 +13,6 @@ import {
   ApiError,
   type Branches,
   type Installation,
-  isOutcomeUnknown,
   type Me,
   NEW_APP_LOGIN_URL,
   type Repositories,
@@ -25,17 +24,15 @@ import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
+import { appsQuery, installationsQuery, meQuery, repositoriesQuery } from '../queries';
+import css from './NewApp.module.css';
 import {
-  appsQuery,
   branchesQuery,
   CREATE_APP_KEY,
-  installationsQuery,
-  meQuery,
-  repositoriesQuery,
+  isOutcomeUnknown,
   useCheckCreate,
   useCreateApp,
-} from '../queries';
-import css from './NewApp.module.css';
+} from './newAppQueries';
 
 const LOGIN_ERRORS: Record<string, string> = {
   cancelled: 'GitHub 연결을 취소했습니다.',
@@ -428,7 +425,7 @@ function RepositoryPicker({
 }
 
 /** 저장소 이름을 앱 이름 규칙(영문 소문자·숫자·하이픈 32자, 양끝 하이픈 없음)에 맞춘다. */
-export function toAppName(repository: string): string {
+function toAppName(repository: string): string {
   return repository
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -705,8 +702,9 @@ function CreateForm({ repository, query }: CreateFormProps) {
               isDisabled={!branch || isUnsure}
             />
             {branch && (
+              // 검색으로 목록에서 가려져도, 무엇을 배포하는지 버튼 옆에서 보인다.
               <p>
-                {branch} 브랜치의 최신 커밋을 바로 배포하고, 이후 push할 때마다 다시 배포합니다.
+                {`${repository.full_name} · ${branch} 브랜치의 최신 커밋을 바로 배포하고, 이후 push할 때마다 다시 배포합니다.`}
               </p>
             )}
           </div>

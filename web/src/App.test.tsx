@@ -7,7 +7,6 @@ import html from '../index.html?raw';
 import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
 import { createQueryClient, refetchOnWindowReturn } from './queries';
-import { toAppName } from './screens/NewApp';
 import { app, FakeServer, INSTALL_URL, installation, me, repository, user } from './test/server';
 
 let server: FakeServer;
@@ -1118,7 +1117,22 @@ describe('저장소 선택', () => {
     expect([count(INSTALLATIONS), count(REPOSITORIES)]).toEqual([1, 1]);
     fireEvent.click(start);
     await heading('저장소 가져오기');
-    expect(screen.getByRole('radio', { name: 'my-app' })).toBeTruthy();
+    await repo('my-app');
+    // 미리 읽은 목록은 화면이 그대로 쓴다.
+    expect([count(INSTALLATIONS), count(REPOSITORIES)]).toEqual([1, 1]);
+  });
+
+  test('미리 읽은 지 30초가 지나면 들어갈 때 다시 읽는다', async () => {
+    let now = Date.now();
+    const time = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    open();
+    fireEvent.focus(await screen.findByRole('link', { name: '저장소 가져오기' }));
+    await waitFor(() => expect(count(REPOSITORIES)).toBe(1));
+    now += 31_000;
+    fireEvent.click(screen.getByRole('link', { name: '저장소 가져오기' }));
+    await repo('my-app');
+    await waitFor(() => expect([count(INSTALLATIONS), count(REPOSITORIES)]).toEqual([2, 2]));
+    time.mockRestore();
   });
 
   test('연결한 계정이 없으면 계정 목록만 미리 읽는다', async () => {
@@ -1300,6 +1314,21 @@ describe('저장소 선택', () => {
     expect(screen.getAllByRole('radio')).toHaveLength(3);
   });
 
+  test('검색으로 고른 저장소가 목록에서 가려져도 배포 버튼 옆에서 보이고, 그대로 배포한다', async () => {
+    open('/apps/new');
+    await pick('my-app');
+    await search('blog');
+    await waitFor(() => expect(screen.queryByRole('radio', { name: 'my-app' })).toBeNull());
+    expect(
+      screen.getByText(/^haneul-dev\/my-app · main 브랜치의 최신 커밋을 바로 배포/),
+    ).toBeTruthy();
+    await click('배포하기');
+    await heading('앱');
+    expect(server.posted.map(({ owner, repo }) => `${owner}/${repo}`)).toEqual([
+      'haneul-dev/my-app',
+    ]);
+  });
+
   test('볼 수 있는 저장소가 없는 계정이면 없다고 알린다', async () => {
     server.repositories[1] = { repositories: [], truncated: false };
     open('/apps/new');
@@ -1364,8 +1393,15 @@ describe('저장소 선택', () => {
       ['--Hello--World--', 'hello-world'],
       ['한글', ''],
       [`${'a'.repeat(31)}-b`, 'a'.repeat(31)],
-    ])('저장소 이름 %s는 앱 이름 %s로 채운다', (name, expected) => {
-      expect(toAppName(name)).toBe(expected);
+    ])('저장소 이름 %s는 앱 이름 %s로 채운다', async (name, expected) => {
+      server.repositories[1] = {
+        repositories: [repository(30, `haneul-dev/${name}`)],
+        truncated: false,
+      };
+      server.branches[`haneul-dev/${name}`] = { branches: ['main'], truncated: false };
+      open('/apps/new');
+      await pick(name);
+      expect(((await nameInput()) as HTMLInputElement).value).toBe(expected);
     });
 
     test('고른 브랜치와 고급 설정의 포트·경로로 만든다', async () => {

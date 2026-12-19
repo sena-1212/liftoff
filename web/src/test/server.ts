@@ -140,7 +140,7 @@ export class FakeServer {
       return body ? { status: 200, body } : error(404, 'installation_not_found');
     }
     const [, name] = path.match(/^\/api\/github\/repositories\/([^/]+\/[^/]+)\/branches$/) ?? [];
-    const body = this.branches[name ?? ''];
+    const body = this.branches[decodeURIComponent(name ?? '')];
     return body ? { status: 200, body } : error(404, 'repository_not_found');
   }
 }

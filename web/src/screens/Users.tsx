@@ -16,8 +16,9 @@ import { AppFrame } from '../components/AppFrame';
 import { EmptyState } from '../components/EmptyState';
 import { Loading } from '../components/Loading';
 import { USER_STATUS, UserStatus } from '../components/StatusText';
-import { meQuery, useChangeStatus, usersQuery } from '../queries';
+import { meQuery } from '../queries';
 import css from './Users.module.css';
+import { useChangeStatus, usersQuery } from './usersQueries';
 
 const EMPTY: Record<Status, string> = {
   pending: '승인 대기 중인 사용자가 없습니다',

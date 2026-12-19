@@ -3,11 +3,13 @@
 2026-12-19 구조 검토의 프런트엔드 지적(F1~F11)을 `web/`에서 고친다. Go 코드는 바꾸지 않는다.
 
 ## 바뀌는 파일
-- `web/src/api.ts`(앱 한 개 읽기 `getApp`, 결과를 모르는 오류 판정, `Retry-After` 날짜 형식)
-- `web/src/queries.ts`(내 정보가 바뀌면 개인 데이터 비우기, 내 정보 확인의 자기 무효화 제외, 쓰기 요청 `networkMode`, 목록 폴링 늦추기, GitHub 읽기 신선도 공유, 만들기 확인 mutation)
+- `web/src/api.ts`(앱 한 개 읽기 `getApp`, `Retry-After` 날짜 형식)
+- `web/src/queries.ts`(내 정보가 바뀌면 개인 데이터 비우기, 내 정보 확인의 자기 무효화 제외, 쓰기 요청 `networkMode`, 목록 폴링 늦추기, GitHub 읽기 신선도 공유)
 - `web/src/githubSource.ts`(화면 코드 import 제거, 미리 읽기 시작 콜백)
 - `web/src/App.tsx`
 - `web/src/screens/loaders.ts`(NewApp 화면의 지연 로더 하나)
+- `web/src/screens/newAppQueries.ts`(가져오기 화면에서만 쓰는 쿼리: 브랜치 읽기, 앱 만들기, 만들기 확인)
+- `web/src/screens/usersQueries.ts`(사용자 화면에서만 쓰는 쿼리)
 - `web/src/screens/Root.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/NewApp.tsx`, `web/src/screens/Users.tsx`
 - `web/src/screens/Users.module.css`
 - `web/src/test/server.ts`(AbortSignal 처리, 요청 매개변수 읽기, `GET /api/apps/{name}`)
@@ -19,8 +21,8 @@
 - [x] 1. 시험 기반: 가짜 fetch가 `AbortSignal`을 따르고, 요청 매개변수를 순서와 무관하게 읽고, `GET /api/apps/{name}`을 답한다. 가짜 시계 설정을 둔다. 파일: `web/src/test/server.ts`, `web/src/test/setup.ts`. 확인: `cd web && npx vitest run` 기존 시험 통과.
 - [x] 2. F2·F1·F3: 내 정보 확인의 403·401이 스스로를 다시 부르지 않고, 내 정보의 로그인 이름이 바뀌거나 로그아웃되면 개인 데이터를 취소·비우고 화면 상태를 새로 시작하며, 쓰기 요청은 오프라인에서도 바로 시도해 실패를 보인다. 파일: `web/src/queries.ts`, `web/src/screens/Root.tsx`, `web/src/screens/NewApp.tsx`, `web/src/screens/Users.tsx`, `web/src/App.test.tsx`. 확인: 403 한 번만 확인, A→B·A→로그아웃→B, 오프라인→재연결 시험.
 - [x] 3. F4: 앱 목록·사용자 목록을 새로 읽지 못하면 보던 내용에 "새로 읽지 못함"과 다시 시도를 보이고, 처리한 사용자 줄은 그동안 막으며, 폴링은 `Retry-After`까지 멈추고 실패가 이어지면 간격을 늘린다. 파일: `web/src/api.ts`, `web/src/queries.ts`, `web/src/screens/Home.tsx`, `web/src/screens/Users.tsx`, `web/src/App.test.tsx`. 확인: 가짜 시계로 429·5xx 폴링 간격, 목록 실패 안내 시험.
-- [x] 4. F5: 만들기 응답을 받지 못하면 "만들어졌는지 모른다"고 알리고, 확인하기가 `GET /api/apps/{이름}`으로 결과를 가려 만들어졌으면 처음 화면으로, 없으면 다시 시도하게 한다. 파일: `web/src/api.ts`, `web/src/queries.ts`, `web/src/screens/NewApp.tsx`, `web/src/App.test.tsx`. 확인: 서버는 만들었는데 응답이 끊긴 경우·만들지 못한 경우·확인도 실패한 경우 시험.
-- [ ] 5. F6·F11·F8: GitHub 읽기가 미리 읽기와 화면에서 같은 신선도를 쓰고(창 복귀는 그대로 다시 읽음), 화면 로더를 라우트와 버튼이 같이 쓰고, 배포 버튼 옆에 고른 저장소를 보인다. 파일: `web/src/queries.ts`, `web/src/githubSource.ts`, `web/src/App.tsx`, `web/src/screens/loaders.ts`, `web/src/screens/Home.tsx`, `web/src/screens/NewApp.tsx`, `web/src/App.test.tsx`. 확인: 미리 읽은 뒤 들어가면 요청이 늘지 않는 시험, 검색으로 가려진 저장소가 버튼 옆에 보이는 시험.
+- [x] 4. F5: 만들기 응답을 받지 못하면 "만들어졌는지 모른다"고 알리고, 확인하기가 `GET /api/apps/{이름}`으로 결과를 가려 만들어졌으면 처음 화면으로, 없으면 다시 시도하게 한다. 파일: `web/src/api.ts`, `web/src/screens/newAppQueries.ts`, `web/src/screens/NewApp.tsx`, `web/src/App.test.tsx`. 확인: 서버는 만들었는데 응답이 끊긴 경우·만들지 못한 경우·확인도 실패한 경우 시험.
+- [x] 5. F6·F11·F8: GitHub 읽기가 미리 읽기와 화면에서 같은 신선도를 쓰고(창 복귀는 그대로 다시 읽음), 화면 로더를 라우트와 버튼이 같이 쓰고, 배포 버튼 옆에 고른 저장소를 보인다. 파일: `web/src/queries.ts`, `web/src/githubSource.ts`, `web/src/App.tsx`, `web/src/screens/loaders.ts`, `web/src/screens/newAppQueries.ts`, `web/src/screens/usersQueries.ts`, `web/src/screens/Users.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/NewApp.tsx`, `web/src/App.test.tsx`. 확인: 미리 읽은 뒤 들어가면 요청이 늘지 않는 시험, 검색으로 가려진 저장소가 버튼 옆에 보이는 시험.
 - [ ] 6. F7: 실제 시간 대기(`setTimeout` 50·200ms)로 하던 부정 확인을 가짜 시계·잡았다 놓기로 바꾸고, 폴링 시험의 자동 시계 진행을 없앤다. 파일: `web/src/App.test.tsx`. 확인: 바뀐 시험 5회 반복.
 - [ ] 7. F9·F10: 내부 표현에 기대던 시험을 공개 동작으로 바꾸고, 좁은 화면에서도 표 머리글과 가입일 이름이 보조 기술에 남게 한다. 파일: `web/src/App.test.tsx`, `web/src/screens/Users.tsx`, `web/src/screens/Users.module.css`, `web/src/screens/NewApp.tsx`. 확인: `make web-check`.
 
@@ -42,3 +44,4 @@
 - F9: 이름 규칙(`toAppName`)은 화면에서 저장소를 골라 앱 이름 칸으로 확인하고 export를 없앴다. 가짜 fetch의 입력 형태(문자열 경로) 가정은 화면 코드가 문자열만 쓰므로 그대로 둔다.
 - F10: 좁은 화면에서 머리글을 `display: none` 대신 화면에만 숨기고, 가입일 칸에 좁은 화면에서만 읽히는 이름을 붙인다. jsdom은 CSS를 쓰지 않으므로 이름은 DOM으로, 좁은 화면 배치는 CSS 검토로만 확인했다(브라우저 접근성 트리는 확인하지 못함).
 - F11: `screens/loaders.ts`의 `loadNewApp`을 라우트와 가져오기 버튼이 같이 쓴다. `githubSource.ts`는 화면을 import하지 않고, 버튼이 넘긴 콜백만 부른다.
+- 번들: 새 코드로 첫 묶음이 1,100kB 경고 기준을 넘어(1,100.94kB) 가져오기 화면·사용자 화면에서만 쓰는 쿼리(`branchesQuery`, 앱 만들기·확인, `usersQuery`, `useChangeStatus`)를 `queries.ts`에서 각 화면 옆 파일로 옮겼다. 결과는 1,099.97kB로 기준 안이다(여유가 30바이트 정도라, 첫 묶음에 코드를 더할 때는 다시 재야 한다). 지시서의 "만들기 확인을 `queries.ts`에"와 달라진 점이다. 내 정보 확인은 `onSuccess`에서 로그인 이름을 비교한다(`setQueryData`로 넣는 값은 로그아웃이 직접 비운다).
