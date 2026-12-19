@@ -14,6 +14,7 @@
 - [x] A 리뷰 1·2. 결과 전송의 재시도 대상과 전체 시간을 제한하고 종료 중에도 같은 기한을 쓴다. `internal/agent/agent.go`, `internal/agent/agent_test.go`, `internal/agent/commands.go`, `internal/agent/client.go`, `internal/agent/client_test.go`, `docs/operations.md` — `TestAgentResultRetries`, `TestAgentDeduplicatesWhileReportingAndAfterSuccess`
 - [x] A 리뷰 3. 0016을 재실행하면 이전 시도가 남긴 인덱스를 제거하고 다시 만든다. `internal/store/migrations/0016_command_ack_index.sql`, `internal/store/migrate_upgrade_test.go`, `docs/operations.md` — `TestMigrateCommandIndexAfterInterruption`, `TestMigrateCommandAck`
 - [x] A 리뷰 4. 실행기 시작 시 실제 빌더에 맞춰 큐의 빌드 자리 예약 방식을 한 곳에서 정한다. `cmd/liftoff-server/main.go`, `internal/remote/runner.go`, `internal/remote/queue.go`, `internal/remote/runner_db_test.go`, `internal/remote/runner_test.go`, `internal/queue/queue.go`, `internal/queue/turn.go`, `internal/queue/external_build_test.go` — `TestRunnerExternalBuilderDeploysWithoutAgentBuildSlots`, `TestExternalBuildsDoNotUseAgentBuildSlots`, `TestGateBeforeStart`
+- [x] A 2차 리뷰. 결과 전송 첫 요청이 멈춰도 재시도로 성공하는지, 0016 재실행 뒤 인덱스의 컬럼 순서·부분 조건이 복구되는지 확인한다. `internal/agent/agent.go`, `internal/agent/client_test.go`, `internal/store/migrate_upgrade_test.go` — `TestAgentResultRetries`, `TestMigrateCommandIndexAfterInterruption`
 - [ ] A-4. 전 서버와 에이전트를 A로 교체한 뒤 B 배포 직전에 기존 전달 건을 조회한다. `docs/operations.md` — 아래 점검 쿼리 결과가 0건인지 확인
 - [ ] B. 점검 통과 후 별도 PR·커밋으로 최초 전달을 전환하고 기존 시각 비교 경로와 시험의 1µs 보정을 지운다. 리뷰 5에 따라 B에서 실제 최초 전달 경로로 행을 만들도록 바꾼다. 새 형식 행을 만드는 SQL과 `reported_at` 직접 수정을 각각 `Poll`의 전달·보고로 대체한다. `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/queue/redeliver_test.go`, `internal/store/migrate_upgrade_test.go`, `internal/api/limits_test.go`, `internal/remote/runner_db_test.go`, `internal/remote/commands_db_test.go`, `docs/operations.md` — `make test`
 
@@ -28,6 +29,7 @@
 
 ## 결정·메모
 
+- 2차 리뷰 — [AWS SDK의 요청별·전체 기한 구분](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/timeouts.html)에 따라 결과 전송 한 번은 10초로 제한한다. 첫 연결이 멈춰도 전체 30초 중 20초가 남아 백오프 뒤 다시 보낼 수 있다.
 - 리뷰 1·2 — 결과 전송은 기존 전체 상한인 30초를 유지한다. 짧은 장애와 종료 중에도 재시도할 기회를 주면서 전송 지연이 서버의 침묵 판정을 무기한 미루지 않게 한다. 요청과 대기를 합산하며 종료 신호로 기한을 늘리거나 줄이지 않는다.
 - 네트워크 오류·408·429·5xx만 재시도한다. 대기 상한을 1초부터 8초까지 두 배씩 늘리고 구간의 후반부에서 무작위로 고른다. 나머지 거절은 즉시 끝낸다. 전송을 포기하면 서버는 마지막 보고 뒤 침묵 한도를 넘겼을 때 `ErrAgentLost`로 복구한다.
 - 근거 — [Google Cloud Storage(2026)](https://cloud.google.com/storage/docs/retry-strategy)는 재시도할 오류를 구분한다. [AWS SDK(2026)](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html), [Azure(2026)](https://learn.microsoft.com/en-us/azure/architecture/best-practices/transient-faults), [gRPC(2025)](https://grpc.io/docs/guides/retry/)는 지수 백오프와 지터로 요청을 분산한다. [Google IAM(2026)](https://docs.cloud.google.com/iam/docs/retry-strategy)은 전체 기한을, [Cloudflare Queues(2026)](https://developers.cloudflare.com/queues/configuration/batching-retries/)는 재시도 횟수를 제한한다.

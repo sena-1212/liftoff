@@ -299,4 +299,23 @@ func TestMigrateCommandIndexAfterInterruption(t *testing.T) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
+
+	// 같은 테이블에 기대하는 정의를 만들어 PostgreSQL이 정규화한 컬럼 순서와 조건을 비교한다.
+	if _, err := st.Pool().Exec(ctx, `
+		CREATE INDEX expected_unacked_idx ON commands (machine_id, agent_instance_id, ack_deadline)
+		WHERE status = 'delivered' AND granted_at IS NULL AND acknowledged IS NOT TRUE`); err != nil {
+		t.Fatal(err)
+	}
+	var matches bool
+	if err := st.Pool().QueryRow(ctx, `
+		SELECT a.indisvalid AND a.indkey = e.indkey AND a.indnkeyatts = e.indnkeyatts
+		  AND pg_get_expr(a.indpred, a.indrelid) IS NOT DISTINCT FROM pg_get_expr(e.indpred, e.indrelid)
+		FROM pg_index a JOIN pg_index e ON a.indrelid = e.indrelid
+		WHERE a.indexrelid = 'commands_unacked_idx'::regclass
+		  AND e.indexrelid = 'expected_unacked_idx'::regclass`).Scan(&matches); err != nil {
+		t.Fatal(err)
+	}
+	if !matches {
+		t.Fatal("recovered commands_unacked_idx is invalid or has the wrong keys or predicate")
+	}
 }

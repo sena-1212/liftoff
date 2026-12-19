@@ -29,8 +29,9 @@ const (
 	// grantRetryDelay는 허락 요청이 실패했을 때 한 번 더 묻기 전에 기다리는 시간이다.
 	grantRetryDelay = 200 * time.Millisecond
 	// grantAttemptTimeout은 허락 요청 한 번을 기다리는 시간이다. 응답이 오지 않을 때 다시 묻는 것까지 grantWindow 안에 끝나야 한다.
-	grantAttemptTimeout = 2 * time.Second
-	reportTimeout       = 30 * time.Second
+	grantAttemptTimeout  = 2 * time.Second
+	reportTimeout        = 30 * time.Second
+	reportAttemptTimeout = 10 * time.Second
 	// abortTimeout은 허락받은 abort를 끝내는 데 쓰는 시간이다. 에이전트가 멈추는 중에도 정지한 컨테이너를 그대로 두지 않는다.
 	abortTimeout = 30 * time.Second
 	unpauseTries = 3
@@ -796,12 +797,14 @@ func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, 
 	}
 	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)
 
-	// 종료 중에도 전송을 마칠 기회를 주되 요청과 대기를 합쳐 한 번만 기한을 건다.
+	// 종료 중에도 전송을 마칠 기회를 주되 모든 요청과 대기를 합쳐 기한을 제한한다.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
 	defer cancel()
 	backoff := time.Second
 	for attempt := 1; sendCtx.Err() == nil; attempt++ {
-		err := a.Server.Result(sendCtx, commandID, req)
+		attemptCtx, stop := context.WithTimeout(sendCtx, reportAttemptTimeout)
+		err := a.Server.Result(attemptCtx, commandID, req)
+		stop()
 		if err == nil {
 			return
 		}

@@ -69,6 +69,8 @@ func TestAgentRetriesPollAfterHTTPTimeout(t *testing.T) {
 	}
 }
 
+const stalledRequest = -1
+
 // 결과만 실제 HTTP 클라이언트로 보내고 전송 계층에서 응답을 차례로 돌려준다.
 type resultServer struct {
 	*pollRecorder
@@ -85,7 +87,11 @@ func (s *resultServer) RoundTrip(req *http.Request) (*http.Response, error) {
 	defer req.Body.Close()
 	status := s.statuses[min(s.attempts, len(s.statuses)-1)]
 	s.attempts++
-	if status == 0 {
+	switch status {
+	case stalledRequest:
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	case 0:
 		return nil, io.ErrUnexpectedEOF
 	}
 	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
@@ -101,6 +107,7 @@ func TestAgentResultRetries(t *testing.T) {
 		{"bad request", []int{400}, false, 1},
 		{"payload too large", []int{413}, false, 1},
 		{"persistent server error", []int{500}, false, 0},
+		{"first request stalls", []int{stalledRequest, 200}, false, 2},
 		{"transient failures", []int{0, 408, 429, 503, 200}, false, 5},
 		{"shutdown recovers", []int{503, 200}, true, 2},
 		{"shutdown times out", []int{500}, true, 0},
