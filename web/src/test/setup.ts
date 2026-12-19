@@ -1,3 +1,4 @@
+import { focusManager, onlineManager } from '@tanstack/react-query';
 import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 
@@ -20,6 +21,10 @@ Object.assign(globalThis, {
 
 afterEach(() => {
   cleanup();
+  // 시험이 실패해 중간에 멈춰도 다음 시험에 남지 않게 한다.
+  vi.restoreAllMocks();
   vi.useRealTimers();
+  focusManager.setEventListener(() => undefined);
+  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
 });
