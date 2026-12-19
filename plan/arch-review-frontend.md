@@ -23,14 +23,14 @@
 - [x] 3. F4: 앱 목록·사용자 목록을 새로 읽지 못하면 보던 내용에 "새로 읽지 못함"과 다시 시도를 보이고, 처리한 사용자 줄은 그동안 막으며, 폴링은 `Retry-After`까지 멈추고 실패가 이어지면 간격을 늘린다. 파일: `web/src/api.ts`, `web/src/queries.ts`, `web/src/screens/Home.tsx`, `web/src/screens/Users.tsx`, `web/src/App.test.tsx`. 확인: 가짜 시계로 429·5xx 폴링 간격, 목록 실패 안내 시험.
 - [x] 4. F5: 만들기 응답을 받지 못하면 "만들어졌는지 모른다"고 알리고, 확인하기가 `GET /api/apps/{이름}`으로 결과를 가려 만들어졌으면 처음 화면으로, 없으면 다시 시도하게 한다. 파일: `web/src/api.ts`, `web/src/screens/newAppQueries.ts`, `web/src/screens/NewApp.tsx`, `web/src/App.test.tsx`. 확인: 서버는 만들었는데 응답이 끊긴 경우·만들지 못한 경우·확인도 실패한 경우 시험.
 - [x] 5. F6·F11·F8: GitHub 읽기가 미리 읽기와 화면에서 같은 신선도를 쓰고(창 복귀는 그대로 다시 읽음), 화면 로더를 라우트와 버튼이 같이 쓰고, 배포 버튼 옆에 고른 저장소를 보인다. 파일: `web/src/queries.ts`, `web/src/githubSource.ts`, `web/src/App.tsx`, `web/src/screens/loaders.ts`, `web/src/screens/newAppQueries.ts`, `web/src/screens/usersQueries.ts`, `web/src/screens/Users.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/NewApp.tsx`, `web/src/App.test.tsx`. 확인: 미리 읽은 뒤 들어가면 요청이 늘지 않는 시험, 검색으로 가려진 저장소가 버튼 옆에 보이는 시험.
-- [ ] 6. F7: 실제 시간 대기(`setTimeout` 50·200ms)로 하던 부정 확인을 가짜 시계·잡았다 놓기로 바꾸고, 폴링 시험의 자동 시계 진행을 없앤다. 파일: `web/src/App.test.tsx`. 확인: 바뀐 시험 5회 반복.
-- [ ] 7. F9·F10: 내부 표현에 기대던 시험을 공개 동작으로 바꾸고, 좁은 화면에서도 표 머리글과 가입일 이름이 보조 기술에 남게 한다. 파일: `web/src/App.test.tsx`, `web/src/screens/Users.tsx`, `web/src/screens/Users.module.css`, `web/src/screens/NewApp.tsx`. 확인: `make web-check`.
+- [x] 6. F7: 실제 시간 대기(`setTimeout` 50·200ms)로 하던 부정 확인을 가짜 시계·잡았다 놓기로 바꾸고, 폴링 시험의 자동 시계 진행을 없앤다. 파일: `web/src/App.test.tsx`. 확인: 바뀐 시험 5회 반복.
+- [x] 7. F9·F10: 내부 표현에 기대던 시험을 공개 동작으로 바꾸고, 좁은 화면에서도 표 머리글과 가입일 이름이 보조 기술에 남게 한다. 파일: `web/src/App.test.tsx`, `web/src/screens/Users.tsx`, `web/src/screens/Users.module.css`, `web/src/screens/NewApp.tsx`(`toAppName` export 제거). 확인: `make web-check`.
 
 ## 테스트
 | 완료 기준 | 확인 |
 |---|---|
 | 형식·타입·시험·빌드 통과, 첫 묶음 경고 기준(1100kB) 이내 | `make web-check` |
-| 시간에 기대는 시험이 흔들리지 않는다 | 바뀐 시험 5회 반복(`npx vitest run -t ... ` 반복) |
+| 시간에 기대는 시험이 흔들리지 않는다 | 전체 시험 5회 반복(`cd web && npx vitest run` 5번) |
 
 ## 결정·메모
 - F2: `QueryCache.onError`의 두 번째 인자(query)로 내 정보 확인 자신의 401·403은 다시 부르지 않게 했다. 다른 요청의 401·403은 그대로 내 정보를 다시 확인한다.

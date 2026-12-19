@@ -273,7 +273,11 @@ function UserRow({ user, isStale, onMoved }: UserRowProps) {
       <td>
         <UserStatus status={user.status} />
       </td>
-      <td className={css.joined}>{day.format(new Date(user.created_at))}</td>
+      <td className={css.joined}>
+        {/* 좁은 화면에서는 표 머리글이 보이지 않아, 날짜가 무엇인지 값에 붙여 읽게 한다. */}
+        <span className={css.compactLabel}>가입일 </span>
+        {day.format(new Date(user.created_at))}
+      </td>
       <td>
         {!user.admin && (
           <Button

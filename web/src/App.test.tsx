@@ -692,10 +692,9 @@ describe('사용자', () => {
     fireEvent.click(screen.getByRole('tab', { name: '승인됨' }));
     await screen.findByText('approved-user');
     expect(screen.queryByText('waiting-user')).toBeNull();
-    const lists = server.requests.filter((r) => r.includes('/api/admin/users?'));
-    expect(lists).toEqual([
-      'GET /api/admin/users?status=pending&page=1&limit=10',
-      'GET /api/admin/users?status=approved&page=1&limit=10',
+    expect(server.queries('GET /api/admin/users')).toEqual([
+      { status: 'pending', page: '1', limit: '10' },
+      { status: 'approved', page: '1', limit: '10' },
     ]);
   });
 
@@ -727,6 +726,18 @@ describe('사용자', () => {
     await click('revoked-user 승인');
     await screen.findByText('승인이 취소된 사용자가 없습니다');
     expect(server.users[2]?.status).toBe('approved');
+  });
+
+  test('표 머리글이 있고, 가입일은 머리글 없이도 무엇인지 읽힌다', async () => {
+    open('/admin/users');
+    await screen.findByText('waiting-user');
+    expect(screen.getAllByRole('columnheader').map((each) => each.textContent)).toEqual([
+      '사용자',
+      '상태',
+      '가입일',
+      '작업',
+    ]);
+    expect(screen.getByRole('cell', { name: /^가입일\s*2026/ })).toBeTruthy();
   });
 
   test('관리자에게는 승인 취소 버튼이 없다', async () => {
@@ -811,8 +822,7 @@ describe('사용자 페이지', () => {
   const list = 'GET /api/admin/users';
   const pending = (count: number) =>
     Array.from({ length: count }, (_, i) => user(i + 1, `user-${i + 1}`, 'pending'));
-  const rows = () => [...document.querySelectorAll('tbody tr')].map((row) => row.textContent);
-  const names = () => rows().map((text) => text?.match(/^user-\d+/)?.[0]);
+  const names = () => screen.queryAllByText(/^user-\d+$/).map((each) => each.textContent);
   const range = (from: number, to: number) =>
     Array.from({ length: from - to + 1 }, (_, i) => `user-${from - i}`);
   const pages = () => screen.queryByRole('navigation', { name: '페이지 매김' });
@@ -862,7 +872,7 @@ describe('사용자 페이지', () => {
     server.users = pending(21);
     const router = open('/admin/users?page=2');
     await screen.findByText('user-11');
-    expect(server.requests).not.toContain(`${list}?status=pending&page=1&limit=10`);
+    expect(server.queries(list).map(({ page }) => page)).not.toContain('1');
     await goTo(3);
     await screen.findByText('user-1');
     await act(() => router.navigate(-1));
@@ -898,7 +908,7 @@ describe('사용자 페이지', () => {
     await waitFor(() => expect(router.state.location.search).toBe('?status=approved'));
     await waitFor(() => expect(screen.queryByText(/^user-/)).toBeNull());
     expect(pages()).toBeNull();
-    expect(server.requests.at(-1)).toBe(`${list}?status=approved&page=1&limit=10`);
+    expect(server.queries(list).at(-1)).toEqual({ status: 'approved', page: '1', limit: '10' });
   });
 
   test('옮기는 동안 이전 내용을 두고, 다 읽으면 초점을 목록으로 옮긴다', async () => {
@@ -1034,8 +1044,8 @@ describe('사용자 페이지', () => {
     const dialog = await screen.findByRole('alertdialog');
     // 브라우저는 확인창이 열려 있으면 바깥에 초점을 주지 않지만 jsdom은 준다. 닫힌 뒤에 옮기는지 직접 본다.
     const openDialogs: number[] = [];
-    document.getElementById('users')?.addEventListener('focus', () => {
-      openDialogs.push(document.querySelectorAll('dialog[open]').length);
+    screen.getByRole('tabpanel').addEventListener('focus', () => {
+      openDialogs.push(screen.queryAllByRole('alertdialog').length);
     });
     fireEvent.click(within(dialog).getByRole('button', { name: '승인 취소' }));
     await screen.findByText('user-11');
@@ -1143,13 +1153,18 @@ describe('저장소 선택', () => {
     expect(server.requests.some((each) => each.includes('/repositories'))).toBe(false);
   });
 
-  test('마우스가 버튼을 스치기만 하면 미리 읽지 않는다', async () => {
+  test('마우스가 버튼을 스치기만 하면 미리 읽지 않고, 머물러야 읽는다', async () => {
+    vi.useFakeTimers();
     open();
     const start = await screen.findByRole('link', { name: '저장소 가져오기' });
     fireEvent.mouseEnter(start);
     fireEvent.mouseLeave(start);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
     expect(count(INSTALLATIONS)).toBe(0);
+    // 같은 시계에서 머물면 읽으므로, 위의 0은 시계가 멈춰 있어서가 아니다.
+    fireEvent.mouseEnter(start);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    await waitFor(() => expect(count(INSTALLATIONS)).toBe(1));
   });
 
   test('키보드로 버튼에 가면 바로 미리 읽는다', async () => {
@@ -1169,7 +1184,12 @@ describe('저장소 선택', () => {
   test('가져오기 화면에서 보던 계정의 저장소를 미리 읽는다', async () => {
     server.installations = [installation(1, 'haneul-dev'), installation(2, 'moon-labs')];
     server.repositories[2] = { repositories: [repository(21, 'moon-labs/site')], truncated: false };
-    sessionStorage.setItem('liftoff-github-accounts', '{"account":2,"all":[1,2]}');
+    // 가져오기 화면에서 계정을 고른 뒤, 처음부터 다시 열어 첫 화면에서 미리 읽는다.
+    open('/apps/new');
+    await chooseAccount('moon-labs');
+    await repo('site');
+    cleanup();
+    server.requests = [];
     open();
     fireEvent.focus(await screen.findByRole('link', { name: '저장소 가져오기' }));
     await waitFor(() => expect(count('GET /api/github/installations/2/repositories')).toBe(1));
@@ -1177,16 +1197,26 @@ describe('저장소 선택', () => {
   });
 
   test('GitHub가 실패하면 30초 동안 다시 미리 읽지 않는다', async () => {
-    server.fail(INSTALLATIONS, 503, 'github_unavailable');
-    open();
-    const start = await screen.findByRole('link', { name: '저장소 가져오기' });
-    fireEvent.focus(start);
-    await waitFor(() => expect(count(INSTALLATIONS)).toBe(1));
-    fireEvent.blur(start);
-    fireEvent.focus(start);
-    fireEvent.touchStart(start);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(count(INSTALLATIONS)).toBe(1);
+    let now = Date.now();
+    const time = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      server.fail(INSTALLATIONS, 503, 'github_unavailable');
+      open();
+      const start = await screen.findByRole('link', { name: '저장소 가져오기' });
+      fireEvent.focus(start);
+      await waitFor(() => expect(count(INSTALLATIONS)).toBe(1));
+      now += 29_000;
+      fireEvent.blur(start);
+      fireEvent.focus(start);
+      fireEvent.touchStart(start);
+      await act(async () => {});
+      expect(count(INSTALLATIONS)).toBe(1);
+      now += 2_000;
+      fireEvent.focus(start);
+      await waitFor(() => expect(count(INSTALLATIONS)).toBe(2));
+    } finally {
+      time.mockRestore();
+    }
   });
 
   test('로그인 화면은 로그인한 뒤 돌아올 곳을 넘기고, 이미 로그인했으면 바로 보낸다', async () => {
@@ -1485,11 +1515,10 @@ describe('저장소 선택', () => {
       fireEvent.change(nameField, { target: { value: 'my-app-2' } });
       expect((nameField as HTMLInputElement).value).toBe('my-app');
       fireEvent.click(screen.getByRole('button', { name: /배포하기/ }));
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-      expect(server.posted).toHaveLength(1);
       finish();
       await heading('앱');
       expect(router.state.location.pathname).toBe('/');
+      expect(server.posted).toHaveLength(1);
     });
 
     test('만드는 동안에는 계정·검색·저장소 목록도 막아 다른 저장소의 폼이 열리지 않는다', async () => {
@@ -1512,16 +1541,15 @@ describe('저장소 선택', () => {
       for (const radio of screen.getAllByRole('radio')) expect(disabled(radio)).toBe(true);
 
       await pick('blog');
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
       expect(((await repo('my-app')) as HTMLInputElement).checked).toBe(true);
       expect(((await repo('blog')) as HTMLInputElement).checked).toBe(false);
       expect(((await nameInput()) as HTMLInputElement).value).toBe('my-app');
-      expect(server.requests).not.toContain(
-        'GET /api/github/repositories/haneul-dev/blog/branches',
-      );
       finish();
       await heading('앱');
       expect(server.posted).toHaveLength(1);
+      expect(server.requests).not.toContain(
+        'GET /api/github/repositories/haneul-dev/blog/branches',
+      );
     });
 
     test('고른 브랜치가 다시 읽은 뒤 없어지면 기본 브랜치로 바꾸지 않고 다시 고르게 한다', async () => {
@@ -1766,11 +1794,13 @@ describe('저장소 선택', () => {
   });
 
   test('설치가 없어졌는데 목록에 계속 있어도 되풀이해 부르지 않는다', async () => {
+    vi.useFakeTimers();
     delete server.repositories[1];
     open('/apps/new');
     await screen.findByText('저장소를 불러오지 못했습니다');
     await waitFor(() => expect(count(INSTALLATIONS)).toBe(2));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    // 되풀이한다면 이 사이에 나타난다.
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect([count(INSTALLATIONS), count(REPOSITORIES)]).toEqual([2, 1]);
   });
 
@@ -1807,7 +1837,6 @@ describe('저장소 선택', () => {
       await show();
       expect((await alert(text))?.textContent).toContain('잠시 후 다시 시도해 주세요.');
       comeBack();
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
       expect(count(request)).toBe(1);
 
       server.override.clear();
