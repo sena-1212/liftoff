@@ -27,7 +27,7 @@
 - [x] 5. **서버 두 대.** 같은 DB를 쓰는 두 서버에 다시 배포와 다른 SHA의 push를 동시에 보낸다. 선행 빌드가 잡히면 한 신호로 두 요청을 시작한다. 두 응답과 이력을 확인한 뒤 빌드를 푼다.
   - 파일: `test/e2e/cluster_test.go`
   - 확인: `make e2e RUN='^TestTwoServersRedeployAndPushKeepOneQueued$'`.
-- [ ] 6. **문서와 회귀 확인.** 기존 요구 13과 완료 기준 14의 대상·거절 조건을 새 spec으로 연결한다. 운영 안내에 커밋 선택, 대기 교체, 롤백 중 거절, 멈춤 유지와 서버 교체 절차를 적는다.
+- [x] 6. **문서와 회귀 확인.** 기존 요구 13과 완료 기준 14의 대상·거절 조건을 새 spec으로 연결한다. 운영 안내에 커밋 선택, 대기 교체, 롤백 중 거절, 멈춤 유지와 서버 교체 절차를 적는다.
   - 파일: `spec/local-deploy-rollback.md`, `docs/operations.md`, `plan/redeploy-any-deployment.md`
   - 확인: `spec/redeploy-any-deployment.md` 요구 1~7과 대조하고 `git diff --check`, `make test`, `make lint`를 차례로 실행한다.
 
@@ -48,3 +48,5 @@
 - 앱 행 잠금을 공유하는 push·최신 배포·재개는 새 대기를 만들 때만 이전 대기를 교체한다. 롤백은 이미 모든 대기를 건너뛴다. 빌드·배포 대상과 실행 흐름은 그대로 둔다.
 - 시험은 공개 이력·작업·앱 응답으로 판정한다. SQL로 상태를 만들거나 시간 지연으로 순서를 맞추지 않는다. 무거운 검사는 하나씩 돌린다.
 - DB 스키마 변경은 없다. 구버전은 대기 중인 다시 배포를 교체하지 못하므로 교체·복귀 때 구·신 서버가 동시에 접수하지 않게 한다. 복귀 전에 접수된 다시 배포를 끝낸다. 복귀해도 새 이력·건너뜀·서비스 전환은 남는다. 서비스 버전 복구는 별도 롤백이다.
+- 구현 메모: 거절 사유는 `ErrSourceUnfinished`·`ErrCommitUnresolved`로 나누고 둘 다 `ErrNotRedeployable`을 감싸 `errors.Is`로 함께 걸린다. 응답 코드는 둘 다 `not_redeployable`이고 메시지만 다르다.
+- 구현 메모: `TestRedeployRules`는 완료 기준별 시험(`TestRedeployAcceptsFinishedDeployments`, `TestRedeployRejectsSources`, `TestRedeployDuringRollback`, `TestRedeployWaitsForUnfinishedWork`, `TestRedeployKeepsOnlyLastQueued`, `TestRedeployQueuedAndSameCommitPush`, `TestRedeployAndRollback`, `TestRedeployWhilePausedAndResume`)으로 나눴고, api는 `TestRedeployResponses`를 더했다. 브랜치가 앞선 경우를 만들려고 `TestAccess`의 가짜 GitHub에 `advanced` 상황을 더했다.
