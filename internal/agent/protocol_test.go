@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
@@ -134,7 +135,7 @@ func TestAgentTreatsEveryTargetAsServing(t *testing.T) {
 		a.execute(t.Context(), command(t, "c", kind, payload))
 		return server.results["c"]
 	}
-	runtime := &deploy.FakeRuntime{}
+	runtime := &deploytest.FakeRuntime{}
 	runtime.Start(t.Context(), deploy.ContainerSpec{Name: container, AppID: 7, AppName: "blog"})
 
 	a := quietAgent(nil, nil)

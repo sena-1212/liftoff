@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
@@ -31,7 +32,7 @@ func TestSwitchReportsProxyInstanceReadAfterPrepare(t *testing.T) {
 	server := newFakeServer(true, command(t, "c-switch", protocol.KindSwitch, req))
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: &deploy.FakeRuntime{},
+		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: &deploytest.FakeRuntime{},
 		Proxy:      restartingProxy{&fakeProxy{targets: []string{"liftoff-blog-1"}}},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
@@ -70,7 +71,7 @@ func TestSwitchReportsUnknownWhenCallWasNotSeenToFinish(t *testing.T) {
 	for _, kind := range []string{protocol.KindSwitch, protocol.KindRegister} {
 		t.Run(kind, func(t *testing.T) {
 			server := newFakeServer(true, command(t, "c-1", kind, req))
-			runAgent(t, server, &deploy.FakeRuntime{}, lostCallProxy{&fakeProxy{targets: []string{"liftoff-blog-1"}}}, &deploy.FakeBuilder{}, 1)
+			runAgent(t, server, &deploytest.FakeRuntime{}, lostCallProxy{&fakeProxy{targets: []string{"liftoff-blog-1"}}}, &deploytest.FakeBuilder{}, 1)
 			got := server.results["c-1"]
 			if got.Outcome != protocol.OutcomeUnknown || len(got.Result) != 0 {
 				t.Fatalf("result = %+v, want an unknown outcome without an observation", got)
@@ -82,7 +83,7 @@ func TestSwitchReportsUnknownWhenCallWasNotSeenToFinish(t *testing.T) {
 // movingProxy는 컨테이너가 하나 지워지면 남은 후보 가운데 하나로 대상이 바뀌는 프록시다.
 type movingProxy struct {
 	*fakeProxy
-	runtime    *deploy.FakeRuntime
+	runtime    *deploytest.FakeRuntime
 	candidates []string
 }
 
@@ -101,7 +102,7 @@ func (p movingProxy) Targets(ctx context.Context, appName string) ([]string, err
 
 // 정리는 컨테이너를 지우기 직전마다 프록시의 대상을 다시 읽는다. 지우는 사이에 대상이 된 컨테이너는 지우지 않는다.
 func TestSweepRereadsTargetBeforeEachRemoval(t *testing.T) {
-	runtime := &deploy.FakeRuntime{}
+	runtime := &deploytest.FakeRuntime{}
 	for _, id := range []int64{1, 2, 3} {
 		runtime.Start(context.Background(), deploy.ContainerSpec{Name: deploy.ContainerName("blog", id), AppID: 7, AppName: "blog"})
 	}
@@ -111,7 +112,7 @@ func TestSweepRereadsTargetBeforeEachRemoval(t *testing.T) {
 		candidates: []string{"liftoff-blog-2", "liftoff-blog-3"},
 	}
 	server := newFakeServer(true, command(t, "c-sweep", protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-2", "liftoff-blog-3"}}))
-	runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 1)
+	runAgent(t, server, runtime, proxy, &deploytest.FakeBuilder{}, 1)
 
 	var swept protocol.SweepResult
 	json.Unmarshal(server.results["c-sweep"].Result, &swept)

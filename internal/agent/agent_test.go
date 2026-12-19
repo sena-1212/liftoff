@@ -7,12 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
@@ -141,7 +141,7 @@ func runUntil(t *testing.T, a *Agent, done <-chan struct{}, want int, wait time.
 }
 
 // runAgent는 가짜 구현들로 된 에이전트를 돌려 결과 또는 허락 거절을 want건 받은 뒤 멈춘다.
-func runAgent(t *testing.T, server *fakeServer, runtime *deploy.FakeRuntime, proxy ProxyDriver, builder deploy.Builder, want int) {
+func runAgent(t *testing.T, server *fakeServer, runtime *deploytest.FakeRuntime, proxy ProxyDriver, builder deploy.Builder, want int) {
 	t.Helper()
 	a := &Agent{
 		Server: server, Builder: builder, Runtime: runtime, Containers: runtime, Proxy: proxy,
@@ -157,9 +157,9 @@ func TestAgentExecutesGrantedCommands(t *testing.T) {
 		command(t, "c-build", protocol.KindBuild, deploy.BuildRequest{CommitSHA: "abc", DeploymentID: 2}),
 		command(t, "c-start", protocol.KindStart, spec),
 	)
-	runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{targets: []string{"liftoff-blog-1"}}
+	runtime, proxy := &deploytest.FakeRuntime{}, &fakeProxy{targets: []string{"liftoff-blog-1"}}
 	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
-	runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 2)
+	runAgent(t, server, runtime, proxy, &deploytest.FakeBuilder{}, 2)
 
 	var built protocol.BuildResult
 	json.Unmarshal(server.results["c-build"].Result, &built)
@@ -171,7 +171,7 @@ func TestAgentExecutesGrantedCommands(t *testing.T) {
 	}
 
 	server = newFakeServer(true, command(t, "c-switch", protocol.KindSwitch, req))
-	runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 1)
+	runAgent(t, server, runtime, proxy, &deploytest.FakeBuilder{}, 1)
 	var obs protocol.SwitchResult
 	json.Unmarshal(server.results["c-switch"].Result, &obs)
 	if obs.Call != deploy.CallSucceeded || obs.Target != "liftoff-blog-2" || !obs.TargetKnown {
@@ -189,7 +189,7 @@ func TestAgentExecutesGrantedCommands(t *testing.T) {
 		command(t, "c-rm-old", protocol.KindRemove, protocol.RemovePayload{Container: "liftoff-blog-1", AppName: "blog"}),
 		command(t, "c-rm-serving", protocol.KindRemove, protocol.RemovePayload{Container: "liftoff-blog-2", AppName: "blog"}),
 	)
-	runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 2)
+	runAgent(t, server, runtime, proxy, &deploytest.FakeBuilder{}, 2)
 	containers := runtime.Containers()
 	if _, ok := containers["liftoff-blog-1"]; ok {
 		t.Fatal("the old container was not removed")
@@ -221,9 +221,9 @@ func TestAgentDoesNothingWithoutGrant(t *testing.T) {
 				command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: "liftoff-blog-1", AppName: "blog"}),
 			)
 			server.grantErr = tt.grantErr
-			runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{targets: []string{"other"}}
+			runtime, proxy := &deploytest.FakeRuntime{}, &fakeProxy{targets: []string{"other"}}
 			runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
-			runAgent(t, server, runtime, proxy, &deploy.FakeBuilder{}, 3)
+			runAgent(t, server, runtime, proxy, &deploytest.FakeBuilder{}, 3)
 
 			containers := runtime.Containers()
 			if _, ok := containers["liftoff-blog-2"]; ok {
@@ -253,13 +253,13 @@ func TestAgentDoesNothingWithoutGrant(t *testing.T) {
 func TestAgentReportsFailureKinds(t *testing.T) {
 	// 확실한 실패는 failed로, 그 밖의 오류는 unknown으로 보고한다.
 	server := newFakeServer(true, command(t, "c-build", protocol.KindBuild, deploy.BuildRequest{}))
-	runAgent(t, server, &deploy.FakeRuntime{}, &fakeProxy{}, &deploy.FakeBuilder{Err: deploy.Failf("Dockerfile not found")}, 1)
+	runAgent(t, server, &deploytest.FakeRuntime{}, &fakeProxy{}, &deploytest.FakeBuilder{Err: deploy.Failf("Dockerfile not found")}, 1)
 	if got := server.results["c-build"]; got.Outcome != protocol.OutcomeFailed || got.Reason != "Dockerfile not found" {
 		t.Fatalf("definite failure reported as %+v", got)
 	}
 
 	server = newFakeServer(true, command(t, "c-build", protocol.KindBuild, deploy.BuildRequest{}))
-	runAgent(t, server, &deploy.FakeRuntime{}, &fakeProxy{}, &deploy.FakeBuilder{Err: errors.New("docker daemon unreachable")}, 1)
+	runAgent(t, server, &deploytest.FakeRuntime{}, &fakeProxy{}, &deploytest.FakeBuilder{Err: errors.New("docker daemon unreachable")}, 1)
 	if got := server.results["c-build"]; got.Outcome != protocol.OutcomeUnknown {
 		t.Fatalf("unknown error reported as %+v", got)
 	}
@@ -277,8 +277,8 @@ func TestAgentReportsCommitWithDefiniteLatestBuildFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newFakeServer(true, command(t, "c-build", protocol.KindBuild, deploy.BuildRequest{CommitSHA: tc.requestedSHA}))
-			builder := &deploy.FakeBuilder{Err: tc.err, ResolvedCommitSHA: sha}
-			runAgent(t, server, &deploy.FakeRuntime{}, &fakeProxy{}, builder, 1)
+			builder := &deploytest.FakeBuilder{Err: tc.err, ResolvedCommitSHA: sha}
+			runAgent(t, server, &deploytest.FakeRuntime{}, &fakeProxy{}, builder, 1)
 			got := server.results["c-build"]
 			if got.Outcome != tc.outcome {
 				t.Fatalf("outcome = %q, want %q", got.Outcome, tc.outcome)
@@ -300,7 +300,7 @@ func TestAgentReportsCommitWithDefiniteLatestBuildFailure(t *testing.T) {
 // observe는 아무것도 바꾸지 않고 프록시의 현재 대상을 돌려준다. sweep은 후보만 지우되, 프록시의 현재 대상인 후보와
 // 프록시가 그 인스턴스인 동안 남길 후보는 지우지 않고, 이미 없는 후보는 없다고 답한다.
 func TestAgentObserveAndSweep(t *testing.T) {
-	runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{targets: []string{"liftoff-blog-3"}}
+	runtime, proxy := &deploytest.FakeRuntime{}, &fakeProxy{targets: []string{"liftoff-blog-3"}}
 	for _, id := range []int64{1, 2, 3, 4} {
 		runtime.Start(context.Background(), deploy.ContainerSpec{Name: deploy.ContainerName("blog", id), AppID: 7, AppName: "blog"})
 	}
@@ -314,7 +314,7 @@ func TestAgentObserveAndSweep(t *testing.T) {
 		}),
 	)
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: proxy,
+		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: proxy,
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	runUntil(t, a, server.done, 2, 5*time.Second)
@@ -347,12 +347,12 @@ func TestAgentObserveAndSweep(t *testing.T) {
 // sweep은 후보가 아닌 컨테이너를 앱의 것이어도 지우지 않는다. 서버가 끝난 것을 확인하지 않은 컨테이너는
 // 진행 중인 작업이나 기록에 없는 것일 수 있다.
 func TestSweepRemovesOnlyCandidates(t *testing.T) {
-	runtime := &deploy.FakeRuntime{}
+	runtime := &deploytest.FakeRuntime{}
 	for _, id := range []int64{1, 2, 3} {
 		runtime.Start(context.Background(), deploy.ContainerSpec{Name: deploy.ContainerName("blog", id), AppID: 7, AppName: "blog"})
 	}
 	server := newFakeServer(true, command(t, "c-sweep", protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-2"}}))
-	runAgent(t, server, runtime, &fakeProxy{targets: []string{"other"}}, &deploy.FakeBuilder{}, 1)
+	runAgent(t, server, runtime, &fakeProxy{targets: []string{"other"}}, &deploytest.FakeBuilder{}, 1)
 
 	var swept protocol.SweepResult
 	json.Unmarshal(server.results["c-sweep"].Result, &swept)
@@ -367,28 +367,5 @@ func TestSweepRemovesOnlyCandidates(t *testing.T) {
 	}
 	if _, ok := left["liftoff-blog-2"]; ok {
 		t.Fatal("the candidate was not removed")
-	}
-}
-
-// 요구 16: 허락을 받았더라도 물은 때부터 제한 시간이 지났으면 실행하지 않는다.
-func TestAgentDoesNotStartAfterGrantWindow(t *testing.T) {
-	server := newFakeServer(true, command(t, "c-start", protocol.KindStart, deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}))
-	runtime, proxy := &deploy.FakeRuntime{}, &fakeProxy{}
-	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: proxy,
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		// 허락을 받은 직후에 제한 시간보다 오래 멈춘 것으로 만든다.
-		Hold: func(ctx context.Context, point string) {
-			if point == "granted" {
-				time.Sleep(grantWindow + 200*time.Millisecond)
-			}
-		},
-	}
-	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
-	if got := server.results["c-start"]; got.Outcome != protocol.OutcomeFailed || !strings.Contains(got.Reason, "not started") {
-		t.Fatalf("result = %+v, want a failure saying it was not started", got)
-	}
-	if len(runtime.Containers()) != 0 {
-		t.Fatalf("a container was started after the grant window: %v", runtime.Containers())
 	}
 }

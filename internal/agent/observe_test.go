@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
@@ -79,7 +80,7 @@ func TestSwitchReportsUnknownWhenNoObservationByDeadline(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel() // 시험이 중간에 멈춰도 에이전트가 끝나야 synctest.Test가 돌아온다
 				a := &Agent{
-					Server: server, Builder: &deploy.FakeBuilder{}, Runtime: &deploy.FakeRuntime{}, Proxy: proxy,
+					Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: &deploytest.FakeRuntime{}, Proxy: proxy,
 					InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 				}
 				finished := make(chan struct{})

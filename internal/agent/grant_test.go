@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
@@ -37,9 +38,9 @@ func (s *lossyServer) Grant(ctx context.Context, id string, req protocol.GrantRe
 func TestAgentAsksAgainWhenGrantResponseIsLost(t *testing.T) {
 	spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}
 	server := &lossyServer{fakeServer: newFakeServer(true, command(t, "c-start", protocol.KindStart, spec))}
-	runtime := &deploy.FakeRuntime{}
+	runtime := &deploytest.FakeRuntime{}
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
+		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	runUntil(t, a, server.done, 1, 5*time.Second)
@@ -78,9 +79,9 @@ func (s *stalledServer) Grant(ctx context.Context, id string, req protocol.Grant
 func TestAgentAsksAgainWhenGrantResponseNeverComes(t *testing.T) {
 	spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}
 	server := &stalledServer{fakeServer: newFakeServer(true, command(t, "c-start", protocol.KindStart, spec))}
-	runtime := &deploy.FakeRuntime{}
+	runtime := &deploytest.FakeRuntime{}
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
+		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
@@ -103,11 +104,11 @@ func (p slowTargetProxy) Targets(ctx context.Context, appName string) ([]string,
 
 // 삭제는 허락을 구한 때부터 제한 시간 안에 시작해야 한다. 대상 조회가 그보다 오래 걸렸으면 지우지 않는다.
 func TestRemoveDoesNothingAfterGrantWindow(t *testing.T) {
-	runtime := &deploy.FakeRuntime{}
+	runtime := &deploytest.FakeRuntime{}
 	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
 	server := newFakeServer(true, command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: "liftoff-blog-1", AppName: "blog"}))
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: slowTargetProxy{&fakeProxy{targets: []string{"other"}}},
+		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: slowTargetProxy{&fakeProxy{targets: []string{"other"}}},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
@@ -135,11 +136,11 @@ func (p slowRereadProxy) Targets(ctx context.Context, appName string) ([]string,
 
 // 정리도 지우기 직전의 대상 조회가 허락 제한 시간보다 오래 걸렸으면 지우지 않는다.
 func TestSweepDoesNotRemoveAfterSlowTargetRead(t *testing.T) {
-	runtime := &deploy.FakeRuntime{}
+	runtime := &deploytest.FakeRuntime{}
 	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1", AppID: 7, AppName: "blog"})
 	server := newFakeServer(true, command(t, "c-sweep", protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-1"}}))
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime,
+		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Containers: runtime,
 		Proxy:      slowRereadProxy{&fakeProxy{targets: []string{"other"}}, new(atomic.Int32)},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
@@ -160,13 +161,13 @@ func (p hangingTargetProxy) Targets(ctx context.Context, appName string) ([]stri
 // 삭제 직전의 대상 조회가 돌아오지 않아도 허락 제한 시간에서 멈추고, 지우지 않았다고 알린다.
 func TestRemoveStopsWaitingForTargetAtGrantWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		runtime := &deploy.FakeRuntime{}
+		runtime := &deploytest.FakeRuntime{}
 		runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
 		server := newFakeServer(true, command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: "liftoff-blog-1", AppName: "blog"}))
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		a := &Agent{
-			Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Proxy: hangingTargetProxy{&fakeProxy{targets: []string{"other"}}},
+			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: hangingTargetProxy{&fakeProxy{targets: []string{"other"}}},
 			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}
 		finished := make(chan struct{})
@@ -190,13 +191,13 @@ func TestRemoveStopsWaitingForTargetAtGrantWindow(t *testing.T) {
 // 정리의 처음 대상 조회가 돌아오지 않아도 허락 제한 시간에서 멈추고, 아무것도 지우지 않았다고 알린다.
 func TestSweepStopsWaitingForTargetAtGrantWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		runtime := &deploy.FakeRuntime{}
+		runtime := &deploytest.FakeRuntime{}
 		runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1", AppID: 7, AppName: "blog"})
 		server := newFakeServer(true, command(t, "c-sweep", protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-1"}}))
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		a := &Agent{
-			Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime,
+			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Containers: runtime,
 			Proxy:      hangingTargetProxy{&fakeProxy{targets: []string{"other"}}},
 			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}
@@ -236,7 +237,7 @@ func (p hangingRereadProxy) Targets(ctx context.Context, appName string) ([]stri
 // 정리가 하나를 지운 뒤 다음 대상 조회가 돌아오지 않아도 허락 제한 시간에서 멈추고, 그때까지 지운 것만 알린다.
 func TestSweepStopsWaitingForRereadAtGrantWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		runtime := &deploy.FakeRuntime{}
+		runtime := &deploytest.FakeRuntime{}
 		for _, name := range []string{"liftoff-blog-1", "liftoff-blog-2"} {
 			runtime.Start(context.Background(), deploy.ContainerSpec{Name: name, AppID: 7, AppName: "blog"})
 		}
@@ -244,7 +245,7 @@ func TestSweepStopsWaitingForRereadAtGrantWindow(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		a := &Agent{
-			Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime,
+			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Containers: runtime,
 			Proxy:      hangingRereadProxy{&fakeProxy{targets: []string{"other"}}, new(atomic.Int32)},
 			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}

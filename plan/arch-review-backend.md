@@ -6,8 +6,8 @@
 - [x] B1·B4·B7 서버 조립과 종료 `cmd/` `internal/` `test/e2e/` — `make test PKG='./cmd/... ./internal/api'`
 - [x] B3·B5 접근 확인과 서명 `cmd/` `internal/` `test/e2e/` — `make test PKG='./internal/api ./internal/appaccess ./internal/store ./cmd/liftoff-server'`
 - [x] B2 프로토콜 통합 `internal/` `cmd/` `test/e2e/` — `make test`
-- [ ] B6 시험 전용 빌드 `cmd/` `internal/` `Makefile` — `make build`, `make test`
-- [ ] B8 프록시 동작 시험 `internal/` — `make test PKG=./internal/kamalproxy`
+- [x] B6 시험 전용 빌드 `cmd/` `internal/` `Makefile` — `make build`, `make test PKG="./internal/agent ./internal/deploy/... ./cmd/liftoff-agent ./internal/dockerrt"`
+- [x] B8 프록시 동작 시험 `internal/` — `make test PKG=./internal/kamalproxy`
 - [ ] B12·B13 컨테이너와 풀 오류 `internal/` `cmd/` — `make test PKG=./internal/dockerrt`
 - [ ] B9 시각과 동기화 `internal/` — `make test`
 - [ ] B10 출력·JWT·종료 정리 `internal/` `test/e2e/` `Makefile` — `make test`, `make e2e RUN='^TestUserApp$'`
@@ -21,3 +21,4 @@
 - B6는 빌드 태그, B7은 종료 대기, B8은 가짜 Docker HTTP 서버로 검증한다.
 - B9는 고정 시각과 진행 확인, B10은 동작 검증과 외부 정리, B11은 마이그레이션한 DB 복제를 쓴다.
 - B12는 권한 상승 차단과 init만 적용하고 B13은 인증 정보를 가린 오류를 에이전트에만 남긴다.
+- B6에서 중단 지점과 관련 시험은 `liftoff_test`로 묶고, 기본 CI에서도 가짜 구현을 쓰도록 `internal/deploy/deploytest/`로 옮겨 시험에서만 가져온다.

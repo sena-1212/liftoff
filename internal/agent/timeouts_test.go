@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
@@ -26,7 +27,7 @@ func TestSwitchUsesTheRequestedDeployTimeout(t *testing.T) {
 			req := protocol.SwitchPayload{AppName: "blog", Container: "liftoff-blog-2", Port: 80, HealthPath: "/up", Host: "blog.localhost", DeployTimeout: tt.request}
 			server := newFakeServer(true, command(t, "c-switch", protocol.KindSwitch, req))
 			proxy := &fakeProxy{targets: []string{"liftoff-blog-1"}}
-			runAgent(t, server, &deploy.FakeRuntime{}, proxy, &deploy.FakeBuilder{}, 1)
+			runAgent(t, server, &deploytest.FakeRuntime{}, proxy, &deploytest.FakeBuilder{}, 1)
 
 			var info protocol.SwitchGrantInfo
 			if err := json.Unmarshal(server.grants[0].Info, &info); err != nil {
@@ -48,7 +49,7 @@ func TestSwitchUsesTheRequestedDeployTimeout(t *testing.T) {
 // 컨테이너를 지우는 명령(remove, sweep)의 종료 대기는 Runtime에 그대로 간다. sweep은 컨테이너마다 다른 값을 받고,
 // 값이 없는 컨테이너는 0(기본값)이다.
 func TestRemoveAndSweepPassTheStopTimeout(t *testing.T) {
-	runtime := &deploy.FakeRuntime{}
+	runtime := &deploytest.FakeRuntime{}
 	for _, id := range []int64{1, 2, 3, 4, 5} {
 		runtime.Start(context.Background(), deploy.ContainerSpec{Name: deploy.ContainerName("blog", id), AppID: 7, AppName: "blog"})
 	}
@@ -59,7 +60,7 @@ func TestRemoveAndSweepPassTheStopTimeout(t *testing.T) {
 			Remove:       []string{"liftoff-blog-3", "liftoff-blog-4"},
 			StopTimeouts: map[string]time.Duration{"liftoff-blog-3": 20 * time.Second, "liftoff-blog-4": 3 * time.Second}}),
 	)
-	runAgent(t, server, runtime, &fakeProxy{targets: []string{"liftoff-blog-5"}}, &deploy.FakeBuilder{}, 3)
+	runAgent(t, server, runtime, &fakeProxy{targets: []string{"liftoff-blog-5"}}, &deploytest.FakeBuilder{}, 3)
 
 	for _, id := range []string{"c-remove", "c-remove-default", "c-sweep"} {
 		if got := server.results[id]; got.Outcome != protocol.OutcomeOK {

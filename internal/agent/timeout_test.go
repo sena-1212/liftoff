@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 // hangingRuntime은 hang 이름의 컨테이너 실행·삭제가 ctx가 끝날 때까지 막히는 Runtime이다(응답하지 않는 Docker 데몬).
 type hangingRuntime struct {
-	*deploy.FakeRuntime
+	*deploytest.FakeRuntime
 	hang string
 }
 
@@ -143,7 +144,7 @@ func TestAgentStopsWaitingForHungCallAtCallTimeout(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				runtime := hangingRuntime{FakeRuntime: &deploy.FakeRuntime{}, hang: tc.hang}
+				runtime := hangingRuntime{FakeRuntime: &deploytest.FakeRuntime{}, hang: tc.hang}
 				for _, name := range []string{"liftoff-blog-1", "liftoff-blog-2"} {
 					runtime.FakeRuntime.Start(context.Background(), deploy.ContainerSpec{Name: name, AppID: 7, AppName: "blog"})
 				}
@@ -152,7 +153,7 @@ func TestAgentStopsWaitingForHungCallAtCallTimeout(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel() // 시험이 중간에 멈춰도 에이전트가 끝나야 synctest.Test가 돌아온다
 				a := &Agent{
-					Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Containers: runtime.FakeRuntime,
+					Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Containers: runtime.FakeRuntime,
 					Proxy: hangingProxy{fakeProxy: proxy, hang: tc.hang}, InstanceID: "agent-1",
 					Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 				}

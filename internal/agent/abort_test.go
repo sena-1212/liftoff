@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
@@ -67,7 +68,7 @@ func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFre
 
 	server := newFakeServer(granted, command(t, "c-abort", protocol.KindAbort, protocol.AbortPayload{Container: "liftoff-blog-2", AppName: "blog"}))
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: &deploy.FakeRuntime{}, Proxy: proxy,
+		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: &deploytest.FakeRuntime{}, Proxy: proxy,
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	if freezer != nil {
@@ -177,12 +178,12 @@ func TestRemoveUnpausesContainerThatIsTheTarget(t *testing.T) {
 	unpauseDelay = time.Millisecond
 	t.Cleanup(func() { unpauseDelay = oldDelay })
 
-	runtime := &deploy.FakeRuntime{}
+	runtime := &deploytest.FakeRuntime{}
 	runtime.Start(context.Background(), deploy.ContainerSpec{Name: container, AppID: 7, AppName: "blog"})
 	freezer := &fakeFreezer{}
 	server := newFakeServer(true, command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: container, AppName: "blog"}))
 	a := &Agent{
-		Server: server, Builder: &deploy.FakeBuilder{}, Runtime: runtime, Freezer: freezer,
+		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Freezer: freezer,
 		Proxy:      abortProxy{fakeProxy: &fakeProxy{targets: []string{container}}, freezer: freezer},
 		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

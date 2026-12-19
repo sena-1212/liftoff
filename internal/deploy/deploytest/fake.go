@@ -1,4 +1,4 @@
-package deploy
+package deploytest
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
 // 아래는 시험용 구현이다. 실제 Docker나 프록시 없이 흐름을 돌려 볼 때 쓴다.
@@ -18,28 +20,28 @@ type FakeBuilder struct {
 	ResolvedCommitSHA string
 
 	mu     sync.Mutex
-	builds []BuildRequest
+	builds []deploy.BuildRequest
 }
 
-func (b *FakeBuilder) Build(ctx context.Context, req BuildRequest) (BuildResult, error) {
+func (b *FakeBuilder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.builds = append(b.builds, req)
 	if b.Err != nil {
-		return BuildResult{CommitSHA: b.ResolvedCommitSHA}, b.Err
+		return deploy.BuildResult{CommitSHA: b.ResolvedCommitSHA}, b.Err
 	}
 	commitSHA := b.ResolvedCommitSHA
 	if commitSHA == "" {
 		commitSHA = req.CommitSHA
 	}
-	return BuildResult{Image: fmt.Sprintf("fake-image:%s-%d", commitSHA, req.DeploymentID), CommitSHA: commitSHA}, nil
+	return deploy.BuildResult{Image: fmt.Sprintf("fake-image:%s-%d", commitSHA, req.DeploymentID), CommitSHA: commitSHA}, nil
 }
 
 // Builds는 지금까지 받은 빌드 요청이다.
-func (b *FakeBuilder) Builds() []BuildRequest {
+func (b *FakeBuilder) Builds() []deploy.BuildRequest {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return append([]BuildRequest(nil), b.builds...)
+	return append([]deploy.BuildRequest(nil), b.builds...)
 }
 
 // FakeRuntime은 띄운 컨테이너를 메모리에만 적는다.
@@ -48,7 +50,7 @@ type FakeRuntime struct {
 	StartErr error
 
 	mu           sync.Mutex
-	containers   map[string]ContainerSpec
+	containers   map[string]deploy.ContainerSpec
 	stopTimeouts []time.Duration
 }
 
@@ -59,21 +61,21 @@ func (r *FakeRuntime) StopTimeouts() []time.Duration {
 	return append([]time.Duration(nil), r.stopTimeouts...)
 }
 
-func (r *FakeRuntime) Start(ctx context.Context, spec ContainerSpec) error {
+func (r *FakeRuntime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.containers == nil {
-		r.containers = map[string]ContainerSpec{}
+		r.containers = map[string]deploy.ContainerSpec{}
 	}
 	r.containers[spec.Name] = spec
 	return r.StartErr
 }
 
-func (r *FakeRuntime) Remove(ctx context.Context, name string, opts ...RemoveOption) error {
+func (r *FakeRuntime) Remove(ctx context.Context, name string, opts ...deploy.RemoveOption) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.containers, name)
-	r.stopTimeouts = append(r.stopTimeouts, ResolveRemoveOptions(opts).StopTimeout)
+	r.stopTimeouts = append(r.stopTimeouts, deploy.ResolveRemoveOptions(opts).StopTimeout)
 	return nil
 }
 
@@ -91,10 +93,10 @@ func (r *FakeRuntime) List(ctx context.Context, appID int64, appName string) ([]
 }
 
 // Containers는 지금 남아 있는 컨테이너다.
-func (r *FakeRuntime) Containers() map[string]ContainerSpec {
+func (r *FakeRuntime) Containers() map[string]deploy.ContainerSpec {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make(map[string]ContainerSpec, len(r.containers))
+	out := make(map[string]deploy.ContainerSpec, len(r.containers))
 	for name, spec := range r.containers {
 		out[name] = spec
 	}
@@ -108,17 +110,17 @@ type FakeProxy struct {
 
 	mu       sync.Mutex
 	targets  map[string][]string
-	requests []SwitchRequest
+	requests []deploy.SwitchRequest
 }
 
 // Requests는 Switch가 받은 요청을 부른 순서대로 돌려준다.
-func (p *FakeProxy) Requests() []SwitchRequest {
+func (p *FakeProxy) Requests() []deploy.SwitchRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]SwitchRequest(nil), p.requests...)
+	return append([]deploy.SwitchRequest(nil), p.requests...)
 }
 
-func (p *FakeProxy) Switch(ctx context.Context, req SwitchRequest) error {
+func (p *FakeProxy) Switch(ctx context.Context, req deploy.SwitchRequest) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.requests = append(p.requests, req)
@@ -142,26 +144,26 @@ func (p *FakeProxy) Targets(appName string) []string {
 // MemoryRecorder는 진행과 결과를 메모리에 적는다.
 type MemoryRecorder struct {
 	// CancelAfter가 있으면 그 단계가 끝났을 때 취소를 돌려준다.
-	CancelAfter Stage
+	CancelAfter deploy.Stage
 	// FinishErr가 있으면 Finished가 그 오류를 돌려준다.
 	FinishErr error
 
 	mu       sync.Mutex
-	stages   []Stage
-	finished []Result
+	stages   []deploy.Stage
+	finished []deploy.Result
 }
 
-func (m *MemoryRecorder) StageCompleted(ctx context.Context, stage Stage, result Result) error {
+func (m *MemoryRecorder) StageCompleted(ctx context.Context, stage deploy.Stage, result deploy.Result) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stages = append(m.stages, stage)
 	if m.CancelAfter == stage {
-		return ErrCanceled
+		return deploy.ErrCanceled
 	}
 	return nil
 }
 
-func (m *MemoryRecorder) Finished(ctx context.Context, result Result) error {
+func (m *MemoryRecorder) Finished(ctx context.Context, result deploy.Result) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.FinishErr != nil {
@@ -172,18 +174,18 @@ func (m *MemoryRecorder) Finished(ctx context.Context, result Result) error {
 }
 
 // Stages는 끝났다고 기록된 단계다.
-func (m *MemoryRecorder) Stages() []Stage {
+func (m *MemoryRecorder) Stages() []deploy.Stage {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]Stage(nil), m.stages...)
+	return append([]deploy.Stage(nil), m.stages...)
 }
 
 // Finished 결과 가운데 마지막 것을 돌려준다. 없으면 ok가 false다.
-func (m *MemoryRecorder) Last() (Result, bool) {
+func (m *MemoryRecorder) Last() (deploy.Result, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.finished) == 0 {
-		return Result{}, false
+		return deploy.Result{}, false
 	}
 	return m.finished[len(m.finished)-1], true
 }

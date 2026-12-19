@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
@@ -36,7 +37,7 @@ func TestStartPullsBeforeGrant(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				server := newFakeServer(true)
-				runtime := &deploy.FakeRuntime{}
+				runtime := &deploytest.FakeRuntime{}
 				a := &Agent{Server: server, Runtime: runtime, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 				attempts := 0
 				if test.hasPuller {
@@ -73,7 +74,7 @@ func TestStartReportsDefinitePullFailure(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				server := newFakeServer(true)
-				runtime := &deploy.FakeRuntime{}
+				runtime := &deploytest.FakeRuntime{}
 				var attemptTimes []time.Duration
 				started := time.Now()
 				pull := imagePullFunc(func(_ context.Context, _ string) error {

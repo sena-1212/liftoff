@@ -125,8 +125,7 @@ type Agent struct {
 	MaxBuilds     int
 	InstanceID    string
 	Log           *slog.Logger
-	// Hold는 시험 전용 중단 지점이다. 정해진 지점에서 불리고, 돌아올 때까지 그 명령의 실행이 멈춘다.
-	Hold func(ctx context.Context, point string)
+	testHooks
 
 	mu      sync.Mutex
 	running map[string]bool // 명령 ID → 빌드 여부
@@ -195,12 +194,6 @@ func (a *Agent) Run(ctx context.Context) {
 		}
 	}
 	a.wg.Wait()
-}
-
-func (a *Agent) hold(ctx context.Context, point string) {
-	if a.Hold != nil {
-		a.Hold(ctx, point)
-	}
 }
 
 func (a *Agent) pollRequest(maxCommands, maxBuilds int) protocol.PollRequest {

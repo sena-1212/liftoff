@@ -262,6 +262,7 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"commands":[{"id":"prune","kind":"prune","payload":{"app_id":42,"app_name":"blog","keep":["sha256:keep"]}}]}`)
 		case "POST /agent/v1/commands/prune/grant":
+			granted.Store(true) // 허락할 때 생긴 이미지는 미리 정한 삭제 후보에 없다.
 			fmt.Fprint(w, `{"granted":true}`)
 		case "POST /agent/v1/commands/prune/result":
 			var got protocol.ResultRequest
@@ -287,12 +288,6 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	a := &agent.Agent{
 		Server: agent.NewHTTPServer(cli.DaemonHost(), ""), ImagePruner: NewRuntime(cli, "proxy", Limits{}, log), Log: log,
-		Hold: func(_ context.Context, point string) {
-			if point == "granted" {
-				// 허락 응답 뒤 새 라벨 이미지가 생긴다. 허락 전에 정한 후보가 아니므로 지우지 않는다.
-				granted.Store(true)
-			}
-		},
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	done := make(chan struct{})
