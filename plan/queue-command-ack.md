@@ -1,0 +1,43 @@
+## 바뀌는 파일
+
+- 전달·저장 — `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/store/migrations/0015_command_ack.sql`, `internal/store/migrations/0016_command_ack_index.sql`, `docs/operations.md`
+- 소비자 — `internal/api/api.go`, `internal/api/actions.go`, `internal/api/agent.go`, `internal/remote/runner.go`, `internal/remote/remote.go`, `internal/remote/queue.go`, `cmd/liftoff-server/main.go`
+- 검증 — `internal/store/migrate_upgrade_test.go`, `internal/queue/redeliver_test.go`, `internal/api/limits_test.go`, `internal/remote/runner_db_test.go`, `internal/remote/commands_db_test.go`, `internal/remote/container_db_test.go`, `internal/remote/external_build_db_test.go`, `internal/remote/external_build_recovery_db_test.go`
+
+## 작업 순서
+
+- [ ] A-1. 소비자별 인터페이스로 바꾸고 큐 설정은 조립할 때 넘긴다. `internal/api/api.go`, `internal/api/actions.go`, `internal/api/agent.go`, `internal/remote/runner.go`, `internal/remote/remote.go`, `internal/remote/queue.go`, `cmd/liftoff-server/main.go`, `internal/remote/runner_db_test.go`, `internal/remote/container_db_test.go`, `internal/remote/external_build_db_test.go`, `internal/remote/external_build_recovery_db_test.go` — `make test PKG='./internal/api/ ./internal/remote/ ./cmd/liftoff-server/'`
+- [ ] A-2. 열과 부분 인덱스를 추가한다. 새 형식의 보고·재전달을 처리하되 최초 전달은 기존 형식을 유지한다. 교체·복구 절차를 적는다. `internal/store/migrations/0015_command_ack.sql`, `internal/store/migrations/0016_command_ack_index.sql`, `internal/store/migrate_upgrade_test.go`, `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/queue/redeliver_test.go`, `docs/operations.md` — `make test PKG='./internal/store/ ./internal/queue/'`
+- [ ] B. 전 서버가 A인 것을 확인한 뒤 별도 PR·커밋으로 최초 전달을 전환하고 기존 시각 비교 경로와 시험의 1µs 보정을 지운다. `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/queue/redeliver_test.go`, `internal/store/migrate_upgrade_test.go`, `internal/api/limits_test.go`, `internal/remote/runner_db_test.go`, `internal/remote/commands_db_test.go`, `docs/operations.md` — `make test`
+
+## 테스트
+
+- `make dev-up` 후 각 항목의 검사를 다시 돌려 통과해야 체크한다. `storetest.Freeze`와 `Clock.Advance`, 응답 폐기·실행 완료 신호를 쓴다. 고정 대기나 내부 열 값으로 판정하지 않는다.
+- 같은 시각, 시계 역행 후 원래 시각 복귀, 만료 정각의 보고, 자리 0에서 보고한 뒤 목록에서 빠져도 기한 후 같은 ID가 오지 않아야 한다. 다른 머신·인스턴스의 보고는 무효다.
+- 빈 목록·누락, 만료 직전·정각·재임대 직후, 반복 유실 뒤 `ErrAgentLost`, 허락·완료·무효·세대 교체를 확인한다. 같은 DB의 두 서버가 동시에 폴링해도 한 기한에 한 번만 받는다.
+- 폴링 결과와 후속 작업 획득으로 전체·빌드 자리, 재전달 우선순위와 순서를 확인한다. HTTP 보고와 빌드·시작·전환 응답 유실 뒤 같은 ID로 한 번씩 실행해 배포 성공까지 본다.
+- 0014에서 진행 중인 명령을 둔 채 동시 업그레이드한다. 구버전↔A, A↔B가 전달·보고·재시도를 나눠 맡는 경우와 B→A 복귀를 검증한다. 이력이 많은 시험 DB에서 `EXPLAIN (ANALYZE, BUFFERS)`로 후보 조회 비용을 별도 점검한다.
+
+## 결정·메모
+
+- 리뷰 대상은 폴링 응답 유실 판정이다. 현재 `reported_at = delivered_at`은 고정 시계나 역행 후 같은 시각에 다시 보고하면 참이다. 초안의 보고 여부만으로는 매 폴링마다 재시도하므로 전달 시도마다 기한도 둔다.
+- 최초 전달은 `delivered`, `acknowledged=false`, `ack_deadline=DB 현재 시각 + min(2초, CommandSilence/2)`로 기록한다. 2초는 평소 폴링 0.5초와 오류 후 대기 1초를 고려한 제안이다. 기본 침묵 한도는 20초다.
+- 같은 머신·인스턴스의 `Running` 보고를 자리 계산 전에 일괄 반영한다. 한 번 확인하면 목록에서 빠져도 유지한다. 기한이 지나도 재선점 전에 들어온 보고가 우선이다. 실행 허락·완료는 상태 전이로 제외한다. ACK는 명령 수신만 뜻하며 성공은 기존 결과 API로 확정한다.
+- 같은 인스턴스의 미허락 `delivered` 중 미확인이고 `ack_deadline <= DB 현재 시각`이며 침묵 한도 안인 것만 같은 ID로 재전달한다. 기한만 갱신한다. 같은 ID의 늦은 보고도 수신 증거이므로 시도 번호는 보내지 않는다. `reported_at`은 최초 전달과 실제 보고에만 적어 반복 유실로 `WaitCommand` 종료가 밀리지 않게 한다. DB 시계 역행은 만료를 늦출 수 있다.
+- 머신 행 잠금 뒤 같은 트랜잭션에서 보고, 만료 건 선점, 신규 전달, 잔여량 기록을 끝낸다. 빌드·기타별 `LIMIT`, `created_at, id` 순서, `FOR UPDATE SKIP LOCKED`와 조건부 `UPDATE RETURNING`을 쓴다. 실패 시 전부 롤백한다. 앱 잠금·세대 검사·실행 허락은 유지한다.
+- 0015는 두 열을 NULL 허용으로 추가한다. 0016은 미확인 전달 건의 머신·인스턴스·기한 부분 인덱스를 별도 마이그레이션에서 트랜잭션 없이 `CREATE INDEX CONCURRENTLY`로 만든다. 실패 시 무효 인덱스를 확인·제거한 뒤 재시도한다. 과거 시각으로 ACK를 복원하지 않는다.
+- A는 기한이 없고 ACK도 없는 기존 건에만 종전 처리를 유지하고 모든 실행 보고에 ACK를 함께 쓴다. 구버전이 남아 있는 동안 기존 결함은 남는다. A는 기한이 있는 건에 새 규칙만 적용한다. 구버전은 ACK를 기록하지 못하므로 B와 섞지 않는다.
+- B는 기존 전달 건의 확인 여부가 불명확하면 재전달하지 않는다. 보고·허락·결과는 계속 받고 실제 유실은 침묵 한도 후 기존 복구 절차로 넘긴다. B에서 A까지는 열을 유지한 채 복귀한다. 그 이전 버전이나 Down은 새 형식의 진행 건과 의존 서버를 모두 정리한 뒤에만 허용한다.
+- API는 배포 요청용 `DeploymentRequests` 4개 메서드와 에이전트용 `AgentCommands`의 `Poll/Grant/FinishCommand`를 분리해 주입한다. 에이전트의 `agent.Server`는 유지한다. Executor는 `ExecutionQueue`의 `CreateCommand/WaitCommandWithin/StageCompleted/Finish`만 쓴다. Runner는 `RunnerQueue`에 차례·배포·복구·정리와 Executor에 필요한 메서드만 조합한다. 임대 갱신 주기·재시작 간격·외부 빌드 설정은 조립부에서 정한다. 소비자는 큐의 공개 값·오류만 공유하며 SQL과 구체 큐에 의존하지 않는다.
+- 범위 밖은 에이전트 통신 형식 변경, 별도 ACK 호출, 외부 브로커 도입, 실행 자체의 정확히 한 번 보장, 배포 순서·빌드·배치 정책 변경이다.
+
+근거 6건은 모두 수신 후 일정 기간 재수신을 막고 확인이 없으면 다시 받을 수 있게 한다. 연도는 발행·갱신·검토 기준이다.
+
+| 지역·연도 | 자료 | 확인한 동작 |
+|---|---|---|
+| 미국 2022 | [Google Pub/Sub](https://cloud.google.com/blog/products/data-analytics/cloud-pub-sub-exactly-once-delivery-feature-is-now-ga/) | ACK 성공 뒤 재전달을 막고 기한 만료나 NACK 때 재전달한다. |
+| 미국 2023 | [AWS SQS](https://aws.amazon.com/blogs/apn/understanding-amazon-sqs-and-aws-lambda-event-source-mapping-for-efficient-message-processing/) | 처리 성공 시 삭제하며 삭제하지 않으면 숨김 시간이 끝난 뒤 다시 보인다. |
+| 미국 2026 | [Azure Service Bus](https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-transfers-locks-settlement) | Peek-Lock에서 Complete로 제거하고 잠금 만료 시 다시 전달한다. |
+| 중국 2026 | [Alibaba Cloud RocketMQ](https://www.alibabacloud.com/help/en/apsaramq-for-rocketmq/cloud-message-queue-rocketmq-5-x-series/developer-reference/consumption-retries) | SimpleConsumer가 InvisibleDuration 안에 결과를 보내지 않으면 재시도한다. |
+| 일본 2022 | [Classmethod 실험](https://dev.classmethod.jp/articles/check-sqs-visibility-timeout-behavior/) | SQS Standard와 FIFO에서 숨김 시간 전후의 재수신과 후속 메시지 순서를 실측했다. |
+| 프랑스 2025 | [Scaleway Queues](https://www.scaleway.com/en/docs/queues/quickstart/) | 수신해도 자동 삭제하지 않으며 숨김 시간 동안 같은 소비자도 다시 받을 수 없다. |
