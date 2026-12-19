@@ -24,7 +24,7 @@
   - 헬스체크 실패는 `TestPauseStaysAfterFailedRollback`처럼 `HealthHeld`로 첫 컨테이너에만 `ready-now`를 보내고, 같은 SHA를 다시 배포할 때 기본 제한 시간으로 복원한다.
   - 파일: `test/e2e/rollback_test.go`
   - 확인: `make e2e RUN='^TestRedeploySucceededDeployment$'`, `make e2e RUN='^TestRedeployFailedDeployment$'`.
-- [ ] 5. **서버 두 대.** 같은 DB를 쓰는 두 서버에 다시 배포와 다른 SHA의 push를 동시에 보낸다. 선행 빌드가 잡히면 한 신호로 두 요청을 시작한다. 두 응답과 이력을 확인한 뒤 빌드를 푼다.
+- [x] 5. **서버 두 대.** 같은 DB를 쓰는 두 서버에 다시 배포와 다른 SHA의 push를 동시에 보낸다. 선행 빌드가 잡히면 한 신호로 두 요청을 시작한다. 두 응답과 이력을 확인한 뒤 빌드를 푼다.
   - 파일: `test/e2e/cluster_test.go`
   - 확인: `make e2e RUN='^TestTwoServersRedeployAndPushKeepOneQueued$'`.
 - [ ] 6. **문서와 회귀 확인.** 기존 요구 13과 완료 기준 14의 대상·거절 조건을 새 spec으로 연결한다. 운영 안내에 커밋 선택, 대기 교체, 롤백 중 거절, 멈춤 유지와 서버 교체 절차를 적는다.

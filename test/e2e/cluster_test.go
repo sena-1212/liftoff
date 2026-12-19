@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -193,6 +195,89 @@ func TestSupersedeKeepsOnlyLastPush(t *testing.T) {
 	if b, sw := s.commandCount(id4, "build"), s.commandCount(id4, "switch"); b != 1 || sw != 1 {
 		t.Fatalf("last deployment has %d build and %d switch commands, want 1 and 1", b, sw)
 	}
+}
+
+// 다시 배포 요구 5: 같은 DB를 쓰는 서버 두 대에 다시 배포와 다른 커밋의 push를 동시에 보내면 둘 다 접수되지만,
+// 어느 쪽이 먼저 잠그든 대기 기록은 하나만 남고 다른 하나는 건너뜀이 된다. 앞선 배포가 끝난 뒤 대기 기록만 실행된다.
+func TestTwoServersRedeployAndPushKeepOneQueued(t *testing.T) {
+	s := newSystem(t, systemOptions{servers: 2})
+	serverA, serverB := s.servers[0].url, s.servers[1].url
+	repo := newRepo(t)
+	v1 := repo.commitApp(sampleConfig{})
+	app := s.registerApp(repo, appPort, appHealthPath)
+	source := s.deployed(app, repo, v1)
+
+	s.hold("build")
+	running := s.push(repo, repo.commit("second"))
+	eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(running) })
+
+	v3 := repo.commit("third")
+	var (
+		redeployStatus int
+		redeployBody   map[string]any
+		redeployErr    error
+		pushed         hookResult
+		pushErr        error
+	)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		redeployStatus, redeployBody, redeployErr = s.postTo(serverA, fmt.Sprintf("/apps/%s/deployments/%d/redeploy", app, source))
+	})
+	wg.Go(func() {
+		<-start
+		pushed, pushErr = s.pushTo(serverB, repo, v3, uniqueName("delivery"))
+	})
+	close(start)
+	wg.Wait()
+	if redeployErr != nil || redeployStatus != http.StatusAccepted {
+		t.Fatalf("redeploy via server A: %d %v %v, want 202", redeployStatus, redeployBody, redeployErr)
+	}
+	if pushErr != nil || pushed.Status != http.StatusAccepted || len(pushed.DeploymentIDs) != 1 {
+		t.Fatalf("push via server B: %+v %v, want 202 with one deployment", pushed, pushErr)
+	}
+	redeployID, pushID := actionID(t, redeployBody), pushed.DeploymentIDs[0]
+
+	statuses := map[int64]string{running: s.record(app, running).Status, redeployID: s.record(app, redeployID).Status, pushID: s.record(app, pushID).Status}
+	waiting, waitingSHA, skipped := redeployID, v1, pushID
+	if statuses[pushID] == "queued" {
+		waiting, waitingSHA, skipped = pushID, v3, redeployID
+	}
+	if statuses[running] != "running" || statuses[waiting] != "queued" || statuses[skipped] != "skipped" {
+		t.Fatalf("while the build is held: %v (running %d, redeploy %d, push %d), want one queued and one skipped",
+			statuses, running, redeployID, pushID)
+	}
+
+	s.release("build")
+	first := s.waitStatus(app, running, "succeeded", deployWait)
+	last := s.waitStatus(app, waiting, "succeeded", deployWait)
+	if first.FinishedAt == nil || last.StartedAt == nil || last.StartedAt.Before(*first.FinishedAt) {
+		t.Fatalf("the queued deployment started at %v, before the running one finished at %v", last.StartedAt, first.FinishedAt)
+	}
+	wantAnswer(t, app, waitingSHA, waiting)
+	if got := s.record(app, skipped).Status; got != "skipped" || s.commandCount(skipped, "build") != 0 {
+		t.Fatalf("skipped deployment %d is %s with %d build commands", skipped, got, s.commandCount(skipped, "build"))
+	}
+}
+
+// postTo는 serverURL의 서버에 운영자 토큰으로 본문 없는 POST를 보낸다. 고루틴에서 부를 수 있게 오류를 돌려준다.
+func (s *system) postTo(serverURL, path string) (int, map[string]any, error) {
+	req, err := http.NewRequest(http.MethodPost, serverURL+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.operatorToken)
+	resp, err := appClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, body, nil
 }
 
 // 기준 16: Liftoff 서버를 모두 멈춰도 앱은 계속 응답한다. 다시 켜면 그 전에 대기 중이던 작업이 실행되고
