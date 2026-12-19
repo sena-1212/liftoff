@@ -5,6 +5,7 @@ import {
   type Query,
   QueryCache,
   QueryClient,
+  type QueryKey,
   queryOptions,
   useMutation,
   useQueryClient,
@@ -21,6 +22,7 @@ import {
   listRepositories,
   listUsers,
   logout,
+  type Me,
   type NewApp,
   type Status,
   type StatusAction,
@@ -43,6 +45,9 @@ export const usersQuery = (status: Status, page: number) =>
 const IN_PROGRESS = new Set(['queued', 'running', 'verifying']);
 export const isDeploying = (apps: Apps | undefined) =>
   apps?.apps.some(({ last_deployment: last }) => last && IN_PROGRESS.has(last.status)) ?? false;
+
+/** 같은 조회가 이어서 실패한 횟수. 성공하면 지운다. */
+const failures = new WeakMap<object, number>();
 
 export const appsQuery = queryOptions({
   queryKey: ['apps'],
@@ -77,9 +82,16 @@ export const branchesQuery = (fullName: string) =>
     ...GITHUB,
   });
 
+/** 내 정보 밖의 조회는 모두 로그인한 사람의 것이다. 읽던 중이던 것은 취소되고, 늦게 온 응답은 버려진다. */
+function clearPrivateData(client: QueryClient): void {
+  client.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== meQuery.queryKey[0] });
+}
+
 export function createQueryClient(): QueryClient {
   // 로그인이 끝났거나 관리자가 아니게 되면 내 정보를 다시 읽어, 맞는 화면으로 옮긴다.
-  const recheckMe = (error: Error) => {
+  // 내 정보를 확인하다 받은 오류는 확인을 다시 부르지 않는다. 그러면 막힌 동안 계속 되풀이한다.
+  const recheckMe = (error: Error, query?: { queryKey: QueryKey }) => {
+    if (query?.queryKey[0] === meQuery.queryKey[0]) return;
     if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
       client.invalidateQueries(meQuery);
     }
@@ -96,8 +108,10 @@ export function createQueryClient(): QueryClient {
   };
   const client: QueryClient = new QueryClient({
     queryCache: new QueryCache({
-      onError: (error) => {
-        recheckMe(error);
+      onSuccess: (_, query) => failures.delete(query),
+      onError: (error, query) => {
+        failures.set(query, (failures.get(query) ?? 0) + 1);
+        recheckMe(error, query);
         rereadParent(error);
       },
     }),
@@ -111,7 +125,22 @@ export function createQueryClient(): QueryClient {
       queries: {
         retry: (count, error) => count < 1 && !(error instanceof ApiError && error.status < 500),
       },
+      // 오프라인이어도 바로 보내 실패를 보인다. 기본값은 연결될 때까지 미뤄 두었다가,
+      // 다른 관리자가 이미 처리했을 수 있는데도 다시 연결되면 사용자가 모르는 새 실행한다.
+      mutations: { networkMode: 'always' },
     },
+  });
+
+  // 다른 사람으로 바뀌었거나 로그아웃되면, 앞사람의 목록이 새 사람의 화면에 남지 않게 한다.
+  let identity: string | null | undefined;
+  client.getQueryCache().subscribe((event) => {
+    const { query } = event as { query: Query };
+    if (event.type !== 'updated' || event.action.type !== 'success') return;
+    if (query.queryKey[0] !== meQuery.queryKey[0]) return;
+    const next = (query.state.data as Me | null | undefined)?.login ?? null;
+    const previous = identity;
+    identity = next;
+    if (previous !== undefined && previous !== next) clearPrivateData(client);
   });
   return client;
 }
@@ -136,9 +165,7 @@ export function useLogout(onLoggedOut: () => void) {
     onSuccess: async () => {
       // 늦게 도착한 이전 응답이 로그인한 화면을 되살리지 않게 한다.
       await client.cancelQueries();
-      client.removeQueries({ queryKey: ['users'] });
-      client.removeQueries(appsQuery);
-      client.removeQueries({ queryKey: ['github'] });
+      clearPrivateData(client);
       client.setQueryData(meQuery.queryKey, null);
       onLoggedOut();
     },

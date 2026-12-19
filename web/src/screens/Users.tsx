@@ -56,7 +56,7 @@ export function Users() {
           <Tab key={s} value={s} label={USER_STATUS[s]} panelId="users" />
         ))}
       </TabList>
-      <UserList key={status} status={status} />
+      <UserList key={`${me.data.login}/${status}`} status={status} />
     </AppFrame>
   );
 }

@@ -13,7 +13,13 @@ HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
 // jsdom은 스크롤하지 못하고 오류만 남긴다.
 window.scrollTo = () => undefined;
 
+// testing-library는 `jest`가 있어야 vitest의 가짜 시계를 알아보고, 기다리는 동안 시계를 흘려 보낸다.
+Object.assign(globalThis, {
+  jest: { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) },
+});
+
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });

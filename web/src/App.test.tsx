@@ -1,4 +1,4 @@
-import { focusManager } from '@tanstack/react-query';
+import { focusManager, onlineManager } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ComponentType } from 'react';
 import { createMemoryRouter, type RouteObject } from 'react-router';
@@ -19,9 +19,8 @@ function open(path = '/', from = routes) {
   const router = createMemoryRouter(from, { initialEntries: [path] });
   const queryClient = createQueryClient();
   // 다시 시도하기 전의 기다림만 없앤다. 다시 시도하는 조건은 실제와 같다.
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-  });
+  const defaults = queryClient.getDefaultOptions();
+  queryClient.setDefaultOptions({ ...defaults, queries: { ...defaults.queries, retryDelay: 0 } });
   render(<App router={router} queryClient={queryClient} />);
   return router;
 }
@@ -499,6 +498,100 @@ describe('로그아웃', () => {
   });
 });
 
+describe('내 정보 확인과 로그인한 사람', () => {
+  const other = { ...me('approved'), login: 'moon-dev' };
+  const appsReply = (...names: string[]) => ({
+    status: 200,
+    body: { apps: names.map((name) => app(name, `haneul-dev/${name}`)), limit: 3, count: 1 },
+  });
+  const article = (name: string) => screen.findByRole('article', { name });
+  /** 요청을 받은 순서대로 쌓아 두고, 하나씩 답한다. */
+  const hold = () => {
+    const signals: AbortSignal[] = [];
+    const answers: ((reply: ReturnType<typeof appsReply>) => void)[] = [];
+    server.override.set('GET /api/apps', (_, init) => {
+      if (init?.signal) signals.push(init.signal);
+      return new Promise((resolve) => answers.push(resolve));
+    });
+    return { signals, answers };
+  };
+
+  beforeEach(() => {
+    refetchOnWindowReturn();
+    return () => focusManager.setEventListener(() => undefined);
+  });
+
+  test('내 정보 확인이 403으로 막혀도 스스로 되풀이해 부르지 않는다', async () => {
+    let checks = 0;
+    server.override.set('GET /api/me', () => {
+      checks += 1;
+      // 되풀이하면 끝없이 이어지지 않게, 여섯 번째에 로그인 전으로 끝낸다.
+      return checks < 6
+        ? { status: 403, body: { error: { code: 'forbidden', message: 'forbidden' } } }
+        : { status: 401, body: { error: { code: 'not_logged_in', message: 'x' } } };
+    });
+    open();
+    await screen.findByText(/^서버에 연결할 수 없어요/);
+    expect(checks).toBe(1);
+  });
+
+  test('다른 사람으로 바뀌면 앞사람의 앱 목록은 새 응답이 오기 전에 보이지 않고, 읽던 요청은 취소한다', async () => {
+    server.me = me('approved');
+    server.apps = [app('a-app', 'haneul-dev/a-app')];
+    open();
+    await article('a-app');
+    const { signals, answers } = hold();
+    server.me = other;
+    comeBack();
+    await screen.findAllByText('moon-dev');
+    await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
+    // 앞사람 때 읽던 요청은 취소되어, 늦게 답이 와도 쓰이지 않는다.
+    expect(signals[0]?.aborted).toBe(true);
+    answers[0]?.(appsReply('a-app'));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    expect(screen.queryByRole('article')).toBeNull();
+    answers[1]?.(appsReply('b-app'));
+    await article('b-app');
+    expect(screen.queryByRole('article', { name: 'a-app' })).toBeNull();
+  });
+
+  test('로그아웃된 뒤 다른 사람이 로그인해도 앞사람의 앱 목록은 보이지 않는다', async () => {
+    server.me = me('approved');
+    server.apps = [app('a-app', 'haneul-dev/a-app')];
+    open();
+    await article('a-app');
+    server.me = null;
+    comeBack();
+    await landing();
+    const { answers } = hold();
+    server.me = other;
+    comeBack();
+    await heading('앱');
+    await waitFor(() => expect(answers).toHaveLength(1));
+    expect(screen.queryByRole('article')).toBeNull();
+    answers[0]?.(appsReply('b-app'));
+    await article('b-app');
+  });
+
+  test('다른 사람으로 바뀌면 앞사람이 고른 저장소와 입력은 남지 않는다', async () => {
+    server.me = me('approved');
+    server.installations = [installation(1, 'haneul-dev')];
+    server.repositories = {
+      1: { repositories: [repository(12, 'haneul-dev/my-app')], truncated: false },
+    };
+    server.branches = { 'haneul-dev/my-app': { branches: ['main'], truncated: false } };
+    open('/apps/new');
+    fireEvent.click(await screen.findByRole('radio', { name: 'my-app' }));
+    await screen.findByRole('textbox', { name: '앱 이름' });
+    server.me = other;
+    server.override.set('GET /api/github/installations', () => new Promise(() => undefined));
+    comeBack();
+    await screen.findAllByText('moon-dev');
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: '앱 이름' })).toBeNull();
+  });
+});
+
 const Received = () => <h1>받은 화면</h1>;
 
 describe('사용자 화면의 파일', () => {
@@ -663,6 +756,29 @@ describe('사용자', () => {
     await click('waiting-user 승인');
     expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
     expect(screen.getByText('waiting-user')).toBeTruthy();
+  });
+
+  test('오프라인에서 누른 승인은 미루지 않고 바로 보내 실패를 알리고, 다시 연결돼도 보내지 않는다', async () => {
+    const posts = () => server.requests.filter((r) => r.startsWith('POST')).length;
+    open('/admin/users');
+    const approve = await button('waiting-user 승인');
+    server.override.set('POST /api/admin/users/4/approve', () => {
+      throw new TypeError('Failed to fetch');
+    });
+    onlineManager.setOnline(false);
+    try {
+      fireEvent.click(approve);
+      expect(
+        (await screen.findAllByText(/waiting-user 사용자의 상태를 변경하지 못했습니다/)).length,
+      ).toBeGreaterThan(0);
+      expect(posts()).toBe(1);
+      server.override.clear();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    await screen.findByText('waiting-user');
+    expect(posts()).toBe(1);
+    expect(server.users[3]?.status).toBe('pending');
   });
 
   test('보던 중에 관리자가 아니게 되면 /로 보낸다', async () => {

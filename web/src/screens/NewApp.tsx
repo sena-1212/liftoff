@@ -58,7 +58,8 @@ export function NewApp() {
     return <Navigate to="/" replace />;
   }
   if (!me.data) return <Loading />;
-  return <Source me={me.data} />;
+  // 다른 사람으로 바뀌면 앞사람이 고른 계정과 저장소가 남지 않게 새로 시작한다.
+  return <Source key={me.data.login} me={me.data} />;
 }
 
 function Source({ me }: { me: Me }) {
