@@ -20,7 +20,7 @@
 - [x] 3. **사용자 앱.** `TestAccess`의 준비를 공유해 `TestBeforeBuildRedeploy`를 만든다. 승인 취소와 저장소 접근 상실은 자동 배포의 실패 이유와 비교한다. `TestUserApp`에서 브랜치가 앞선 경우에 이어 서비스 중인 SHA도 다시 배포해 새 기록이 서비스하는지 본다.
   - 파일: `internal/appaccess/access_test.go`, `test/e2e/userapps_test.go`
   - 확인: `make test PKG=./internal/appaccess/ RUN='BeforeBuild|^TestAccess$'`, `make e2e RUN='^TestUserApp$'`.
-- [ ] 4. **서비스 전환과 실패.** 성공·실패 원본 모두 선행 전환을 붙잡은 뒤 다시 배포를 요청한다. 후행 빌드에 걸어 둔 대기는 선행 전환을 풀고 실행 순서를 확인한 뒤 푼다. 서비스 중인 자동 배포의 성공 전환은 대기 사례와 분리한다.
+- [x] 4. **서비스 전환과 실패.** 성공·실패 원본 모두 선행 전환을 붙잡은 뒤 다시 배포를 요청한다. 후행 빌드에 걸어 둔 대기는 선행 전환을 풀고 실행 순서를 확인한 뒤 푼다. 서비스 중인 자동 배포의 성공 전환은 대기 사례와 분리한다.
   - 헬스체크 실패는 `TestPauseStaysAfterFailedRollback`처럼 `HealthHeld`로 첫 컨테이너에만 `ready-now`를 보내고, 같은 SHA를 다시 배포할 때 기본 제한 시간으로 복원한다.
   - 파일: `test/e2e/rollback_test.go`
   - 확인: `make e2e RUN='^TestRedeploySucceededDeployment$'`, `make e2e RUN='^TestRedeployFailedDeployment$'`.
