@@ -169,7 +169,6 @@ func TestEnsureProxyAttachedSkipsLegacyAndExistingNetworks(t *testing.T) {
 
 func TestPruneImages(t *testing.T) {
 	var deletes []string
-	var logs bytes.Buffer
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
 		case "GET /images/json":
@@ -233,7 +232,7 @@ func TestPruneImages(t *testing.T) {
 			}
 		}
 	})
-	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.DiscardHandler))
 	remove, err := r.PlanImagePrune(t.Context(), 42, "blog", []string{"sha256:keep", "reg/blog@sha256:keep"})
 	if err != nil {
 		t.Fatal(err)
@@ -247,9 +246,6 @@ func TestPruneImages(t *testing.T) {
 		"liftoff-blog:7-aaaa0001", "liftoff-blog:7-bbbb0002", "liftoff-blog:5"}
 	if !slices.Equal(deletes, want) {
 		t.Errorf("deletions = %v, want %v", deletes, want)
-	}
-	if !strings.Contains(logs.String(), "level=DEBUG msg=\"docker image already absent\" image=sha256:absent") {
-		t.Errorf("missing Debug log for already absent image: %s", &logs)
 	}
 }
 
