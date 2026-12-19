@@ -661,64 +661,30 @@ func newFrozenBlogServer(t *testing.T) (*httptest.Server, *store.Store, string) 
 	return srv, st, dsn
 }
 
-// lockBlog는 다른 연결에서 blog 앱 행을 잠그고, 그 연결의 pid와 잠금을 푸는 함수를 돌려준다.
-func lockBlog(t *testing.T, dsn string) (int, func()) {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close(ctx) })
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pid int
-	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM apps WHERE name = 'blog' FOR NO KEY UPDATE`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
-	return pid, func() {
-		if err := tx.Commit(ctx); err != nil {
-			t.Error(err)
-		}
-	}
+// resumeFirst는 실제 큐를 감싸, 핸들러가 앱을 읽은 뒤 다시 배포 접수에 들어온 순간 다른 요청의 재개(마지막 커밋 배포
+// 지정)가 먼저 확정된 상황을 만든다. 재개를 실제 큐로 끝낸 뒤 원래 요청을 그대로 위임한다.
+type resumeFirst struct {
+	*queue.Queue
+	resumed    *int64
+	resumedErr error
 }
 
-// waitBlockedBehind는 holder가 쥔 잠금 뒤에 n개의 연결이 줄 설 때까지 기다린다(queue 시험의 waitBlocked와 같다).
-func waitBlockedBehind(t *testing.T, dsn string, holder, n int) {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var blocked int
-		if err := conn.QueryRow(ctx, `
-			WITH first AS (
-				SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)))
-			SELECT count(*) FROM pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND pg_blocking_pids(pid) && (ARRAY(SELECT pid FROM first) || $1::int)`,
-			holder).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-		if blocked >= n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d connections wait behind the lock, want %d", blocked, n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+func (r *resumeFirst) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, bool, error) {
+	r.resumed, r.resumedErr = r.ResumeAutoDeploy(ctx, appID, true)
+	return r.Queue.RequestRedeploy(ctx, appID, sourceID)
 }
 
-// 다시 배포 요구 6: 다시 배포의 202 응답은 접수와 같은 앱 잠금 안에서 본 멈춤 여부를 준다. 다시 배포 요청이 앱을 읽은 뒤
-// 다른 요청의 재개가 먼저 확정되면, 다시 배포는 재개가 만든 자동 배포를 건너뛰고 멈추지 않았다고 답한다.
+// 다시 배포 요구 6: 다시 배포의 202 응답은 접수할 때 본 멈춤 여부를 준다. 다시 배포 요청이 앱을 읽은 뒤 다른 요청의
+// 재개가 먼저 확정되면, 다시 배포는 재개가 만든 자동 배포를 건너뛰고 멈추지 않았다고 답한다.
 func TestRedeployReportsPauseSeenWhenAccepted(t *testing.T) {
-	srv, st, dsn := newFrozenBlogServer(t)
+	st, _ := storetest.New(t)
+	storetest.Freeze(st)
+	requests := &resumeFirst{Queue: queue.New(st, "api")}
+	server := api.New(st, requests, []byte(testSecret), testOperatorToken, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := httptest.NewServer(server.Handler())
+	t.Cleanup(srv.Close)
+	registerBlog(t, srv)
+	pushBlog(t, srv, sha1)
 	q := agentQueue(t, st)
 	releaseTurn(t, q, serveTwo(t, srv, q))
 	if status, body := postJSON(t, srv.URL+"/apps/blog/rollbacks", `{"deployment_id":1}`); status != http.StatusAccepted {
@@ -726,35 +692,20 @@ func TestRedeployReportsPauseSeenWhenAccepted(t *testing.T) {
 	}
 	finishNext(t, q, deploy.Result{Outcome: deploy.Succeeded})
 	pushBlog(t, srv, sha2) // 멈춘 동안의 push. 재개가 이 커밋으로 자동 배포를 만든다
-
-	type answer struct {
-		status int
-		body   map[string]any
+	if _, app := get(t, srv.URL+"/apps/blog"); app["auto_deploy_paused"] != true {
+		t.Fatalf("app = %v, want auto deploy paused before the redeploy", app)
 	}
-	holder, release := lockBlog(t, dsn)
-	resumed, redeployed := make(chan answer, 1), make(chan answer, 1)
-	go func() {
-		status, body := postJSON(t, srv.URL+"/apps/blog/auto-deploy/resume", `{"deploy_latest":true}`)
-		resumed <- answer{status, body}
-	}()
-	waitBlockedBehind(t, dsn, holder, 1)
-	go func() {
-		status, body := postJSON(t, srv.URL+"/apps/blog/deployments/2/redeploy", "")
-		redeployed <- answer{status, body}
-	}()
-	waitBlockedBehind(t, dsn, holder, 2)
-	release()
-	r, d := <-resumed, <-redeployed
 
-	if r.status != http.StatusOK || r.body["deployment_id"] == nil {
-		t.Fatalf("resume: %d %v, want 200 with a new auto deployment", r.status, r.body)
+	status, body := postJSON(t, srv.URL+"/apps/blog/deployments/2/redeploy", "")
+	if requests.resumedErr != nil || requests.resumed == nil {
+		t.Fatalf("resume = %v, %v; want a new auto deployment", requests.resumed, requests.resumedErr)
 	}
-	if d.status != http.StatusAccepted || d.body["auto_deploy_paused"] != false {
-		t.Fatalf("redeploy after the resume: %d %v, want 202 with auto_deploy_paused false", d.status, d.body)
+	if status != http.StatusAccepted || body["auto_deploy_paused"] != false {
+		t.Fatalf("redeploy after the resume: %d %v, want 202 with auto_deploy_paused false", status, body)
 	}
 	items := history(t, srv, "blog")
-	if items[0]["id"] != d.body["deployment_id"] || items[0]["status"] != "queued" ||
-		items[1]["id"] != r.body["deployment_id"] || items[1]["status"] != "skipped" {
+	if items[0]["id"] != body["deployment_id"] || items[0]["status"] != "queued" ||
+		items[1]["id"] != float64(*requests.resumed) || items[1]["status"] != "skipped" {
 		t.Fatalf("history = %v, want the redeploy queued after the resumed auto deployment was skipped", items[:2])
 	}
 	if _, app := get(t, srv.URL+"/apps/blog"); app["auto_deploy_paused"] != false {
