@@ -18,6 +18,10 @@ jobs:
   checks:
     name: checks
     uses: ./.github/workflows/checks.yml
+    with:
+      go: true
+      web: true
+      docker: true
     permissions:
       contents: read
       security-events: write

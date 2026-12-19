@@ -18,7 +18,7 @@ liftoff-infra(PR 2)
   - `.github/workflows/`·`.github/actions/`·`.github/scripts/`·`.gitattributes`가 바뀌면 모두 true.
   - 파일: `.github/scripts/changed-groups.sh`
   - 확인: 임시 git 저장소에서 문서만·`.agents/`만·Go만·시험만·`web/`만·`Dockerfile`만·워크플로·기준 없음·조상 아님 사례의 출력을 본다.
-- [ ] 2. **liftoff PR 검사.** `pr-ci.yml`의 `changes` job 결과를 `checks.yml` 입력으로 넘기고, `checks.yml`의 `changes` job은 지운다. lint·typecheck·compile·tests·sca·sast는 `go`, web-check·sast-web은 `web`, hadolint는 `docker`. secret-scan·dependency-review는 항상. `pr-ci-ok`의 `needs`에 `changes`를 더한다.
+- [x] 2. **liftoff PR 검사.** `pr-ci.yml`의 `changes` job 결과를 `checks.yml` 입력으로 넘기고, `checks.yml`의 `changes` job은 지운다. lint·typecheck·compile·tests·sca·sast는 `go`, web-check·sast-web은 `web`, hadolint는 `docker`. secret-scan·dependency-review는 항상. `pr-ci-ok`의 `needs`에 `changes`를 더한다.
   - 파일: `.github/workflows/pr-ci.yml`, `.github/workflows/checks.yml`
   - 확인: actionlint(버전 고정 `go run`).
 - [ ] 3. **liftoff main 검사와 게시.** `main-ci.yml`에도 `changes` job을 둔다. `image`가 true일 때만 이미지 빌드·게시, `web`이 true일 때만 화면 게시. dispatch에 `selective` 입력(기본 false)을 두고 `main-ci-after-merge.yml`은 `-f selective=true`로 실행한다. 주 1회 `schedule`은 전체 검사와 이미지 빌드·Trivy만 하고 게시하지 않는다. `main-ci-ok`는 게시해야 했던 것만 성공을 요구한다.
@@ -50,4 +50,5 @@ liftoff-infra(PR 2)
 - 하지 않는 것: infra job 합치기·Terraform 루트별 거르기(근거 부족), 앱 버전과 IaC 분리(다음 작업).
 - main 기준 조회는 성공한 실행 20개에서 `schedule`이 아닌 첫 실행을 쓴다. schedule은 게시하지 않으므로, 기준에 넣으면 게시가 실패한 변경을 다음 커밋이 건너뛸 수 있다.
 - `docker`에 `.hadolint.yaml`을 더했다(hadolint가 루트에서 읽는 설정, 지금은 없음).
+- pr-ci의 `changes`는 `HEAD^1`만 보므로 `fetch-depth: 2`, 권한은 `contents: read`만 둔다(gh 조회 없음). `fetch-depth: 0`과 `actions: read`는 main-ci에만.
 - 구현은 Paseo Opus 세션, 리뷰는 Astra 새 세션. 브랜치 `feat/ci-path-filters`.
