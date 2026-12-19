@@ -41,7 +41,7 @@ export function useCreateApp() {
   });
 }
 
-/** 만들기 확인의 결과. 같은 저장소·브랜치의 앱이 있으면 만들어진 것이다. */
+/** 만들기 확인의 결과. 보낸 저장소·브랜치·포트·준비 확인 경로가 모두 같은 앱이 있으면 만들어진 것이다. */
 export type CreateCheck = 'created' | 'absent' | 'other';
 
 /** 만들기 응답을 받지 못했을 때, 서버에 그 이름의 내 앱이 있는지 물어 결과를 가린다. */
@@ -51,10 +51,13 @@ export function useCheckCreate() {
     mutationFn: async (sent: NewApp): Promise<CreateCheck> => {
       const found = await getApp(sent.name);
       if (!found) return 'absent';
-      // 같은 저장소의 같은 브랜치면 방금 보낸 요청으로 만들어진 앱이다.
+      // 보낸 내용과 모두 같은 앱이어야 방금 보낸 요청으로 만들어진 것이다. 포트나 경로가 다르면
+      // 다른 설정으로 다시 가져오려는 것이라, 만들어진 것으로 보면 새 설정이 적용되지 않는다.
       const same =
         found.repository.full_name.toLowerCase() === `${sent.owner}/${sent.repo}`.toLowerCase() &&
-        found.branch === sent.branch;
+        found.branch === sent.branch &&
+        found.port === sent.port &&
+        found.health_path === sent.health_path;
       return same ? 'created' : 'other';
     },
     onSuccess: (result) =>

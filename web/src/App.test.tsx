@@ -1709,7 +1709,7 @@ describe('저장소 선택', () => {
         expect(screen.getByRole('textbox', { name: '앱 이름' }).ariaInvalid).toBe('true');
       });
 
-      test('이름이 이미 쓰이는데 같은 저장소·브랜치의 앱이면 만들어진 것으로 보고 첫 화면으로 간다', async () => {
+      test('이름이 이미 쓰이는데 저장소·브랜치·포트·경로가 모두 같은 앱이면 만들어진 것으로 보고 첫 화면으로 간다', async () => {
         server.apps.push(app('my-app', 'haneul-dev/my-app'));
         const router = open('/apps/new');
         await pick('my-app');
@@ -1718,6 +1718,25 @@ describe('저장소 선택', () => {
         expect(router.state.location.pathname).toBe('/');
         expect(server.posted).toHaveLength(1);
       });
+
+      test.each([
+        ['포트', { port: 3000 }],
+        ['준비 확인 경로', { health_path: '/healthz' }],
+      ])(
+        '이름이 이미 쓰이는데 %s가 다른 앱이면 이름 오류를 보이고 첫 화면으로 가지 않는다',
+        async (_, other) => {
+          vi.useFakeTimers();
+          server.apps.push({ ...app('my-app', 'haneul-dev/my-app'), ...other });
+          const router = open('/apps/new');
+          await pick('my-app');
+          await create();
+          await screen.findByText('이미 사용 중인 이름입니다.');
+          await act(() => vi.advanceTimersByTimeAsync(5_000));
+          expect(server.requests).toContain('GET /api/apps/my-app');
+          expect(router.state.location.pathname).toBe('/apps/new');
+          expect(screen.getByText('이미 사용 중인 이름입니다.')).toBeTruthy();
+        },
+      );
 
       test('이름이 이미 쓰이는데 다른 브랜치의 앱이면 이름 오류를 보인다', async () => {
         vi.useFakeTimers();
