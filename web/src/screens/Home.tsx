@@ -14,6 +14,7 @@ import { StatusText } from '../components/StatusText';
 import { usePrefetchSource } from '../githubSource';
 import { appsQuery } from '../queries';
 import css from './Home.module.css';
+import { loadNewApp } from './loaders';
 
 interface HomeProps {
   me: Me;
@@ -26,6 +27,17 @@ export function Home({ me, titleRef }: HomeProps) {
   return (
     <AppFrame me={me} title="앱" titleRef={titleRef}>
       <title>앱 | Liftoff</title>
+      {apps.isRefetchError && (
+        <div role="alert" className={css.stale}>
+          <ReadFailed
+            status="warning"
+            title="앱 목록을 새로 읽지 못했습니다"
+            description="마지막으로 읽은 내용입니다."
+            isLoading={apps.isFetching}
+            onRetry={() => apps.refetch()}
+          />
+        </div>
+      )}
       {apps.data && apps.data.apps.length > 0 ? (
         <AppList apps={apps.data.apps} count={apps.data.count} limit={apps.data.limit} />
       ) : (
@@ -43,18 +55,12 @@ export function Home({ me, titleRef }: HomeProps) {
             </>
           ) : apps.errorUpdatedAt > 0 ? (
             <div role="alert" className={css.failure}>
-              <Banner
+              <ReadFailed
                 status="error"
                 title="앱 목록을 불러오지 못했습니다"
                 description="잠시 후 다시 시도해 주세요."
-                endContent={
-                  <Button
-                    label="다시 시도"
-                    size="sm"
-                    isLoading={apps.isFetching}
-                    onClick={() => apps.refetch()}
-                  />
-                }
+                isLoading={apps.isFetching}
+                onRetry={() => apps.refetch()}
               />
             </div>
           ) : (
@@ -63,6 +69,25 @@ export function Home({ me, titleRef }: HomeProps) {
         </>
       )}
     </AppFrame>
+  );
+}
+
+interface ReadFailedProps {
+  status: 'error' | 'warning';
+  title: string;
+  description: string;
+  isLoading: boolean;
+  onRetry: () => void;
+}
+
+function ReadFailed({ status, title, description, isLoading, onRetry }: ReadFailedProps) {
+  return (
+    <Banner
+      status={status}
+      title={title}
+      description={description}
+      endContent={<Button label="다시 시도" size="sm" isLoading={isLoading} onClick={onRetry} />}
+    />
   );
 }
 
@@ -95,9 +120,11 @@ function AppList({ apps, count, limit }: AppListProps) {
   );
 }
 
-/** 가져오기 화면으로 가는 버튼. 누르려는 순간 GitHub 목록을 미리 읽어, 들어가면 바로 보이게 한다. */
+/** 가져오기 화면으로 가는 버튼. 누르려는 순간 화면 파일과 GitHub 목록을 미리 읽어, 들어가면 바로 보이게 한다. */
 function ImportButton() {
-  const prefetch = usePrefetchSource();
+  const prefetch = usePrefetchSource(() => {
+    loadNewApp().catch(() => {});
+  });
   return (
     <Button label="저장소 가져오기" variant="primary" as={Link} href="/apps/new" {...prefetch} />
   );

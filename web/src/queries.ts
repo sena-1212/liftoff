@@ -1,10 +1,10 @@
 import {
   focusManager,
-  keepPreviousData,
   MutationCache,
   type Query,
   QueryCache,
   QueryClient,
+  type QueryKey,
   queryOptions,
   useMutation,
   useQueryClient,
@@ -12,19 +12,12 @@ import {
 import {
   ApiError,
   type Apps,
-  changeStatus,
-  createApp,
   getMe,
   listApps,
-  listBranches,
   listInstallations,
   listRepositories,
-  listUsers,
   logout,
-  type NewApp,
-  type Status,
-  type StatusAction,
-  type User,
+  type Me,
 } from './api';
 
 export const meQuery = queryOptions({
@@ -32,29 +25,50 @@ export const meQuery = queryOptions({
   queryFn: ({ signal }) => getMe(signal),
 });
 
-export const usersQuery = (status: Status, page: number) =>
-  queryOptions({
-    queryKey: ['users', status, page],
-    queryFn: ({ signal }) => listUsers(status, page, signal),
-    placeholderData: keepPreviousData,
-  });
-
 /** 배포가 끝나지 않은 앱이 있으면 결과가 나올 때까지 다시 읽는다. */
 const IN_PROGRESS = new Set(['queued', 'running', 'verifying']);
 export const isDeploying = (apps: Apps | undefined) =>
   apps?.apps.some(({ last_deployment: last }) => last && IN_PROGRESS.has(last.status)) ?? false;
 
+/** 같은 조회가 이어서 실패한 횟수. 성공하면 지운다. */
+const failures = new WeakMap<object, number>();
+
+const POLL_MS = 5_000;
+const POLL_MAX_MS = 60_000;
+
+/** 서버가 정한 다시 할 수 있는 시각까지 남은 시간. 없으면 0이다. */
+const retryWait = ({ state }: Pick<Query, 'state'>): number =>
+  state.error instanceof ApiError && state.error.retryAt
+    ? Math.max(0, state.error.retryAt.getTime() - Date.now())
+    : 0;
+
+const isNotWaiting = (query: Pick<Query, 'state'>) => retryWait(query) === 0;
+
 export const appsQuery = queryOptions({
   queryKey: ['apps'],
   queryFn: ({ signal }) => listApps(signal),
-  refetchInterval: (query) => (isDeploying(query.state.data) ? 5_000 : false),
+  // 실패가 이어지면 간격을 두 배씩 늘리고, 서버가 기다리라고 한 동안(429 등)은 부르지 않는다.
+  refetchInterval: (query) =>
+    isDeploying(query.state.data)
+      ? Math.max(Math.min(POLL_MS * 2 ** (failures.get(query) ?? 0), POLL_MAX_MS), retryWait(query))
+      : false,
+  refetchOnWindowFocus: isNotWaiting,
+  refetchOnReconnect: isNotWaiting,
 });
 
-// 실패하면 사용자가 다시 시도할 때까지 GitHub를 부르지 않는다.
-const GITHUB = {
+/** 읽은 GitHub 목록은 이 시간 안에는 새로 읽지 않는다. 미리 읽기와 화면이 같은 값을 쓴다. */
+export const GITHUB_FRESH_MS = 30_000;
+
+// 창으로 돌아오면 GitHub에서 권한을 바꾸고 온 것일 수 있어 신선해도 다시 읽는다. 실패한 뒤에는 누를 때만 읽는다.
+const refetchUnlessFailed = (query: Pick<Query, 'state'>) =>
+  query.state.status !== 'error' && 'always';
+
+export const GITHUB = {
+  // 실패하면 사용자가 다시 시도할 때까지 GitHub를 부르지 않는다.
   retry: false,
-  refetchOnWindowFocus: (query: Pick<Query, 'state'>) => query.state.status !== 'error',
-  refetchOnReconnect: (query: Pick<Query, 'state'>) => query.state.status !== 'error',
+  staleTime: GITHUB_FRESH_MS,
+  refetchOnWindowFocus: refetchUnlessFailed,
+  refetchOnReconnect: refetchUnlessFailed,
 } as const;
 
 export const installationsQuery = queryOptions({
@@ -70,16 +84,16 @@ export const repositoriesQuery = (installationId: number) =>
     ...GITHUB,
   });
 
-export const branchesQuery = (fullName: string) =>
-  queryOptions({
-    queryKey: ['github', 'branches', fullName],
-    queryFn: ({ signal }) => listBranches(fullName, signal),
-    ...GITHUB,
-  });
+/** 내 정보 밖의 조회는 모두 로그인한 사람의 것이다. 읽던 중이던 것은 취소되고, 늦게 온 응답은 버려진다. */
+function clearPrivateData(client: QueryClient): void {
+  client.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== meQuery.queryKey[0] });
+}
 
 export function createQueryClient(): QueryClient {
   // 로그인이 끝났거나 관리자가 아니게 되면 내 정보를 다시 읽어, 맞는 화면으로 옮긴다.
-  const recheckMe = (error: Error) => {
+  // 내 정보를 확인하다 받은 오류는 확인을 다시 부르지 않는다. 그러면 막힌 동안 계속 되풀이한다.
+  const recheckMe = (error: Error, query?: { queryKey: QueryKey }) => {
+    if (query?.queryKey[0] === meQuery.queryKey[0]) return;
     if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
       client.invalidateQueries(meQuery);
     }
@@ -94,10 +108,21 @@ export function createQueryClient(): QueryClient {
     if (error.code === 'branch_not_found')
       client.invalidateQueries({ queryKey: ['github', 'branches'] });
   };
+  let identity: string | null | undefined;
   const client: QueryClient = new QueryClient({
     queryCache: new QueryCache({
-      onError: (error) => {
-        recheckMe(error);
+      onSuccess: (data, query) => {
+        failures.delete(query);
+        // 다른 사람으로 바뀌었거나 로그아웃되면, 앞사람의 목록이 새 사람의 화면에 남지 않게 한다.
+        if (query.queryKey[0] !== meQuery.queryKey[0]) return;
+        const next = (data as Me | null)?.login ?? null;
+        const previous = identity;
+        identity = next;
+        if (previous !== undefined && previous !== next) clearPrivateData(client);
+      },
+      onError: (error, query) => {
+        failures.set(query, (failures.get(query) ?? 0) + 1);
+        recheckMe(error, query);
         rereadParent(error);
       },
     }),
@@ -111,8 +136,12 @@ export function createQueryClient(): QueryClient {
       queries: {
         retry: (count, error) => count < 1 && !(error instanceof ApiError && error.status < 500),
       },
+      // 오프라인이어도 바로 보내 실패를 보인다. 기본값은 연결될 때까지 미뤄 두었다가,
+      // 다른 관리자가 이미 처리했을 수 있는데도 다시 연결되면 사용자가 모르는 새 실행한다.
+      mutations: { networkMode: 'always' },
     },
   });
+
   return client;
 }
 
@@ -136,44 +165,9 @@ export function useLogout(onLoggedOut: () => void) {
     onSuccess: async () => {
       // 늦게 도착한 이전 응답이 로그인한 화면을 되살리지 않게 한다.
       await client.cancelQueries();
-      client.removeQueries({ queryKey: ['users'] });
-      client.removeQueries(appsQuery);
-      client.removeQueries({ queryKey: ['github'] });
+      clearPrivateData(client);
       client.setQueryData(meQuery.queryKey, null);
       onLoggedOut();
-    },
-  });
-}
-
-export function useChangeStatus(
-  user: User,
-  action: StatusAction,
-  callbacks: { onSuccess: () => Promise<void>; onError: (error: Error) => void },
-) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: () => changeStatus(user.id, action),
-    onSuccess: callbacks.onSuccess,
-    onError: callbacks.onError,
-    // 목록을 다시 읽을 때까지 진행 중으로 두어, 처리한 사용자의 버튼을 다시 누르지 못하게 한다.
-    onSettled: () => client.invalidateQueries({ queryKey: ['users'] }),
-  });
-}
-
-/** 앱 만들기 요청. 진행 중인지는 `useIsMutating({ mutationKey })`로 다른 곳에서도 본다. */
-export const CREATE_APP_KEY = ['apps', 'create'];
-
-export function useCreateApp() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationKey: CREATE_APP_KEY,
-    mutationFn: (app: NewApp) => createApp(app),
-    // 목록을 다 읽은 뒤에 끝나, 첫 화면에 새 앱이 바로 보인다.
-    onSuccess: () => client.invalidateQueries({ ...appsQuery, refetchType: 'all' }),
-    onError: (error) => {
-      if (error instanceof ApiError && error.code === 'app_limit_reached') {
-        client.invalidateQueries(appsQuery);
-      }
     },
   });
 }

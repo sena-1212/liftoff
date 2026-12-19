@@ -20,7 +20,17 @@ const error = (status: number, code: string): Reply => ({
 
 export const INSTALL_URL = 'https://github.com/apps/liftoff-test/installations/new';
 
-type Handler = (url: URL) => Reply | Promise<Reply>;
+type Handler = (url: URL, init?: RequestInit) => Reply | Promise<Reply>;
+
+/** 실제 fetch처럼 취소하면 기다리던 요청이 그 이유로 끝난다. */
+function abortable<T>(signal: AbortSignal | null | undefined, work: Promise<T>): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    work.then(resolve, reject);
+  });
+}
 
 /** API 계약대로 답하는 가짜 서버. `override`에 넣은 요청은 그 답을 먼저 쓴다. */
 export class FakeServer {
@@ -45,10 +55,21 @@ export class FakeServer {
       this.requests.push(`${init?.method ?? 'GET'} ${path}`);
       const sent = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       if (key === 'POST /api/apps') this.posted.push(sent);
-      const { status, body, headers } = await (this.override.get(key)?.(url) ??
-        this.reply(key, url, sent));
+      const { status, body, headers } = await abortable(
+        init?.signal,
+        Promise.resolve(this.override.get(key)?.(url, init) ?? this.reply(key, url, sent)),
+      );
       return new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
     });
+  }
+
+  /** 그 요청에 보낸 쿼리 매개변수들. 순서와 상관없이 비교할 수 있다. */
+  queries(request: string): Record<string, string>[] {
+    return this.requests
+      .filter((each) => each.startsWith(`${request}?`))
+      .map((each) =>
+        Object.fromEntries(new URL(each.slice(request.length), 'http://x').searchParams),
+      );
   }
 
   fail(key: string, status: number, code = 'test', headers?: Record<string, string>) {
@@ -63,6 +84,7 @@ export class FakeServer {
       return { status: 204 };
     }
     if (key.startsWith('GET /api/github/')) return this.github(url.pathname);
+    if (key.startsWith('GET /api/apps/')) return this.appReply(url.pathname.split('/').pop() ?? '');
     if (key.endsWith(' /api/apps')) return this.appsReply(sent as NewApp | undefined);
     if (!this.me.admin) return error(403, 'admin_required');
     if (key === 'GET /api/admin/users') {
@@ -84,6 +106,12 @@ export class FakeServer {
     if (action === 'revoke' && user.status === 'pending') return error(409, 'user_not_approved');
     user.status = action === 'approve' ? 'approved' : 'revoked';
     return { status: 200, body: user };
+  }
+
+  private appReply(name: string): Reply {
+    if (this.me?.status !== 'approved') return error(403, 'approval_required');
+    const found = this.apps.find((each) => each.name === name);
+    return found ? { status: 200, body: found } : error(404, 'app_not_found');
   }
 
   private appsReply(sent: NewApp | undefined): Reply {
@@ -112,7 +140,7 @@ export class FakeServer {
       return body ? { status: 200, body } : error(404, 'installation_not_found');
     }
     const [, name] = path.match(/^\/api\/github\/repositories\/([^/]+\/[^/]+)\/branches$/) ?? [];
-    const body = this.branches[name ?? ''];
+    const body = this.branches[decodeURIComponent(name ?? '')];
     return body ? { status: 200, body } : error(404, 'repository_not_found');
   }
 }

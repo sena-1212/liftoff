@@ -1,3 +1,4 @@
+import { focusManager, onlineManager } from '@tanstack/react-query';
 import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 
@@ -13,7 +14,17 @@ HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
 // jsdom은 스크롤하지 못하고 오류만 남긴다.
 window.scrollTo = () => undefined;
 
+// testing-library는 `jest`가 있어야 vitest의 가짜 시계를 알아보고, 기다리는 동안 시계를 흘려 보낸다.
+Object.assign(globalThis, {
+  jest: { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) },
+});
+
 afterEach(() => {
   cleanup();
+  // 시험이 실패해 중간에 멈춰도 다음 시험에 남지 않게 한다.
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  focusManager.setEventListener(() => undefined);
+  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
 });

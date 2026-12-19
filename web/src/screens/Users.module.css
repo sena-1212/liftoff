@@ -14,6 +14,10 @@
   outline: none;
 }
 
+.stale {
+  margin-bottom: var(--spacing-4);
+}
+
 /* 모서리를 둥글게 하려면 테두리를 합치지 않아야 한다. */
 .table {
   width: 100%;
@@ -99,6 +103,11 @@
   white-space: nowrap;
 }
 
+/* 넓은 화면에서는 머리글이 이미 알려 주므로 읽지 않는다. */
+.compactLabel {
+  display: none;
+}
+
 @keyframes appear {
   from {
     opacity: 0;
@@ -112,8 +121,23 @@
     display: block;
   }
 
+  /* 화면에서만 숨긴다. 보조 기술에는 머리글이 남는다. */
   .table thead {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .compactLabel {
+    position: absolute;
+    display: inline;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .table tr {

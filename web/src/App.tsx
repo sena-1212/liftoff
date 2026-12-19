@@ -9,6 +9,7 @@ import { ColorMode } from './components/ColorMode';
 import { Loading, LoadingOver } from './components/Loading';
 import { Problem } from './components/Problem';
 import { Login } from './screens/Login';
+import { loadNewApp } from './screens/loaders';
 import { Root } from './screens/Root';
 
 function Crashed() {
@@ -45,7 +46,7 @@ export const routes: RouteObject[] = [
       {
         path: '/apps/new',
         // 첫 화면을 빨리 열도록 따로 받는다.
-        lazy: async () => ({ Component: (await import('./screens/NewApp')).NewApp }),
+        lazy: async () => ({ Component: (await loadNewApp()).NewApp }),
       },
       {
         path: '/admin/users',

@@ -36,14 +36,22 @@ export class ApiError extends Error {
   }
 }
 
+/** `Retry-After`는 초 수이거나 날짜다. */
+function retryAt(header: string | null): Date | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header);
+  if (seconds > 0) return new Date(Date.now() + seconds * 1000);
+  const date = Date.parse(header);
+  return Number.isNaN(date) ? undefined : new Date(date);
+}
+
 async function toApiError(res: Response, request: string): Promise<ApiError> {
   const body = await res.json().catch(() => null);
-  const seconds = Number(res.headers.get('Retry-After'));
   return new ApiError(
     res.status,
     `${request}: ${res.status}`,
     body?.error?.code,
-    seconds > 0 ? new Date(Date.now() + seconds * 1000) : undefined,
+    retryAt(res.headers.get('Retry-After')),
   );
 }
 
@@ -196,4 +204,16 @@ export async function createApp(app: NewApp): Promise<App> {
       body: JSON.stringify(app),
     })
   ).json();
+}
+
+/** 이름으로 내 앱 하나를 읽는다. 없으면 null이다. */
+export async function getApp(name: string, signal?: AbortSignal): Promise<App | null> {
+  try {
+    return await (await request(`/api/apps/${encodeURIComponent(name)}`, { signal })).json();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && error.code === 'app_not_found') {
+      return null;
+    }
+    throw error;
+  }
 }

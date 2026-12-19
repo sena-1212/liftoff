@@ -29,8 +29,11 @@ export function Root() {
   if (params.has('login_error')) return <Navigate to={`/login?${params}`} replace />;
 
   if (me.data) {
-    if (me.data.status === 'approved') return <Home me={me.data} titleRef={title} />;
-    return <Waiting key={me.data.status} me={me.data} titleRef={title} />;
+    // 다른 사람으로 바뀌면 앞사람이 보던 상태가 남지 않게 새로 시작한다.
+    if (me.data.status === 'approved') {
+      return <Home key={me.data.login} me={me.data} titleRef={title} />;
+    }
+    return <Waiting key={`${me.data.login}/${me.data.status}`} me={me.data} titleRef={title} />;
   }
   if (isLoading) return <Loading />;
   return <Landing titleRef={title} isDisconnected={failed} />;
