@@ -13,7 +13,7 @@ liftoff-infra(PR 2)
 
 ## 작업 순서
 - [x] 1. **liftoff 묶음 판별.** `changed-groups.sh`가 `go`·`web`·`docker`·`image`를 true/false로 낸다.
-  - 기준: PR은 `HEAD^1`, main의 push와 `selective=true` dispatch는 마지막으로 성공한 main-ci의 커밋. `merge_group`·`schedule`·손으로 실행한 dispatch, 기준 없음·조상 아님·`git diff` 실패는 모두 true.
+  - 기준: PR은 `HEAD^1`, main의 push와 `selective=true` dispatch는 마지막으로 성공한 main-ci의 커밋. `image`·`publish_web`은 입력이 같은 가장 최근 게시와 비교. `merge_group`·`schedule`·손으로 실행한 dispatch, 기준 없음·조상 아님·`git diff` 실패는 모두 true.
   - 묶음(`test/`·`web/` 밖의 `*.md` 제외): `go`=`*.go`, `go.mod`, `go.sum`, `go.work`, `go.work.sum`, `.golangci.yml`, `cmd/`, `internal/`, `test/` / `web`=`web/`, `Makefile`, `GNUmakefile`, `makefile` / `docker`=`Dockerfile`, `.hadolint.yaml` / `image`=`Dockerfile`, `.dockerignore`, `Dockerfile.dockerignore`, `.trivyignore.yaml`, `go.mod`, `go.sum`, `cmd/`, `internal/`(시험 파일·`*.md` 제외, `.dockerignore`와 같게).
   - `.github/workflows/`·`.github/actions/`·`.github/scripts/`·`.gitattributes`가 바뀌면 모두 true.
   - 파일: `.github/scripts/changed-groups.sh`
@@ -55,4 +55,6 @@ liftoff-infra(PR 2)
 - main-ci는 워크플로 `concurrency`(cancel-in-progress: false)로 게시 실행을 직렬화한다. 겹치면 뒤 실행이 앞 실행의 변경을 모른 채 비교해, 되돌린 화면·이미지를 늦게 끝난 앞 실행이 게시할 수 있다. 대기 실행이 밀려 취소돼도 다음 실행이 마지막 성공부터 비교해 포함한다. schedule은 게시하지 않고 기준에서도 빠져 group을 따로 둔다(같이 두면 대기 중인 게시 실행을 취소한다).
 - main-ci-after-merge는 같은 커밋의 push·dispatch 실행만 센다(schedule만 있으면 게시가 빠진다).
 - `test/`·`web/` 아래 md는 시험이 읽거나 dist로 게시되므로 입력으로 센다. 묶음 값은 정확히 `false`일 때만 건너뛴다.
+- 게시 여부는 검사 기준(마지막 성공)과 분리해 산출물마다 입력이 같은 가장 최근 게시가 있으면 재사용한다(Nx·Turborepo·Bazel·Skaffold처럼 입력이 같으면 산출물 재사용). 마지막 성공과 비교하면 실패한 실행이 게시한 화면을 되돌린 커밋이 게시를 건너뛴다. 이미지는 같은 실행에서 두 publish가 모두 성공한 것만 후보. 보관 규칙상 오래된 게시는 지워질 수 있어 가장 최근 하나만 본다. 고른 커밋은 main-ci 요약에 적는다.
+- 게시 concurrency에 `queue: max`(group당 최대 100건 대기). 기본 대기열 1건이면 과거 실행을 다시 돌릴 때 최신 대기 실행이 취소된다. actionlint v1.7.12(최신)가 이 키를 몰라 그 경고만 `-ignore`로 거른다. after-merge는 취소된 실행도 세지 않는다.
 - 구현은 Paseo Opus 세션, 리뷰는 Astra 새 세션. 브랜치 `feat/ci-path-filters`.

@@ -21,13 +21,15 @@ on:
 permissions:
   contents: read
 
-# 게시하는 실행은 하나씩 돈다. 겹치면 뒤 실행이 앞 실행의 변경을 모른 채 비교해(기준은 마지막 성공),
+# 게시하는 실행은 하나씩 돈다. 겹치면 뒤 실행이 앞 실행의 게시를 모른 채 게시 여부를 정해,
 # 되돌린 화면·이미지를 늦게 끝난 앞 실행이 나중에 게시할 수 있다.
-# 대기 중인 실행이 새 실행에 밀려 취소돼도, 새 실행이 마지막 성공 커밋부터 비교하므로 그 변경이 들어간다.
-# schedule은 게시하지 않고 비교 기준에서도 빠지므로 따로 둔다. 같이 두면 대기 중인 게시 실행을 취소한다.
+# 기본 대기열은 1건이라 과거 실행을 다시 돌리면 최신 커밋의 대기 실행이 취소된다. queue: max로 모두 차례로 돈다
+# (group당 최대 100건, cancel-in-progress: false일 때만).
+# schedule은 게시하지 않고 비교 기준에서도 빠지므로 따로 둔다.
 concurrency:
   group: main-ci-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'publish' }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   changes:
@@ -43,6 +45,7 @@ jobs:
       web: ${{ steps.groups.outputs.web }}
       docker: ${{ steps.groups.outputs.docker }}
       image: ${{ steps.groups.outputs.image }}
+      publish_web: ${{ steps.groups.outputs.publish_web }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,8 +55,20 @@ jobs:
       - id: groups
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           SELECTIVE: ${{ inputs.selective }}
         run: .github/scripts/changed-groups.sh
+      # 배포할 이미지·화면은 이 요약에서 고른다. 입력이 같은 게시가 이미 있으면 그 커밋을 적는다.
+      - name: Write artifact sources
+        if: github.ref == 'refs/heads/main' && github.event_name != 'schedule'
+        env:
+          IMAGE_SOURCE: ${{ steps.groups.outputs.image_source }}
+          WEB_SOURCE: ${{ steps.groups.outputs.web_source }}
+        run: |
+          {
+            echo "- 이 커밋의 서버·에이전트 이미지: 커밋 \`$IMAGE_SOURCE\`"
+            echo "- 이 커밋의 화면: 커밋 \`$WEB_SOURCE\`"
+          } >>"$GITHUB_STEP_SUMMARY"
 
   checks:
     name: checks
@@ -204,7 +219,7 @@ jobs:
     # publish와 같은 이유로 결과를 직접 본다.
     if: >-
       ${{ !cancelled()
-        && needs.changes.outputs.web != 'false'
+        && needs.changes.outputs.publish_web != 'false'
         && needs.checks.result == 'success'
         && github.ref == 'refs/heads/main'
         && github.event_name != 'schedule' }}
@@ -262,12 +277,12 @@ jobs:
             echo "::error::실패하거나 취소된 job이 있다."
             exit 1
           fi
-          # main의 push·dispatch에서는 입력이 바뀐 이미지·화면이 올라가야 성공이다. 건너뛴 것도 실패로 본다.
+          # main의 push·dispatch에서는 입력이 같은 게시가 없던 이미지·화면이 올라가야 성공이다. 건너뛴 것도 실패로 본다.
           # 묶음 값이 false로 확실할 때만 게시를 요구하지 않는다.
           if [ "$GITHUB_REF" = refs/heads/main ] &&
             { [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; } &&
             ! jq -e '(.changes.outputs.image == "false" or .publish.result == "success")
-              and (.changes.outputs.web == "false" or .["publish-web"].result == "success")' <<<"$NEEDS" >/dev/null; then
+              and (.changes.outputs.publish_web == "false" or .["publish-web"].result == "success")' <<<"$NEEDS" >/dev/null; then
             echo "::error::main인데 바뀐 이미지나 화면이 올라가지 않았다."
             exit 1
           fi
