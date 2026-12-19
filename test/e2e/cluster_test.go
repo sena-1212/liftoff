@@ -286,7 +286,7 @@ func TestAgentAuth(t *testing.T) {
 			if token != "" {
 				req.Header.Set("Authorization", "Bearer "+token)
 			}
-			resp, err := http.DefaultClient.Do(req)
+			resp, err := appClient.Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}

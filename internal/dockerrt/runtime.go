@@ -67,11 +67,11 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 		Config: &container.Config{
 			Image: spec.Image,
 			Env:   env,
-			Labels: map[string]string{
+			Labels: resourceLabels(map[string]string{
 				LabelAppID:        appID,
 				LabelApp:          spec.AppName,
 				LabelDeploymentID: strconv.FormatInt(spec.DeploymentID, 10),
-			},
+			}),
 		},
 		HostConfig: &container.HostConfig{
 			Init:          new(true),
@@ -121,7 +121,7 @@ func (r *Runtime) appNetwork(ctx context.Context, appID, appName string) (string
 	name := fmt.Sprintf("liftoff-app-%s-%s", appID, appName)
 	created, err := r.cli.NetworkCreate(ctx, name, client.NetworkCreateOptions{
 		Driver: "bridge",
-		Labels: map[string]string{LabelAppID: appID, LabelApp: appName},
+		Labels: resourceLabels(map[string]string{LabelAppID: appID, LabelApp: appName}),
 	})
 	if errdefs.IsConflict(err) {
 		// 동시에 만든 네트워크라도 라벨이 맞을 때만 사용한다.

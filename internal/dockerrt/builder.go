@@ -23,6 +23,9 @@ type Builder struct {
 	// 멈춘 빌드가 그 앱의 작업 차례를 계속 잡지 않게 한다.
 	CloneTimeout time.Duration
 	BuildTimeout time.Duration
+	// QueryTimeout은 빌드 안의 짧은 조회(커밋 확인) 한 번을 기다리는 시간이다. 조회가 돌아오지 않아도
+	// 빌드 명령이 실행 중으로 계속 남지 않게 한다.
+	QueryTimeout time.Duration
 	// WorkDir은 저장소를 받을 임시 폴더를 만드는 곳이다. 비어 있으면 시스템 임시 폴더를 쓴다.
 	WorkDir string
 }
@@ -32,12 +35,9 @@ var _ deploy.Builder = (*Builder)(nil)
 const (
 	defaultCloneTimeout = 5 * time.Minute
 	defaultBuildTimeout = 20 * time.Minute
+	// kubelet runtimeRequestTimeout의 기본값, 에이전트의 호출당 제한 시간과 같다.
+	defaultQueryTimeout = 2 * time.Minute
 )
-
-// queryTimeout은 빌드 안의 짧은 조회(커밋 확인) 한 번을 기다리는 시간이다(kubelet runtimeRequestTimeout의
-// 기본값, 에이전트의 호출당 제한 시간과 같다). 조회가 돌아오지 않아도 빌드 명령이 실행 중으로 계속 남지 않게 한다.
-// 시험에서 줄일 수 있게 변수로 둔다.
-var queryTimeout = 2 * time.Minute
 
 // Build는 커밋을 받아 그 안의 Dockerfile로 이미지를 만들고 이미지 ID와 커밋 SHA를 돌려준다.
 func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
@@ -81,6 +81,9 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	if req.AppID != 0 {
 		args = append(args, "--label", LabelAppID+"="+strconv.FormatInt(req.AppID, 10))
 	}
+	for k, v := range resourceLabels(nil) {
+		args = append(args, "--label", k+"="+v)
+	}
 	if err := b.run(ctx, b.buildTimeout(), "docker build", "", "docker", append(args, src)...); err != nil {
 		return result, err
 	}
@@ -116,7 +119,7 @@ func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src 
 	commitSHA := req.CommitSHA
 	if commitSHA == "" {
 		// --branch는 같은 이름의 태그도 받으므로, 받은 브랜치의 원격 추적 ref로 확인한다.
-		head, err := query(ctx, "git", "-C", src, "rev-parse", "--verify", "refs/remotes/origin/"+req.Branch+"^{commit}")
+		head, err := b.query(ctx, "git", "-C", src, "rev-parse", "--verify", "refs/remotes/origin/"+req.Branch+"^{commit}")
 		if err != nil {
 			var exitErr *exec.ExitError
 			if errors.As(err, &exitErr) {
@@ -128,7 +131,7 @@ func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src 
 	}
 	// 단일 브랜치 clone에는 지금 그 브랜치에서 닿는 커밋만 온다. 대기하는 동안 브랜치가 강제 푸시되면 배포할 커밋이
 	// 빠지므로 그 커밋을 SHA로 더 받는다. 원격이 주지 않으면 git의 오류와 함께 빌드 단계 실패가 된다.
-	if _, err := query(ctx, "git", "-C", src, "cat-file", "-e", commitSHA+"^{commit}"); err != nil {
+	if _, err := b.query(ctx, "git", "-C", src, "cat-file", "-e", commitSHA+"^{commit}"); err != nil {
 		// 제한 시간을 넘겼거나 중단됐으면 커밋이 없다는 뜻이 아니다.
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return "", fmt.Errorf("check commit %s: %w", commitSHA, err)
@@ -160,6 +163,13 @@ func (b *Builder) buildTimeout() time.Duration {
 	return defaultBuildTimeout
 }
 
+func (b *Builder) queryTimeout() time.Duration {
+	if b.QueryTimeout > 0 {
+		return b.QueryTimeout
+	}
+	return defaultQueryTimeout
+}
+
 // run은 명령을 제한 시간 안에서 실행한다. 명령이 실패하거나 시간을 넘기면 확실한 실패(deploy.Failure)로,
 // 호출한 쪽이 중단했으면 일반 오류로 돌려준다.
 func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, name string, args ...string) error {
@@ -189,10 +199,10 @@ func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, nam
 	return fmt.Errorf("%s: %w", what, err) // 명령을 시작하지 못했다(git이나 docker가 없음)
 }
 
-// query는 아무것도 바꾸지 않는 조회 명령을 queryTimeout 안에서 실행하고 표준 출력을 돌려준다.
+// query는 아무것도 바꾸지 않는 조회 명령을 QueryTimeout 안에서 실행하고 표준 출력을 돌려준다.
 // 시간을 넘기거나 호출한 쪽이 중단했으면 그 context 오류를 돌려준다.
-func query(ctx context.Context, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+func (b *Builder) query(ctx context.Context, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, b.queryTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 5 * time.Second

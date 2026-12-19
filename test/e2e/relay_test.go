@@ -223,7 +223,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	out.Header = req.Header.Clone()
-	resp, err := http.DefaultClient.Do(out)
+	resp, err := appClient.Do(out)
 	if err != nil {
 		drop(w)
 		return

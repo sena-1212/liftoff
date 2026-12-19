@@ -740,7 +740,7 @@ func (s *system) apiAs(operatorToken, method, path string, body any) (int, map[s
 		s.t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+operatorToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := appClient.Do(req)
 	if err != nil {
 		s.t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -780,7 +780,7 @@ func (s *system) pushTo(serverURL string, repo *gitRepo, sha, deliveryID string)
 	req.Header.Set(webhook.HeaderEvent, "push")
 	req.Header.Set(webhook.HeaderDelivery, deliveryID)
 	req.Header.Set(webhook.HeaderSignature, webhook.Sign([]byte(webhookSecret), []byte(body)))
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := appClient.Do(req)
 	if err != nil {
 		return hookResult{}, err
 	}
@@ -835,7 +835,7 @@ func (s *system) history(app string) []record {
 		s.t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+s.operatorToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := appClient.Do(req)
 	if err != nil {
 		s.t.Fatal(err)
 	}

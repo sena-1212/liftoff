@@ -90,10 +90,6 @@ func TestFetchSourceLatestRequiresBranch(t *testing.T) {
 // 커밋 확인이 넘긴 것을 커밋이 없는 것으로 읽어 더 받지 않는다. Docker 대신 PATH 앞에 둔 시험용 명령을 쓴다.
 func TestBuildQueriesStopAtTimeout(t *testing.T) {
 	isolateGit(t)
-	old := queryTimeout
-	queryTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { queryTimeout = old })
-
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +107,7 @@ func TestBuildQueriesStopAtTimeout(t *testing.T) {
 			stubCommands(t, map[string]string{"git": hang + `exec "` + realGit + `" "$@"`, "docker": hang + "exit 0"})
 
 			started := time.Now()
-			_, err := (&Builder{WorkDir: t.TempDir()}).Build(context.Background(), deploy.BuildRequest{
+			_, err := (&Builder{WorkDir: t.TempDir(), QueryTimeout: 200 * time.Millisecond}).Build(context.Background(), deploy.BuildRequest{
 				RepoURL: work, Branch: "main", CommitSHA: sha, AppName: "blog", DeploymentID: 1,
 			})
 			var failure *deploy.Failure

@@ -16,9 +16,11 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,7 +70,38 @@ func TestMain(m *testing.M) {
 	if os.Getenv("LIFTOFF_TEST_REGISTRY_AGENT") == "1" {
 		os.Exit(m.Run())
 	}
-	os.Exit(runTests(m))
+	if os.Getenv("LIFTOFF_E2E_CHILD") == "1" {
+		os.Exit(runTests(m))
+	}
+	os.Exit(supervise())
+}
+
+// 시험 제한 시간의 panic은 Cleanup을 건너뛴다. 시험과 자식 프로세스를 한 그룹으로 실행하고
+// 중단 시 그룹을 종료한다. Docker 자원은 시험과의 연결이 끊긴 Ryuk이 회수한다.
+func supervise() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	child := exec.Command(os.Args[0], os.Args[1:]...)
+	child.Env = append(os.Environ(), "LIFTOFF_E2E_CHILD=1")
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	if err := child.Start(); err != nil {
+		panic(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			return 0
+		}
+		_ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL)
+		fmt.Fprintln(os.Stderr, err)
+	case <-ctx.Done():
+		_ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL)
+		<-done
+	}
+	return 1
 }
 
 // 개발 환경처럼 호스트의 루프백에만 공개하고 포트 번호는 Docker가 고른다.
@@ -82,6 +115,13 @@ func localPort(port string) testcontainers.CustomizeRequestOption {
 
 func runTests(m *testing.M) int {
 	ctx := context.Background()
+	labels, err := json.Marshal(testcontainers.GenericLabels())
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("LIFTOFF_TEST_DOCKER_LABELS", string(labels)); err != nil {
+		panic(err)
+	}
 	db, err := postgres.Run(ctx, "postgres:17", localPort("5432/tcp"), postgres.BasicWaitStrategies())
 	defer testcontainers.TerminateContainer(db)
 	if err != nil {
@@ -125,6 +165,21 @@ func runTests(m *testing.M) int {
 // docker는 docker CLI를 실행하고 출력을 돌려준다. 실패하면 시험을 멈춘다.
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
+	// 직접 만든 컨테이너, 이미지, 볼륨도 Testcontainers와 같은 세션에 넣는다.
+	index := 0
+	switch {
+	case args[0] == "run" || args[0] == "build":
+		index = 1
+	case args[0] == "volume" && args[1] == "create":
+		index = 2
+	}
+	if index > 0 {
+		labeled := append([]string(nil), args[:index]...)
+		for key, value := range testcontainers.GenericLabels() {
+			labeled = append(labeled, "--label", key+"="+value)
+		}
+		args = append(labeled, args[index:]...)
+	}
 	out, err := tryDocker(args...)
 	if err != nil {
 		t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)

@@ -187,7 +187,7 @@ func startRegistryAgent(t *testing.T, config string) string {
 	dir := t.TempDir()
 	env := append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+docker(t, "version", "--format", "{{.Server.Arch}}"))
 	for _, args := range [][]string{
-		{"build", "-o", filepath.Join(dir, "liftoff-agent"), "./cmd/liftoff-agent"},
+		{"build", "-tags", "liftoff_test", "-o", filepath.Join(dir, "liftoff-agent"), "./cmd/liftoff-agent"},
 		{"test", "-c", "-tags", "e2e", "-o", filepath.Join(dir, "registry-test"), "./test/e2e"},
 	} {
 		build := exec.Command("go", args...)
@@ -211,7 +211,7 @@ func startRegistryAgent(t *testing.T, config string) string {
 	docker(t, "run", "-d", "--name", name, "-p", "127.0.0.1::8080",
 		"--mount", "type=bind,source="+socket+",target=/var/run/docker.sock",
 		"--mount", "type=bind,source="+config+",target=/registry,readonly",
-		"-e", "LIFTOFF_TEST_REGISTRY_AGENT=1", image)
+		"-e", "LIFTOFF_TEST_REGISTRY_AGENT=1", "-e", "LIFTOFF_TEST_DOCKER_LABELS", image)
 	t.Cleanup(func() {
 		if t.Failed() {
 			out, _ := tryDocker("logs", "--tail", "60", name)

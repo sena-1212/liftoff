@@ -10,7 +10,7 @@
 - [x] B8 프록시 동작 시험 `internal/` — `make test PKG=./internal/kamalproxy`
 - [x] B12·B13 컨테이너와 풀 오류 `internal/` `cmd/` — `make test PKG=./internal/dockerrt`
 - [x] B9 시각과 동기화 `internal/` `test/e2e/` — `make test`, `make e2e RUN='^TestStoppedServingContainerIsRestarted$'`
-- [ ] B10 출력·JWT·종료 정리 `internal/` `test/e2e/` — `make test`, `make e2e RUN='^TestUserApp$'`
+- [x] B10 출력·JWT·종료 정리 `internal/` `test/e2e/` — `make test`, `make e2e RUN='^TestUserApp$'`
 
 ## 테스트
 - 전체 `make test`, `make lint`, 바뀐 경로의 e2e를 한 번에 하나씩 실행한다.
@@ -26,3 +26,5 @@
 - B9에서는 테스트가 명령을 받은 직후 고정 시계를 1µs 민다. 운영의 정상 폴링은 앞 응답을 받은 뒤 다음 트랜잭션을 연다. 드문 DB 시계 역행에 대비한 보고 상태 마이그레이션은 소유자 결정까지 별도 보류한다.
 - B9에서 e2e의 "점검이 여러 번 돈다" 대기 세 곳은 `waitChecks`로 바꿨다. 나머지 e2e 대기는 일어나지 않음을 보는 구간이라 그대로 둔다.
 - B9에서 하지 않은 것. `internal/github`의 `TestListErrors`는 허용 폭이 5초이고 고치려면 운영 코드에 시계를 넣어야 해 두었다. remote 시험의 `t.Parallel`은 속도 문제라 넣지 않았다.
+- B10은 e2e를 자식 프로세스 그룹으로 실행하고 Docker 자원에 Testcontainers 세션 라벨을 붙인다. 제한 시간을 넘겨도 Ryuk이 지운다(25초 제한으로 확인). 라벨은 `liftoff_test` 빌드에서만 붙는다.
+- B10에서 `queryTimeout` 패키지 변수는 `Builder.QueryTimeout` 필드로 바꾸고 `RepositoryByID`의 성공·설치 중지 경로 시험을 더했다. `drainwait_test.go`의 요청은 시험 context로 끝나 그대로 둔다.

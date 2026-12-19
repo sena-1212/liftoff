@@ -115,7 +115,7 @@ func testUserApp(t *testing.T, custom bool) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(&http.Cookie{Name: "liftoff_session", Value: session})
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := appClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
