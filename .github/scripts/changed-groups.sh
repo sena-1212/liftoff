@@ -2,7 +2,9 @@
 # 바뀐 파일로 어떤 검사·게시 묶음을 돌릴지 정해 GITHUB_OUTPUT에 쓴다.
 #   go·web·docker: 검사 묶음. web은 화면을 게시해야 할 때도 true다(게시가 web-check의 결과물을 쓴다).
 #   image·publish_web: 이미지·화면을 새로 빌드·게시할지. image_source·web_source: 이 커밋에 쓸 이미지·화면의 커밋.
-# 확실하지 않으면(기준이 없거나 조상이 아니거나 git·gh가 실패하면) 모두 true로 둔다.
+#   입력이 안 바뀌면 기준 실행(마지막 성공한 main-ci)의 publish-record가 적은 커밋을 이어받는다.
+# 확실하지 않으면(기준·기록이 없거나 깨졌거나, 조상이 아니거나 git·gh가 실패하면) 모두 true로 둔다.
+# 기록 아티팩트는 저장소 기본 보관 기간이 지나면 사라지고, 그러면 한 번 전부 게시한다(게시 쪽으로만 기운다).
 # 환경 변수: GITHUB_EVENT_NAME, SELECTIVE(main-ci dispatch 입력), GH_TOKEN(main 실행 조회).
 set -euo pipefail
 
@@ -67,39 +69,27 @@ classify() {
   rm -f "$list"
 }
 
-# 최근 main-ci 실행(schedule 제외, 최신순)에서 $1(성공한 job 이름 목록에 대한 jq 조건)을 만족하는
-# 가장 최근 실행 하나의 커밋을 출력한다. 없으면 빈 값, API가 실패하면 1을 돌려준다.
-# 가장 최근 게시 하나만 본다. 보관 규칙이 최근 10개와 production·previous만 남겨 오래된 게시는 지워질 수 있다.
-latest_published() {
-  local runs id sha names
-  runs=$(gh run list --workflow main-ci.yml --branch main --limit 20 --json databaseId,headSha,event \
-    --jq '.[] | select(.event != "schedule") | "\(.databaseId) \(.headSha)"') || return 1
-  while read -r id sha; do
-    [ -n "$id" ] || continue
-    # 다시 실행한 실행은 마지막 시도의 job만 나온다.
-    names=$(gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" \
-      --jq '[.jobs[] | select(.conclusion == "success") | .name]') || return 1
-    if jq -e "$1" <<<"$names" >/dev/null; then
-      echo "$sha"
-      return 0
-    fi
-  done <<<"$runs"
-}
-
-# 입력이 같은 게시가 이미 있으면 그 커밋을, 아니면 빈 값을 출력한다(산출물 재사용).
-# $1: 게시 job 조건(jq), $2: 비교할 묶음 변수 이름(c_web·c_image).
-reusable_source() {
-  local p
-  p=$(latest_published "$1") || return 0
-  [ -n "$p" ] || return 0
-  classify "$p" || return 0
-  if [ "${!2}" = false ]; then
-    echo "$p"
+# 기준 실행 $1의 publish-record 아티팩트에서 이미지·화면 커밋을 읽어 rec_image·rec_web에 둔다.
+# 아티팩트가 없거나(보관 기간 만료 포함) 읽기에 실패하거나, 값이 40자리 16진수가 아니거나 저장소에 없는 커밋이면 1을 돌려준다.
+# 그러면 호출한 쪽이 모두 검사·게시한다. 기준을 모를 때 게시를 건너뛰는 경로는 없다.
+read_record() {
+  local dir
+  dir=$(mktemp -d)
+  if ! gh run download "$1" -n publish-record -D "$dir" >/dev/null 2>&1; then
+    rm -rf "$dir"
+    return 1
   fi
+  rec_image=$(jq -er '.image_source' "$dir/publish-record.json" 2>/dev/null) || rec_image=""
+  rec_web=$(jq -er '.web_source' "$dir/publish-record.json" 2>/dev/null) || rec_web=""
+  rm -rf "$dir"
+  local s
+  for s in "$rec_image" "$rec_web"; do
+    [[ "$s" =~ ^[0-9a-f]{40}$ ]] || return 1
+    git cat-file -e "$s^{commit}" 2>/dev/null || return 1
+  done
 }
 
-base=""
-publish_check=false
+base="" base_run="" need_record=false
 case "${GITHUB_EVENT_NAME:-}" in
   pull_request)
     # PR의 checkout은 base와 합친 커밋이라, 첫 번째 부모와의 차이가 PR이 바꾸는 파일이다.
@@ -107,11 +97,12 @@ case "${GITHUB_EVENT_NAME:-}" in
     ;;
   push | workflow_dispatch)
     if [ "${GITHUB_EVENT_NAME}" = push ] || [ "${SELECTIVE:-}" = true ]; then
-      publish_check=true
-      # 검사는 마지막으로 성공한 main-ci의 커밋부터 본다. 앞 실행이 실패했으면 그 변경도 다시 검사한다.
-      # schedule 실행은 게시하지 않으므로 기준에서 뺀다.
-      base=$(gh run list --workflow main-ci.yml --branch main --status success --limit 20 \
-        --json headSha,event --jq 'map(select(.event != "schedule"))[0].headSha // empty') || base=""
+      need_record=true
+      # 검사 묶음과 게시 판단 모두 마지막으로 성공한 main-ci 실행 R 하나를 기준으로 한다.
+      # 앞 실행이 실패했으면 그 변경도 다시 검사·게시한다. schedule 실행은 게시하지 않으므로 기준에서 뺀다.
+      read -r base_run base < <(gh run list --workflow main-ci.yml --branch main --status success --limit 20 \
+        --json databaseId,headSha,event \
+        --jq '(map(select(.event != "schedule"))[0] // empty) | "\(.databaseId) \(.headSha)"') || base=""
     fi
     ;;
 esac
@@ -123,25 +114,15 @@ elif ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
   echo "비교 기준이 HEAD의 조상이 아니거나 확인할 수 없어 모두 검사한다."
 elif ! classify "$base"; then
   echo "git diff가 실패해 모두 검사한다."
+elif [ "$need_record" = true ] && ! read_record "$base_run"; then
+  echo "기준 실행의 게시 기록을 읽을 수 없어 모두 검사·게시한다."
 else
   echo "비교 기준: $base"
   go=$c_go web=$c_web docker=$c_docker image=$c_image publish_web=$c_web
-fi
-
-# 게시는 검사 기준과 따로, 입력이 같은 가장 최근 게시가 있을 때만 건너뛴다.
-# 마지막 전체 성공과 비교하면, 실패한 실행이 게시한 화면을 되돌린 커밋이 게시를 건너뛸 수 있다.
-if [ "$publish_check" = true ]; then
-  p=$(reusable_source 'index("publish-web") != null' c_web)
-  if [ -n "$p" ]; then
-    publish_web=false web_source=$p
-  else
-    publish_web=true web=true
-  fi
-  p=$(reusable_source 'index("publish (server)") != null and index("publish (agent)") != null' c_image)
-  if [ -n "$p" ]; then
-    image=false image_source=$p
-  else
-    image=true
+  # 입력이 바뀌지 않은 산출물은 기준 실행이 기록한 커밋을 이어받는다.
+  if [ "$need_record" = true ]; then
+    [ "$c_image" = false ] && image_source=$rec_image
+    [ "$c_web" = false ] && web_source=$rec_web
   fi
 fi
 
