@@ -278,15 +278,15 @@ func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest 
 //
 // 앞선 작업이 있어도 받아 대기시키며, push·최신 배포와 같은 앱 행 잠금 안에서 이전 대기 기록을 건너뜀으로 바꿔
 // 앱마다 가장 나중 요청 하나만 대기한다. 끝나지 않은 롤백이 있으면 최신 배포와 같이 거절한다.
-// 자동 배포가 멈춰 있어도 만들며, 멈춤은 그대로다.
-func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, error) {
+// 자동 배포가 멈춰 있어도 만들며, 멈춤은 그대로다. 접수와 같은 앱 행 잠금 안에서 읽은 멈춤 여부를 함께 돌려준다.
+func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, bool, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
 	if _, _, err := lockAppRow(ctx, tx, appID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	var (
 		status    store.Status
@@ -295,36 +295,39 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int
 	err = tx.QueryRow(ctx, `SELECT status, commit_sha FROM deployments WHERE id = $1 AND app_id = $2`,
 		sourceID, appID).Scan(&status, &commitSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrDeploymentNotFound
+		return 0, false, ErrDeploymentNotFound
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	switch {
 	case status == store.StatusQueued || status == store.StatusRunning || status == store.StatusVerifying:
-		return 0, ErrSourceUnfinished
+		return 0, false, ErrSourceUnfinished
 	case commitSHA == "":
-		return 0, ErrCommitUnresolved
+		return 0, false, ErrCommitUnresolved
 	}
 	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
-		return 0, err
+		return 0, false, err
 	} else if unfinished {
-		return 0, ErrRollbackUnfinished
+		return 0, false, ErrRollbackUnfinished
 	}
 	if err := q.st.SkipQueuedBranchDeployments(ctx, tx, appID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	var id int64
+	var (
+		id     int64
+		paused bool
+	)
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id)
 		VALUES ($1, $2, 'redeploy', 'queued', $3)
-		RETURNING id`, appID, commitSHA, sourceID).Scan(&id); err != nil {
-		return 0, err
+		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, commitSHA, sourceID).Scan(&id, &paused); err != nil {
+		return 0, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return id, nil
+	return id, paused, nil
 }
 
 // CanceledDeployment는 롤백이 접수될 때 취소한 기록이다.

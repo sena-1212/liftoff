@@ -50,3 +50,4 @@
 - DB 스키마 변경은 없다. 구버전은 대기 중인 다시 배포를 교체하지 못하므로 교체·복귀 때 구·신 서버가 동시에 접수하지 않게 한다. 복귀 전에 접수된 다시 배포를 끝낸다. 복귀해도 새 이력·건너뜀·서비스 전환은 남는다. 서비스 버전 복구는 별도 롤백이다.
 - 구현 메모: 거절 사유는 `ErrSourceUnfinished`·`ErrCommitUnresolved`로 나누고 둘 다 `ErrNotRedeployable`을 감싸 `errors.Is`로 함께 걸린다. 응답 코드는 둘 다 `not_redeployable`이고 메시지만 다르다.
 - 구현 메모: `TestRedeployRules`는 완료 기준별 시험(`TestRedeployAcceptsFinishedDeployments`, `TestRedeployRejectsSources`, `TestRedeployDuringRollback`, `TestRedeployWaitsForUnfinishedWork`, `TestRedeployKeepsOnlyLastQueued`, `TestRedeployQueuedAndSameCommitPush`, `TestRedeployAndRollback`, `TestRedeployWhilePausedAndResume`)으로 나눴고, api는 `TestRedeployResponses`를 더했다. 브랜치가 앞선 경우를 만들려고 `TestAccess`의 가짜 GitHub에 `advanced` 상황을 더했다.
+- 리뷰 1라운드: 다시 배포 202의 `auto_deploy_paused`는 접수와 같은 앱 행 잠금 안에서 읽은 값이다(`RequestRedeploy`가 최신 배포처럼 ID와 함께 돌려준다). 잠금 대기열로 재개가 먼저 확정되는 순서를 만든 `TestRedeployReportsPauseSeenWhenAccepted`가 확인한다. 새 시험의 상태는 공개 이력으로 읽고, 실제 시간에 기대던 에이전트 연결은 차례 직전 폴링·고정 시계로 바꿨다.

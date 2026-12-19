@@ -288,13 +288,14 @@ func TestBeforeBuildRedeploy(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := queue.New(fx.st, "server")
-	if _, err := q.Poll(ctx, machine, "agent", nil, nil); err != nil {
-		t.Fatal(err)
-	}
 	// check는 대기 중인 다음 기록의 빌드 직전 확인을 mode 상황에서 하고, 그 결정으로 시작해 본다.
 	check := func(mode string) (queue.Pending, queue.Decision, *queue.Job) {
 		t.Helper()
 		fx.state.Store(mode)
+		// 에이전트의 폴링처럼 차례를 잡기 직전에 연결을 갱신한다. 앞선 확인이 오래 걸려도 연결이 끊긴 것으로 보이지 않는다.
+		if _, err := q.Poll(ctx, machine, "agent", nil, nil); err != nil {
+			t.Fatal(err)
+		}
 		turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
 		if err != nil || turn == nil {
 			t.Fatalf("claim: %v, %v", turn, err)
@@ -331,7 +332,7 @@ func TestBeforeBuildRedeploy(t *testing.T) {
 	}
 	redeploy := func(source int64) int64 {
 		t.Helper()
-		id, err := q.RequestRedeploy(ctx, fx.app.ID, source)
+		id, _, err := q.RequestRedeploy(ctx, fx.app.ID, source)
 		if err != nil {
 			t.Fatal(err)
 		}

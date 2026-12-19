@@ -577,7 +577,7 @@ func publicHistory(t *testing.T, srv *httptest.Server, apps ...string) string {
 // 다시 배포 요구 1·3·4: 끝난 기록은 결과와 관계없이 202로 받아 대기시키고, 앞선 작업이 있어도 unfinished_work로
 // 거절하지 않는다. 끝나지 않았거나 커밋이 정해지지 않은 원본은 409 not_redeployable과 까닭을 주고 이력을 바꾸지 않는다.
 func TestRedeployResponses(t *testing.T) {
-	srv, st, _, _ := newAuthServerWithStore(t)
+	srv, st, _ := newFrozenBlogServer(t)
 	const shopURL = "https://github.com/acme/shop.git"
 	if status, body := postJSON(t, srv.URL+"/apps", fmt.Sprintf(`{"name":"shop","repo_url":%q,"branch":"main"}`, shopURL)); status != http.StatusCreated {
 		t.Fatalf("register shop: %d %v", status, body)
@@ -646,6 +646,120 @@ func TestRedeployResponses(t *testing.T) {
 	check(rejection{"a queued deploy latest", "has not finished", fmt.Sprint(latest)})
 	pushBlog(t, srv, sha2) // 대기 중인 최신 배포는 커밋이 정해지지 않은 채 건너뜀이 된다
 	check(rejection{"a skipped deploy latest without a commit", "never resolved", fmt.Sprint(latest)})
+}
+
+// newFrozenBlogServer는 시계를 고정한 저장소로 blog 앱과 sha1의 대기 중인 배포 하나를 가진 서버를 만든다.
+// 시계가 멈춰 있어 시험이 오래 걸려도 에이전트 연결이 끊긴 것으로 보이지 않는다.
+func newFrozenBlogServer(t *testing.T) (*httptest.Server, *store.Store, string) {
+	t.Helper()
+	st, dsn := storetest.New(t)
+	storetest.Freeze(st)
+	srv := newEnabledDeployLatestServer(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(srv.Close)
+	registerBlog(t, srv)
+	pushBlog(t, srv, sha1)
+	return srv, st, dsn
+}
+
+// lockBlog는 다른 연결에서 blog 앱 행을 잠그고, 그 연결의 pid와 잠금을 푸는 함수를 돌려준다.
+func lockBlog(t *testing.T, dsn string) (int, func()) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(ctx) })
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM apps WHERE name = 'blog' FOR NO KEY UPDATE`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return pid, func() {
+		if err := tx.Commit(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// waitBlockedBehind는 holder가 쥔 잠금 뒤에 n개의 연결이 줄 설 때까지 기다린다(queue 시험의 waitBlocked와 같다).
+func waitBlockedBehind(t *testing.T, dsn string, holder, n int) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var blocked int
+		if err := conn.QueryRow(ctx, `
+			WITH first AS (
+				SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)))
+			SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND pg_blocking_pids(pid) && (ARRAY(SELECT pid FROM first) || $1::int)`,
+			holder).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d connections wait behind the lock, want %d", blocked, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// 다시 배포 요구 6: 다시 배포의 202 응답은 접수와 같은 앱 잠금 안에서 본 멈춤 여부를 준다. 다시 배포 요청이 앱을 읽은 뒤
+// 다른 요청의 재개가 먼저 확정되면, 다시 배포는 재개가 만든 자동 배포를 건너뛰고 멈추지 않았다고 답한다.
+func TestRedeployReportsPauseSeenWhenAccepted(t *testing.T) {
+	srv, st, dsn := newFrozenBlogServer(t)
+	q := agentQueue(t, st)
+	releaseTurn(t, q, serveTwo(t, srv, q))
+	if status, body := postJSON(t, srv.URL+"/apps/blog/rollbacks", `{"deployment_id":1}`); status != http.StatusAccepted {
+		t.Fatalf("rollback: %d %v", status, body)
+	}
+	finishNext(t, q, deploy.Result{Outcome: deploy.Succeeded})
+	pushBlog(t, srv, sha2) // 멈춘 동안의 push. 재개가 이 커밋으로 자동 배포를 만든다
+
+	type answer struct {
+		status int
+		body   map[string]any
+	}
+	holder, release := lockBlog(t, dsn)
+	resumed, redeployed := make(chan answer, 1), make(chan answer, 1)
+	go func() {
+		status, body := postJSON(t, srv.URL+"/apps/blog/auto-deploy/resume", `{"deploy_latest":true}`)
+		resumed <- answer{status, body}
+	}()
+	waitBlockedBehind(t, dsn, holder, 1)
+	go func() {
+		status, body := postJSON(t, srv.URL+"/apps/blog/deployments/2/redeploy", "")
+		redeployed <- answer{status, body}
+	}()
+	waitBlockedBehind(t, dsn, holder, 2)
+	release()
+	r, d := <-resumed, <-redeployed
+
+	if r.status != http.StatusOK || r.body["deployment_id"] == nil {
+		t.Fatalf("resume: %d %v, want 200 with a new auto deployment", r.status, r.body)
+	}
+	if d.status != http.StatusAccepted || d.body["auto_deploy_paused"] != false {
+		t.Fatalf("redeploy after the resume: %d %v, want 202 with auto_deploy_paused false", d.status, d.body)
+	}
+	items := history(t, srv, "blog")
+	if items[0]["id"] != d.body["deployment_id"] || items[0]["status"] != "queued" ||
+		items[1]["id"] != r.body["deployment_id"] || items[1]["status"] != "skipped" {
+		t.Fatalf("history = %v, want the redeploy queued after the resumed auto deployment was skipped", items[:2])
+	}
+	if _, app := get(t, srv.URL+"/apps/blog"); app["auto_deploy_paused"] != false {
+		t.Fatalf("app = %v, want auto deploy resumed", app)
+	}
 }
 
 // 기준 10·12·14: 롤백·재개·다시 배포를 거절할 때는 까닭에 맞는 HTTP 상태와 오류 코드를 주고 아무것도 바꾸지 않는다.

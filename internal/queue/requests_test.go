@@ -453,7 +453,7 @@ func TestResumeAutoDeploy(t *testing.T) {
 	f.finish(*f.claim(), deploy.Failed)
 
 	// 취소한 것이 다시 배포뿐이면 고를 것이 없다.
-	redeploy, err := f.q.RequestRedeploy(ctx, blog.ID, *created)
+	redeploy, _, err := f.q.RequestRedeploy(ctx, blog.ID, *created)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +558,7 @@ func (f *fixture) runRollback(id int64, outcome deploy.Outcome) {
 func (f *fixture) cancelRunning(app store.App, running, target int64) {
 	f.t.Helper()
 	rollback := f.rollbackTo(app, target)
-	if got := f.status(running); got != store.StatusCanceled {
+	if got := f.deployment(app, running).Status; got != store.StatusCanceled {
 		f.t.Fatalf("running deployment %d is %s after the rollback, want canceled", running, got)
 	}
 	f.runRollback(rollback, deploy.Succeeded)
@@ -613,7 +613,7 @@ func TestRedeployAcceptsFinishedDeployments(t *testing.T) {
 		},
 		"redeploy succeeded": func(f *fixture, app store.App) int64 {
 			source := f.failed(app)
-			id, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
+			id, _, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
 			if err != nil {
 				f.t.Fatal(err)
 			}
@@ -622,7 +622,7 @@ func TestRedeployAcceptsFinishedDeployments(t *testing.T) {
 		},
 		"redeploy failed": func(f *fixture, app store.App) int64 {
 			source := f.serve(app)
-			id, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
+			id, _, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
 			if err != nil {
 				f.t.Fatal(err)
 			}
@@ -631,7 +631,7 @@ func TestRedeployAcceptsFinishedDeployments(t *testing.T) {
 		},
 		"redeploy skipped": func(f *fixture, app store.App) int64 {
 			source := f.serve(app)
-			id, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
+			id, _, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
 			if err != nil {
 				f.t.Fatal(err)
 			}
@@ -640,7 +640,7 @@ func TestRedeployAcceptsFinishedDeployments(t *testing.T) {
 		},
 		"redeploy canceled": func(f *fixture, app store.App) int64 {
 			a, b := f.serve(app), f.serve(app)
-			id, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
+			id, _, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
 			if err != nil {
 				f.t.Fatal(err)
 			}
@@ -705,9 +705,9 @@ func TestRedeployAcceptsFinishedDeployments(t *testing.T) {
 				t.Fatalf("source %+v has no commit", source)
 			}
 			paused := f.paused(app)
-			id, err := f.q.RequestRedeploy(ctx, app.ID, sourceID)
-			if err != nil {
-				t.Fatalf("redeploy: %v", err)
+			id, gotPaused, err := f.q.RequestRedeploy(ctx, app.ID, sourceID)
+			if err != nil || gotPaused != paused {
+				t.Fatalf("redeploy = %v, paused %t; want paused %t", err, gotPaused, paused)
 			}
 			rec := f.deployment(app, id)
 			if id == sourceID || rec.Kind != store.KindRedeploy || rec.Status != store.StatusQueued || rec.CommitSHA != source.CommitSHA ||
@@ -756,7 +756,7 @@ func TestRedeployRejectsSources(t *testing.T) {
 		t.Helper()
 		for _, r := range rows {
 			before, beforeShop := f.history(blog), f.history(shop)
-			if _, err := f.q.RequestRedeploy(ctx, blog.ID, r.source); !errors.Is(err, r.want) {
+			if _, _, err := f.q.RequestRedeploy(ctx, blog.ID, r.source); !errors.Is(err, r.want) {
 				t.Fatalf("redeploy of %s: %v, want %v", r.name, err, r.want)
 			}
 			if after, afterShop := f.history(blog), f.history(shop); after != before || afterShop != beforeShop {
@@ -771,7 +771,7 @@ func TestRedeployRejectsSources(t *testing.T) {
 		rejection{"a deployment of another app", other.ID, queue.ErrDeploymentNotFound},
 		rejection{"a missing deployment", 1 << 40, queue.ErrDeploymentNotFound},
 	)
-	if _, err := f.q.RequestRedeploy(ctx, 1<<40, a.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := f.q.RequestRedeploy(ctx, 1<<40, a.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("redeploy in a missing app: %v", err)
 	}
 
@@ -813,7 +813,7 @@ func TestRedeployDuringRollback(t *testing.T) {
 				}
 			}
 			before := f.history(app)
-			if _, err := f.q.RequestRedeploy(ctx, app.ID, b.ID); !errors.Is(err, queue.ErrRollbackUnfinished) {
+			if _, _, err := f.q.RequestRedeploy(ctx, app.ID, b.ID); !errors.Is(err, queue.ErrRollbackUnfinished) {
 				t.Fatalf("redeploy while the rollback is %s: %v, want ErrRollbackUnfinished", phase, err)
 			}
 			if after := f.history(app); after != before {
@@ -827,7 +827,7 @@ func TestRedeployDuringRollback(t *testing.T) {
 			case store.StatusVerifying:
 				f.settle(app, rollback, deploy.Succeeded)
 			}
-			id, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
+			id, _, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
 			if err != nil {
 				t.Fatalf("redeploy after the rollback: %v", err)
 			}
@@ -852,7 +852,7 @@ func TestRedeployWaitsForUnfinishedWork(t *testing.T) {
 			return f.startLatest(app, "latest-sha")
 		},
 		"redeploy": func(f *fixture, app store.App, source store.Deployment) queue.Job {
-			id, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
+			id, _, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
 			if err != nil {
 				f.t.Fatal(err)
 			}
@@ -871,11 +871,11 @@ func TestRedeployWaitsForUnfinishedWork(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				id, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
+				id, _, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
 				if err != nil {
 					t.Fatalf("redeploy while a %s is %s: %v", name, phase, err)
 				}
-				if got := f.status(id); got != store.StatusQueued {
+				if got := f.deployment(app, id).Status; got != store.StatusQueued {
 					t.Fatalf("redeploy is %s, want queued", got)
 				}
 				other := queue.New(f.st, "server-2")
@@ -884,7 +884,7 @@ func TestRedeployWaitsForUnfinishedWork(t *testing.T) {
 						t.Fatalf("started %+v, %v while a %s is %s", next, err, name, phase)
 					}
 				}
-				if got := f.status(job.DeploymentID); got != phase {
+				if got := f.deployment(app, job.DeploymentID).Status; got != phase {
 					t.Fatalf("earlier %s is %s, want %s", name, got, phase)
 				}
 				if phase == store.StatusRunning {
@@ -911,7 +911,7 @@ func TestRedeployKeepsOnlyLastQueued(t *testing.T) {
 	f.claim() // 진행 중인 기록이 있어 이 시험의 대기 기록은 시작되지 않는다
 	redeploy := func() int64 {
 		t.Helper()
-		id, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
+		id, _, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -942,12 +942,12 @@ func TestRedeployKeepsOnlyLastQueued(t *testing.T) {
 	var previous int64
 	for _, s := range steps {
 		id := s.next()
-		if f.status(id) != store.StatusQueued || previous != 0 && f.status(previous) != store.StatusSkipped {
+		if f.deployment(app, id).Status != store.StatusQueued || previous != 0 && f.deployment(app, previous).Status != store.StatusSkipped {
 			t.Fatalf("%s: %s", s.name, f.snapshot(app))
 		}
 		previous = id
 	}
-	if f.status(running.ID) != store.StatusRunning {
+	if f.deployment(app, running.ID).Status != store.StatusRunning {
 		t.Fatalf("running deployment changed: %s", f.snapshot(app))
 	}
 }
@@ -967,7 +967,7 @@ func TestRedeployQueuedAndSameCommitPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.finish(*f.claim(), deploy.Succeeded)
-	id, err := f.q.RequestRedeploy(ctx, app.ID, app.Last.ID)
+	id, _, err := f.q.RequestRedeploy(ctx, app.ID, app.Last.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -979,11 +979,11 @@ func TestRedeployQueuedAndSameCommitPush(t *testing.T) {
 		}
 		return created
 	}
-	if created := push("same", "first"); len(created) != 0 || f.status(id) != store.StatusQueued {
-		t.Fatalf("push of the queued commit created %v; redeploy is %s", created, f.status(id))
+	if created := push("same", "first"); len(created) != 0 || f.deployment(store.App{ID: app.ID}, id).Status != store.StatusQueued {
+		t.Fatalf("push of the queued commit created %v; redeploy is %s", created, f.deployment(store.App{ID: app.ID}, id).Status)
 	}
-	if created := push("other", "second"); len(created) != 1 || f.status(id) != store.StatusSkipped || created[0].Status != store.StatusQueued {
-		t.Fatalf("push of another commit created %v; redeploy is %s", created, f.status(id))
+	if created := push("other", "second"); len(created) != 1 || f.deployment(store.App{ID: app.ID}, id).Status != store.StatusSkipped || created[0].Status != store.StatusQueued {
+		t.Fatalf("push of another commit created %v; redeploy is %s", created, f.deployment(store.App{ID: app.ID}, id).Status)
 	}
 }
 
@@ -996,7 +996,7 @@ func TestRedeployAndRollback(t *testing.T) {
 			f := newFixture(t)
 			app := f.app("blog")
 			a, b := f.serve(app), f.serve(app)
-			id, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
+			id, _, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1006,7 +1006,7 @@ func TestRedeployAndRollback(t *testing.T) {
 				want = store.StatusCanceled
 			}
 			rollback := f.rollbackTo(app, a.ID)
-			if got := f.status(id); got != want {
+			if got := f.deployment(app, id).Status; got != want {
 				t.Fatalf("redeploy is %s after the rollback, want %s", got, want)
 			}
 			f.runRollback(rollback, deploy.Succeeded)
@@ -1031,7 +1031,7 @@ func TestRedeployWhilePausedAndResume(t *testing.T) {
 	// 멈춘 동안의 다시 배포는 실행되고 멈춤은 그대로다. 그 뒤에 재개해도 다시 배포의 커밋을 고르지 않는다.
 	f.push(app)
 	held := f.push(app)
-	done, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
+	done, _, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1041,31 +1041,31 @@ func TestRedeployWhilePausedAndResume(t *testing.T) {
 	}
 
 	// 멈춘 동안 push가 와도 대기 중인 다시 배포는 남는다.
-	queued, err := f.q.RequestRedeploy(ctx, app.ID, a.ID)
+	queued, _, err := f.q.RequestRedeploy(ctx, app.ID, a.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	last := f.push(app)
-	if last.Status != store.StatusSkipped || f.status(queued) != store.StatusQueued || f.status(held.ID) != store.StatusSkipped {
+	if last.Status != store.StatusSkipped || f.deployment(app, queued).Status != store.StatusQueued || f.deployment(app, held.ID).Status != store.StatusSkipped {
 		t.Fatalf("push while paused: %s", f.snapshot(app))
 	}
 	created, err := f.q.ResumeAutoDeploy(ctx, app.ID, true)
 	if err != nil || created == nil {
 		t.Fatalf("resume = %v, %v; want a new auto deployment", created, err)
 	}
-	if rec := f.deployment(app, *created); rec.Kind != store.KindAuto || rec.CommitSHA != last.CommitSHA || f.status(queued) != store.StatusSkipped {
-		t.Fatalf("resume created %+v (want commit %s); redeploy is %s", rec, last.CommitSHA, f.status(queued))
+	if rec := f.deployment(app, *created); rec.Kind != store.KindAuto || rec.CommitSHA != last.CommitSHA || f.deployment(app, queued).Status != store.StatusSkipped {
+		t.Fatalf("resume created %+v (want commit %s); redeploy is %s", rec, last.CommitSHA, f.deployment(app, queued).Status)
 	}
 	f.finish(*f.claim(), deploy.Succeeded)
 
 	// 재개가 새 배포를 만들지 않으면 대기 중인 다시 배포는 그대로다.
 	f.runRollback(f.rollbackTo(app, a.ID), deploy.Succeeded)
-	kept, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
+	kept, _, err := f.q.RequestRedeploy(ctx, app.ID, b.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created, err := f.q.ResumeAutoDeploy(ctx, app.ID, true); err != nil || created != nil || f.status(kept) != store.StatusQueued {
-		t.Fatalf("resume without held pushes = %v, %v; redeploy is %s", created, err, f.status(kept))
+	if created, err := f.q.ResumeAutoDeploy(ctx, app.ID, true); err != nil || created != nil || f.deployment(app, kept).Status != store.StatusQueued {
+		t.Fatalf("resume without held pushes = %v, %v; redeploy is %s", created, err, f.deployment(app, kept).Status)
 	}
 }
 
@@ -1143,12 +1143,10 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 		}
 		return false
 	}
-	// heartbeat는 connectAgent와 같다. 시험 고루틴 밖에서도 부를 수 있게 t.Fatal 대신 오류를 돌려준다.
+	// heartbeat는 남은 자리를 알리지 않는 에이전트의 폴링이다(남은 자리를 모르는 채로 두어 차례 잡기에 영향이 없다).
+	// 넘겨받은 명령은 쓰지 않는다. 시험 고루틴 밖에서도 부를 수 있게 t.Fatal 대신 오류를 돌려준다.
 	heartbeat := func() error {
-		if _, err := f.q.Poll(ctx, machine, "agent-1", nil, &queue.Capacity{}); err != nil {
-			return err
-		}
-		_, err := f.st.Pool().Exec(ctx, `UPDATE machines SET free_commands = NULL, free_builds = NULL WHERE id = $1`, machine)
+		_, err := f.q.Poll(ctx, machine, "agent-1", nil, nil)
 		return err
 	}
 	type counts struct{ queued, active, rollbacks int }
@@ -1160,7 +1158,8 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 			return counts{}
 		}
 		var c counts
-		servingOK := h.ServingID == nil
+		// 시작 전에 두 배포가 성공했으므로 서비스 중인 기록이 늘 있어야 한다.
+		servingOK := false
 		for _, d := range h.Deployments {
 			switch d.Status {
 			case store.StatusQueued:
@@ -1249,7 +1248,7 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	for round := 0; round < rounds && !t.Failed(); round++ {
 		// 앞선 작업: 다시 배포(멈춰 있어도 실행된다)를 하나 시작해 진행 중으로 붙잡는다. 셋 가운데 하나는 확인 중으로 둔다.
-		if _, err := f.q.RequestRedeploy(ctx, blog.ID, b.ID); err != nil {
+		if _, _, err := f.q.RequestRedeploy(ctx, blog.ID, b.ID); err != nil {
 			t.Fatal(err)
 		}
 		held, err := startWork(ctx, workers[0])
@@ -1281,12 +1280,12 @@ func TestMixedOperationsKeepInvariants(t *testing.T) {
 				}
 			},
 			func() {
-				if _, err := workers[1].RequestRedeploy(ctx, blog.ID, redeploySource); !allowed(err, queue.ErrRollbackUnfinished) {
+				if _, _, err := workers[1].RequestRedeploy(ctx, blog.ID, redeploySource); !allowed(err, queue.ErrRollbackUnfinished) {
 					t.Errorf("redeploy: %v", err)
 				}
 			},
 			func() {
-				if _, err := workers[2].RequestRedeploy(ctx, blog.ID, redeploySource); !allowed(err, queue.ErrRollbackUnfinished) {
+				if _, _, err := workers[2].RequestRedeploy(ctx, blog.ID, redeploySource); !allowed(err, queue.ErrRollbackUnfinished) {
 					t.Errorf("redeploy: %v", err)
 				}
 			},
@@ -1545,7 +1544,7 @@ func TestRedeployFailedLatestRequiresResolvedCommit(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		retry, err := f.q.RequestRedeploy(ctx, app.ID, id)
+		retry, _, err := f.q.RequestRedeploy(ctx, app.ID, id)
 		if sha == "" {
 			if !errors.Is(err, queue.ErrCommitUnresolved) {
 				t.Fatalf("redeploy without a resolved commit: %v", err)

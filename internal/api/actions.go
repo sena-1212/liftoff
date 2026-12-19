@@ -19,7 +19,7 @@ type DeploymentRequests interface {
 	RequestRollback(ctx context.Context, appID, targetID int64) (int64, error)
 	ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool) (*int64, error)
 	RequestDeployLatest(ctx context.Context, appID int64) (int64, bool, error)
-	RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, error)
+	RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, bool, error)
 }
 
 type rollbackRequest struct {
@@ -165,11 +165,11 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, err := s.requests.RequestRedeploy(r.Context(), app.ID, sourceID)
+	id, paused, err := s.requests.RequestRedeploy(r.Context(), app.ID, sourceID)
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
 	}
 	s.log.InfoContext(r.Context(), "redeploy accepted", "app", app.Name, "source", sourceID, "deployment", id)
-	writeJSON(w, http.StatusAccepted, actionResponse{DeploymentID: &id, AutoDeployPaused: app.AutoDeployPaused})
+	writeJSON(w, http.StatusAccepted, actionResponse{DeploymentID: &id, AutoDeployPaused: paused})
 }
