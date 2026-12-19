@@ -7,6 +7,21 @@
 
 사용자 앱 배포를 처음 도입할 때는 에이전트를 먼저 올린다. 옛 에이전트는 서버가 보낸 포트를 무시해 `PORT`로 포트를 정하는 앱이 준비 확인에 실패할 수 있다. 모든 에이전트를 갱신한 뒤 GitHub App 개인 키와 웹훅 비밀값을 넣고 서버를 올린다.
 
+### 명령 수신 확인 도입
+1. 호환 버전(A)으로 서버를 모두 교체하고 에이전트를 교체한다. A는 0015에서 기존 명령에 값을 채우지 않고 열을 추가하고, 0016에서 쓰기를 허용한 채 부분 인덱스를 만든다. 최초 전달은 계속 기존 형식이다. A 이전 서버는 수신 확인을 기록하지 못하므로 기한을 쓰는 버전(B)과 함께 실행하지 않는다.
+2. 0016이 중단되면 마이그레이션을 실행 중인 서버가 없는지 확인한다. 아래 첫 쿼리에서 인덱스가 무효이거나, 유효해도 0016 적용 기록이 없어 생성 재시도가 막혔다면 트랜잭션 밖에서 `DROP INDEX CONCURRENTLY commands_unacked_idx`를 실행하고 A를 다시 시작한다. 적용이 끝난 인덱스는 지우지 않는다.
+3. B 배포 직전에 아래 두 번째 쿼리로 기존 전달 건을 확인한다. 20초를 실제 서버의 `LIFTOFF_COMMAND_SILENCE`로 바꾼다. 0건이어야 기존 전달 건이 없거나 모두 침묵 한도를 넘었다. 남아 있으면 처리될 때까지 전환을 미루고 다시 조회한다.
+
+```sql
+SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('commands_unacked_idx');
+
+SELECT count(*) FROM commands
+WHERE status = 'delivered' AND ack_deadline IS NULL
+  AND (reported_at IS NULL OR reported_at >= now() - interval '20 seconds');
+```
+
+B에서 되돌릴 때는 열과 인덱스를 유지하고 A로 복귀한다. A보다 이전 이미지나 스키마로 되돌리기 전에는 기한이 있는 진행 건과 새 열을 사용하는 서버가 모두 없어야 한다.
+
 ## 게시된 이미지로 갱신과 되돌리기
 main에서 검사와 두 이미지 스캔이 모두 통과하면 main-ci가 서버·에이전트 이미지를 게시한다. 적용할 이미지는 main-ci 실행 요약의 커밋과 다이제스트에서 고른다.
 

@@ -8,7 +8,7 @@
 ## 작업 순서
 
 - [x] A-1. 소비자별 인터페이스로 바꾸고 큐 설정은 조립할 때 넘긴다. `internal/queue/turn.go`, `internal/queue/turn_test.go`, `internal/api/api.go`, `internal/api/actions.go`, `internal/api/agent.go`, `internal/remote/runner.go`, `internal/remote/remote.go`, `internal/remote/queue.go`, `cmd/liftoff-server/main.go`, `internal/remote/runner_db_test.go`, `internal/remote/container_db_test.go`, `internal/remote/external_build_db_test.go`, `internal/remote/external_build_recovery_db_test.go` — `make test PKG='./internal/api/ ./internal/remote/ ./cmd/liftoff-server/'`
-- [ ] A-2. 열과 부분 인덱스를 추가한다. 새 형식의 보고·재전달을 처리하되 최초 전달은 기존 형식을 유지한다. 교체·복구 절차를 적는다. `internal/store/migrations/0015_command_ack.sql`, `internal/store/migrations/0016_command_ack_index.sql`, `internal/store/migrate_upgrade_test.go`, `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/queue/redeliver_test.go`, `docs/operations.md` — `make test PKG='./internal/store/ ./internal/queue/'`
+- [x] A-2. 열과 부분 인덱스를 추가한다. 새 형식의 보고·재전달을 처리하되 최초 전달은 기존 형식을 유지한다. 교체·복구 절차를 적는다. `internal/store/migrations/0015_command_ack.sql`, `internal/store/migrations/0016_command_ack_index.sql`, `internal/store/migrate_upgrade_test.go`, `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/queue/redeliver_test.go`, `docs/operations.md` — `make test PKG='./internal/store/ ./internal/queue/'`
 - [ ] A-3. 에이전트가 결과 전송 대기 중인 명령의 자리를 돌려주고, 전송 전후에 같은 ID의 실행을 막는다. `internal/agent/agent.go`, `internal/agent/agent_test.go` — `make test PKG=./internal/agent/` 결과 전송 실패 중 같은 ID를 다시 받아도 한 번만 실행
 - [ ] A-4. 전 서버와 에이전트를 A로 교체한 뒤 B 배포 직전에 기존 전달 건을 조회한다. `docs/operations.md` — 아래 점검 쿼리 결과가 0건인지 확인
 - [ ] B. 점검 통과 후 별도 PR·커밋으로 최초 전달을 전환하고 기존 시각 비교 경로와 시험의 1µs 보정을 지운다. `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/queue/redeliver_test.go`, `internal/store/migrate_upgrade_test.go`, `internal/api/limits_test.go`, `internal/remote/runner_db_test.go`, `internal/remote/commands_db_test.go`, `docs/operations.md` — `make test`
@@ -25,6 +25,7 @@
 ## 결정·메모
 
 - A-1 추가 — `internal/queue/turn.go`의 `Sweep.Empty`가 비공개 DB 기록 ID를 검사해 다른 큐가 만든 목록을 무시했다. 공개 정리 대상 두 목록으로 검사하고 `internal/queue/turn_test.go`에서 검증한다.
+- A-2 측정 — 로컬 PostgreSQL 임시 테이블에서 완료 10만 건과 미확인 20건으로 재전달 쿼리를 실행했다. 빌드·기타 모두 부분 인덱스를 사용했고 8건 재임대에 0.586ms가 걸렸다(단일 실행).
 - 리뷰 대상은 폴링 응답 유실 판정이다. 현재 `reported_at = delivered_at`은 고정 시계나 역행 후 같은 시각에 다시 보고하면 참이다. 초안의 보고 여부만으로는 매 폴링마다 재시도하므로 전달 시도마다 기한도 둔다.
 - 최초 전달은 `delivered`, `acknowledged=false`, `ack_deadline=DB 현재 시각 + min(2초, CommandSilence/2)`로 기록한다. 기본 2초는 미확인 응답을 다시 보내기까지의 대기 시간이다. 정상 ACK의 최장 지연보다 길게 잡고 침묵 한도(기본 20초) 안에 재시도할 여지를 둔다.
 - 이미 수신한 명령의 경우를 본다. 폴링은 순차적이고 ACK가 다음 폴링에 실리므로, 기한은 결과가 기록되기 전에 끝난 명령의 재전달 간격만 정한다. 이른 재전달은 에이전트의 중복 무시로 막는다.

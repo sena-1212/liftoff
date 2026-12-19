@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
 
+	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
@@ -207,4 +208,77 @@ func TestMigrateExternalBuild(t *testing.T) {
 		       (SELECT count(*) FROM deployments)`).Scan(&columns, &deployments); err != nil || columns != 0 || deployments != 2 {
 		t.Fatalf("after migrating down: %d agent_build columns, %d deployments (%v); want 0 and 2", columns, deployments, err)
 	}
+}
+
+// 구버전이 넘긴 명령을 A가 이어받고, A가 넘긴 명령을 구버전이 보고할 수 있다.
+func TestMigrateCommandAck(t *testing.T) {
+	st, _ := storetest.NewEmpty(t)
+	clock := storetest.Freeze(st)
+	ctx := t.Context()
+	if err := st.MigrateTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	var app, machine int64
+	if err := st.Pool().QueryRow(ctx, `INSERT INTO apps(name,repo_url,repo_key,branch,health_path,port,machine_id)
+ VALUES('blog','/blog','/blog','main','/',80,(SELECT id FROM machines WHERE name='default'))
+ RETURNING id,machine_id`).Scan(&app, &machine); err != nil {
+		t.Fatal(err)
+	}
+	legacyDelivery := func() string {
+		t.Helper()
+		var id string
+		if err := st.Pool().QueryRow(ctx, `INSERT INTO commands(machine_id,app_id,generation,kind,payload,status,agent_instance_id,delivered_at,reported_at)
+  VALUES($1,$2,1,'start','{}','delivered','agent',$3,$3) RETURNING id::text`, machine, app, clock.Now()).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	old := legacyDelivery()
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- st.Migrate(ctx) }()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	q := queue.New(st, "A")
+	poll := func(running []string, want string) {
+		t.Helper()
+		got, err := q.Poll(ctx, machine, "agent", running, nil)
+		if err != nil || (want == "" && len(got) != 0) || (want != "" && (len(got) != 1 || got[0].ID != want)) {
+			t.Fatalf("poll = %+v, %v, want %q", got, err, want)
+		}
+	}
+	poll(nil, old)
+	poll([]string{old}, "")
+	mixed := legacyDelivery()
+	poll(nil, mixed)
+	poll([]string{mixed}, "")
+	var id string
+	if err := st.Pool().QueryRow(ctx, `INSERT INTO commands(machine_id,app_id,generation,kind,payload)
+ VALUES($1,$2,1,'observe','{}') RETURNING id::text`, machine, app).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	poll(nil, id)
+	poll(nil, id) // A의 최초 전달에는 아직 기한이 없다.
+	clock.Advance(time.Second)
+	if _, err := st.Pool().Exec(ctx, `UPDATE commands SET reported_at=$2 WHERE id=$1`, id, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	poll(nil, "")
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	legacyDelivery()
 }
