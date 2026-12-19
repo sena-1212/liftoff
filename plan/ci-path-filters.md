@@ -24,7 +24,7 @@ liftoff-infra(PR 2)
 - [x] 3. **liftoff main 검사와 게시.** `main-ci.yml`에도 `changes` job을 둔다. `image`가 true일 때만 이미지 빌드·게시, `web`이 true일 때만 화면 게시. dispatch에 `selective` 입력(기본 false)을 두고 `main-ci-after-merge.yml`은 `-f selective=true`로 실행한다. 주 1회 `schedule`은 전체 검사와 이미지 빌드·Trivy만 하고 게시하지 않는다. `main-ci-ok`는 게시해야 했던 것만 성공을 요구한다.
   - 파일: `.github/workflows/main-ci.yml`, `.github/workflows/main-ci-after-merge.yml`
   - 확인: actionlint, `main-ci-ok` 판정을 1번 사례별로 확인.
-- [ ] 4. **liftoff 문서와 PR.** 이미지·화면은 배포할 커밋의 성공한 main-ci(push·dispatch) 요약에 적힌 출처 커밋을 쓴다고 적는다.
+- [x] 4. **liftoff 문서와 PR.** 이미지·화면은 배포할 커밋의 성공한 main-ci(push·dispatch) 요약에 적힌 출처 커밋을 쓴다고 적는다.
   - 파일: `docs/operations.md`, `plan/ci-path-filters.md`
   - 확인: `git diff --check`, 새 세션 로컬 리뷰 뒤 PR. 머지 뒤 main-ci가 두 이미지와 화면을 게시하는지 본다(워크플로가 바뀌어 전체 실행).
 - [ ] 5. **infra.** 같은 구조로 `terraform` 묶음 하나(`control-plane/`, `app-runtime/`, `*.md` 제외)와 전체 조건을 둔다. dispatch는 모두 true. fmt·validate·tflint·iac-scan은 `terraform`, secret-scan은 항상. `changes` job에 `actions: read`. 2부 2의 다이제스트 고르기를 4번과 같게 고친다.
