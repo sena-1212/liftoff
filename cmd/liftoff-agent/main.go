@@ -89,6 +89,7 @@ func run(logger *slog.Logger) error {
 	}
 	runtime := dockerrt.NewRuntime(cli, proxyContainer, limits, logger.With("component", "docker"))
 	runtime.RegistryConfig = os.Getenv("LIFTOFF_REGISTRY_CONFIG")
+	runtime.AllowPrivilegeEscalation = os.Getenv("LIFTOFF_APP_ALLOW_PRIVILEGE_ESCALATION") == "true"
 	a := &agent.Agent{
 		Server:        agent.NewHTTPServer(serverURL, os.Getenv("LIFTOFF_AGENT_TOKEN")),
 		Builder:       builder,

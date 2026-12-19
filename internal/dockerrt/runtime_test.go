@@ -123,6 +123,34 @@ func testStartContainer(t *testing.T, port int, wantEnv []string) {
 	}
 }
 
+func TestStartCanAllowPrivilegeEscalation(t *testing.T) {
+	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method + " " + req.URL.Path {
+		case "GET /networks":
+			json.NewEncoder(w).Encode([]network.Summary{{ID: "blog-net", Labels: map[string]string{LabelAppID: "42", LabelApp: "blog"}}})
+		case "POST /containers/create":
+			var opts container.CreateRequest
+			if err := json.NewDecoder(req.Body).Decode(&opts); err != nil {
+				t.Error(err)
+			}
+			if opts.HostConfig == nil || slices.Contains(opts.HostConfig.SecurityOpt, "no-new-privileges") {
+				t.Errorf("container create options = %+v", opts.HostConfig)
+			}
+			fmt.Fprint(w, `{"Id":"blog-1"}`)
+		case "POST /containers/blog-1/start":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	r := NewRuntime(cli, "proxy", Limits{Pids: 1}, slog.New(slog.DiscardHandler))
+	r.AllowPrivilegeEscalation = true
+	if err := r.Start(t.Context(), deploy.ContainerSpec{AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEnsureProxyAttachedSkipsLegacyAndExistingNetworks(t *testing.T) {
 	for _, tc := range []struct{ name, endpointID, inspectRef string }{
 		{"by ID", "blog-net", "blog-net"},

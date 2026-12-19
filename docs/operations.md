@@ -154,7 +154,7 @@ Cloud SQL의 `max_connections` 기본값은 등급의 메모리로 정해지고(
 상태는 에이전트가 실제로 읽은 값만 적는다. 다시 시작한 뒤 상태를 읽지 못했으면 `stopped`가 남는다. 프록시 컨테이너를 조회하지 못하면 확인 시각이 그대로다. 앱의 대상만 읽지 못하면 상태와 확인 시각은 새로 적지만 다시 시작하지 않는다.
 
 ## 앱 컨테이너 실행 조건
-앱 컨테이너는 `no-new-privileges`로 실행한다. 컨테이너 안에서 `sudo`, `su`나 setuid 실행 파일로 권한을 올리는 앱은 그 부분이 동작하지 않는다. 시작할 때 root에서 다른 사용자로 내려가는 것(`gosu`, `su-exec`, `USER`)은 그대로 된다. Docker의 `--init`은 넣지 않는다. 자체 init이 PID 1이어야 하는 이미지(s6-overlay 등)가 시작하지 못하기 때문이다. 자식 프로세스를 거두거나 신호를 넘겨야 하는 앱은 이미지에 tini 같은 init을 넣는다.
+앱 컨테이너는 `no-new-privileges`로 실행한다. 컨테이너 안에서 `sudo`, `su`나 setuid 실행 파일로 권한을 올리는 앱은 그 부분이 동작하지 않는다. 시작할 때 root에서 다른 사용자로 내려가는 것(`gosu`, `su-exec`, `USER`)은 그대로 된다. 이런 앱을 그 머신에서 띄워야 하면 에이전트에 `LIFTOFF_APP_ALLOW_PRIVILEGE_ESCALATION=true`를 설정하고 다시 시작한다. 그 머신의 모든 앱에 적용되며 이미 실행 중인 컨테이너는 바뀌지 않고, 다음 배포·롤백부터 걸린다. 롤백도 같은 실행 경로를 쓰므로, 이 설정을 켜기 전에는 그런 앱을 롤백으로도 되살릴 수 없다. Docker의 `--init`은 넣지 않는다. 자체 init이 PID 1이어야 하는 이미지(s6-overlay 등)가 시작하지 못하기 때문이다. 자식 프로세스를 거두거나 신호를 넘겨야 하는 앱은 이미지에 tini 같은 init을 넣는다.
 
 ## 머신 설정 전제
 Liftoff는 앱마다 Docker 네트워크를 하나씩 만든다. 아래 항목은 `liftoff-infra/app-runtime/aws/cloud-init.yaml`에서 설정한다.

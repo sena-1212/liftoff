@@ -13,6 +13,7 @@
 - [x] B9 시각과 동기화 `internal/` `test/e2e/` — `make test`, `make e2e RUN='^TestStoppedServingContainerIsRestarted$'`
 - [x] B10 출력·JWT·종료 정리 `internal/` `test/e2e/` — `make test`, `make e2e RUN='^TestUserApp$'`
 - [x] 로컬 리뷰 1차 `.github/workflows/checks.yml` `.golangci.yml` `cmd/` `internal/` `docs/operations.md` — `make test`, `make lint`, `make e2e RUN='^TestUserApp$'`
+- [x] PR 리뷰 지적 3건 `internal/` `cmd/` `docs/operations.md` — `make test`, `make lint`, `make build`, `make e2e RUN='^TestUserApp$'`
 
 ## 테스트
 - 전체 `make test`, `make lint`, 바뀐 경로의 e2e를 한 번에 하나씩 실행한다.
@@ -34,3 +35,13 @@
 - 로컬 리뷰 1차. `--init`은 뺐다. 근거(research-R7)에서 기본으로 켜는 곳은 Dokku뿐이고 Dokku도 자체 init 이미지에는 끄는 설정을 둔다. Kamal은 넣지 않고 Compose와 ECS는 선택 사항이다. 앱별 설정 없이 켜면 s6-overlay 같은 이미지가 다음 배포·롤백에서 뜨지 못한다. 앱별 설정은 기능이라 이 PR에 넣지 않는다.
 - 로컬 리뷰 1차. 이전 웹훅 비밀값 두 개는 같은 검사(`optionalToken`)를 쓴다. 현재 운영자 웹훅 비밀값의 검사(비어 있지 않음)는 바꾸지 않았다.
 - 로컬 리뷰 1차. 시험 DB 이름에 만든 시각을 넣고, 패키지의 첫 `New`가 1시간보다 오래된 `t_<시각>_` DB를 지운다. 이전 이름 형식으로 남은 DB는 지우지 않는다.
+- PR 리뷰. 이미지 받기 실패 로그에서 identity·registry token도 가린다. 지금 인증 파일 읽기는 사용자명·비밀번호만 넣어 시험은 `pullFailure`에 토큰이 든 헤더를 직접 준다.
+- PR 리뷰. `appaccess.Worker`의 `Log`가 비면 `slog.Default()`를 쓴다(로거를 넣기 전 동작과 같다).
+- PR 리뷰. `no-new-privileges`는 기본으로 켜 두고, 에이전트의 `LIFTOFF_APP_ALLOW_PRIVILEGE_ESCALATION=true`로 머신 단위로 끈다. 근거에서 끌 수 없게 강제하는 곳은 없고, 강제할 때는 앱 하나보다 넓은 운영자 범위(Docker 데몬, 쿠버네티스 네임스페이스)에서 정하고 풀 수 있다. 앱별 설정은 기능이라 넣지 않았다. 일본·유럽 출처는 2022년 이후 것을 찾지 못했다.
+  - https://kubernetes.io/docs/concepts/security/pod-security-standards/ (Restricted에만 있고 네임스페이스별 적용)
+  - https://docs.docker.com/reference/cli/dockerd/ (데몬 전체 `no-new-privileges`, 예시 기본값 false)
+  - https://docs.datadoghq.com/security/default_rules/cis-docker-1.2.0-5.25/ (CIS 5.25, 컨테이너별 또는 데몬 전체)
+  - https://dokku.com/docs/advanced-usage/docker-options/ (기본 없음, 앱별 추가)
+  - https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/security-and-compliance/pod-security (기본 꺼짐, 네임스페이스 지정)
+  - https://www-sg.tencentcloud.com/document/product/457/60172 (선택 정책)
+  - https://docs.mirantis.com/mke/3.9/install/plan-deployment/mcr-considerations/no-new-privileges.html (daemon.json 설정)

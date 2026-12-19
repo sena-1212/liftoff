@@ -35,6 +35,8 @@ type Runtime struct {
 	limits         Limits
 	log            *slog.Logger
 	RegistryConfig string
+	// AllowPrivilegeEscalation은 운영자가 머신의 앱 컨테이너에서 no-new-privileges를 끌 때만 켠다.
+	AllowPrivilegeEscalation bool
 }
 
 // Limits는 개별 앱 컨테이너에 적용할 자원 한도다.
@@ -62,6 +64,10 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	if spec.Port > 0 {
 		env = []string{"PORT=" + strconv.Itoa(spec.Port)}
 	}
+	var securityOpt []string
+	if !r.AllowPrivilegeEscalation {
+		securityOpt = []string{"no-new-privileges"}
+	}
 	created, err := r.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: spec.Name,
 		Config: &container.Config{
@@ -74,7 +80,7 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 			}),
 		},
 		HostConfig: &container.HostConfig{
-			SecurityOpt:   []string{"no-new-privileges"},
+			SecurityOpt:   securityOpt,
 			NetworkMode:   container.NetworkMode(networkID),
 			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
 			Resources: container.Resources{
