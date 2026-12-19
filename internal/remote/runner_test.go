@@ -80,7 +80,7 @@ func TestGateBeforeStart(t *testing.T) {
 	if _, err = q.Poll(ctx, machine, "agent", nil, &queue.Capacity{Commands: 1, Builds: 1}); err != nil {
 		t.Fatal(err)
 	}
-	q.ExternalBuilds = true
+	q.SetExternalBuilds(true)
 	turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
 	if err != nil || turn == nil {
 		t.Fatal(turn, err)

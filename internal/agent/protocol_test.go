@@ -132,8 +132,8 @@ func TestAgentTreatsEveryTargetAsServing(t *testing.T) {
 		server := newFakeServer(true)
 		a.Server = server
 		a.Proxy = &fakeProxy{targets: []string{"liftoff-blog-1", container}}
-		a.execute(t.Context(), command(t, "c", kind, payload))
-		return server.results["c"]
+		a.execute(t.Context(), command(t, kind, kind, payload))
+		return server.results[kind]
 	}
 	runtime := &deploytest.FakeRuntime{}
 	runtime.Start(t.Context(), deploy.ContainerSpec{Name: container, AppID: 7, AppName: "blog"})

@@ -15,6 +15,9 @@ func (f *fixture) create(job queue.Job, kinds ...queue.CommandKind) []string {
 	f.t.Helper()
 	ids := make([]string, len(kinds))
 	for i, kind := range kinds {
+		if i > 0 {
+			f.clock.Advance(time.Microsecond)
+		}
 		id, err := f.q.CreateCommand(context.Background(), job, kind, map[string]string{})
 		if err != nil {
 			f.t.Fatal(err)
@@ -42,7 +45,7 @@ func (f *fixture) poll(instance string, running []string, capacity *queue.Capaci
 // 다른 인스턴스가 가져간 명령은 다시 넘기지 않는다.
 func TestPollRedeliversLostCommands(t *testing.T) {
 	setup := func(t *testing.T) (*fixture, string) {
-		f := newFixture(t)
+		f := newTimedFixture(t)
 		f.push(f.app("blog"))
 		id := f.create(*f.claim(), queue.CommandStart)[0]
 		if got := f.poll("agent-1", nil, nil); !slices.Equal(got, []string{id}) {
@@ -75,6 +78,14 @@ func TestPollRedeliversLostCommands(t *testing.T) {
 		f, id := setup(t)
 		wantNone(t, f.poll("agent-1", []string{id}, nil))
 		// 한 번 알린 뒤 목록에서 빠진 명령은 결과를 보내지 못한 것이다. 다시 실행시키지 않는다.
+		wantNone(t, f.poll("agent-1", nil, nil))
+	})
+	t.Run("clock returns to delivery time", func(t *testing.T) {
+		f, id := setup(t)
+		f.clock.Advance(-time.Second)
+		wantNone(t, f.poll("agent-1", []string{id}, nil))
+		f.clock.Advance(time.Second)
+		wantNone(t, f.poll("agent-1", []string{id}, &queue.Capacity{}))
 		wantNone(t, f.poll("agent-1", nil, nil))
 	})
 	t.Run("granted", func(t *testing.T) {
@@ -117,36 +128,149 @@ func TestRedeliveryDoesNotDelayAgentLost(t *testing.T) {
 
 // 다시 넘긴 명령도 전체·빌드 자리를 쓴다. 자리보다 많이 넘기지 않고, 남은 자리에서도 뺀다.
 func TestRedeliveryUsesCapacity(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	f.push(f.app("blog"))
 	job := *f.claim()
 	lost := f.create(job, queue.CommandBuild, queue.CommandBuild, queue.CommandObserve)
 	if got := f.poll("agent-1", nil, &queue.Capacity{Commands: 3, Builds: 2}); !slices.Equal(got, lost) {
 		t.Fatalf("first poll = %v, want %v", got, lost)
 	}
+	f.clock.Advance(time.Microsecond)
 	pending := f.create(job, queue.CommandBuild, queue.CommandObserve)
 
+	f.push(f.app("shop"))
 	for _, tc := range []struct {
 		name                     string
 		capacity                 queue.Capacity
 		want                     []string
-		freeCommands, freeBuilds int
+		freeCommands, freeBuilds bool
 	}{
-		{"no slots", queue.Capacity{}, []string{}, 0, 0},
-		{"one command slot", queue.Capacity{Commands: 1, Builds: 1}, lost[:1], 0, 0},
-		{"no build slot", queue.Capacity{Commands: 1}, lost[2:], 0, 0},
-		{"one build slot", queue.Capacity{Commands: 2, Builds: 1}, []string{lost[0], lost[2]}, 0, 0},
+		{"no slots", queue.Capacity{}, []string{}, false, false},
+		{"one command slot", queue.Capacity{Commands: 1, Builds: 1}, lost[:1], false, false},
+		{"no build slot", queue.Capacity{Commands: 1}, lost[2:], false, false},
+		{"one build slot", queue.Capacity{Commands: 2, Builds: 1}, []string{lost[0], lost[2]}, false, false},
 		// 다시 넘긴 빌드가 빌드 자리를 다 쓰므로 대기 중인 빌드는 남고 조회만 넘어간다.
-		{"room for pending", queue.Capacity{Commands: 8, Builds: 2}, append(slices.Clone(lost), pending[1]), 4, 0},
+		{"room for pending", queue.Capacity{Commands: 8, Builds: 2}, append(slices.Clone(lost), pending[1]), true, false},
 		// 앞에서 넘긴 조회까지 다시 넘기고, 남은 빌드 자리로 대기 중인 빌드를 넘긴다.
-		{"room for all", queue.Capacity{Commands: 8, Builds: 4}, append(slices.Clone(lost), pending[1], pending[0]), 3, 1},
+		{"room for all", queue.Capacity{Commands: 8, Builds: 4}, append(slices.Clone(lost), pending[1], pending[0]), true, true},
 	} {
 		if got := f.poll("agent-1", nil, &tc.capacity); !slices.Equal(got, tc.want) {
 			t.Fatalf("%s: poll = %v, want %v", tc.name, got, tc.want)
 		}
-		if !f.query(`SELECT free_commands = $2 AND free_builds = $3 FROM machines WHERE id = $1`,
-			f.machine(), tc.freeCommands, tc.freeBuilds) {
-			t.Fatalf("%s: free slots do not count the redelivered commands", tc.name)
+		free, err := f.q.HasFreeCommands(t.Context(), f.machine())
+		if err != nil || free != tc.freeCommands {
+			t.Fatalf("%s: free commands = %v, %v", tc.name, free, err)
 		}
+		turn, err := f.q.ClaimTurn(t.Context(), workOnly)
+		if err != nil || (turn != nil) != tc.freeBuilds {
+			t.Fatalf("%s: next build turn = %+v, %v", tc.name, turn, err)
+		}
+	}
+}
+
+// B가 전달한 명령을 A가 이어서 처리한다. 최초 전달 형식만 시험 데이터로 준비한다.
+func leasedCommand(t *testing.T) (*fixture, queue.Job, string) {
+	t.Helper()
+	f := newTimedFixture(t)
+	f.push(f.app("blog"))
+	job := *f.claim()
+	id := f.create(job, queue.CommandObserve)[0]
+	if _, err := f.st.Pool().Exec(t.Context(), `
+ UPDATE commands SET status='delivered', agent_instance_id='agent-1', delivered_at=$2, reported_at=$2,
+ acknowledged=false, ack_deadline=$2::timestamptz + interval '2 seconds' WHERE id=$1`, id, f.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return f, job, id
+}
+
+func TestPollAcknowledgesLeasedCommand(t *testing.T) {
+	for _, offset := range []time.Duration{-time.Second, 0, 2 * time.Second, 3 * time.Second} {
+		t.Run(offset.String(), func(t *testing.T) {
+			f, _, id := leasedCommand(t)
+			f.clock.Advance(offset)
+			if got := f.poll("agent-1", []string{id}, &queue.Capacity{}); len(got) != 0 {
+				t.Fatal(got)
+			}
+			f.clock.Advance(5 * time.Second)
+			if got := f.poll("agent-1", nil, nil); len(got) != 0 {
+				t.Fatalf("redelivered acknowledged command: %v", got)
+			}
+		})
+	}
+}
+
+func TestRedeliveryLeaseAcrossServers(t *testing.T) {
+	f, _, id := leasedCommand(t)
+	machine := f.machine()
+	if got := f.poll("other", []string{id}, nil); len(got) != 0 {
+		t.Fatal(got)
+	}
+	f.clock.Advance(2*time.Second - time.Microsecond)
+	if got := f.poll("agent-1", nil, nil); len(got) != 0 {
+		t.Fatalf("early redelivery: %v", got)
+	}
+	f.clock.Advance(time.Microsecond)
+	type response struct {
+		commands []queue.Command
+		err      error
+	}
+	replies := make(chan response, 2)
+	start := make(chan struct{})
+	for _, q := range []*queue.Queue{f.q, queue.New(f.st, "server-2")} {
+		go func() {
+			<-start
+			cmds, err := q.Poll(t.Context(), machine, "agent-1", nil, nil)
+			replies <- response{cmds, err}
+		}()
+	}
+	close(start)
+	var got []queue.Command
+	for range 2 {
+		r := <-replies
+		if r.err != nil {
+			t.Error(r.err)
+		}
+		got = append(got, r.commands...)
+	}
+	if len(got) != 1 || got[0].ID != id {
+		t.Fatalf("simultaneous polls = %v, want %s once", got, id)
+	}
+	f.clock.Advance(2 * time.Second)
+	if got := f.poll("agent-1", nil, nil); !slices.Equal(got, []string{id}) {
+		t.Fatalf("second expiry = %v, want %s", got, id)
+	}
+	f.clock.Advance(17 * time.Second)
+	if got := f.poll("agent-1", nil, nil); len(got) != 0 {
+		t.Fatalf("redelivery extended silence: %v", got)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := f.q.WaitCommand(ctx, id); !errors.Is(err, queue.ErrAgentLost) {
+		t.Fatalf("WaitCommand = %v", err)
+	}
+}
+
+func TestExpiredDeliveryRespectsCapacityAndGeneration(t *testing.T) {
+	f, job, id := leasedCommand(t)
+	other := f.create(job, queue.CommandBuild)[0]
+	if got := f.poll("agent-1", nil, nil); !slices.Equal(got, []string{other}) {
+		t.Fatalf("before expiry: %v", got)
+	}
+	f.clock.Advance(2 * time.Second)
+	if got := f.poll("agent-1", nil, &queue.Capacity{}); len(got) > 0 {
+		t.Fatalf("no slots: %v", got)
+	}
+	if got := f.poll("agent-1", nil, &queue.Capacity{Commands: 1}); !slices.Equal(got, []string{id}) {
+		t.Fatalf("non-build slot: %v", got)
+	}
+	if got := f.poll("agent-1", nil, nil); !slices.Equal(got, []string{other}) {
+		t.Fatalf("legacy redelivery: %v", got)
+	}
+	if err := f.q.MarkVerifying(t.Context(), job, "lost turn"); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Advance(2 * time.Second)
+	if got := f.poll("agent-1", nil, nil); len(got) > 0 {
+		t.Fatalf("redelivery after generation change: %v", got)
 	}
 }

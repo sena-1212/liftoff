@@ -55,7 +55,7 @@ const (
 
 // readyWork는 앱 a(머신 m)에 지금 시작할 수 있는 기록이 있는지 묻는 조건이다. 외부에서 빌드하면 빌드 자리와 상관없다.
 func (q *Queue) readyWork() string {
-	if q.ExternalBuilds {
+	if q.externalBuilds {
 		return sqlHasQueued
 	}
 	return sqlReadyAgentWork
@@ -182,7 +182,7 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 		FROM apps a
 		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
 		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0)`,
-		job.DeploymentID, job.Generation, !q.ExternalBuilds, job.CommitSHA, q.st.Now()).Scan(&deploySeconds, &stopSeconds)
+		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now()).Scan(&deploySeconds, &stopSeconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
 	}
@@ -314,7 +314,7 @@ func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sh
 		return nil, err
 	}
 	// startNext는 sqlNeedsBuild로 이미지를 정하므로, 이미지가 비었으면 빌드하는 기록이다.
-	if job.Image == "" && !q.ExternalBuilds {
+	if job.Image == "" && !q.externalBuilds {
 		// 다른 앱도 같은 머신에서 시작할 수 있으므로 빌드 자리 하나를 원자적으로 예약한다. 빌드 명령을 넘기기 전의
 		// 폴링도 이 배포를 빼고 자리를 적으므로(Poll), 예약은 빌드 명령이 에이전트에게 넘어갈 때까지 이어진다.
 		tag, err := tx.Exec(ctx, `
@@ -674,7 +674,7 @@ type Sweep struct {
 }
 
 // Empty는 지울 후보가 없는지다.
-func (s Sweep) Empty() bool { return len(s.ids) == 0 }
+func (s Sweep) Empty() bool { return len(s.Remove) == 0 && len(s.RemoveUnlessProxy) == 0 }
 
 // SweepPlan은 남은 컨테이너를 정리할 때 지울 후보를 돌려준다: 성공·실패·취소로 끝났고, 서비스 중이 아니고,
 // 허락받은 컨테이너 실행 명령이 끝나지 않은 것이 없고, 아직 없음을 확인하지 않은 기록의 컨테이너다.

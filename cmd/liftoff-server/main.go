@@ -171,7 +171,8 @@ func run(logger *slog.Logger) error {
 	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	access := appaccess.Worker{Log: logger.With("component", "appaccess"), Store: st, App: apiServer.GitHubApp, AdminIDs: login.adminGitHubIDs}
 	runner := &remote.Runner{
-		Gate:  access,
+		Gate:          access,
+		RenewInterval: q.Lease / 3, RestartRetry: q.RestartRetry,
 		Queue: q, Log: logger.With("component", "runner"),
 		AppDomain:      domain,
 		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",

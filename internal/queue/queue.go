@@ -77,9 +77,9 @@ type Queue struct {
 	// RestartRetry는 앱마다 restart 명령의 실행을 허락하는 최소 간격이다(마지막으로 허락한 때부터). 허락(Grant)과
 	// 명령을 만들기 전의 확인(RestartDue)이 함께 쓴다.
 	RestartRetry time.Duration
-	// ExternalBuilds는 이 서버가 시작하는 배포를 에이전트가 아닌 외부에서 빌드하는지다. 참이면 머신의 빌드 자리를
+	// externalBuilds는 이 서버가 시작하는 배포를 에이전트가 아닌 외부에서 빌드하는지다. 참이면 머신의 빌드 자리를
 	// 보지도 예약하지도 않는다. Runner가 시작할 때 정한다.
-	ExternalBuilds bool
+	externalBuilds bool
 	// Log는 명령 결과 조회의 DB 장애와 복구를 남긴다.
 	Log *slog.Logger
 
@@ -94,6 +94,9 @@ func New(st *store.Store, owner string) *Queue {
 		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry, Log: slog.Default(),
 		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout}
 }
+
+// SetExternalBuilds는 Runner가 작업을 시작하기 전에 한 번 호출한다.
+func (q *Queue) SetExternalBuilds(enabled bool) { q.externalBuilds = enabled }
 
 // Job은 가져간 배포 기록 한 건이다.
 type Job struct {
@@ -673,7 +676,7 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 	}
 	if len(running) > 0 {
 		if _, err := tx.Exec(ctx, `
-			UPDATE commands SET reported_at = coalesce($4::timestamptz, now())
+			UPDATE commands SET acknowledged = true, reported_at = coalesce($4::timestamptz, statement_timestamp())
 			WHERE id = ANY($1::uuid[]) AND machine_id = $2 AND agent_instance_id = $3
 			  AND status IN ('delivered', 'started')`,
 			running, machineID, instanceID, q.st.Now()); err != nil {
@@ -760,41 +763,6 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 		return nil, err
 	}
 	return commands, nil
-}
-
-// lostCommands는 이 에이전트 인스턴스에 넘겼지만 폴링 응답이 유실된 것으로 보이는 명령을 오래된 순으로 limit개까지
-// 돌려준다(빌드는 builds개까지). 에이전트는 받은 명령을 다음 폴링부터 실행 중이라고 알리므로, 전달한 뒤 한 번도
-// 알리지 않은 명령(reported_at = delivered_at)이 그것이다. Poll이 이번 보고를 적은 뒤에 부르므로 이번에 알린 것도 빠진다.
-// 한 번이라도 알린 명령은 다시 넘기지 않는다. 결과를 보내지 못한 명령을 끝없이 다시 실행하지 않기 위해서다.
-// reported_at은 갱신하지 않는다. 응답이 계속 유실되면 WaitCommand가 CommandSilence 뒤에 에이전트 유실로 끝낸다.
-func (q *Queue) lostCommands(ctx context.Context, tx pgx.Tx, machineID int64, instanceID string, limit, builds int) ([]Command, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT `+commandColumns+` FROM commands
-		WHERE machine_id = $1 AND agent_instance_id = $2 AND status = 'delivered' AND granted_at IS NULL
-		  AND reported_at = delivered_at AND reported_at >= coalesce($4::timestamptz, now()) - make_interval(secs => $3)
-		ORDER BY created_at, id`,
-		machineID, instanceID, q.CommandSilence.Seconds(), q.st.Now())
-	if err != nil {
-		return nil, err
-	}
-	lost, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Command, error) { return scanCommand(row) })
-	if err != nil {
-		return nil, err
-	}
-	picked := make([]Command, 0, min(len(lost), limit))
-	for _, cmd := range lost {
-		if len(picked) == limit {
-			break
-		}
-		if cmd.Kind == CommandBuild {
-			if builds == 0 {
-				continue
-			}
-			builds--
-		}
-		picked = append(picked, cmd)
-	}
-	return picked, nil
 }
 
 func countBuilds(commands []Command) int {
