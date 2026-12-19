@@ -135,7 +135,8 @@ func TestProxyUnreadableHoldsQueuedWork(t *testing.T) {
 // 복구 등록을 허락받은 직후 그 서버가 죽어도, 대기 중이던 배포는 그 등록이 끝난 뒤에 시작하고 대상은 그 배포의 것이 된다.
 func TestProxyRepairSurvivesServerKill(t *testing.T) {
 	// 서버 한 대로 시작해, 등록을 허락한 서버가 그 서버로 정해지게 한다. failOver가 한 대를 더 띄운 뒤 그 서버를 멈춘다.
-	s := newSystem(t, systemOptions{lease: "3s", checkInterval: "60s", proxy: newOwnProxy(t)})
+	// 임대는 붙잡아 둔 결과가 새 서버에 닿기 전에 만료되지 않을 만큼 길게 둔다.
+	s := newSystem(t, systemOptions{lease: "15s", checkInterval: "60s", proxy: newOwnProxy(t)})
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
@@ -148,16 +149,17 @@ func TestProxyRepairSurvivesServerKill(t *testing.T) {
 	eventually(t, 15*time.Second, "the deployment to wait for the agent", func() bool { return s.waitsForAgent(app, id) })
 	s.loseApp(app)
 
-	// 등록을 허락받은 직후에 붙잡고, 그 서버를 죽인 뒤 바로 푼다.
-	s.hold("granted")
+	// 등록 호출이 끝난 뒤 결과를 보고하기 전에 에이전트를 붙잡고, 허락한 서버를 죽인 뒤 푼다.
+	// 허락 기한(5초) 검사를 지난 지점이라 서버를 바꾸는 데 걸린 시간이 등록의 결과를 바꾸지 않는다.
+	s.hold("switched")
 	s.agent = s.startAgent("agent-restarted", s.agentURL, s.token)
 	eventually(t, deployWait, "the registration to be granted", func() bool {
 		registers := s.appSent(app, "register")
 		return len(registers) == 1 && registers[0].granted()
 	})
-	s.failOver()
-	s.release("granted")
 	s.eventuallyAnswers(app, v1, a)
+	s.failOver()
+	s.release("switched")
 
 	// 대기 중이던 배포는 확인 중이나 실패가 되지 않고, 넘겨받은 서버가 실행해 성공한다.
 	deadline := time.Now().Add(deployWait)
@@ -178,10 +180,10 @@ func TestProxyRepairSurvivesServerKill(t *testing.T) {
 	time.Sleep(4 * time.Second)
 	s.wantAnswer(app, v2, id)
 	wantContainers(t, app, id)
-	// 에이전트는 등록의 결과를 보낸 뒤에야 그 배포의 빌드 명령을 받았다.
+	// 넘겨받은 서버가 등록의 결과를 받아들인 뒤에야 에이전트가 그 배포의 빌드 명령을 받았다.
 	registers, builds := s.appSent(app, "register"), s.sent(id, "build")
-	if len(registers) != 1 || !registers[0].answered() || len(builds) != 1 || builds[0].deliveredAt < registers[0].reportedAt {
-		t.Fatalf("register commands = %+v and build commands = %+v, want one finished registration before the build", registers, builds)
+	if len(registers) != 1 || !registers[0].Accepted || len(builds) != 1 || builds[0].deliveredAt < registers[0].acceptedAt {
+		t.Fatalf("register commands = %+v and build commands = %+v, want one accepted registration result before the build", registers, builds)
 	}
 }
 

@@ -45,16 +45,20 @@ type relayed struct {
 	// Granted는 허락 요청에 서버가 한 답이다. 아직 답이 없으면 nil이다.
 	Granted *bool
 	// Outcome과 Result는 에이전트가 보낸 결과다. ResultStatus는 그 요청에 서버가 답한 상태 코드다(답이 없으면 0).
+	// Accepted는 서버가 성공으로 답하면서 그 결과를 받아들였다고 했는지다.
 	Outcome      string
 	Result       json.RawMessage
 	ResultStatus int
-	// deliveredAt과 reportedAt은 전달 응답이 돌아온 순서와 결과 요청이 도착한 순서다(0이면 아직 없다).
-	deliveredAt, reportedAt int
+	Accepted     bool
+	// deliveredAt은 전달 응답이 돌아온 순서, acceptedAt은 서버가 결과를 받아들였다고 답한 순서다(0이면 아직 없다).
+	deliveredAt, acceptedAt int
 }
 
-func (c relayed) granted() bool  { return c.Granted != nil && *c.Granted }
-func (c relayed) refused() bool  { return c.Granted != nil && !*c.Granted }
-func (c relayed) answered() bool { return c.ResultStatus != 0 }
+func (c relayed) granted() bool { return c.Granted != nil && *c.Granted }
+func (c relayed) refused() bool { return c.Granted != nil && !*c.Granted }
+
+// answered는 결과 요청에 서버가 성공으로 답했는지다. 받아들였는지는 Accepted로 본다.
+func (c relayed) answered() bool { return c.ResultStatus == http.StatusOK }
 
 func newRelay(t *testing.T, upstream string) *relay {
 	t.Helper()
@@ -208,9 +212,8 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		json.Unmarshal(body, &sent)
 		r.mu.Lock()
-		if c := r.byID[commandID]; c != nil && c.reportedAt == 0 {
-			r.seq++
-			c.Outcome, c.Result, c.reportedAt = sent.Outcome, sent.Result, r.seq
+		if c := r.byID[commandID]; c != nil && c.Outcome == "" {
+			c.Outcome, c.Result = sent.Outcome, sent.Result
 		}
 		r.mu.Unlock()
 	}
@@ -239,6 +242,13 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		case "result":
 			c.ResultStatus = resp.StatusCode
+			var answer struct {
+				Accepted bool `json:"accepted"`
+			}
+			if resp.StatusCode == http.StatusOK && json.Unmarshal(data, &answer) == nil && answer.Accepted && !c.Accepted {
+				r.seq++
+				c.Accepted, c.acceptedAt = true, r.seq
+			}
 		}
 	}
 	if isPoll {
