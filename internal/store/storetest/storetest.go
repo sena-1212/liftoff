@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -74,8 +76,7 @@ func createDatabase(ctx context.Context, base, source string) (string, string, e
 		return "", "", err
 	}
 	defer admin.Close(ctx)
-	name := "t_" + rand.Text()[:16]
-	name = strings.ToLower(name)
+	name := databaseName(time.Now())
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name+" TEMPLATE "+source); err != nil {
 		return "", "", err
 	}
@@ -83,7 +84,53 @@ func createDatabase(ctx context.Context, base, source string) (string, string, e
 	return name, u.String(), nil
 }
 
+// staleAfter보다 오래된 시험 DB는 끝나지 못한 실행(제한 시간 panic, Ctrl-C)이 남긴 것으로 본다.
+// 패키지 하나의 시험 제한 시간(기본 10분)보다 넉넉히 길다.
+const staleAfter = time.Hour
+
+var databaseNameRE = regexp.MustCompile(`^t_([0-9]+)_[a-z0-9]+$`)
+
+// databaseName은 만든 시각을 이름에 넣어, 다음 실행이 오래된 것만 골라 지울 수 있게 한다.
+func databaseName(now time.Time) string {
+	return fmt.Sprintf("t_%d_%s", now.Unix(), strings.ToLower(rand.Text()[:12]))
+}
+
+// dropStale은 staleAfter보다 먼저 만든 시험 DB를 지운다. 함께 도는 다른 패키지의 DB는 건드리지 않는다.
+func dropStale(ctx context.Context, base string, now time.Time) error {
+	conn, err := pgx.Connect(ctx, base)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	rows, err := conn.Query(ctx, `SELECT datname FROM pg_database WHERE datname LIKE 't\_%'`)
+	if err != nil {
+		return err
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		m := databaseNameRE.FindStringSubmatch(name)
+		if m == nil {
+			continue
+		}
+		created, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || now.Sub(time.Unix(created, 0)) <= staleAfter {
+			continue
+		}
+		// 다른 패키지가 같은 DB를 먼저 지웠을 수 있다.
+		if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func prepareTemplate(ctx context.Context, base string) error {
+	if err := dropStale(ctx, base, time.Now()); err != nil {
+		return err
+	}
 	name, dsn, err := createDatabase(ctx, base, "template0")
 	if err != nil {
 		return err
