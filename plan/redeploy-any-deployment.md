@@ -17,7 +17,7 @@
   - `TestMixedOperationsKeepInvariants`는 push·최신 배포·다시 배포·롤백·재개를 시작 신호로 함께 보낸다. 정해진 횟수만큼 반복하고 매회 실행을 풀기 전과 완료 후에 앱별 전체 이력을 읽는다. 시험 시계로 임대를 만료시켜 인계하고, 기존 중복 완료·세대 순서 검사도 유지한다.
   - 파일: `internal/queue/requests_test.go`
   - 확인: `make test PKG=./internal/queue/ RUN='Redeploy|ResumeAutoDeploy|MixedOperationsKeepInvariants'`.
-- [ ] 3. **사용자 앱.** `TestAccess`의 준비를 공유해 `TestBeforeBuildRedeploy`를 만든다. 승인 취소와 저장소 접근 상실은 자동 배포의 실패 이유와 비교한다. `TestUserApp`에서 브랜치가 앞선 경우에 이어 서비스 중인 SHA도 다시 배포해 새 기록이 서비스하는지 본다.
+- [x] 3. **사용자 앱.** `TestAccess`의 준비를 공유해 `TestBeforeBuildRedeploy`를 만든다. 승인 취소와 저장소 접근 상실은 자동 배포의 실패 이유와 비교한다. `TestUserApp`에서 브랜치가 앞선 경우에 이어 서비스 중인 SHA도 다시 배포해 새 기록이 서비스하는지 본다.
   - 파일: `internal/appaccess/access_test.go`, `test/e2e/userapps_test.go`
   - 확인: `make test PKG=./internal/appaccess/ RUN='BeforeBuild|^TestAccess$'`, `make e2e RUN='^TestUserApp$'`.
 - [ ] 4. **서비스 전환과 실패.** 성공·실패 원본 모두 선행 전환을 붙잡은 뒤 다시 배포를 요청한다. 후행 빌드에 걸어 둔 대기는 선행 전환을 풀고 실행 순서를 확인한 뒤 푼다. 서비스 중인 자동 배포의 성공 전환은 대기 사례와 분리한다.

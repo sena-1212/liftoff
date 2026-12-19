@@ -204,6 +204,22 @@ func testUserApp(t *testing.T, custom bool) {
 	if got := requestApp(t, app+".localhost", "/version"); got.SHA != next {
 		t.Fatal(got)
 	}
+	// 서비스 중인 커밋을 다시 배포해도 건너뛰지 않고, 새 기록이 서비스한다.
+	status, result = s.redeploy(app, redeployed.ID)
+	if status != http.StatusAccepted {
+		t.Fatal(status, result)
+	}
+	again := s.waitStatus(app, actionID(t, result), "succeeded", 90*time.Second)
+	if again.CommitSHA != next || again.ID == redeployed.ID {
+		t.Fatalf("redeploy of the serving commit = %+v", again)
+	}
+	if rec := s.history(app)[0]; rec.ID != again.ID || !rec.Serving {
+		t.Fatalf("serving record = %+v, want the new redeploy %d", rec, again.ID)
+	}
+	// 빌드 표식이 새 기록이다: 서비스 중이던 이미지를 그대로 쓰지 않고 새로 빌드했다.
+	if got := requestApp(t, app+".localhost", "/version"); got.SHA != next || got.Status != 200 || got.Deployment != fmt.Sprint(again.ID) {
+		t.Fatal(got)
+	}
 	// 브랜치와 서비스 중인 커밋이 같아도 고른 이미지로 롤백한다.
 	head.Store(next)
 	rollback := s.waitStatus(app, s.mustRollback(app, firstID), "succeeded", 90*time.Second)

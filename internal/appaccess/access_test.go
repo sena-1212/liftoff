@@ -12,13 +12,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
-func TestAccess(t *testing.T) {
+// accessFixture는 사용자 앱 하나와, state에 담은 상황대로 답하는 가짜 GitHub API를 쓰는 Worker다.
+// 앱을 만들 때 커밋 first의 첫 배포가 대기로 생긴다. 브랜치 main의 최신 커밋은 latest이고, advanced 상황에서는 newer다.
+type accessFixture struct {
+	st     *store.Store
+	user   store.User
+	app    store.UserApp
+	state  *atomic.Value
+	worker Worker
+}
+
+func newAccessFixture(t *testing.T) *accessFixture {
 	st, _ := storetest.New(t)
 	ctx := t.Context()
 	user, err := st.SignInUser(ctx, 1, "owner", "")
@@ -29,7 +40,7 @@ func TestAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var state atomic.Value
+	state := &atomic.Value{}
 	state.Store("ok")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mode := state.Load().(string)
@@ -57,7 +68,7 @@ func TestAccess(t *testing.T) {
 					return
 				}
 				fmt.Fprint(w, `{"id":9}`)
-			case "ok", "remove":
+			case "ok", "remove", "advanced":
 				fmt.Fprint(w, `{"id":4}`)
 			default:
 				fmt.Fprint(w, `{"id":3}`)
@@ -87,7 +98,7 @@ func TestAccess(t *testing.T) {
 				w.Header().Set("Retry-After", after)
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
-			case "delete", "ok", "reused", "different-installation", "reinstalled-suspended":
+			case "delete", "ok", "advanced", "reused", "different-installation", "reinstalled-suspended":
 				if r.URL.Path == "/app/installations/3/access_tokens" {
 					http.NotFound(w, r)
 					return
@@ -109,17 +120,29 @@ func TestAccess(t *testing.T) {
 			if r.Header.Get("Authorization") != "Bearer SECRET" {
 				t.Error("installation token")
 			}
+			if mode == "advanced" {
+				fmt.Fprint(w, `{"commit":{"sha":"newer"}}`)
+				return
+			}
 			fmt.Fprint(w, `{"commit":{"sha":"latest"}}`)
 		default:
 			t.Error(r.URL.Path)
 		}
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
 	worker := Worker{Log: slog.Default(), Store: st, App: github.App{Login: github.Login{APIURL: srv.URL}, PrivateKey: key}}
+	return &accessFixture{st: st, user: user, app: a, state: state, worker: worker}
+}
+
+func TestAccess(t *testing.T) {
+	fx := newAccessFixture(t)
+	st, user, a, state, worker := fx.st, fx.user, fx.app, fx.state, fx.worker
+	ctx := t.Context()
+	var err error
 	p := queue.Pending{Kind: store.KindAuto, OwnerID: user.ID, Branch: "main", AccessCheck: store.AccessCheck{AppID: a.ID, RepoID: 2, InstallationID: 3, FullName: "o/r"}}
 	check := func(mode string) queue.Decision {
 		state.Store(mode)
@@ -248,6 +271,146 @@ func TestAccess(t *testing.T) {
 			t.Fatal(kind, "private")
 		}
 	}
+}
+
+// 다시 배포 요구 2: 사용자 앱의 다시 배포는 빌드 직전 확인에서 브랜치 최신 커밋으로 바뀌지 않고, 서비스 중인 커밋과
+// 같아도 건너뛰지 않는다. 소유자 승인이 취소됐거나 저장소 접근이 없으면 자동 배포와 같은 까닭으로 실패한다.
+func TestBeforeBuildRedeploy(t *testing.T) {
+	fx := newAccessFixture(t)
+	ctx := t.Context()
+	fx.worker.AdminIDs = []int64{fx.user.GitHubID}
+	token, err := fx.st.IssueMachineToken(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, err := fx.st.MachineByToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(fx.st, "server")
+	if _, err := q.Poll(ctx, machine, "agent", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// check는 대기 중인 다음 기록의 빌드 직전 확인을 mode 상황에서 하고, 그 결정으로 시작해 본다.
+	check := func(mode string) (queue.Pending, queue.Decision, *queue.Job) {
+		t.Helper()
+		fx.state.Store(mode)
+		turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
+		if err != nil || turn == nil {
+			t.Fatalf("claim: %v, %v", turn, err)
+		}
+		p, err := q.Pending(ctx, *turn)
+		if err != nil || p == nil {
+			t.Fatalf("pending: %v, %v", p, err)
+		}
+		d, err := fx.worker.BeforeBuild(ctx, *p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Failure != "" || d.Skip || d.RetryAfter != 0 {
+			if err := q.DeferOrFinish(ctx, *turn, p.DeploymentID, d); err != nil {
+				t.Fatal(err)
+			}
+			return *p, d, nil
+		}
+		job, err := q.StartChecked(ctx, *turn, p.DeploymentID, d.SHA)
+		if err != nil || job == nil {
+			t.Fatalf("start: %v, %v", job, err)
+		}
+		return *p, d, job
+	}
+	succeed := func(job *queue.Job) {
+		t.Helper()
+		res := deploy.Result{Outcome: deploy.Succeeded, Image: fmt.Sprintf("sha256:%d", job.DeploymentID), Containers: []string{deploy.ContainerName(job.AppName, job.DeploymentID)}}
+		if err := q.Finish(ctx, *job, res); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.Release(ctx, *job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	redeploy := func(source int64) int64 {
+		t.Helper()
+		id, err := q.RequestRedeploy(ctx, fx.app.ID, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	// 첫 배포는 브랜치 최신(latest)으로 고정된다.
+	_, _, first := check("ok")
+	if first.CommitSHA != "latest" {
+		t.Fatalf("first deployment = %+v, want the branch head", first)
+	}
+	succeed(first)
+	// 접수한 커밋이 서비스 중인 커밋·브랜치 최신과 같아도 건너뛰지 않는다.
+	same := redeploy(first.DeploymentID)
+	p, d, job := check("ok")
+	if p.Kind != store.KindRedeploy || d != (queue.Decision{}) || job == nil || job.DeploymentID != same || job.CommitSHA != "latest" {
+		t.Fatalf("redeploy of the serving commit: pending %+v, decision %+v, job %+v", p, d, job)
+	}
+	succeed(job)
+	// 브랜치가 앞서 있어도 접수한 커밋으로 빌드한다.
+	pinned := redeploy(same)
+	if _, d, job := check("advanced"); d != (queue.Decision{}) || job == nil || job.DeploymentID != pinned || job.CommitSHA != "latest" {
+		t.Fatalf("redeploy behind the branch head: decision %+v, job %+v", d, job)
+	} else {
+		succeed(job)
+	}
+
+	// 실패 까닭은 같은 상황의 자동 배포와 같다.
+	failure := func(kind store.Kind, mode string) string {
+		t.Helper()
+		p := queue.Pending{Kind: kind, OwnerID: fx.user.ID, Branch: "main", ServingSHA: "latest",
+			AccessCheck: store.AccessCheck{AppID: fx.app.ID, RepoID: 2, InstallationID: 3, FullName: "o/r"}}
+		fx.state.Store(mode)
+		if err := fx.st.Pool().QueryRow(ctx, "SELECT clock_timestamp()").Scan(&p.Started); err != nil {
+			t.Fatal(err)
+		}
+		d, err := fx.worker.BeforeBuild(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Failure
+	}
+	lost := redeploy(pinned)
+	if _, d, job := check("remove"); job != nil || d.Failure == "" || d.Failure != failure(store.KindAuto, "remove") {
+		t.Fatalf("redeploy without repository access: decision %+v, job %+v; auto fails with %q", d, job, failure(store.KindAuto, "remove"))
+	}
+	if got := deploymentStatus(t, fx.st, fx.app.ID, lost); got != store.StatusFailed {
+		t.Fatalf("redeploy without repository access is %s, want failed", got)
+	}
+	fx.worker.AdminIDs = nil
+	if _, err := fx.st.ApproveUser(ctx, fx.user.ID, fx.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.st.RevokeUser(ctx, fx.user.ID, fx.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	revoked := redeploy(pinned)
+	if _, d, job := check("ok"); job != nil || d.Failure == "" || d.Failure != failure(store.KindAuto, "ok") {
+		t.Fatalf("redeploy of a revoked owner: decision %+v, job %+v; auto fails with %q", d, job, failure(store.KindAuto, "ok"))
+	}
+	if got := deploymentStatus(t, fx.st, fx.app.ID, revoked); got != store.StatusFailed {
+		t.Fatalf("redeploy of a revoked owner is %s, want failed", got)
+	}
+}
+
+// deploymentStatus는 공개 이력에서 기록 id의 상태를 읽는다.
+func deploymentStatus(t *testing.T, st *store.Store, appID, id int64) store.Status {
+	t.Helper()
+	list, err := st.ListDeployments(t.Context(), appID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range list {
+		if d.ID == id {
+			return d.Status
+		}
+	}
+	t.Fatalf("deployment %d not found", id)
+	return ""
 }
 
 func TestRetryDelayIsNeverZero(t *testing.T) {
