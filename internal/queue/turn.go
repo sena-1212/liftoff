@@ -674,7 +674,7 @@ type Sweep struct {
 }
 
 // Empty는 지울 후보가 없는지다.
-func (s Sweep) Empty() bool { return len(s.ids) == 0 }
+func (s Sweep) Empty() bool { return len(s.Remove) == 0 && len(s.RemoveUnlessProxy) == 0 }
 
 // SweepPlan은 남은 컨테이너를 정리할 때 지울 후보를 돌려준다: 성공·실패·취소로 끝났고, 서비스 중이 아니고,
 // 허락받은 컨테이너 실행 명령이 끝나지 않은 것이 없고, 아직 없음을 확인하지 않은 기록의 컨테이너다.

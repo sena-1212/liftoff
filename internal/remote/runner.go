@@ -51,8 +51,12 @@ const (
 // 동시에 하는 배포와 확정·점검·정리의 수는 각 상한을 넘지 않는다.
 type Runner struct {
 	Gate  Gate
-	Queue *queue.Queue
-	Log   *slog.Logger
+	Queue RunnerQueue
+	// RenewInterval은 앱 작업 차례의 임대 갱신 주기다.
+	RenewInterval time.Duration
+	// RestartRetry는 재시작을 보류한 이유와 함께 기록할 재시도 간격이다.
+	RestartRetry time.Duration
+	Log          *slog.Logger
 	// AppDomain은 전환과 재등록에 쓰는 앱 도메인이다. 비어 있으면 localhost를 쓴다.
 	AppDomain string
 	// Interval은 손볼 것이 없을 때 다시 찾기까지 기다리는 시간이다.
@@ -179,7 +183,7 @@ func (r *Runner) housekeeping(ctx context.Context) {
 
 // keepLease는 job의 작업 차례 임대를 주기적으로 갱신한다. 임대를 잃으면 cancel을 불러 하던 일을 멈춘다.
 func (r *Runner) keepLease(ctx context.Context, job queue.Job, cancel context.CancelFunc) {
-	ticker := time.NewTicker(r.Queue.Lease / 3)
+	ticker := time.NewTicker(r.RenewInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -228,7 +232,12 @@ func (r *Runner) Run(ctx context.Context) {
 	if r.pruneImagesWithin <= 0 {
 		r.pruneImagesWithin = imagesPruneWithin
 	}
-	r.Queue.ExternalBuilds = r.Builder != nil
+	if r.RenewInterval <= 0 {
+		r.RenewInterval = queue.DefaultLease / 3
+	}
+	if r.RestartRetry <= 0 {
+		r.RestartRetry = queue.DefaultRestartRetry
+	}
 	r.deploys = newSlots(r.MaxDeployments)
 	r.maintenance = newSlots(r.MaxMaintenance)
 	// work는 종료 신호 뒤에도 한도까지 이어 가는 배포와 롤백의 ctx다.
@@ -674,7 +683,7 @@ func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn qu
 		return false
 	}
 	if !due {
-		log.Warn("the serving container is stopped; waiting before starting it again", "retry_interval", r.Queue.RestartRetry)
+		log.Warn("the serving container is stopped; waiting before starting it again", "retry_interval", r.RestartRetry)
 		return false
 	}
 	log.Warn("the serving container is stopped; starting it again")

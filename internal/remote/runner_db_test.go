@@ -528,8 +528,14 @@ func (f *runnerFixture) appOn(name string, agent *fakeAgent) store.App {
 	return app
 }
 
+// fixtureQueue는 시험 서버를 띄우기 전에 실제 DB 큐의 설정을 바꿀 때 쓴다.
+func fixtureQueue(r *Runner) *queue.Queue { return r.Queue.(*queue.Queue) }
+
 // startServer는 에이전트와 별도로 Runner에 종료 신호를 보낼 수 있게 띄운다.
 func (f *runnerFixture) startServer(r *Runner) (context.CancelFunc, <-chan struct{}) {
+	q := fixtureQueue(r)
+	q.ExternalBuilds = r.Builder != nil
+	r.RenewInterval, r.RestartRetry = q.Lease/3, q.RestartRetry
 	l := &turnLog{open: map[int64]int{}, ended: map[int64]int{}}
 	r.turnStarted = l.started
 	f.mu.Lock()

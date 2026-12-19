@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +13,14 @@ import (
 
 // 사용자가 앱의 서비스 버전을 바꾸는 요청: 롤백, 자동 배포 재개, 다시 배포, 최신 배포.
 // 접수하면 기록만 만들고 바로 답한다. 실행은 작업 차례에 따라 서버가 한다.
+
+// DeploymentRequests는 사용자가 접수할 수 있는 배포 요청이다.
+type DeploymentRequests interface {
+	RequestRollback(ctx context.Context, appID, targetID int64) (int64, error)
+	ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool) (*int64, error)
+	RequestDeployLatest(ctx context.Context, appID int64) (int64, bool, error)
+	RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, error)
+}
 
 type rollbackRequest struct {
 	// DeploymentID는 되돌아갈 버전을 서비스했던 기록이다.
@@ -95,7 +104,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, err := s.queue.RequestRollback(r.Context(), app.ID, req.DeploymentID)
+	id, err := s.requests.RequestRollback(r.Context(), app.ID, req.DeploymentID)
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
@@ -114,7 +123,7 @@ func (s *Server) handleResumeAutoDeploy(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	id, err := s.queue.ResumeAutoDeploy(r.Context(), app.ID, req.DeployLatest)
+	id, err := s.requests.ResumeAutoDeploy(r.Context(), app.ID, req.DeployLatest)
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
@@ -136,7 +145,7 @@ func (s *Server) handleDeployLatest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, paused, err := s.queue.RequestDeployLatest(r.Context(), app.ID)
+	id, paused, err := s.requests.RequestDeployLatest(r.Context(), app.ID)
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
@@ -156,7 +165,7 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, err := s.queue.RequestRedeploy(r.Context(), app.ID, sourceID)
+	id, err := s.requests.RequestRedeploy(r.Context(), app.ID, sourceID)
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return

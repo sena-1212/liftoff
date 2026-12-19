@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/github"
-	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/secretbox"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -25,7 +24,8 @@ type Server struct {
 	// logins는 로그인 콜백이 사용자·토큰·세션을 저장하는 곳이다. 운영에서는 store다.
 	// 시험이 단계별 저장 실패를 내려고 다른 구현을 넣는다.
 	logins                                          loginStore
-	queue                                           *queue.Queue
+	requests                                        DeploymentRequests
+	commands                                        AgentCommands
 	webhookSecret                                   []byte
 	AppWebhookSecret                                []byte
 	PreviousWebhookSecret, PreviousAppWebhookSecret []byte
@@ -62,11 +62,15 @@ type Server struct {
 
 // New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
 // operatorToken이 비어 있으면 관리 경로는 모든 요청을 거부한다.
-func New(st *store.Store, q *queue.Queue, webhookSecret []byte, operatorToken string, logger *slog.Logger) *Server {
+func New(st *store.Store, q interface {
+	DeploymentRequests
+	AgentCommands
+}, webhookSecret []byte, operatorToken string, logger *slog.Logger) *Server {
 	return &Server{
 		store:             st,
 		logins:            st,
-		queue:             q,
+		requests:          q,
+		commands:          q,
 		webhookSecret:     webhookSecret,
 		operatorTokenHash: hashOperatorToken(operatorToken),
 		log:               logger,

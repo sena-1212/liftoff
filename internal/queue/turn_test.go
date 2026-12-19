@@ -760,3 +760,15 @@ func TestCheckedDeploymentReplaced(t *testing.T) {
 		t.Fatal(ds, err)
 	}
 }
+
+// 다른 큐 구현이 공개된 정리 대상만 채워도 Runner가 작업을 건너뛰지 않는다.
+func TestSweepEmpty(t *testing.T) {
+	for _, plan := range []queue.Sweep{
+		{Remove: []string{"old"}},
+		{RemoveUnlessProxy: map[string]string{"old": "proxy-1"}},
+	} {
+		if plan.Empty() {
+			t.Errorf("non-empty sweep ignored: %+v", plan)
+		}
+	}
+}

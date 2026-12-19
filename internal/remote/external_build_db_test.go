@@ -186,7 +186,7 @@ func TestRunnerRollbackCancelsExternalBuild(t *testing.T) {
 			f := startRunner(t, func(r *Runner) {
 				r.Builder = b
 				r.ImageRetain = DefaultImageRetain
-				r.Queue.Lease = tc.lease // 이 시간의 1/3마다 갱신하면서 차례를 잃은 것을 안다
+				fixtureQueue(r).Lease = tc.lease // 이 시간의 1/3마다 갱신하면서 차례를 잃은 것을 안다
 			})
 			app := f.app("blog")
 			first := f.push(app)
@@ -370,7 +370,7 @@ func TestRunnerSkipsRegistryPruneWhenAgentPruneIsNotDelivered(t *testing.T) {
 	f, images := startRunnerWithImages(t, true, func(r *Runner) {
 		r.deliverWithin = deliverWithin
 		r.CheckInterval = time.Hour
-		r.Queue.PruneInterval = 24 * time.Hour
+		fixtureQueue(r).PruneInterval = 24 * time.Hour
 	})
 	app := f.app("blog")
 	// 전환을 끝낸 뒤로 에이전트가 폴링을 멈춘다. 서버에는 연결돼 있고 남은 자리를 모르는 에이전트로 남는다.

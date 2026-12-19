@@ -113,7 +113,7 @@ func TestRunnerRestartsStoppedServingContainer(t *testing.T) {
 // 명령을 만들지 않고 멈춘 상태만 적는다.
 func TestRunnerRetriesFailedRestartAtInterval(t *testing.T) {
 	const retry = 10 * time.Second
-	f := startTimedRunner(t, func(r *Runner) { r.Queue.RestartRetry = retry; r.CheckInterval = time.Second })
+	f := startTimedRunner(t, func(r *Runner) { fixtureQueue(r).RestartRetry = retry; r.CheckInterval = time.Second })
 	app := f.app("blog")
 	container := f.serving(app)
 	f.setRestart(func(string) (protocol.RestartResult, bool) { return protocol.RestartResult{}, false })
@@ -330,7 +330,7 @@ func (f *runnerFixture) openLostRestart(app store.App) (container string, id int
 // restart가 매번 결과 모름으로 끝나도 대기 중인 배포가 먼저다. 확정 뒤의 차례는 다시 시작하지 않고 배포를 시작한다
 // (재시도 간격이 지나도). 그러지 않으면 재시작과 확정 대기가 되풀이돼 배포·롤백이 시작하지 못한다.
 func TestRunnerQueuedDeploymentBeatsUnknownRestarts(t *testing.T) {
-	f := startTimedRunner(t, func(r *Runner) { r.Queue.RestartRetry = 200 * time.Millisecond })
+	f := startTimedRunner(t, func(r *Runner) { fixtureQueue(r).RestartRetry = 200 * time.Millisecond })
 	app := f.app("blog")
 	_, id := f.openLostRestart(app)
 	f.clock.Advance(queue.GrantTimeout + queue.RestartSettleMargin - retryDelay)
