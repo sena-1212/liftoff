@@ -196,7 +196,7 @@ e2e
   - 운영 적용은 머지 뒤에 한다. apply와 공개는 사용자 승인을 받는다.
     1. `liftoff-infra` PR: 비밀 두 개(App 개인 키, App 웹훅 비밀값)와 서버 환경 변수, 문서. 값은 사용자가 Secret Manager에 직접 넣는다.
     2. 에이전트 이미지를 먼저 적용한다. 그다음 서버 이미지를 적용한다.
-    3. 사용자가 운영용 App에서 웹훅을 켜고 Push를 구독한다. 주소는 `https://app.mainship.cloud/webhooks/github-app`이고, 운영자 웹훅이 받는 호스트와 같은지 확인한다. 저장소 권한이 Contents와 Metadata 읽기뿐인지도 확인한다.
+    3. 사용자가 운영용 App에서 웹훅을 켜고 Push를 구독한다. 주소는 운영자 웹훅과 같은 API 호스트의 `https://api.mainship.cloud/webhooks/github-app`이다. 저장소 권한이 Contents와 Metadata 읽기뿐인지도 확인한다.
     4. 화면을 공개한다. 운영팀 계정으로 앱 생성, push 배포, 저장소 제외와 복구를 확인한다.
     5. 전체 시험과 운영 확인을 마친 뒤 `check-spec`을 돌리고, 통과하면 `units/user-onboarding.md`의 4단위를 `완료`로 바꾼다.
   - 파일: `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-4-app-deploy.md`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `liftoff-infra/docs/`, `liftoff-infra/README.md`
