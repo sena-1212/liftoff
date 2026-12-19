@@ -115,7 +115,7 @@ func runTests(m *testing.M) int {
 		panic(err)
 	}
 
-	code := m.Run()
+	code := storetest.Run(m)
 	for tag := range builtImages {
 		exec.Command("docker", "rmi", "-f", tag).Run()
 	}
