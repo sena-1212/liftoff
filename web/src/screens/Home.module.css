@@ -56,6 +56,10 @@
   margin-top: var(--spacing-6);
 }
 
+.stale {
+  margin-bottom: var(--spacing-4);
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;

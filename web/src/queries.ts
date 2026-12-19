@@ -49,10 +49,25 @@ export const isDeploying = (apps: Apps | undefined) =>
 /** 같은 조회가 이어서 실패한 횟수. 성공하면 지운다. */
 const failures = new WeakMap<object, number>();
 
+const POLL_MS = 5_000;
+const POLL_MAX_MS = 60_000;
+
+/** 서버가 정한 다시 할 수 있는 시각까지 남은 시간. 없으면 0이다. */
+const retryWait = ({ state }: Pick<Query, 'state'>): number =>
+  state.error instanceof ApiError && state.error.retryAt
+    ? Math.max(0, state.error.retryAt.getTime() - Date.now())
+    : 0;
+
 export const appsQuery = queryOptions({
   queryKey: ['apps'],
   queryFn: ({ signal }) => listApps(signal),
-  refetchInterval: (query) => (isDeploying(query.state.data) ? 5_000 : false),
+  // 실패가 이어지면 간격을 두 배씩 늘리고, 서버가 기다리라고 한 동안(429 등)은 부르지 않는다.
+  refetchInterval: (query) =>
+    isDeploying(query.state.data)
+      ? Math.max(Math.min(POLL_MS * 2 ** (failures.get(query) ?? 0), POLL_MAX_MS), retryWait(query))
+      : false,
+  refetchOnWindowFocus: (query) => retryWait(query) === 0,
+  refetchOnReconnect: (query) => retryWait(query) === 0,
 });
 
 // 실패하면 사용자가 다시 시도할 때까지 GitHub를 부르지 않는다.

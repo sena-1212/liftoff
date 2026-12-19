@@ -978,6 +978,23 @@ describe('사용자 페이지', () => {
     await waitFor(() => expect(names()).toEqual(['user-1']));
   });
 
+  test('처리한 뒤 목록을 다시 읽지 못하면 알리고, 처리한 사용자는 다시 읽을 때까지 누르지 못한다', async () => {
+    server.users = pending(2);
+    open('/admin/users');
+    await button('user-2 승인');
+    server.fail(list, 500);
+    await click('user-2 승인');
+    await screen.findByText('사용자 목록을 새로 읽지 못했습니다');
+    await waitFor(async () => expect((await button('user-2 승인')).ariaDisabled).toBe('true'));
+    expect((await button('user-1 승인')).ariaDisabled).not.toBe('true');
+    expect(server.requests.filter((r) => r.startsWith('POST'))).toHaveLength(1);
+
+    server.override.clear();
+    await click('다시 시도');
+    await waitFor(() => expect(names()).toEqual(['user-1']));
+    expect(screen.queryByText('사용자 목록을 새로 읽지 못했습니다')).toBeNull();
+  });
+
   test('마지막 페이지가 비면 이전 페이지로, 첫 페이지까지 비면 빈 화면으로 간다', async () => {
     server.users = pending(11);
     const router = open('/admin/users?page=2');
@@ -1831,33 +1848,95 @@ describe('앱 목록', () => {
     expect(lost.queryByRole('link', { name: '다시 연결' })).toBeNull();
   });
 
-  test('진행 중인 배포가 있을 때만 5초마다 다시 읽는다', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      const deploying = app('my-app', 'haneul-dev/my-app', 'main', {
+  describe('진행 중인 배포를 지켜볼 때', () => {
+    const deploying = () =>
+      app('my-app', 'haneul-dev/my-app', 'main', {
         last_deployment: {
           status: 'running',
           commit_sha: 'abcdef1234',
           created_at: '2026-12-18T06:00:00Z',
         },
       });
-      server.apps = [deploying];
+    /** 시계를 직접 흘려 보낸다. */
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    test('진행 중인 배포가 있을 때만 5초마다 다시 읽는다', async () => {
+      vi.useFakeTimers();
+      const running = deploying();
+      server.apps = [running];
       open();
       await (await card('my-app')).findByText('배포 중');
       expect(count()).toBe(1);
-      deploying.last_deployment = {
+      running.last_deployment = {
         status: 'succeeded',
         commit_sha: 'abcdef1234',
         created_at: '2026-12-18T06:00:00Z',
       };
-      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await advance(5_000);
       await (await card('my-app')).findByText('성공');
       expect(count()).toBe(2);
-      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      await advance(20_000);
       expect(count()).toBe(2);
-    } finally {
-      vi.useRealTimers();
-    }
+    });
+
+    test('읽지 못하는 일이 이어지면 간격을 늘리고, 읽으면 5초로 돌아간다', async () => {
+      vi.useFakeTimers();
+      server.apps = [deploying()];
+      open();
+      await (await card('my-app')).findByText('배포 중');
+      expect(count()).toBe(1);
+      // 읽지 못하면 한 번 더 시도하므로 폴링 한 번이 요청 둘이다.
+      server.fail('GET /api/apps', 503);
+      await advance(5_000);
+      expect(count()).toBe(3);
+      await advance(8_000);
+      expect(count()).toBe(3);
+      await advance(4_000);
+      expect(count()).toBe(5);
+      await advance(15_000);
+      expect(count()).toBe(5);
+      server.override.clear();
+      await advance(6_000);
+      expect(count()).toBe(6);
+      await advance(5_000);
+      expect(count()).toBe(7);
+    });
+
+    test('서버가 기다리라고 한 동안은 폴링도 창 복귀도 부르지 않는다', async () => {
+      refetchOnWindowReturn();
+      vi.useFakeTimers();
+      server.apps = [deploying()];
+      open();
+      await (await card('my-app')).findByText('배포 중');
+      server.fail('GET /api/apps', 429, 'rate_limited', { 'Retry-After': '120' });
+      await advance(5_000);
+      expect(count()).toBe(2);
+      await advance(100_000);
+      comeBack();
+      await advance(0);
+      expect(count()).toBe(2);
+      await advance(15_000);
+      expect(count()).toBe(2);
+      server.override.clear();
+      await advance(6_000);
+      expect(count()).toBe(3);
+      focusManager.setEventListener(() => undefined);
+    });
+  });
+
+  test('다시 읽지 못하면 보던 목록을 두고 알리며, 다시 시도하면 안내가 사라진다', async () => {
+    refetchOnWindowReturn();
+    open();
+    await card('my-app');
+    server.fail('GET /api/apps', 500);
+    comeBack();
+    await screen.findByText('앱 목록을 새로 읽지 못했습니다');
+    expect(screen.getAllByRole('article')).toHaveLength(2);
+    server.override.clear();
+    await click('다시 시도');
+    await waitFor(() => expect(screen.queryByText('앱 목록을 새로 읽지 못했습니다')).toBeNull());
+    expect(screen.getAllByRole('article')).toHaveLength(2);
+    focusManager.setEventListener(() => undefined);
   });
 
   test('목록을 불러오지 못하면 다시 시도할 수 있다', async () => {

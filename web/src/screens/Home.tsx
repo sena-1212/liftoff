@@ -26,6 +26,23 @@ export function Home({ me, titleRef }: HomeProps) {
   return (
     <AppFrame me={me} title="앱" titleRef={titleRef}>
       <title>앱 | Liftoff</title>
+      {apps.isRefetchError && (
+        <div role="alert" className={css.stale}>
+          <Banner
+            status="warning"
+            title="앱 목록을 새로 읽지 못했습니다"
+            description="마지막으로 읽은 내용입니다."
+            endContent={
+              <Button
+                label="다시 시도"
+                size="sm"
+                isLoading={apps.isFetching}
+                onClick={() => apps.refetch()}
+              />
+            }
+          />
+        </div>
+      )}
       {apps.data && apps.data.apps.length > 0 ? (
         <AppList apps={apps.data.apps} count={apps.data.count} limit={apps.data.limit} />
       ) : (

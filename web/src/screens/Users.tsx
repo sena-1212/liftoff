@@ -1,6 +1,7 @@
 import { AlertDialog } from '@astryxdesign/core/AlertDialog';
 import { Avatar } from '@astryxdesign/core/Avatar';
 import { Badge } from '@astryxdesign/core/Badge';
+import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { useAnnounce, useMediaQuery } from '@astryxdesign/core/hooks';
 import { Pagination } from '@astryxdesign/core/Pagination';
@@ -69,6 +70,8 @@ function UserList({ status }: { status: Status }) {
   const page = pageParam(params.get('page'));
   const list = useQuery(usersQuery(status, page));
   const panel = useRef<HTMLDivElement>(null);
+  // 다시 읽다가 실패해 마지막으로 읽은 내용만 남은 상태.
+  const isStale = list.isRefetchError;
 
   // 캐시에 남은 예전 응답이 아니라 이 페이지를 지금 읽은 결과인지. 예전 인원으로 페이지를 판단하지 않는다.
   const isCurrent = list.isSuccess && !list.isPlaceholderData && !list.isFetching;
@@ -114,6 +117,23 @@ function UserList({ status }: { status: Status }) {
       aria-label={USER_STATUS[status]}
       tabIndex={-1}
     >
+      {isStale && (
+        <div role="alert" className={css.stale}>
+          <Banner
+            status="warning"
+            title="사용자 목록을 새로 읽지 못했습니다"
+            description="마지막으로 읽은 내용입니다. 방금 처리한 사용자는 목록을 다시 읽을 때까지 누를 수 없습니다."
+            endContent={
+              <Button
+                label="다시 시도"
+                size="sm"
+                isLoading={list.isFetching}
+                onClick={() => list.refetch()}
+              />
+            }
+          />
+        </div>
+      )}
       {users === undefined && list.isError ? (
         <div role="alert">
           <EmptyState
@@ -147,7 +167,12 @@ function UserList({ status }: { status: Status }) {
               {users ? (
                 users.map((user) => (
                   // 누른 버튼이 줄과 함께 사라지므로 초점을 목록으로 옮긴다.
-                  <UserRow key={user.id} user={user} onMoved={() => panel.current?.focus()} />
+                  <UserRow
+                    key={user.id}
+                    user={user}
+                    isStale={isStale}
+                    onMoved={() => panel.current?.focus()}
+                  />
                 ))
               ) : (
                 <LoadingRows />
@@ -188,14 +213,24 @@ const day = new Intl.DateTimeFormat('ko-KR', {
   day: '2-digit',
 });
 
-function UserRow({ user, onMoved }: { user: User; onMoved: () => void }) {
+interface UserRowProps {
+  user: User;
+  /** 목록을 다시 읽지 못해 이 줄이 지금도 맞는지 모르는 상태. */
+  isStale: boolean;
+  onMoved: () => void;
+}
+
+function UserRow({ user, isStale, onMoved }: UserRowProps) {
   const toast = useToast();
   const [confirming, setConfirming] = useState(false);
+  // 처리했는데 목록을 다시 읽지 못했으면 이 줄은 이미 바뀌었을 수 있어 다시 누르지 못하게 한다.
+  const [isHandled, setHandled] = useState(false);
   const revoking = user.status === 'approved';
   const dialog = useRef<HTMLDialogElement>(null);
 
   const change = useChangeStatus(user, revoking ? 'revoke' : 'approve', {
     onSuccess: async () => {
+      setHandled(true);
       // 확인창이 닫히기 전에는 바깥에 초점을 줄 수 없고, 닫힐 때 초점이 곧 사라질 버튼으로 돌아간다.
       const closed =
         dialog.current?.open &&
@@ -244,6 +279,7 @@ function UserRow({ user, onMoved }: { user: User; onMoved: () => void }) {
             label={`${user.login} ${action}`}
             size="sm"
             isLoading={change.isPending && !confirming}
+            isDisabled={isHandled && isStale}
             onClick={() => (revoking ? setConfirming(true) : change.mutate())}
           >
             {action}

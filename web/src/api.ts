@@ -36,14 +36,22 @@ export class ApiError extends Error {
   }
 }
 
+/** `Retry-After`는 초 수이거나 날짜다. */
+function retryAt(header: string | null): Date | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header);
+  if (seconds > 0) return new Date(Date.now() + seconds * 1000);
+  const date = Date.parse(header);
+  return Number.isNaN(date) ? undefined : new Date(date);
+}
+
 async function toApiError(res: Response, request: string): Promise<ApiError> {
   const body = await res.json().catch(() => null);
-  const seconds = Number(res.headers.get('Retry-After'));
   return new ApiError(
     res.status,
     `${request}: ${res.status}`,
     body?.error?.code,
-    seconds > 0 ? new Date(Date.now() + seconds * 1000) : undefined,
+    retryAt(res.headers.get('Retry-After')),
   );
 }
 
