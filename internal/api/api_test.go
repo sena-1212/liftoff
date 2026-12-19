@@ -649,7 +649,7 @@ func TestRedeployResponses(t *testing.T) {
 }
 
 // 기준 10·12·14: 롤백·재개·다시 배포를 거절할 때는 까닭에 맞는 HTTP 상태와 오류 코드를 주고 아무것도 바꾸지 않는다.
-// 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRedeployRules)이 확인하고, 여기서는 오류가
+// 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRedeployRejectsSources, TestRedeployDuringRollback)이 확인하고, 여기서는 오류가
 // 응답으로 바뀌는 것을 본다. 전환 중(switch_in_progress)은 e2e TestRollbackRejections가 실제 전환으로 확인한다.
 func TestActionRejections(t *testing.T) {
 	srv, st, dsn, _ := newAuthServerWithStore(t)
