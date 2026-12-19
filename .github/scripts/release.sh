@@ -9,6 +9,7 @@
 #   GH_TOKEN, GH_REPO, RUN_ID, SERVER_URL  GitHub Deployment 기록용
 # 에이전트는 AWS_REGION도 필요하다.
 set -euo pipefail
+shopt -s inherit_errexit
 
 : "${COMPONENT:?}" "${COMMIT:?}" "${REPOSITORY:?}" "${GH_REPO:?}" "${RUN_ID:?}"
 
@@ -63,13 +64,22 @@ trap on_exit EXIT
 approvers=
 
 create_deployment() {
-  approvers=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/approvals" --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")')
+  # approvals API는 실행의 모든 시도를 합쳐 주고 시도별 조회가 없다. 다시 실행(run_attempt > 1)이면 앞 시도의 승인을
+  # 구분할 수 없으므로 거절하고 새로 실행하게 한다.
+  if [ "${RUN_ATTEMPT:-1}" != 1 ]; then
+    echo "::error::다시 실행한 시도는 앞 시도의 승인을 구분할 수 없어 출시하지 않는다. 새로 실행한다."
+    return 1
+  fi
+  approvers=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/approvals" --jq \
+    '[.[] | select(.state == "approved" and any(.environments[]; .name == "production")) | .user.login] | unique | join(", ")')
   if [ -z "$approvers" ]; then
     echo "::error::production 승인 기록이 없다. 운영을 바꾸지 않고 실패한다."
     return 1
   fi
   deployment_id=$(jq -n --arg ref "$COMMIT" --arg env "$environment" --arg desc "승인: $approvers" \
-    '{ref: $ref, environment: $env, description: $desc[:140], auto_merge: false, required_contexts: [], production_environment: true}' |
+    --arg digest "$digest" --arg component "$COMPONENT" \
+    '{ref: $ref, environment: $env, description: $desc[:140], auto_merge: false, required_contexts: [], production_environment: true,
+      payload: {component: $component, digest: $digest}}' |
     gh api -X POST "repos/$GH_REPO/deployments" --input - --jq .id)
   set_status in_progress "승인: $approvers"
 }
@@ -117,6 +127,24 @@ set_tag() { # <태그> <다이제스트>
   fi
 }
 
+# 이 출시 전 마지막으로 성공한 Deployment의 다이제스트를 낸다. 없으면 빈 값.
+# 새 다이제스트와 같은 기록은 건너뛴다(같은 버전을 다시 실행해도 previous가 같은 값이 되게).
+# auto_inactive로 앞 성공 기록은 inactive가 되므로 success와 inactive를 성공으로 본다.
+previous_from_record() {
+  local id d state
+  while IFS=$'\t' read -r id d; do
+    [ -n "$d" ] && [ "$d" != "$digest" ] || continue
+    state=$(gh api "repos/$GH_REPO/deployments/$id/statuses?per_page=1" --jq '.[0].state // ""')
+    case $state in
+      success | inactive)
+        echo "$d"
+        return 0
+        ;;
+    esac
+  done < <(gh api "repos/$GH_REPO/deployments?environment=$environment&per_page=30" \
+    --jq ".[] | select(.id != $deployment_id) | [.id, (.payload.digest // \"\")] | @tsv")
+}
+
 # --- 서버 ---------------------------------------------------------------------------------------
 
 server_project=
@@ -125,8 +153,12 @@ server_vms=() # "<이름> <존>"
 server_find_vms() {
   server_project=${REPOSITORY#*/}
   server_project=${server_project%%/*}
-  mapfile -t server_vms < <(gcloud compute instances list --project "$server_project" \
+  # 조회가 실패하면(set -e) 여기서 실패한다. 성공한 빈 결과만 대상 0대다.
+  local out
+  out=$(gcloud compute instances list --project "$server_project" \
     --filter='labels.liftoff-role=server AND status=RUNNING' --format='value(name,zone.basename())')
+  server_vms=()
+  [ -z "$out" ] || mapfile -t server_vms <<<"$out"
 }
 
 server_ssh() { # <VM 줄> <원격 명령>
@@ -164,9 +196,12 @@ server_restart() {
 agent_ids=()
 
 agent_find_vms() {
-  mapfile -t agent_ids < <(aws ec2 describe-instances \
+  local out
+  out=$(aws ec2 describe-instances \
     --filters Name=tag:liftoff-role,Values=apps Name=instance-state-name,Values=running \
-    --query 'Reservations[].Instances[].InstanceId' --output text | tr '\t' '\n' | sed '/^$/d')
+    --query 'Reservations[].Instances[].InstanceId' --output text)
+  agent_ids=()
+  [ -z "$out" ] || mapfile -t agent_ids < <(tr '\t' '\n' <<<"$out" | sed '/^$/d')
 }
 
 # 모든 대상 VM에서 같은 셸 스크립트를 실행하고 VM마다 결과를 확인한다. 하나라도 실패면 실패.
@@ -209,6 +244,7 @@ agent_run() { # <설명> <스크립트>
 agent_pull_script() {
   cat <<EOF
 set -euo pipefail
+shopt -s inherit_errexit
 export HOME=/root
 d=\$(mktemp -d)
 trap 'rm -rf "\$d"' EXIT
@@ -220,6 +256,7 @@ EOF
 agent_restart_script() {
   cat <<EOF
 set -euo pipefail
+shopt -s inherit_errexit
 systemctl restart liftoff-agent
 for _ in \$(seq 60); do
   id=\$(docker inspect -f '{{if .State.Running}}{{.Image}}{{end}}' liftoff-agent 2>/dev/null || true)
@@ -284,11 +321,17 @@ else
   agent_run "재시작" "$(agent_restart_script)"
 fi
 
-# 6. 성공했을 때만 태그를 옮기고, 태그가 끝난 뒤에 성공으로 기록한다.
-# 같은 이미지를 다시 출시하면 previous는 그대로 둔다. 일부만 옮겨지면 설명에 그 사실을 남긴다.
-if [ -n "$old_production" ] && [ "$old_production" != "$digest" ]; then
-  set_tag previous "$old_production"
-  fail_note="previous 태그만 옮겨지고 production 태그는 그대로. 저장소 값은 새 다이제스트."
+# 6. 성공했을 때만 태그를 옮긴다. 값은 현재 태그가 아니라 기록에서 정해, 중간에 실패해도 다시 실행하면 같은 결과가 된다.
+# previous = 이 출시 전 마지막 성공 Deployment의 다이제스트(기록이 없으면 지금 production 태그), production = 새 다이제스트.
+# 일부만 옮겨지면 Deployment 설명에 그 사실을 남긴다.
+previous=$(previous_from_record)
+if [ -z "$previous" ] && [ "$old_production" != "$digest" ]; then
+  previous=$old_production
+fi
+log "previous: ${previous:-없음}"
+if [ -n "$previous" ]; then
+  set_tag previous "$previous"
+  fail_note="previous 태그만 옮겨지고 production 태그는 그대로. 저장소 값은 새 다이제스트. 같은 커밋으로 다시 실행하면 맞춰진다."
 fi
 set_tag production "$digest"
 # 여기부터는 실제 결과가 성공이므로 상태 기록이 실패해도 failure로 덮지 않는다.
