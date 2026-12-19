@@ -296,8 +296,11 @@ jobs:
   publish-record:
     name: publish-record
     needs: [changes, main-ci-ok]
+    # 상태 함수가 없으면 success()가 붙어, 문서만 바뀐 실행에서 건너뛴 간접 선행 job 때문에 이 job도 건너뛰어진다(actions/runner#2205).
     if: >-
-      ${{ needs.main-ci-ok.result == 'success'
+      ${{ !cancelled()
+        && needs.changes.result == 'success'
+        && needs.main-ci-ok.result == 'success'
         && github.ref == 'refs/heads/main'
         && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest

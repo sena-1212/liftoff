@@ -38,7 +38,8 @@ classify() {
   while IFS= read -r -d '' f; do
     case "$f" in
       # test/ 아래 md는 시험이 읽고(test/cloudverify), web/ 아래 md는 빌드 결과에 복사돼 게시될 수 있어 입력으로 센다.
-      test/* | web/*) ;;
+      # cmd/·internal/ 아래 md는 .dockerignore의 *.md(루트에만 적용)에 안 걸려 이미지 빌드 컨텍스트에 들어간다.
+      test/* | web/* | cmd/*.md | internal/*.md) ;;
       # 그 밖의 문서는 어떤 검사도 읽지 않는다.
       *.md) continue ;;
       # CI 설정이 바뀌면 바뀐 설정으로 모두 돌려 본다.
@@ -62,8 +63,11 @@ classify() {
     # 이미지에 들어가는 파일만 본다. 시험·문서 제외는 .dockerignore와 같게 맞춘다.
     # BuildKit은 Dockerfile.dockerignore가 있으면 .dockerignore 대신 읽는다.
     case "$f" in
-      *.md | *_test.go | testdata/* | */testdata/* | internal/store/storetest/*) ;;
-      Dockerfile | .dockerignore | Dockerfile.dockerignore | .trivyignore.yaml | go.mod | go.sum | cmd/* | internal/*) c_image=true ;;
+      internal/store/storetest/*) ;;
+      cmd/*.md | internal/*.md) c_image=true ;;
+      *.md | *_test.go | testdata/* | */testdata/*) ;;
+      # Trivy는 저장소 루트의 trivy.yaml을 설정으로 자동으로 읽는다.
+      Dockerfile | .dockerignore | Dockerfile.dockerignore | .trivyignore.yaml | trivy.yaml | trivy.yml | go.mod | go.sum | cmd/* | internal/*) c_image=true ;;
     esac
   done <"$list"
   rm -f "$list"
