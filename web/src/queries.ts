@@ -15,7 +15,9 @@ import {
   type Apps,
   changeStatus,
   createApp,
+  getApp,
   getMe,
+  isOutcomeUnknown,
   listApps,
   listBranches,
   listInstallations,
@@ -213,9 +215,34 @@ export function useCreateApp() {
     // 목록을 다 읽은 뒤에 끝나, 첫 화면에 새 앱이 바로 보인다.
     onSuccess: () => client.invalidateQueries({ ...appsQuery, refetchType: 'all' }),
     onError: (error) => {
-      if (error instanceof ApiError && error.code === 'app_limit_reached') {
+      // 결과를 모를 때도 목록을 다시 읽어 둔다. 만들어졌다면 첫 화면에 이미 보인다.
+      if (
+        isOutcomeUnknown(error) ||
+        (error instanceof ApiError && error.code === 'app_limit_reached')
+      ) {
         client.invalidateQueries(appsQuery);
       }
     },
+  });
+}
+
+/** 만들기 확인의 결과. 같은 저장소의 앱이 있으면 만들어진 것이다. */
+export type CreateCheck = 'created' | 'absent' | 'other';
+
+/** 만들기 응답을 받지 못했을 때, 서버에 그 이름의 내 앱이 있는지 물어 결과를 가린다. */
+export function useCheckCreate() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (sent: NewApp): Promise<CreateCheck> => {
+      const found = await getApp(sent.name);
+      if (!found) return 'absent';
+      const same =
+        found.repository.full_name.toLowerCase() === `${sent.owner}/${sent.repo}`.toLowerCase();
+      return same ? 'created' : 'other';
+    },
+    onSuccess: (result) =>
+      result === 'created'
+        ? client.invalidateQueries({ ...appsQuery, refetchType: 'all' })
+        : undefined,
   });
 }

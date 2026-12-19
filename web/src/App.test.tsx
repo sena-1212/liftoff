@@ -1570,6 +1570,81 @@ describe('저장소 선택', () => {
       expect(screen.getByText('더 만들려면 관리자에게 문의해 주세요.')).toBeTruthy();
     });
 
+    describe('응답을 받지 못하면', () => {
+      /** 서버는 받았지만 응답이 닿지 않는다. */
+      const lose = (stored: boolean, how: 'network' | 'proxy') =>
+        server.override.set('POST /api/apps', () => {
+          if (stored) server.apps.push(app('my-app', 'haneul-dev/my-app'));
+          if (how === 'network') throw new TypeError('Failed to fetch');
+          return { status: 502 };
+        });
+      const isOff = (element: HTMLElement) =>
+        element.ariaDisabled === 'true' || (element as HTMLInputElement).disabled;
+      const unsure = () => alert('앱이 만들어졌는지 알 수 없습니다');
+
+      test.each(['network', 'proxy'] as const)(
+        '%s: 만들어졌는지 알 수 없다고 알리고, 확인하면 만들어진 앱이 있는 첫 화면으로 간다',
+        async (how) => {
+          lose(true, how);
+          const router = open('/apps/new');
+          await pick('my-app');
+          await create();
+          await unsure();
+          expect(screen.queryByText('앱을 만들지 못했습니다')).toBeNull();
+          // 확인하기 전에는 고치거나 다시 보내지 못한다.
+          expect(isOff(await nameInput())).toBe(true);
+          expect(isOff(await button('배포하기'))).toBe(true);
+          await click('확인하기');
+          await screen.findByRole('heading', { level: 2, name: 'my-app' });
+          expect(router.state.location.pathname).toBe('/');
+          expect(server.requests).toContain('GET /api/apps/my-app');
+          expect(server.posted).toHaveLength(1);
+        },
+      );
+
+      test('만들어지지 않았다고 확인되면 알리고, 다시 만들 수 있다', async () => {
+        lose(false, 'network');
+        open('/apps/new');
+        await pick('my-app');
+        await create();
+        await unsure();
+        await click('확인하기');
+        await screen.findByText('앱이 만들어지지 않았습니다');
+        expect(isOff(await nameInput())).toBe(false);
+        server.override.clear();
+        await create();
+        await heading('앱');
+        expect(server.posted).toHaveLength(2);
+      });
+
+      test('같은 이름의 다른 저장소 앱이 있으면 이름이 이미 쓰인다고 알린다', async () => {
+        server.apps.push(app('my-app', 'haneul-dev/blog'));
+        lose(false, 'network');
+        open('/apps/new');
+        await pick('my-app');
+        await create();
+        await click('확인하기');
+        await screen.findByText('이미 사용 중인 이름입니다.');
+        expect(screen.getByRole('textbox', { name: '앱 이름' }).ariaInvalid).toBe('true');
+      });
+
+      test('확인하지 못하면 모르는 채로 두고, 다시 확인할 수 있다', async () => {
+        lose(true, 'network');
+        open('/apps/new');
+        await pick('my-app');
+        await create();
+        await unsure();
+        server.fail('GET /api/apps/my-app', 500, 'internal');
+        await click('확인하기');
+        await screen.findByText('확인하지 못했습니다. 잠시 후 다시 확인해 주세요.');
+        expect(isOff(await nameInput())).toBe(true);
+        server.override.delete('GET /api/apps/my-app');
+        await click('확인하기');
+        await heading('앱');
+        expect(server.posted).toHaveLength(1);
+      });
+    });
+
     test('만드는 동안 승인이 취소되면 가입 상태 화면으로 보낸다', async () => {
       open('/apps/new');
       await pick('my-app');

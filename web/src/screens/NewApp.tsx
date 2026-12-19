@@ -13,6 +13,7 @@ import {
   ApiError,
   type Branches,
   type Installation,
+  isOutcomeUnknown,
   type Me,
   NEW_APP_LOGIN_URL,
   type Repositories,
@@ -31,6 +32,7 @@ import {
   installationsQuery,
   meQuery,
   repositoriesQuery,
+  useCheckCreate,
   useCreateApp,
 } from '../queries';
 import css from './NewApp.module.css';
@@ -497,6 +499,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
   const navigate = useNavigate();
   const apps = useQuery(appsQuery);
   const create = useCreateApp();
+  const check = useCheckCreate();
   const [chosen, setChosen] = useState<string>();
   const [name, setName] = useState(() => toAppName(repository.name));
   const [port, setPort] = useState('8080');
@@ -515,10 +518,17 @@ function CreateForm({ repository, query }: CreateFormProps) {
   const canCreate = query.data ? query.data.branches.length > 0 : query.errorUpdatedAt === 0;
   // 보낸 요청이 끝나기 전에 고치거나 다시 보내면 앱이 둘 생길 수 있다.
   const isSending = create.isPending;
+  // 응답을 받지 못했으면 만들어졌는지 확인하기 전에는 고치거나 다시 보내지 못한다.
+  const isUnsure = create.isError && isOutcomeUnknown(create.error);
+  const isLocked = isSending || isUnsure;
 
   const error = create.error;
   const code = error instanceof ApiError ? error.code : undefined;
-  const [field, message] = (code && Object.hasOwn(FIELD_ERRORS, code) && FIELD_ERRORS[code]) || [];
+  // 확인해 보니 같은 이름의 다른 앱이 있으면 이름이 이미 쓰이는 것이다.
+  const [field, message] =
+    (check.data === 'other' && FIELD_ERRORS.name_taken) ||
+    (code && Object.hasOwn(FIELD_ERRORS, code) && FIELD_ERRORS[code]) ||
+    [];
   const fieldError = (which: Field) =>
     which === 'port' && !isPortValid
       ? { type: 'error' as const, message: FIELD_ERRORS.invalid_port?.[1] }
@@ -528,15 +538,16 @@ function CreateForm({ repository, query }: CreateFormProps) {
 
   // 고치기 시작하면 지난 오류를 지운다. 보내는 동안에는 칸이 막혀 있다.
   const edit = (set: (value: string) => void) => (value: string) => {
-    if (isSending) return;
+    if (isLocked) return;
     set(value);
     setPortValid(true);
     create.reset();
+    check.reset();
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!branch || isSending) return;
+    if (!branch || isLocked) return;
     // 아주 긴 숫자는 JSON에서 null이 되어 서버 기본값으로 만들어지므로 보내기 전에 막는다.
     const portNumber = /^\d{1,5}$/.test(port.trim()) ? Number(port) : 0;
     if (portNumber < 1 || portNumber > 65_535) {
@@ -545,6 +556,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
       return;
     }
     const slash = repository.full_name.indexOf('/');
+    check.reset();
     create.mutate(
       {
         name: name.trim(),
@@ -566,6 +578,17 @@ function CreateForm({ repository, query }: CreateFormProps) {
     );
   };
 
+  // 만들어졌으면 만든 것처럼 첫 화면으로, 아니면 다시 시도할 수 있게 푼다.
+  const verify = () => {
+    if (!create.variables) return;
+    check.mutate(create.variables, {
+      onSuccess: (result) => {
+        if (result === 'created') navigate('/');
+        else create.reset();
+      },
+    });
+  };
+
   return (
     <form className={css.form} onSubmit={submit} noValidate aria-labelledby="app-settings">
       <div className={css.formHead}>
@@ -579,15 +602,16 @@ function CreateForm({ repository, query }: CreateFormProps) {
         onChange={(each) => {
           setChosen(each);
           create.reset();
+          check.reset();
         }}
         isGone={isBranchGone}
-        isDisabled={isSending}
+        isDisabled={isLocked}
       />
       {canCreate && (
         <>
           <TextInput
             label="앱 이름"
-            isDisabled={isSending}
+            isDisabled={isLocked}
             description="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 입력해 주세요."
             width="100%"
             autoComplete="off"
@@ -608,7 +632,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
               <div className={css.advancedFields}>
                 <TextInput
                   label="포트"
-                  isDisabled={isSending}
+                  isDisabled={isLocked}
                   description="앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다."
                   width="100%"
                   inputMode="numeric"
@@ -620,7 +644,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
                 />
                 <TextInput
                   label="준비 확인 경로"
-                  isDisabled={isSending}
+                  isDisabled={isLocked}
                   description="새 버전이 이 경로에서 정상 응답하면 주소를 새 버전으로 바꿉니다."
                   width="100%"
                   autoComplete="off"
@@ -634,7 +658,32 @@ function CreateForm({ repository, query }: CreateFormProps) {
               </div>
             </Collapsible>
           </div>
-          {error && !field && (
+          {isUnsure && (
+            <div role="alert">
+              <Banner
+                status="warning"
+                title="앱이 만들어졌는지 알 수 없습니다"
+                description={
+                  check.isError
+                    ? '확인하지 못했습니다. 잠시 후 다시 확인해 주세요.'
+                    : '응답을 받지 못했습니다. 확인한 뒤 다시 시도해 주세요.'
+                }
+                endContent={
+                  <Button label="확인하기" size="sm" isLoading={check.isPending} onClick={verify} />
+                }
+              />
+            </div>
+          )}
+          {check.data === 'absent' && (
+            <div role="status">
+              <Banner
+                status="info"
+                title="앱이 만들어지지 않았습니다"
+                description="다시 시도해 주세요."
+              />
+            </div>
+          )}
+          {error && !field && !isUnsure && (
             <div role="alert">
               <Banner
                 status="error"
@@ -653,7 +702,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
               label="배포하기"
               size="sm"
               isLoading={isSending}
-              isDisabled={!branch}
+              isDisabled={!branch || isUnsure}
             />
             {branch && (
               <p>
