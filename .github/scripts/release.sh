@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# 커밋 태그 이미지의 다이제스트를 운영 버전으로 올리고 켜진 VM에 반영한다. release.yml이 부른다.
+# 이전 커밋으로 실행하면 롤백이다. 클라우드 로그인은 호출하는 쪽이 먼저 한다.
+#
+# 필수 환경 변수:
+#   COMPONENT   server | agent
+#   COMMIT      커밋 SHA 40자리
+#   REPOSITORY  서버: <호스트>/<프로젝트>/<저장소>/<이미지>(Artifact Registry), 에이전트: <호스트>/<저장소>(ECR)
+#   GH_TOKEN, GH_REPO, RUN_ID, SERVER_URL  GitHub Deployment 기록용
+# 에이전트는 AWS_REGION도 필요하다.
+set -euo pipefail
+
+: "${COMPONENT:?}" "${COMMIT:?}" "${REPOSITORY:?}" "${GH_REPO:?}" "${RUN_ID:?}"
+
+if [[ ! $COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+  echo "::error::커밋 SHA 40자리를 넣는다."
+  exit 1
+fi
+case $COMPONENT in
+  server | agent) ;;
+  *)
+    echo "::error::component는 server 또는 agent다."
+    exit 1
+    ;;
+esac
+if [[ ! $REPOSITORY =~ ^[a-z0-9.-]+(/[a-z0-9._-]+)+$ ]]; then
+  echo "::error::레지스트리 경로 형식이 다르다."
+  exit 1
+fi
+
+AGENT_PARAMETER=/liftoff/agent/image-digest
+SERVER_PARAMETER=liftoff-server-image
+environment=production-$COMPONENT
+deployment_id=
+finished=false
+work=$(mktemp -d)
+
+log() { echo "== $*"; }
+
+# --- GitHub Deployment ---------------------------------------------------------------------------
+
+set_status() { # <state> <설명>
+  jq -n --arg state "$1" --arg desc "$2" --arg url "$SERVER_URL/$GH_REPO/actions/runs/$RUN_ID" \
+    --arg env "$environment" \
+    '{state: $state, description: $desc[:140], log_url: $url, environment: $env, auto_inactive: true}' |
+    gh api -X POST "repos/$GH_REPO/deployments/$deployment_id/statuses" --input - >/dev/null
+}
+
+# 어느 단계에서 실패하든 만들어 둔 Deployment에는 실패가 남는다.
+on_exit() {
+  status=$?
+  trap - EXIT
+  if [ -n "$deployment_id" ] && [ "$finished" != true ]; then
+    set_status failure "출시 실패. 저장소 값·태그를 확인한다." || echo "::warning::Deployment 상태를 실패로 두지 못했다."
+  fi
+  rm -rf "$work"
+  exit "$status"
+}
+trap on_exit EXIT
+
+approvers=
+
+create_deployment() {
+  approvers=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/approvals" --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")')
+  approvers=${approvers:-없음}
+  deployment_id=$(jq -n --arg ref "$COMMIT" --arg env "$environment" --arg desc "승인: $approvers" \
+    '{ref: $ref, environment: $env, description: $desc[:140], auto_merge: false, required_contexts: [], production_environment: true}' |
+    gh api -X POST "repos/$GH_REPO/deployments" --input - --jq .id)
+  set_status in_progress "승인: $approvers"
+}
+
+# --- 레지스트리 ----------------------------------------------------------------------------------
+
+# 태그가 가리키는 다이제스트를 stdout에 낸다. 태그가 없으면 빈 값, 다른 오류는 실패.
+# 인증·네트워크 오류를 "없음"으로 보면 production 태그 기록이 어긋난다.
+tag_digest() { # <태그>
+  local out
+  if [ "$COMPONENT" = server ]; then
+    if out=$(gcloud artifacts docker images describe "$REPOSITORY:$1" --format='value(image_summary.digest)' 2>"$work/err"); then
+      echo "$out"
+    elif grep -qiE 'not.?found|NOT_FOUND' "$work/err"; then
+      return 0
+    else
+      cat "$work/err" >&2
+      return 1
+    fi
+  else
+    if out=$(aws ecr describe-images --repository-name "${REPOSITORY#*/}" --image-ids "imageTag=$1" \
+      --query 'imageDetails[0].imageDigest' --output text 2>"$work/err"); then
+      echo "$out"
+    elif grep -q ImageNotFoundException "$work/err"; then
+      return 0
+    else
+      cat "$work/err" >&2
+      return 1
+    fi
+  fi
+}
+
+set_tag() { # <태그> <다이제스트>
+  if [ "$COMPONENT" = server ]; then
+    gcloud artifacts docker tags add "$REPOSITORY@$2" "$REPOSITORY:$1" --quiet
+  else
+    local repo=${REPOSITORY#*/} manifest
+    manifest=$(aws ecr batch-get-image --repository-name "$repo" --image-ids "imageDigest=$2" \
+      --query 'images[0].imageManifest' --output text)
+    aws ecr put-image --repository-name "$repo" --image-tag "$1" --image-manifest "$manifest" \
+      --image-manifest-media-type "$(jq -er .mediaType <<<"$manifest")" >/dev/null
+  fi
+}
+
+# --- 서버 ---------------------------------------------------------------------------------------
+
+server_project=
+server_vms=() # "<이름> <존>"
+
+server_find_vms() {
+  server_project=${REPOSITORY#*/}
+  server_project=${server_project%%/*}
+  mapfile -t server_vms < <(gcloud compute instances list --project "$server_project" \
+    --filter='labels.liftoff-role=server AND status=RUNNING' --format='value(name,zone.basename())')
+  if [ ${#server_vms[@]} -eq 0 ]; then
+    echo "::error::켜진 서버 VM이 없다."
+    return 1
+  fi
+}
+
+server_ssh() { # <VM 줄> <원격 명령>
+  local name zone
+  read -r name zone <<<"$1"
+  gcloud compute ssh "$name" --project "$server_project" --zone "$zone" --tunnel-through-iap \
+    --quiet --strict-host-key-checking=no --command "$2"
+}
+
+server_pull() {
+  local vm
+  for vm in "${server_vms[@]}"; do
+    log "받기: ${vm%% *}"
+    server_ssh "$vm" "sudo DOCKER_CONFIG=/run/liftoff-server docker pull --quiet $REPOSITORY@$digest >/dev/null"
+  done
+}
+
+server_set_value() {
+  # 버전 ID는 영문 소문자로 시작하고 중복되지 않아야 한다.
+  gcloud parametermanager parameters versions create "r$(date -u +%Y%m%d%H%M%S)-${COMMIT:0:12}" \
+    --parameter="$SERVER_PARAMETER" --location=global --project "$server_project" \
+    --payload-data="$digest" >/dev/null
+}
+
+server_restart() {
+  local vm
+  for vm in "${server_vms[@]}"; do
+    log "재시작: ${vm%% *}"
+    server_ssh "$vm" "sudo /etc/liftoff/restart-server.sh $digest"
+  done
+}
+
+# --- 에이전트 ------------------------------------------------------------------------------------
+
+agent_ids=()
+
+agent_find_vms() {
+  mapfile -t agent_ids < <(aws ec2 describe-instances \
+    --filters Name=tag:liftoff-role,Values=apps Name=instance-state-name,Values=running \
+    --query 'Reservations[].Instances[].InstanceId' --output text | tr '\t' '\n' | sed '/^$/d')
+  if [ ${#agent_ids[@]} -eq 0 ]; then
+    echo "::error::켜진 앱 VM이 없다."
+    return 1
+  fi
+}
+
+# 모든 대상 VM에서 같은 셸 스크립트를 실행하고 VM마다 결과를 확인한다. 하나라도 실패면 실패.
+agent_run() { # <설명> <스크립트>
+  local command_id id status failed=0 waited
+  command_id=$(jq -n --arg s "$2" '{commands: [$s]}' >"$work/params.json" &&
+    aws ssm send-command --document-name AWS-RunShellScript --comment "$1" \
+      --instance-ids "${agent_ids[@]}" --parameters "file://$work/params.json" \
+      --timeout-seconds 600 --query Command.CommandId --output text)
+  for id in "${agent_ids[@]}"; do
+    waited=0
+    while :; do
+      status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$id" \
+        --query Status --output text 2>/dev/null || echo Pending)
+      case $status in
+        Success) break ;;
+        Pending | InProgress | Delayed) ;;
+        *)
+          failed=1
+          break
+          ;;
+      esac
+      if [ $waited -ge 660 ]; then
+        status=Timeout
+        failed=1
+        break
+      fi
+      sleep 5
+      waited=$((waited + 5))
+    done
+    log "$1: $id $status"
+    if [ "$status" != Success ]; then
+      aws ssm get-command-invocation --command-id "$command_id" --instance-id "$id" \
+        --query StandardErrorContent --output text >&2 || true
+    fi
+  done
+  return $failed
+}
+
+agent_pull_script() {
+  cat <<EOF
+set -euo pipefail
+export HOME=/root
+d=\$(mktemp -d)
+trap 'rm -rf "\$d"' EXIT
+aws ecr get-login-password --region $AWS_REGION | DOCKER_CONFIG=\$d docker login --username AWS --password-stdin ${REPOSITORY%%/*} >/dev/null
+DOCKER_CONFIG=\$d docker pull --quiet $REPOSITORY@$digest >/dev/null
+EOF
+}
+
+agent_restart_script() {
+  cat <<EOF
+set -euo pipefail
+systemctl restart liftoff-agent
+for _ in \$(seq 60); do
+  id=\$(docker inspect -f '{{if .State.Running}}{{.Image}}{{end}}' liftoff-agent 2>/dev/null || true)
+  if [ -n "\$id" ] && docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "\$id" | grep -qxF '$REPOSITORY@$digest'; then
+    exit 0
+  fi
+  sleep 2
+done
+echo '실행 중인 에이전트의 다이제스트가 다르다.' >&2
+exit 1
+EOF
+}
+
+# --- 흐름 ---------------------------------------------------------------------------------------
+
+# 1. 커밋 태그 이미지의 다이제스트. 없으면 아무것도 바꾸지 않고 실패한다.
+digest=$(tag_digest "$COMMIT")
+if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "::error::커밋 $COMMIT 태그 이미지가 레지스트리에 없다."
+  exit 1
+fi
+log "다이제스트: $digest"
+{
+  echo "- 구성 요소: \`$COMPONENT\`"
+  echo "- 커밋: \`$COMMIT\`"
+  echo "- 다이제스트: \`$digest\`"
+} >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+# 2. Deployment를 만들고 진행 중으로 둔다.
+create_deployment
+
+# 직전 production 태그를 먼저 읽어 둔다. 이 값이 성공했을 때 previous가 된다.
+old_production=$(tag_digest production)
+
+# 3. 켜진 VM을 찾고 모두에서 이미지를 먼저 받는다. 하나라도 실패하면 아무것도 바꾸지 않는다.
+if [ "$COMPONENT" = server ]; then
+  server_find_vms
+  server_pull
+else
+  agent_find_vms
+  agent_run "받기" "$(agent_pull_script)"
+fi
+
+# 4. 저장소 값을 바꾼다.
+log "저장소 값 변경"
+if [ "$COMPONENT" = server ]; then
+  server_set_value
+else
+  aws ssm put-parameter --name "$AGENT_PARAMETER" --type String --overwrite --value "$digest" >/dev/null
+fi
+
+# 5. 재시작과 확인.
+if [ "$COMPONENT" = server ]; then
+  server_restart
+else
+  agent_run "재시작" "$(agent_restart_script)"
+fi
+
+# 6. 성공했을 때만 태그를 옮긴다. 같은 이미지를 다시 출시하면 previous는 그대로 둔다.
+if [ -n "$old_production" ] && [ "$old_production" != "$digest" ]; then
+  set_tag previous "$old_production"
+fi
+set_tag production "$digest"
+set_status success "승인: $approvers"
+finished=true
+log "출시 완료"
