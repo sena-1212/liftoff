@@ -4,7 +4,7 @@
 - 전달·저장 — `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/store/migrations/0015_command_ack.sql`, `internal/store/migrations/0016_command_ack_index.sql`, `docs/operations.md`
 - 에이전트 — `internal/agent/agent.go`, `internal/agent/agent_test.go`, `internal/agent/commands.go`, `internal/agent/protocol_test.go`, `cmd/liftoff-agent/main.go`, `cmd/liftoff-agent/main_test.go`, `docs/operations.md`
 - 소비자 — `internal/queue/turn.go`, `internal/queue/turn_test.go`, `internal/api/api.go`, `internal/api/actions.go`, `internal/api/agent.go`, `internal/remote/runner.go`, `internal/remote/remote.go`, `internal/remote/queue.go`, `cmd/liftoff-server/main.go`
-- 검증 — `internal/store/migrate_upgrade_test.go`, `internal/queue/redeliver_test.go`, `internal/api/limits_test.go`, `internal/remote/runner_db_test.go`, `internal/remote/commands_db_test.go`, `internal/remote/container_db_test.go`, `internal/remote/external_build_db_test.go`, `internal/remote/external_build_recovery_db_test.go`
+- 검증 — `internal/store/migrate_upgrade_test.go`, `internal/queue/redeliver_test.go`, `internal/queue/limits_test.go`, `internal/api/limits_test.go`, `internal/remote/runner_db_test.go`, `internal/remote/commands_db_test.go`, `internal/remote/container_db_test.go`, `internal/remote/external_build_db_test.go`, `internal/remote/external_build_recovery_db_test.go`
 
 ## 작업 순서
 
@@ -18,7 +18,7 @@
 - [x] PR #52 임대 갱신. 큐의 임대 시간으로 기본 주기를 계산하고 잘못된 주기는 작업 시작 전에 거부한다. `internal/queue/queue.go`, `internal/remote/queue.go`, `internal/remote/runner.go`, `internal/remote/runner_test.go`, `internal/remote/runner_db_test.go`, `cmd/liftoff-server/main.go`, `test/e2e/userapps_test.go` — `TestRunnerLeaseValidation`
 - [x] PR #52 재전달. 선택한 행만 잠그는 구조는 받아들이지 않고 기존 쿼리를 유지한다(결정·메모). 코드 변경 없음 — `TestRedeliveryUsesCapacity`, `TestRedeliveryLeaseAcrossServers`, `TestExpiredDeliveryRespectsCapacityAndGeneration`
 - [ ] A-4. 전 서버와 에이전트를 A로 교체한 뒤 B 배포 직전에 기존 전달 건을 조회한다. `docs/operations.md` — 아래 점검 쿼리 결과가 0건인지 확인
-- [ ] B. 점검 통과 후 별도 PR·커밋으로 최초 전달을 전환하고 기존 시각 비교 경로와 시험의 1µs 보정을 지운다. 리뷰 5에 따라 B에서 실제 최초 전달 경로로 행을 만들도록 바꾼다. 새 형식 행을 만드는 SQL과 `reported_at` 직접 수정을 각각 `Poll`의 전달·보고로 대체한다. `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/queue/redeliver_test.go`, `internal/store/migrate_upgrade_test.go`, `internal/api/limits_test.go`, `internal/remote/runner_db_test.go`, `internal/remote/commands_db_test.go`, `docs/operations.md` — `make test`
+- [x] B. 최초 전달을 기한 형식으로 전환하고 기존 시각 비교 경로와 시험의 1µs 보정을 지운다. 시험은 새 형식 행을 만드는 SQL과 `reported_at` 직접 수정 대신 `Poll`의 전달·보고로 행을 만든다. `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/queue/redeliver_test.go`, `internal/queue/limits_test.go`, `internal/store/migrate_upgrade_test.go`, `internal/api/limits_test.go`, `internal/remote/runner_db_test.go`, `internal/remote/commands_db_test.go`, `docs/operations.md` — `make test`, `TestPollRedeliversLostCommands`, `TestMigrateCommandAck`, `TestRunnerDeploysDespiteLostPollResponses`
 
 ## 테스트
 
@@ -59,6 +59,9 @@ WHERE status = 'delivered' AND ack_deadline IS NULL
   AND (reported_at IS NULL OR reported_at >= now() - make_interval(secs => $1));
 ```
 
+- B 구현 — 재전달 후보는 `acknowledged IS NOT TRUE AND ack_deadline <= 현재 시각` 하나다. 기한이 NULL인 건은 비교에서 빠지므로 따로 분기하지 않고, 인덱스 조건과 같은 식을 써 0016 인덱스를 그대로 쓴다. 기한 계산은 `Queue.ackLease` 한 곳에 두고 최초 전달과 재전달이 같이 쓴다. 인터페이스는 넓히지 않았다.
+- B 시험 — A가 넘긴 형식의 행은 A 코드가 없어 0014 스키마의 SQL 삽입으로만 만든다(`TestMigrateCommandAck`). 그 밖의 전달 건은 모두 `Poll`로 만든다. 폴링 응답 유실 시험은 고정 시계에서 응답을 버릴 때 기한만큼 시계를 넘긴다. `internal/queue/limits_test.go`의 전달 직후 1초 보정도 지웠다. `internal/api/limits_test.go`는 보정이 없어 주석만 고쳤다.
+- B의 A↔B 혼재 — A가 넘긴 명령의 응답이 유실된 뒤 B가 폴링을 받으면 재전달하지 않고 침묵 한도 뒤 `ErrAgentLost`로 넘긴다. 교체 중에만 생기며 중복 실행은 없다.
 - B는 기존 전달 건의 확인 여부가 불명확하면 재전달하지 않는다. 보고·허락·결과는 계속 받고 실제 유실은 침묵 한도 후 기존 복구 절차로 넘긴다. B에서 A까지는 열을 유지한 채 복귀한다. 그 이전 버전이나 Down은 새 형식의 진행 건과 의존 서버를 모두 정리한 뒤에만 허용한다.
 - API는 배포 요청용 `DeploymentRequests` 4개 메서드와 에이전트용 `AgentCommands`의 `Poll/Grant/FinishCommand`를 분리해 주입한다. 에이전트의 `agent.Server`는 유지한다. Executor는 `ExecutionQueue`의 `CreateCommand/WaitCommandWithin/StageCompleted/Finish`만 쓴다. Runner는 `RunnerQueue`에 차례·배포·복구·정리와 Executor에 필요한 메서드만 조합한다. 임대 갱신 주기는 실행기가 큐의 임대 시간에서 구하고 재시작 간격은 조립부에서 정한다. 소비자는 큐의 공개 값·오류만 공유하며 SQL과 구체 큐에 의존하지 않는다.
 - 범위 밖은 에이전트 통신 형식 변경, 별도 ACK 호출, 외부 브로커 도입, 실행 자체의 정확히 한 번 보장, 배포 순서·빌드·배치 정책 변경이다.

@@ -58,8 +58,6 @@ type fakeAgent struct {
 	failNextObserve bool
 	// pruneFails가 참이면 이미지 정리를 실패로 답한다.
 	pruneFails bool
-	// deliveryClock은 전달과 다음 폴링의 보고 시각을 구별해야 하는 시험에서만 쓴다.
-	deliveryClock *storetest.Clock
 	// beforeGrant가 있으면 명령을 가져간 뒤 허락을 요청하기 전에 부른다.
 	beforeGrant func(cmd queue.Command)
 	// dropResponse가 있으면 폴링으로 받은 명령마다 부르고, 하나라도 참이면 그 응답을 통째로 버린다(응답 유실).
@@ -201,13 +199,10 @@ func (a *fakeAgent) pollOnce(ctx context.Context) ([]queue.Command, error) {
 	}
 	cmds, err := a.q.Poll(ctx, a.machine, "fake-agent", ids, capacity)
 	a.mu.Lock()
-	drop, clock := a.dropResponse, a.deliveryClock
+	drop := a.dropResponse
 	a.mu.Unlock()
 	if drop != nil && slices.ContainsFunc(cmds, drop) {
 		return nil, err
-	}
-	if len(cmds) > 0 && clock != nil {
-		clock.Advance(time.Microsecond)
 	}
 	return cmds, err
 }
@@ -950,9 +945,10 @@ func TestRunnerSkipsPostDeploymentPruneWhileMachineReportsNoFreeSlots(t *testing
 	}
 }
 
-// 빌드·실행·전환 명령을 넘긴 폴링의 응답이 한 번씩 유실돼도 다음 폴링에서 같은 명령을 받아 배포가 성공한다.
+// 빌드·실행·전환 명령을 넘긴 폴링의 응답이 한 번씩 유실돼도 확인 기한 뒤의 폴링에서 같은 명령을 받아 배포가 성공한다.
 func TestRunnerDeploysDespiteLostPollResponses(t *testing.T) {
-	f := startRunner(t, func(*Runner) {})
+	f := startTimedRunner(t, func(*Runner) {})
+	const ackWait = 2 * time.Second // 기본 침묵 한도에서 서버가 수신 확인을 기다리는 시간(queue의 ackLease: min(2초, CommandSilence/2))
 	var mu sync.Mutex
 	dropped := map[queue.CommandKind]string{}
 	f.agent.mu.Lock()
@@ -965,6 +961,7 @@ func TestRunnerDeploysDespiteLostPollResponses(t *testing.T) {
 		switch cmd.Kind {
 		case queue.CommandBuild, queue.CommandStart, queue.CommandSwitch:
 			dropped[cmd.Kind] = cmd.ID
+			f.clock.Advance(ackWait) // 응답을 잃은 채 기한이 지난다
 			return true
 		}
 		return false

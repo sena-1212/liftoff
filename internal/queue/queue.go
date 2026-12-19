@@ -659,7 +659,8 @@ func (q *Queue) HasFreeCommands(ctx context.Context, machineID int64) (bool, err
 // 그 머신의 대기 중인 명령을 오래된 순으로 가져가 전달됨으로 바꾼다. capacity가 nil이면(남은 자리를 알리지 않는
 // 옛 에이전트) MaxPollCommands개까지 넘긴다. 있으면 전체는 Commands까지, 빌드는 Builds까지만 넘기며,
 // 빌드 자리가 없어도 빌드가 아닌 명령은 넘긴다. 자리가 0이어도 보고는 기록한다.
-// 앞선 폴링의 응답이 유실돼 에이전트가 모르는 명령은 같은 자리 안에서 먼저 다시 넘긴다.
+// 넘긴 명령은 수신 확인 기한과 함께 기록한다. 기한까지 에이전트가 알리지 않은 명령은 응답이 유실된 것으로 보고
+// 같은 자리 안에서 먼저 다시 넘긴다.
 // 알린 자리에서 넘긴 수를 빼 machines의 전체·빌드 자리에 적어, 받을 수 없는 일이 서버의 자리를 잡지 않게 한다.
 func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *Capacity) ([]Command, error) {
 	limit, builds := MaxPollCommands, MaxPollCommands
@@ -745,12 +746,14 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			ORDER BY created_at, id
 			LIMIT $3
 		), delivered AS (
-			UPDATE commands SET status = 'delivered', agent_instance_id = $2, delivered_at = coalesce($5::timestamptz, now()), reported_at = coalesce($5::timestamptz, now())
+			UPDATE commands SET status = 'delivered', agent_instance_id = $2,
+			    delivered_at = coalesce($5::timestamptz, now()), reported_at = coalesce($5::timestamptz, now()),
+			    acknowledged = false, ack_deadline = coalesce($5::timestamptz, statement_timestamp()) + make_interval(secs => $6)
 			WHERE id IN (SELECT id FROM picked)
 			RETURNING *
 		)
 		SELECT `+commandColumns+` FROM delivered ORDER BY delivered.created_at, delivered.id`,
-		machineID, instanceID, limit, builds, q.st.Now())
+		machineID, instanceID, limit, builds, q.st.Now(), q.ackLease().Seconds())
 	if err != nil {
 		return nil, err
 	}
