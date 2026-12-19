@@ -11,7 +11,7 @@
 - `web/src/screens/newAppQueries.ts`(가져오기 화면에서만 쓰는 쿼리: 브랜치 읽기, 앱 만들기, 만들기 확인)
 - `web/src/screens/usersQueries.ts`(사용자 화면에서만 쓰는 쿼리)
 - `web/src/screens/Root.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/NewApp.tsx`, `web/src/screens/Users.tsx`
-- `web/src/screens/Users.module.css`
+- `web/src/screens/Home.module.css`, `web/src/screens/Users.module.css`
 - `web/src/test/server.ts`(AbortSignal 처리, 요청 매개변수 읽기, `GET /api/apps/{name}`)
 - `web/src/test/setup.ts`(가짜 시계를 testing-library가 알아보게 함)
 - `web/src/App.test.tsx`
