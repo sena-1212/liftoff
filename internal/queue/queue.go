@@ -95,6 +95,9 @@ func New(st *store.Store, owner string) *Queue {
 		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout}
 }
 
+// LeaseDuration은 작업 차례를 잡거나 갱신할 때 적용하는 임대 시간이다.
+func (q *Queue) LeaseDuration() time.Duration { return q.Lease }
+
 // SetExternalBuilds는 Runner가 작업을 시작하기 전에 한 번 호출한다.
 func (q *Queue) SetExternalBuilds(enabled bool) { q.externalBuilds = enabled }
 

@@ -22,6 +22,7 @@ type RunnerQueue interface {
 	SetExternalBuilds(enabled bool)
 	ExecutionQueue
 	ClaimTurn(context.Context, queue.ClaimFilter) (*queue.Turn, error)
+	LeaseDuration() time.Duration
 	Renew(context.Context, queue.Job) error
 	ReleaseTurn(ctx context.Context, turn queue.Turn, nextCheck, retryAfter time.Duration, waitReason string) error
 	TakeOverExpired(context.Context) (bool, error)

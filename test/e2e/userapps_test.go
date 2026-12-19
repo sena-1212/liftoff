@@ -130,7 +130,12 @@ func testUserApp(t *testing.T, custom bool) {
 	runner := remote.Runner{Queue: q, Log: log, Gate: appaccess.Worker{Log: log, Store: st, App: server.GitHubApp}, Interval: 100 * time.Millisecond, ImageRetain: remote.DefaultImageRetain}
 	work, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { defer close(done); runner.Run(work) }()
+	go func() {
+		defer close(done)
+		if err := runner.Run(work); err != nil {
+			t.Errorf("runner: %v", err)
+		}
+	}()
 	t.Cleanup(func() { cancel(); <-done })
 	wait := func(want, sha string) {
 		rec := s.waitStatus(app, s.history(app)[0].ID, want, 90*time.Second)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -52,7 +53,7 @@ const (
 type Runner struct {
 	Gate  Gate
 	Queue RunnerQueue
-	// RenewInterval은 앱 작업 차례의 임대 갱신 주기다.
+	// RenewInterval은 앱 작업 차례의 임대 갱신 주기다. 0이면 큐 임대 시간의 1/3이다.
 	RenewInterval time.Duration
 	// RestartRetry는 재시작을 보류한 이유와 함께 기록할 재시도 간격이다.
 	RestartRetry time.Duration
@@ -206,7 +207,16 @@ func (r *Runner) keepLease(ctx context.Context, job queue.Job, cancel context.Ca
 
 // Run은 ctx가 끝날 때까지(종료 신호) 돈다. 그 뒤에는 새 작업을 가져가지 않고, 진행 중인 배포와 롤백이
 // 끝나기를 Grace까지 기다린다. 확정과 점검은 기다리지 않고 멈춘다. 한도를 넘긴 작업은 멈추고 확인 중으로 둔다.
-func (r *Runner) Run(ctx context.Context) {
+// 갱신 주기가 임대 시간보다 짧지 않으면 작업을 받기 전에 오류를 돌려준다.
+func (r *Runner) Run(ctx context.Context) error {
+	lease := r.Queue.LeaseDuration()
+	if r.RenewInterval == 0 {
+		r.RenewInterval = lease / 3
+	}
+	if r.RenewInterval <= 0 || r.RenewInterval >= lease {
+		return fmt.Errorf("renew interval %s must be positive and shorter than lease %s", r.RenewInterval, lease)
+	}
+
 	// 첫 차례를 잡기 전에 실제 빌더에 맞춰 머신의 빌드 자리 예약 여부를 정한다.
 	r.Queue.SetExternalBuilds(r.Builder != nil)
 	interval := r.Interval
@@ -233,9 +243,6 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 	if r.pruneImagesWithin <= 0 {
 		r.pruneImagesWithin = imagesPruneWithin
-	}
-	if r.RenewInterval <= 0 {
-		r.RenewInterval = queue.DefaultLease / 3
 	}
 	if r.RestartRetry <= 0 {
 		r.RestartRetry = queue.DefaultRestartRetry
@@ -274,6 +281,7 @@ func (r *Runner) Run(ctx context.Context) {
 		stopWork()
 		<-done
 	}
+	return nil
 }
 
 // handle은 잡은 차례로 할 일을 한다. stop은 종료 신호, work는 배포와 롤백이 쓰는 ctx다.
