@@ -12,9 +12,9 @@ liftoff-infra(PR 2)
 - `docs/2-before-server-vm.md`
 
 ## 작업 순서
-- [ ] 1. **liftoff 묶음 판별.** `changed-groups.sh`가 `go`·`web`·`docker`·`image`를 true/false로 낸다.
+- [x] 1. **liftoff 묶음 판별.** `changed-groups.sh`가 `go`·`web`·`docker`·`image`를 true/false로 낸다.
   - 기준: PR은 `HEAD^1`, main의 push와 `selective=true` dispatch는 마지막으로 성공한 main-ci의 커밋. `merge_group`·`schedule`·손으로 실행한 dispatch, 기준 없음·조상 아님·`git diff` 실패는 모두 true.
-  - 묶음(`*.md` 제외): `go`=`*.go`, `go.mod`, `go.sum`, `.golangci.yml`, `cmd/`, `internal/`, `test/` / `web`=`web/`, `Makefile` / `docker`=`Dockerfile` / `image`=`Dockerfile`, `.dockerignore`, `.trivyignore.yaml`, `go.mod`, `go.sum`, `cmd/`, `internal/`(시험 파일 제외, `.dockerignore`와 같게).
+  - 묶음(`*.md` 제외): `go`=`*.go`, `go.mod`, `go.sum`, `.golangci.yml`, `cmd/`, `internal/`, `test/` / `web`=`web/`, `Makefile` / `docker`=`Dockerfile`, `.hadolint.yaml` / `image`=`Dockerfile`, `.dockerignore`, `.trivyignore.yaml`, `go.mod`, `go.sum`, `cmd/`, `internal/`(시험 파일 제외, `.dockerignore`와 같게).
   - `.github/workflows/`·`.github/actions/`·`.github/scripts/`·`.gitattributes`가 바뀌면 모두 true.
   - 파일: `.github/scripts/changed-groups.sh`
   - 확인: 임시 git 저장소에서 문서만·`.agents/`만·Go만·시험만·`web/`만·`Dockerfile`만·워크플로·기준 없음·조상 아님 사례의 출력을 본다.
@@ -48,4 +48,6 @@ liftoff-infra(PR 2)
 - 근거 5곳 이상(미국·유럽·중국·일본): PR·main 경로별 실행(GitLab·Azure·Prow·TeamCity·Nx 등), 입력이 바뀐 것만 게시(Vercel·Render·Railway 등), 의존성·CI 설정 변경 시 전체. main 기준을 마지막 성공 실행으로 두는 것은 Nx 권고다.
 - 필수 검사는 `pr-ci-ok` 하나로 두고 워크플로 수준 `paths`는 쓰지 않는다(건너뛰면 Pending). 외부 action 없이 `git diff`로 본다.
 - 하지 않는 것: infra job 합치기·Terraform 루트별 거르기(근거 부족), 앱 버전과 IaC 분리(다음 작업).
+- main 기준 조회는 성공한 실행 20개에서 `schedule`이 아닌 첫 실행을 쓴다. schedule은 게시하지 않으므로, 기준에 넣으면 게시가 실패한 변경을 다음 커밋이 건너뛸 수 있다.
+- `docker`에 `.hadolint.yaml`을 더했다(hadolint가 루트에서 읽는 설정, 지금은 없음).
 - 구현은 Paseo Opus 세션, 리뷰는 Astra 새 세션. 브랜치 `feat/ci-path-filters`.
