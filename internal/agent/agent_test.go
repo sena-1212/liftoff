@@ -9,12 +9,21 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
+
+// execute는 폴링 없이 명령 하나를 동기 실행하는 시험용 진입점이다.
+func (a *Agent) execute(ctx context.Context, cmd protocol.CommandMessage) {
+	a.initCommands()
+	if a.Tracker.Start(cmd.ID, cmd.Kind == protocol.KindBuild) {
+		a.runCommand(ctx, cmd)
+	}
+}
 
 // fakeServer는 명령 한 묶음을 한 번 전달하고, 허락 여부를 정해 주며, 받은 결과를 적는다.
 type fakeServer struct {
@@ -368,4 +377,80 @@ func TestSweepRemovesOnlyCandidates(t *testing.T) {
 	if _, ok := left["liftoff-blog-2"]; ok {
 		t.Fatal("the candidate was not removed")
 	}
+}
+
+// retryServer는 첫 명령의 결과 전송만 실패시킨다. 같은 ID의 실행 허락은 매번 승인한다.
+type retryServer struct {
+	*pollRecorder
+	recoverResult chan struct{}
+	failed        chan struct{}
+}
+
+func (s *retryServer) Result(ctx context.Context, id string, req protocol.ResultRequest) error {
+	if id == "first" {
+		select {
+		case <-s.recoverResult:
+		default:
+			select {
+			case s.failed <- struct{}{}:
+			default:
+			}
+			return errors.New("result upload failed")
+		}
+	}
+	return s.fakeServer.Result(ctx, id, req)
+}
+
+func TestAgentDeduplicatesWhileReportingAndAfterSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := &retryServer{pollRecorder: &pollRecorder{
+			fakeServer: newFakeServer(true), polls: make(chan protocol.PollRequest, 1), replies: make(chan protocol.PollResponse, 1),
+		}, recoverResult: make(chan struct{}), failed: make(chan struct{}, 1)}
+		builder := &deploytest.FakeBuilder{}
+		a := &Agent{Server: server, Builder: builder, MaxCommands: 1, MaxBuilds: 1, InstanceID: "a", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		go a.Run(ctx)
+		<-server.polls
+		first := command(t, "first", protocol.KindBuild, deploy.BuildRequest{CommitSHA: "one"})
+		next := command(t, "next", protocol.KindBuild, deploy.BuildRequest{CommitSHA: "two"})
+		// 직후의 요청은 실행과 동시에 만들어질 수 있다. 진행 신호를 받은 뒤 후속 폴링을 따로 검사한다.
+		deliver := func(cmds ...protocol.CommandMessage) protocol.PollRequest {
+			server.replies <- protocol.PollResponse{Commands: cmds}
+			return <-server.polls
+		}
+		checkPoll := func(ids ...string) {
+			t.Helper()
+			req := deliver()
+			if req.Running == nil || !slices.Equal(req.Running, ids) || req.Capacity == nil || *req.Capacity != (protocol.Capacity{Commands: 1, Builds: 1}) {
+				t.Fatalf("running=%v capacity=%+v, want %v and both slots free", req.Running, req.Capacity, ids)
+			}
+		}
+		deliver(first)
+		<-server.failed
+		checkPoll("first")
+		// 결과 전송 한 번의 제한 시간을 넘어도 ID를 유지하고 다른 빌드는 실행한다.
+		<-time.After(31 * time.Second)
+		deliver(first, next)
+		<-server.done
+		synctest.Wait()
+		checkPoll("first")
+		close(server.recoverResult)
+		<-server.done
+		synctest.Wait()
+		checkPoll()
+		// 성공 직후와 기본 침묵 한도 직전에 재전달해도 실행하지 않는다.
+		deliver(first)
+		<-time.After(19 * time.Second)
+		checkPoll()
+		deliver(first)
+		synctest.Wait()
+		got := builder.Builds()
+		if len(got) != 2 || got[0].CommitSHA != "one" || got[1].CommitSHA != "two" || len(server.grants) != 2 {
+			t.Fatalf("builds=%v grants=%d, want each command once", got, len(server.grants))
+		}
+		if server.results["first"].Outcome != protocol.OutcomeOK || server.results["next"].Outcome != protocol.OutcomeOK {
+			t.Fatalf("missing successful results: %v", server.results)
+		}
+	})
 }

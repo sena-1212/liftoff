@@ -54,6 +54,10 @@ func run(logger *slog.Logger) error {
 	if maxBuilds > maxCommands {
 		return errors.New("LIFTOFF_MAX_BUILDS must not exceed LIFTOFF_MAX_COMMANDS")
 	}
+	silence, err := envDuration("LIFTOFF_COMMAND_SILENCE", agent.DefaultCommandSilence)
+	if err != nil {
+		return err
+	}
 	limits, err := appLimits()
 	if err != nil {
 		return err
@@ -91,20 +95,21 @@ func run(logger *slog.Logger) error {
 	runtime.RegistryConfig = os.Getenv("LIFTOFF_REGISTRY_CONFIG")
 	runtime.AllowPrivilegeEscalation = os.Getenv("LIFTOFF_APP_ALLOW_PRIVILEGE_ESCALATION") == "true"
 	a := &agent.Agent{
-		Server:        agent.NewHTTPServer(serverURL, os.Getenv("LIFTOFF_AGENT_TOKEN")),
-		Builder:       builder,
-		Runtime:       runtime,
-		Containers:    runtime,
-		Freezer:       runtime,
-		States:        runtime,
-		Proxy:         proxy,
-		ProxyNetworks: runtime,
-		ImagePruner:   runtime,
-		ImagePuller:   runtime,
-		MaxCommands:   maxCommands,
-		MaxBuilds:     maxBuilds,
-		InstanceID:    hex.EncodeToString(instance),
-		Log:           logger.With("component", "agent"),
+		Server:         agent.NewHTTPServer(serverURL, os.Getenv("LIFTOFF_AGENT_TOKEN")),
+		Builder:        builder,
+		Runtime:        runtime,
+		Containers:     runtime,
+		Freezer:        runtime,
+		States:         runtime,
+		Proxy:          proxy,
+		ProxyNetworks:  runtime,
+		ImagePruner:    runtime,
+		ImagePuller:    runtime,
+		CommandSilence: silence,
+		MaxCommands:    maxCommands,
+		MaxBuilds:      maxBuilds,
+		InstanceID:     hex.EncodeToString(instance),
+		Log:            logger.With("component", "agent"),
 	}
 
 	configureHolds(a, logger)
