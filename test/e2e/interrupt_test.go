@@ -66,8 +66,14 @@ func TestInterruptedWorkIsSettledNotRerun(t *testing.T) {
 }
 
 func runInterruption(t *testing.T, point interruption, fault string, first bool) {
+	// 서버를 멈추는 시험은 서버 한 대로 시작한다. 중단 지점에서 작업 차례를 쥔 서버가 그 서버로 정해지고,
+	// failOver가 그때 한 대를 더 띄운 뒤 그 서버를 멈춘다.
+	servers := 2
+	if fault == faultServerKilled {
+		servers = 1
+	}
 	s := newSystem(t, systemOptions{
-		servers: 2, lease: "3s", silence: "4s", checkInterval: "2s",
+		servers: servers, lease: "3s", silence: "4s", checkInterval: "2s",
 		deployTimeout: "10s", drainTimeout: "2s",
 	})
 	repo := newRepo(t)
@@ -122,11 +128,13 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 		eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(id) })
 	case "started":
 		eventually(t, deployWait, "the new container to start", func() bool {
-			return slices.Contains(containers(t, app), newContainer) && slices.Equal(s.commandStatuses(id, "start"), []string{"started"})
+			starts := s.sent(id, "start")
+			return slices.Contains(containers(t, app), newContainer) && len(starts) == 1 && starts[0].granted()
 		})
 	case "switch":
 		eventually(t, deployWait, "the switch command to reach the agent", func() bool {
-			return slices.Equal(s.commandStatuses(id, "switch"), []string{"delivered"})
+			switches := s.sent(id, "switch")
+			return len(switches) == 1 && switches[0].Granted == nil
 		})
 	case "switched":
 		eventually(t, deployWait, "the proxy to switch", func() bool {
@@ -146,7 +154,7 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 	s.hold("observe")
 	switch fault {
 	case faultServerKilled:
-		s.killHolder(app)
+		s.failOver()
 	case faultAgentRestarted:
 		s.restartAgent()
 	case faultConnectionCut:
@@ -285,14 +293,15 @@ func TestSwitchWithoutResultIsSettledByStoppingTheNewContainer(t *testing.T) {
 	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthFail: true})
 	v2 := repo.commit("switch call is lost")
 	id := s.push(repo, v2)
-	eventually(t, deployWait, "the switch call to start", func() bool {
-		return slices.Equal(s.commandStatuses(id, "switch"), []string{"started"})
-	})
 	var commandID string
-	if err := s.st.Pool().QueryRow(testContext(t),
-		`SELECT id::text FROM commands WHERE deployment_id = $1 AND kind = 'switch'`, id).Scan(&commandID); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, deployWait, "the switch call to start", func() bool {
+		switches := s.sent(id, "switch")
+		if len(switches) != 1 || !switches[0].granted() {
+			return false
+		}
+		commandID = switches[0].ID
+		return true
+	})
 	sampleControl(t, deploy.ContainerName(app, id), appPort, "checked")
 	docker(t, "exec", proxyContainer, "sh", "-c", killDeployScript, "sh", commandID, app)
 

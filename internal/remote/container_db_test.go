@@ -45,22 +45,8 @@ func (f *runnerFixture) containerState(app store.App) store.ContainerCheck {
 	return *got.Container
 }
 
-func (f *runnerFixture) count(sql string, args ...any) int {
-	f.t.Helper()
-	var n int
-	if err := f.st.Pool().QueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
-		f.t.Fatal(err)
-	}
-	return n
-}
-
 func (f *runnerFixture) restarts(app store.App) int {
-	return f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'restart'`, app.ID)
-}
-
-func (f *runnerFixture) waitReleased(app store.App) {
-	f.t.Helper()
-	f.eventually("the turn is released", func() bool { return f.query("SELECT turn_holder IS NULL FROM apps WHERE id=$1", app.ID) })
+	return len(f.agent.commandsOf(queue.CommandRestart, app.Name))
 }
 
 func (f *runnerFixture) checkNow(app store.App) {
@@ -69,29 +55,47 @@ func (f *runnerFixture) checkNow(app store.App) {
 	f.clock.Advance(f.checkInterval)
 }
 
-// checkedTwice는 지금부터 점검이 두 번 더 그 컨테이너의 상태를 적을 때까지 기다린다.
+// checkedTwice는 지금부터 점검이 두 번 더 그 컨테이너의 상태를 적을 때까지 기다린다. 시계를 멈춘 시험이면 점검 때마다 시계를 민다.
 func (f *runnerFixture) checkedTwice(app store.App) {
 	f.t.Helper()
 	for range 2 {
 		before := f.containerState(app).CheckedAt
+		if f.clock != nil {
+			f.checkNow(app)
+		}
 		f.eventually("the next check records the container state", func() bool {
 			return f.containerState(app).CheckedAt.After(before)
 		})
 	}
 }
 
+// advanceBeforeRestartGrant는 에이전트가 restart의 허락을 요청하기 전에 시계를 d만큼 밀게 한다(명령을 만든 때와 허락한 때를 가른다).
+func (f *runnerFixture) advanceBeforeRestartGrant(d time.Duration) {
+	f.agent.set(func(fa *fakeAgent) {
+		fa.beforeGrant = func(cmd queue.Command) {
+			if cmd.Kind == queue.CommandRestart {
+				f.clock.Advance(d)
+			}
+		}
+	})
+}
+
 // 주기 점검이 서비스 중인 컨테이너가 멈춘 것을 보면 다시 시작하고, 돈다는 상태와 시도 시각(허락 시각)을 적는다.
 func TestRunnerRestartsStoppedServingContainer(t *testing.T) {
-	f := startRunner(t, func(r *Runner) {})
+	f := startTimedRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
 	app := f.app("blog")
 	container := f.serving(app)
 	f.setContainer(container, agent.ContainerRunning)
+	f.checkNow(app)
 	f.eventually("the running state is recorded", func() bool { return f.containerState(app).State == agent.ContainerRunning })
 	if got := f.containerState(app); got.Name != container || got.RestartAt != nil || f.restarts(app) != 0 {
 		t.Fatalf("container = %+v, restarts = %d before it stopped", got, f.restarts(app))
 	}
 
 	f.setContainer(container, agent.ContainerStopped)
+	f.advanceBeforeRestartGrant(time.Second)
+	f.checkNow(app)
+	granted := f.clock.Now().Add(time.Second)
 	f.eventually("the container is started again", func() bool {
 		got := f.containerState(app)
 		return got.State == agent.ContainerRunning && got.RestartAt != nil
@@ -100,39 +104,40 @@ func TestRunnerRestartsStoppedServingContainer(t *testing.T) {
 	if n := f.restarts(app); n != 1 {
 		t.Fatalf("%d restart commands, want 1", n)
 	}
-	if !f.query(`SELECT a.container_restart_at = c.granted_at FROM apps a JOIN commands c ON c.app_id = a.id
-		WHERE a.id = $1 AND c.kind = 'restart'`, app.ID) {
-		t.Fatal("the recorded restart time is not the time the restart was granted")
+	if got := f.containerState(app).RestartAt; !got.Equal(granted) {
+		t.Fatalf("the recorded restart time is %s, want the time the restart was granted (%s)", got, granted)
 	}
 }
 
 // 다시 시작이 계속 실패하면 재시도 간격에 한 번만 다시 해 본다. 간격은 실행을 허락한 때로 재고, 그 사이의 점검은
 // 명령을 만들지 않고 멈춘 상태만 적는다.
 func TestRunnerRetriesFailedRestartAtInterval(t *testing.T) {
-	const retry = 2 * time.Second
-	f := startRunner(t, func(r *Runner) { r.Queue.RestartRetry = retry })
+	const retry = 10 * time.Second
+	f := startTimedRunner(t, func(r *Runner) { r.Queue.RestartRetry = retry; r.CheckInterval = time.Second })
 	app := f.app("blog")
 	container := f.serving(app)
 	f.setRestart(func(string) (agent.RestartResult, bool) { return agent.RestartResult{}, false })
 	f.setContainer(container, agent.ContainerStopped)
+	f.advanceBeforeRestartGrant(time.Second)
+	failed := func() int { return len(f.agent.answeredOf(queue.CommandRestart, app.Name, queue.OutcomeFailed)) }
 
-	f.eventually("the first restart fails", func() bool {
-		return f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'restart' AND outcome = 'failed'`, app.ID) == 1
-	})
-	f.checkedTwice(app) // 점검 주기(300ms)가 재시도 간격보다 짧다
+	f.checkNow(app)
+	f.eventually("the first restart fails", func() bool { return failed() == 1 })
+	f.checkedTwice(app)
+	// 허락한 때부터 잰 간격이 끝나기 직전의 점검이다. 명령을 만든 때부터 쟀다면 이미 지났다.
+	f.waitReleased(app)
+	before := f.containerState(app).CheckedAt
+	f.clock.Advance(retry - 2*f.checkInterval - time.Microsecond)
+	f.eventually("a check just before the retry interval ends", func() bool { return f.containerState(app).CheckedAt.After(before) })
 	if got := f.containerState(app); got.State != agent.ContainerStopped || f.restarts(app) != 1 {
 		t.Fatalf("container = %+v, restarts = %d within the retry interval; want stopped and 1", got, f.restarts(app))
 	}
-	f.eventually("the restart is tried again", func() bool {
-		return f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'restart' AND granted_at IS NOT NULL`, app.ID) == 2
-	})
-	if gap := f.count(`
-		SELECT (extract(epoch FROM max(granted_at) - min(granted_at)) * 1000)::int FROM commands
-		WHERE app_id = $1 AND kind = 'restart' AND granted_at IS NOT NULL`, app.ID); gap < int(retry.Milliseconds()) {
-		t.Fatalf("restarts were granted %dms apart, want at least %s", gap, retry)
-	}
+	f.checkNow(app)
+	f.eventually("the restart is tried again", func() bool { return failed() == 2 })
 
 	f.setRestart(nil)
+	f.waitReleased(app)
+	f.clock.Advance(retry)
 	f.eventually("the restart succeeds after the next interval", func() bool {
 		return f.containerState(app).State == agent.ContainerRunning
 	})
@@ -168,8 +173,8 @@ func TestRunnerDoesNotRestartWithoutProxyTarget(t *testing.T) {
 			if got := f.containerState(app); got.RestartAt != nil {
 				t.Fatalf("container = %+v, want no restart attempt", got)
 			}
-			if mismatch := f.query(`SELECT proxy_mismatch FROM apps WHERE id = $1`, app.ID); mismatch != tc.mismatch {
-				t.Fatalf("proxy mismatch = %t, want %t", mismatch, tc.mismatch)
+			if got, err := f.st.AppByName(t.Context(), app.Name); err != nil || got.ProxyMismatch != tc.mismatch {
+				t.Fatalf("proxy mismatch = %t, %v, want %t", got.ProxyMismatch, err, tc.mismatch)
 			}
 		})
 	}
@@ -195,11 +200,9 @@ func TestRunnerRecordsOnlyStatesTheRestartRead(t *testing.T) {
 			f.setRestart(func(string) (agent.RestartResult, bool) { return tc.result, true })
 			f.checkNow(app)
 			f.eventually("the restart finishes", func() bool {
-				return f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'restart' AND outcome = 'ok'`, app.ID) == 1
+				return len(f.agent.answeredOf(queue.CommandRestart, app.Name, queue.OutcomeOK)) == 1
 			})
-			f.eventually("the check releases the turn", func() bool {
-				return f.query(`SELECT turn_holder IS NULL FROM apps WHERE id = $1`, app.ID)
-			})
+			f.waitReleased(app)
 			if got := f.containerState(app); got.State != tc.want {
 				t.Fatalf("container = %+v, want %s", got, tc.want)
 			}
@@ -223,7 +226,7 @@ func TestRunnerLeavesOtherContainerStates(t *testing.T) {
 			container := f.serving(app)
 			if state == "" {
 				observes := func() int {
-					return f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'observe' AND outcome = 'ok'`, app.ID)
+					return len(f.agent.answeredOf(queue.CommandObserve, app.Name, queue.OutcomeOK))
 				}
 				before := observes()
 				f.eventually("checks run", func() bool { return observes() >= before+3 })
@@ -271,9 +274,10 @@ func TestRunnerSettlesLostRestartAfterDeadline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := startTimedRunner(t, func(*Runner) {})
 			app := f.app("blog")
-			id := f.openLostRestart(app, 5*time.Second)
+			container, id := f.openLostRestart(app)
 			f.eventually("the deployment explains why it waits", func() bool {
-				return f.query(`SELECT waiting_reason = 'waiting for the container restart result' FROM deployments WHERE id = $1`, id)
+				reason := f.deployment(id).WaitingReason
+				return reason != nil && *reason == "waiting for the container restart result"
 			})
 			if got := f.status(id); got != "queued" || f.restarts(app) != 1 {
 				t.Fatalf("deployment = %s, restarts = %d while the restart is open; want queued and 1", got, f.restarts(app))
@@ -283,42 +287,44 @@ func TestRunnerSettlesLostRestartAfterDeadline(t *testing.T) {
 				fa.restartUnknown = false
 				fa.failNextObserve = tc.observeFails
 			})
+			inspected := func() (n int) {
+				for _, cmd := range f.agent.answeredOf(queue.CommandObserve, app.Name, "") {
+					// 확정의 조회는 프록시의 네트워크 연결을 바꾸지 않는다(주기 점검의 조회와 다르다).
+					if p := payloadOf[agent.ObservePayload](t, cmd); p.InspectContainer == container && p.EnsureNetworkFor == "" {
+						n++
+					}
+				}
+				return n
+			}
+			before := inspected()
 			f.clock.Advance(queue.GrantTimeout + queue.RestartSettleMargin - retryDelay)
-			f.eventually("the restart is settled", func() bool {
-				return f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'restart' AND status = 'finished'`, app.ID) == 1
-			})
-			want := `result->'container'->>'state' = 'stopped' AND reason LIKE 'settled by reading the container state%'`
-			if tc.observeFails {
-				want = `result IS NULL AND reason LIKE '%the container state could not be read'`
-			}
-			if !f.query(`SELECT outcome = 'unknown' AND `+want+` FROM commands WHERE app_id = $1 AND kind = 'restart'`, app.ID) {
-				t.Fatal("the settled restart does not record what was observed")
-			}
-
+			// 확정 차례는 기한 뒤에 컨테이너 상태를 읽는다. 무엇을 적는지는 queue 시험(TestSettleCommand...)이 본다.
+			f.eventually("the settle turn reads the container state", func() bool { return inspected() > before })
 			f.eventually("the queued deployment proceeds", func() bool { return f.status(id) == "succeeded" })
+			if n := f.restarts(app); n != 1 {
+				t.Fatalf("%d restart commands, want 1", n)
+			}
 		})
 	}
 }
 
 // openLostRestart는 멈춘 서비스 중인 컨테이너의 restart가 결과 모름(unknown)으로 남게 하고 배포 하나를 대기시킨 뒤,
-// 확정 차례가 기한 전이라 쉬기 시작할 때까지(retry_after가 waitOver보다 뒤) 기다린다. restart는 계속 결과 모름으로 끝난다.
-func (f *runnerFixture) openLostRestart(app store.App, waitOver time.Duration) int64 {
+// 확정 차례가 기한 전이라 쉬기 시작할 때까지 기다린다. restart는 계속 결과 모름으로 끝난다.
+func (f *runnerFixture) openLostRestart(app store.App) (container string, id int64) {
 	f.t.Helper()
-	container := f.serving(app)
+	container = f.serving(app)
 	f.agent.set(func(fa *fakeAgent) { fa.restartUnknown = true })
 	f.setContainer(container, agent.ContainerStopped)
 	f.checkNow(app)
 	f.eventually("the restart result is unknown", func() bool {
-		return f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind = 'restart'
-			AND status = 'started' AND outcome = 'unknown'`, app.ID) == 1
+		return len(f.agent.answeredOf(queue.CommandRestart, app.Name, queue.OutcomeUnknown)) == 1
 	})
 	f.waitReleased(app)
-	id := f.push(app)
+	id = f.push(app)
+	turns := f.turnsEnded(app)
 	f.clock.Advance(retryDelay)
-	f.eventually("the settle turn waits for the restart deadline", func() bool {
-		return f.query(`SELECT turn_holder IS NULL AND retry_after > $2 AND retry_after <= $3 FROM apps WHERE id = $1`, app.ID, f.clock.Now().Add(waitOver), f.clock.Now().Add(openRestartRecheck))
-	})
-	return id
+	f.eventually("the settle turn waits for the restart deadline", func() bool { return f.turnsEnded(app) > turns })
+	return container, id
 }
 
 // restart가 매번 결과 모름으로 끝나도 대기 중인 배포가 먼저다. 확정 뒤의 차례는 다시 시작하지 않고 배포를 시작한다
@@ -326,7 +332,7 @@ func (f *runnerFixture) openLostRestart(app store.App, waitOver time.Duration) i
 func TestRunnerQueuedDeploymentBeatsUnknownRestarts(t *testing.T) {
 	f := startTimedRunner(t, func(r *Runner) { r.Queue.RestartRetry = 200 * time.Millisecond })
 	app := f.app("blog")
-	id := f.openLostRestart(app, 5*time.Second)
+	_, id := f.openLostRestart(app)
 	f.clock.Advance(queue.GrantTimeout + queue.RestartSettleMargin - retryDelay)
 	f.eventually("the queued deployment succeeds", func() bool { return f.status(id) == "succeeded" })
 	if n := f.restarts(app); n != 1 {
@@ -340,20 +346,19 @@ func TestRunnerDefiniteRestartResultUnblocksBeforeDeadline(t *testing.T) {
 	const recheck = 5 * time.Second
 	f := startTimedRunner(t, func(r *Runner) { r.restartRecheck = recheck })
 	app := f.app("blog")
-	id := f.openLostRestart(app, recheck-2*time.Second) // 발행한 차례의 retryDelay(2초)와 구별한다
-	var restart string
-	if err := f.st.Pool().QueryRow(context.Background(), `SELECT id::text FROM commands WHERE app_id = $1 AND kind = 'restart'`,
-		app.ID).Scan(&restart); err != nil {
-		t.Fatal(err)
-	}
+	container, id := f.openLostRestart(app)
+	restart := f.agent.commandsOf(queue.CommandRestart, app.Name)[0].ID
 	if ok, err := f.agent.q.FinishCommand(context.Background(), f.agent.machine, restart, "fake-agent", queue.OutcomeOK, "",
 		json.RawMessage(`{"started":true,"state":"running"}`)); err != nil || !ok {
 		t.Fatalf("late definite result = %t, %v", ok, err)
 	}
 	f.clock.Advance(recheck)
 	f.eventually("the queued deployment succeeds before the restart deadline", func() bool { return f.status(id) == "succeeded" })
-	if !f.query(`SELECT outcome = 'ok' FROM commands WHERE id = $1`, restart) {
-		t.Fatal("the agent's restart result was replaced")
+	// 확정 차례가 에이전트의 결과를 바꿨다면 컨테이너 상태를 읽었을 것이다.
+	for _, cmd := range f.agent.commandsOf(queue.CommandObserve, app.Name) {
+		if p := payloadOf[agent.ObservePayload](t, cmd); p.InspectContainer == container && p.EnsureNetworkFor == "" {
+			t.Fatal("the restart was settled although the agent had reported its result")
+		}
 	}
 }
 
@@ -361,29 +366,24 @@ func TestRunnerDefiniteRestartResultUnblocksBeforeDeadline(t *testing.T) {
 func TestRunnerTurnWithUnknownRestartDoesNotSweepOrPrune(t *testing.T) {
 	f := startTimedRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
 	app := f.app("blog")
+	// 다음 점검에 정리할 컨테이너(이전 배포의 것)가 있고 이미지 정리 주기도 지나게 한다.
+	f.serving(app)
+	f.waitReleased(app)
 	container := f.serving(app)
-	f.eventually("the turn is released", func() bool {
-		return f.query(`SELECT turn_holder IS NULL FROM apps WHERE id = $1`, app.ID)
-	})
-	// 다음 점검에 정리할 컨테이너와 이미지가 있게 한다.
+	f.waitReleased(app)
 	f.clock.Advance(time.Microsecond)
-	if _, err := f.st.Pool().Exec(context.Background(), `
-		INSERT INTO deployments (app_id, commit_sha, kind, status, container, finished_at, failure_stage, failure_reason)
-		VALUES ($1, 'sha-failed', 'redeploy', 'failed', 'leftover', $2, 'start', 'boom')`, app.ID, f.clock.Now()); err != nil {
-		t.Fatal(err)
-	}
 	f.agent.set(func(fa *fakeAgent) { fa.restartUnknown = true })
 	f.setContainer(container, agent.ContainerStopped)
+	before := len(f.agent.commandsOf(queue.CommandSweep, app.Name)) + len(f.agent.commandsOf(queue.CommandPrune, app.Name))
 	f.checkNow(app)
-	f.eventually("restart sent", func() bool { return len(f.agent.commandsOf(queue.CommandRestart, app.Name)) == 1 })
-	f.waitReleased(app)
-	f.clock.Advance(retryDelay)
-	f.eventually("the restart result is unknown and the settle turn waits", func() bool {
-		return f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'restart' AND status = 'started' AND outcome = 'unknown')
-			AND (SELECT turn_holder IS NULL AND retry_after > $2 FROM apps WHERE id = $1)`, app.ID, f.clock.Now().Add(5*time.Second))
+	f.eventually("the restart result is unknown", func() bool {
+		return len(f.agent.answeredOf(queue.CommandRestart, app.Name, queue.OutcomeUnknown)) == 1
 	})
-	if n := f.count(`SELECT count(*) FROM commands WHERE app_id = $1 AND kind IN ('sweep', 'prune')
-		AND created_at >= (SELECT created_at FROM commands WHERE app_id = $1 AND kind = 'restart')`, app.ID); n != 0 {
-		t.Fatalf("%d sweep or prune commands after a restart whose result is unknown, want 0", n)
+	f.waitReleased(app)
+	turns := f.turnsEnded(app)
+	f.clock.Advance(retryDelay)
+	f.eventually("the settle turn waits for the restart deadline", func() bool { return f.turnsEnded(app) > turns })
+	if n := len(f.agent.commandsOf(queue.CommandSweep, app.Name)) + len(f.agent.commandsOf(queue.CommandPrune, app.Name)); n != before {
+		t.Fatalf("%d sweep or prune commands after a restart whose result is unknown, want 0", n-before)
 	}
 }

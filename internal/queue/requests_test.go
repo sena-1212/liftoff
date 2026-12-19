@@ -298,42 +298,13 @@ func TestRollbackRejectedOnceSwitchIsSent(t *testing.T) {
 // 두 번째 요청은 첫 번째 요청 뒤에서 기다릴 수도 있다.
 func (f *fixture) raceOnApp(appID int64, first, second func()) {
 	f.t.Helper()
-	ctx, cancel := context.WithTimeout(f.t.Context(), 10*time.Second)
-	defer cancel()
-	tx, err := f.st.Pool().Begin(ctx)
-	if err != nil {
-		f.t.Fatal(err)
-	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, "SELECT id FROM apps WHERE id = $1 FOR UPDATE", appID); err != nil {
-		f.t.Fatal(err)
-	}
+	holder, release := f.lockApp(store.App{ID: appID})
+	defer release() // 대기 확인이 실패해도 두 요청이 끝나게 잠금을 푼다
 	for i, run := range []func(){first, second} {
 		wg.Go(run)
-		for {
-			var waiting int
-			if _, err := tx.Exec(ctx, "SELECT pg_stat_clear_snapshot()"); err != nil {
-				f.t.Fatal(err)
-			}
-			if err := tx.QueryRow(ctx, `
-				WITH RECURSIVE blocked(pid) AS (
-					SELECT pg_backend_pid()
-					UNION
-					SELECT a.pid FROM pg_stat_activity a JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
-				)
-				SELECT count(*) - 1 FROM blocked`).Scan(&waiting); err != nil {
-				f.t.Fatal(err)
-			}
-			if waiting >= i+1 {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		f.t.Fatal(err)
+		f.waitBlocked(holder, i+1)
 	}
 }
 

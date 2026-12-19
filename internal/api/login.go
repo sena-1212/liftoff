@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"net/http"
@@ -17,6 +18,13 @@ const (
 	// loginTimeout은 GitHub에서 로그인을 마치고 돌아올 때까지 기다리는 시간이다.
 	loginTimeout = 10 * time.Minute
 )
+
+// loginStore는 로그인 콜백이 쓰는 저장 메서드다. *store.Store가 구현한다.
+type loginStore interface {
+	SignInUser(ctx context.Context, githubID int64, login, avatarURL string) (store.User, error)
+	SaveGitHubToken(ctx context.Context, userID int64, t store.SealedGitHubToken) error
+	CreateSession(ctx context.Context, userID int64) (string, error)
+}
 
 // 화면의 login_error에 주는 이유다.
 const (
@@ -86,16 +94,16 @@ func (s *Server) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectLoginError(w, r, returnPath, loginFailed)
 		return
 	}
-	user, err := s.store.SignInUser(r.Context(), account.ID, account.Login, account.AvatarURL)
+	user, err := s.logins.SignInUser(r.Context(), account.ID, account.Login, account.AvatarURL)
 	if err != nil {
 		s.loginServerError(w, r, returnPath, err)
 		return
 	}
-	if err := s.store.SaveGitHubToken(r.Context(), user.ID, s.sealGitHubToken(user.ID, token)); err != nil {
+	if err := s.logins.SaveGitHubToken(r.Context(), user.ID, s.sealGitHubToken(user.ID, token)); err != nil {
 		s.loginServerError(w, r, returnPath, err)
 		return
 	}
-	session, err := s.store.CreateSession(r.Context(), user.ID)
+	session, err := s.logins.CreateSession(r.Context(), user.ID)
 	if err != nil {
 		s.loginServerError(w, r, returnPath, err)
 		return

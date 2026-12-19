@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/github"
+	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
@@ -63,11 +64,14 @@ func wantTokenError(t *testing.T, srv *webServer, gh *fakeGitHub, userID int64, 
 	}
 }
 
-func execSQL(t *testing.T, srv *webServer, sql string, args ...any) {
+// storedToken은 사용자의 저장된 토큰을 읽는다.
+func storedToken(t *testing.T, srv *webServer, userID int64) store.StoredGitHubToken {
 	t.Helper()
-	if _, err := srv.store.Pool().Exec(context.Background(), sql, args...); err != nil {
-		t.Fatal(err)
+	token, err := srv.store.GitHubToken(context.Background(), userID)
+	if err != nil {
+		t.Fatalf("stored token of user %d: %v", userID, err)
 	}
+	return token
 }
 
 func expireTokens(t *testing.T, srv *webServer) {
@@ -106,8 +110,8 @@ func TestGitHubTokenIsUsedWithoutRefresh(t *testing.T) {
 
 	gh.expiresIn = 0
 	newBrowser(t).login(srv, gh, account(101, "octo"))
-	if n := countRows(t, srv, `SELECT count(*) FROM github_tokens WHERE expires_at IS NULL AND refresh_token IS NULL`); n != 1 {
-		t.Fatalf("%d tokens without expiry, want 1", n)
+	if token := storedToken(t, srv, id); token.RefreshToken != nil || token.NeedsRefresh {
+		t.Fatal("the token without expiry was stored as refreshable")
 	}
 	usedToken(t, srv, gh, id, "octo")
 	if n := gh.refreshCount(); n != 0 {
@@ -183,8 +187,8 @@ func TestGitHubTokenRefreshFailures(t *testing.T) {
 			if c.want == errGitHubReconnect {
 				calls := gh.callCount()
 				wantTokenError(t, srv, gh, id, errGitHubReconnect)
-				if n := countRows(t, srv, `SELECT count(*) FROM github_tokens`); n != 0 || gh.callCount() != calls {
-					t.Errorf("%d tokens and %d more calls after the rejection, want none", n, gh.callCount()-calls)
+				if _, err := srv.store.GitHubToken(context.Background(), id); !errors.Is(err, store.ErrNotFound) || gh.callCount() != calls {
+					t.Errorf("stored token: %v, %d more calls after the rejection, want no token and no calls", err, gh.callCount()-calls)
 				}
 				newBrowser(t).login(srv, gh, account(101, "octo")) // 다시 연결하면 쓸 수 있다
 			}
@@ -437,14 +441,17 @@ func TestUnreadableGitHubToken(t *testing.T) {
 	usedToken(t, srv, gh, id, "octo")
 
 	// 다른 사용자의 행으로 옮긴 암호문은 풀리지 않는다.
-	execSQL(t, srv, `
-		UPDATE github_tokens SET access_token = o.access_token, refresh_token = o.refresh_token
-		FROM github_tokens o WHERE github_tokens.user_id = $1 AND o.user_id = $2`, otherID, id)
-	wantTokenError(t, srv, gh, otherID, errGitHubReconnect)
-	if n := countRows(t, srv, `SELECT count(*) FROM github_tokens`); n != 2 {
-		t.Errorf("%d tokens, want both kept", n)
+	ctx := context.Background()
+	own := storedToken(t, srv, id)
+	moved := store.SealedGitHubToken{AccessToken: own.AccessToken, RefreshToken: own.RefreshToken, ExpiresIn: time.Hour}
+	if err := srv.store.SaveGitHubToken(ctx, otherID, moved); err != nil {
+		t.Fatal(err)
 	}
+	wantTokenError(t, srv, gh, otherID, errGitHubReconnect)
+	storedToken(t, srv, otherID) // 풀지 못한 암호문은 지우지 않는다
 	// 이 기능 전에 로그인한 사용자에게는 토큰이 없다.
-	execSQL(t, srv, `DELETE FROM github_tokens`)
+	if deleted, err := srv.store.DeleteGitHubToken(ctx, id, storedToken(t, srv, id).AccessToken); err != nil || !deleted {
+		t.Fatalf("delete the token: %t, %v", deleted, err)
+	}
 	wantTokenError(t, srv, gh, id, errGitHubReconnect)
 }

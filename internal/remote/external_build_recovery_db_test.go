@@ -28,6 +28,10 @@ func TestRunnerExternalBuildSurvivesServerLoss(t *testing.T) {
 	release := sync.OnceFunc(func() { close(gate) })
 	t.Cleanup(release)
 	b.set(func() { b.hold[app.Name] = gate })
+	cleanups := func() int {
+		return len(f.agent.commandsOf(queue.CommandRemove, app.Name)) + len(f.agent.commandsOf(queue.CommandSweep, app.Name))
+	}
+	cleanupsBefore := cleanups()
 	interrupted := f.push(app)
 	f.eventually("the second build is running", func() bool { return len(b.requests()) == 2 })
 	b.set(func() { delete(b.hold, app.Name) })
@@ -43,31 +47,30 @@ func TestRunnerExternalBuildSurvivesServerLoss(t *testing.T) {
 	f.clock.Advance(f.agent.q.Lease + time.Second)
 	f.eventually("the interrupted deployment is verifying", func() bool { return f.status(interrupted) == "verifying" })
 	next := f.push(app)
-	f.eventually("the failed observation releases the turn", func() bool {
-		return f.query("SELECT turn_holder IS NULL AND retry_after IS NOT NULL FROM apps WHERE id=$1", app.ID)
+	f.eventually("the settle turn fails to observe", func() bool {
+		return len(f.agent.answeredOf(queue.CommandObserve, app.Name, queue.OutcomeFailed)) > 0
 	})
+	f.waitReleased(app)
 	if f.status(interrupted) != "verifying" || f.status(next) != "queued" {
 		t.Fatal("the interrupted deployment must stay verifying and the next deployment queued")
 	}
-	if f.query(`SELECT EXISTS (SELECT 1 FROM commands c JOIN deployments d ON d.app_id = c.app_id
-		WHERE d.id = $1 AND c.created_at >= d.started_at AND c.kind IN ('remove', 'sweep'))`, interrupted) {
-		t.Fatal("a container cleanup command was created before settlement")
+	if n := cleanups(); n != cleanupsBefore {
+		t.Fatalf("%d container cleanup commands before settlement, want 0", n-cleanupsBefore)
 	}
 	f.agent.mu.Lock()
 	target := f.agent.targets[app.Name]
 	f.agent.observeFails = false
 	f.agent.mu.Unlock()
-	if target != deploy.ContainerName(app.Name, first) ||
-		!f.query(`SELECT serving_deployment_id = $2 FROM apps WHERE id = $1`, app.ID, first) {
+	if target != deploy.ContainerName(app.Name, first) || f.servingID(app) != first {
 		t.Fatal("the first deployment stopped serving before settlement")
 	}
 
 	f.clock.Advance(retryDelay)
 	f.eventually("the next deployment succeeds", func() bool { return f.status(next) == "succeeded" })
 	// 확정 전에 다음 배포를 시작하지 않는다는 것은 이 시각 비교가 증명한다.
-	if !f.query(`SELECT old.status = 'failed' AND old.failure_stage = 'build' AND old.finished_at <= next.started_at
-		FROM deployments old, deployments next WHERE old.id = $1 AND next.id = $2`, interrupted, next) {
-		t.Fatal("the next deployment started before the interrupted build was settled as failed")
+	if old, started := f.deployment(interrupted), f.deployment(next).StartedAt; old.Status != store.StatusFailed ||
+		old.FailureStage == nil || *old.FailureStage != "build" || old.FinishedAt == nil || started == nil || old.FinishedAt.After(*started) {
+		t.Fatalf("the next deployment started at %v before the interrupted build was settled as failed: %+v", started, old)
 	}
 	release()
 	f.eventually("the old build returns", func() bool { return b.has(&b.returned, interrupted) })
@@ -156,18 +159,17 @@ func TestRunnerShutdownDuringExternalBuild(t *testing.T) {
 
 func assertInterruptedBuild(t *testing.T, f *runnerFixture, app store.App, id, serving int64) {
 	t.Helper()
-	if !f.query(`SELECT status = 'failed' AND failure_stage = 'build' AND image IS NULL
-		FROM deployments WHERE id = $1`, id) {
-		t.Fatal("the interrupted deployment did not stay failed at build without an image")
+	if d := f.deployment(id); d.Status != store.StatusFailed || d.FailureStage == nil || *d.FailureStage != "build" {
+		t.Fatalf("the interrupted deployment did not stay failed at build: %+v", d)
 	}
-	if f.query(`SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind IN ('start', 'switch'))`, id) {
+	// 늦게 끝난 빌드의 이미지를 썼다면 그 이미지로 컨테이너를 띄웠을 것이다.
+	if f.startedOrSwitched(app, id) {
 		t.Fatal("the interrupted deployment started or switched a container")
 	}
 	f.agent.mu.Lock()
 	target := f.agent.targets[app.Name]
 	f.agent.mu.Unlock()
-	if target != deploy.ContainerName(app.Name, serving) ||
-		!f.query(`SELECT serving_deployment_id = $2 FROM apps WHERE id = $1`, app.ID, serving) {
+	if target != deploy.ContainerName(app.Name, serving) || f.servingID(app) != serving {
 		t.Fatalf("deployment %d is not serving", serving)
 	}
 }

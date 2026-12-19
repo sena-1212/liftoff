@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -373,22 +372,11 @@ func TestIsolationDeploymentCap(t *testing.T) {
 	holding := s.push(repos[holder], repos[holder].commit("second"))
 	eventually(t, deployWait, "the first app's build to be held", func() bool { return s.buildHeld(holding) })
 	waiting := s.push(repos[waiter], repos[waiter].commit("second"))
-	waitingApp := s.appID(apps[waiter])
 
-	// 대기 배포를 접수한 뒤에 시작한 그 앱의 점검 차례가 끝까지 갔다: 그 차례의 조회가 끝났고, 점검 기한이 그 조회보다 뒤로
-	// 미뤄졌다. 점검 차례는 기한이 지난 뒤에만 잡히므로 이 조건은 그 차례의 해제다. 그 차례가 배포를 시작하지 않았다.
-	eventually(t, deployWait, "a check turn of the second app that began after its deployment was accepted to finish", func() bool {
-		var done bool
-		if err := s.st.Pool().QueryRow(context.Background(), `
-			SELECT EXISTS (
-				SELECT 1 FROM commands c JOIN apps a ON a.id = c.app_id
-				WHERE c.app_id = $1 AND c.kind = 'observe' AND c.deployment_id IS NULL AND c.status = 'finished'
-				  AND c.created_at > (SELECT created_at FROM deployments WHERE id = $2)
-				  AND a.next_check_at > c.created_at)`, waitingApp, waiting).Scan(&done); err != nil {
-			t.Fatal(err)
-		}
-		return done
-	})
+	// 대기 배포를 접수한 뒤에 시작한 그 앱의 점검 차례가 끝까지 갔다. 앱의 차례는 한 번에 하나이므로, 지금부터 세 번째 조회가
+	// 에이전트에 갔으면 두 번째 조회의 차례는 접수 뒤에 시작해 이미 놓였다(첫 조회는 접수 전에 만든 것일 수 있다).
+	// 그 차례가 배포를 시작하지 않았다.
+	s.waitChecks(apps[waiter], 3)
 
 	// 세 번째 앱은 프록시가 등록을 잃게 한다. 점검이 사람 손 없이 되살린다(고장 난 순간은 점검이 먼저 고칠 수 있어 단정하지 않는다).
 	docker(t, "exec", proxyContainer, "kamal-proxy", "remove", apps[checked])
@@ -424,16 +412,6 @@ func labeledImages(t *testing.T, app string) []string {
 	ids := strings.Fields(out)
 	slices.Sort(ids)
 	return slices.Compact(ids)
-}
-
-// appID는 앱의 DB ID다.
-func (s *system) appID(app string) int64 {
-	s.t.Helper()
-	var id int64
-	if err := s.st.Pool().QueryRow(context.Background(), `SELECT id FROM apps WHERE name = $1`, app).Scan(&id); err != nil {
-		s.t.Fatal(err)
-	}
-	return id
 }
 
 // wantImages는 앱의 라벨이 붙은 이미지가 그 기록들의 서로 다른 이미지만 남을 때까지 기다린다. 정리는 주기를 짧게 해도 한참 뒤에 일어난다.

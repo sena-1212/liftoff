@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -380,7 +381,7 @@ func TestServingImageAgainAllowsRollback(t *testing.T) {
 	}
 }
 
-// lockApp은 다른 연결에서 앱 행을 잠근 트랜잭션을 열고 그 연결의 pid를 돌려준다. release를 부르면 잠금을 푼다.
+// lockApp은 다른 연결에서 앱 행을 잠근 트랜잭션을 열고 그 연결의 pid를 돌려준다. release를 부르면 잠금을 푼다(여러 번 불러도 된다).
 func (f *fixture) lockApp(app store.App) (pid int, release func()) {
 	f.t.Helper()
 	ctx := context.Background()
@@ -395,10 +396,13 @@ func (f *fixture) lockApp(app store.App) (pid int, release func()) {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(func() { tx.Rollback(ctx) })
+	var once sync.Once
 	return pid, func() {
-		if err := tx.Commit(ctx); err != nil {
-			f.t.Fatal(err)
-		}
+		once.Do(func() {
+			if err := tx.Commit(ctx); err != nil {
+				f.t.Error(err)
+			}
+		})
 	}
 }
 
@@ -923,17 +927,11 @@ func TestStartNextDoesNotStartWhenTheLastBuildSlotIsTakenFirst(t *testing.T) {
 		result <- started{job, err}
 	}()
 	// 커밋 전의 값(자리 1)으로 준비 확인을 통과한 StartNext가 예약 UPDATE에서 그 행을 기다린다.
-	deadline := time.Now().Add(10 * time.Second)
-	for !f.query(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))`, otherPID) {
-		select {
-		case got := <-result:
-			t.Fatalf("StartNext = %+v, %v before the other server committed; want it to wait for the machine row", got.job, got.err)
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("StartNext did not wait for the machine row")
-		}
-		time.Sleep(5 * time.Millisecond)
+	f.waitBlocked(otherPID, 1)
+	select {
+	case got := <-result:
+		t.Fatalf("StartNext = %+v, %v before the other server committed; want it to wait for the machine row", got.job, got.err)
+	default:
 	}
 	if err := other.Commit(ctx); err != nil {
 		t.Fatal(err)

@@ -19,9 +19,7 @@ func (f *runnerFixture) checkTurn(app store.App) (*Runner, queue.Turn) {
 	f.t.Helper()
 	f.serving(app)
 	// 배포가 성공으로 적힌 뒤에 차례가 놓인다. 그 전에 멈추면 새 Runner가 차례를 잡지 못한다.
-	f.eventually("the turn is released", func() bool {
-		return f.query(`SELECT turn_holder IS NULL FROM apps WHERE id = $1`, app.ID)
-	})
+	f.waitReleased(app)
 	f.stop()
 	<-f.done
 	f.clock.Advance(f.checkInterval)

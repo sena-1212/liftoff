@@ -178,14 +178,7 @@ func TestRestartGrantTimeFollowsAppLock(t *testing.T) {
 	app := f.servingApp("blog")
 	turn := *f.turn()
 	id := f.restartCommand(f.q, turn)
-	tx, err := f.st.Pool().Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, "SELECT id FROM apps WHERE id = $1 FOR UPDATE", app.ID); err != nil {
-		t.Fatal(err)
-	}
+	holder, release := f.lockApp(app)
 	type grantResult struct {
 		ok  bool
 		err error
@@ -196,23 +189,12 @@ func TestRestartGrantTimeFollowsAppLock(t *testing.T) {
 		ok, err := f.q.Grant(ctx, machineID, id, "agent-1", "", nil)
 		result <- grantResult{ok, err}
 	}()
+	f.waitBlocked(holder, 1)
 	var beforeUnlock time.Time
-	for {
-		var waiting bool
-		err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))),
-			       clock_timestamp()`).Scan(&waiting, &beforeUnlock)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := f.st.Pool().QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&beforeUnlock); err != nil {
 		t.Fatal(err)
 	}
+	release()
 	grant := <-result
 	if !grant.ok || grant.err != nil {
 		t.Fatalf("grant = %t, %v", grant.ok, grant.err)

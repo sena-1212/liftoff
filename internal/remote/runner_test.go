@@ -68,8 +68,13 @@ func TestGateBeforeStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := queue.New(st, "other")
-	var machine int64
-	if err = st.Pool().QueryRow(ctx, "SELECT machine_id FROM apps WHERE id=$1", a.ID).Scan(&machine); err != nil {
+	// 사용자 앱은 기본 머신에 배치된다.
+	token, err := st.IssueMachineToken(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, err := st.MachineByToken(ctx, token)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = q.Poll(ctx, machine, "agent", nil, &queue.Capacity{Commands: 1, Builds: 1}); err != nil {

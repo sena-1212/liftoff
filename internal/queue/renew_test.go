@@ -36,22 +36,7 @@ func TestRenewDoesNotExtendLeaseThatExpiredWhileWaiting(t *testing.T) {
 
 	// 갱신이 이 잠금에 막힌 것을 관측한다. 같은 DB를 다른 패키지의 시험도 쓰므로 잠금을 쥔 연결의 pid로 거른다.
 	// 갱신이 만료 전에 대기를 시작했어야, 트랜잭션 시작 시각(now())으로 만료를 보는 구현과 구분된다.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var blocked int
-		if err := f.st.Pool().QueryRow(ctx, `
-			SELECT count(*) FROM pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))`, lockerPID).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-		if blocked > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("renew was not observed waiting for the app row lock")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	f.waitBlocked(lockerPID, 1)
 
 	// 갱신의 트랜잭션은 이미 시작됐다. 만료 시각을 그 뒤로 잡고 지날 때까지 기다린 뒤 잠금을 푼다.
 	// 시작 시각으로 보면 아직 유효하고, 잠금을 얻은 뒤의 시각으로 보면 만료다.

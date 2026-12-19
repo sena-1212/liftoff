@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"net/http"
-	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -48,10 +47,10 @@ func TestShutdownFinishesOrHandsOver(t *testing.T) {
 	later := s.push(repo, v3)
 	s.release("build")
 	srv.proc.waitExit(t, deployWait)
-	if got := s.dbStatus(running); got != "succeeded" {
+	if got := s.storedStatus(app, running); got != "succeeded" {
 		t.Fatalf("the deployment in progress is %s after the server exited, want succeeded", got)
 	}
-	if got := s.dbStatus(later); got != "queued" {
+	if got := s.storedStatus(app, later); got != "queued" {
 		t.Fatalf("the deployment received during shutdown is %s, want queued", got)
 	}
 	wantAnswer(t, app, v2, running)
@@ -68,7 +67,7 @@ func TestShutdownFinishesOrHandsOver(t *testing.T) {
 	startShutdown(failing)
 	s.release("build")
 	srv.proc.waitExit(t, deployWait)
-	if got := s.dbStatus(failing); got != "failed" {
+	if got := s.storedStatus(app, failing); got != "failed" {
 		t.Fatalf("the failing deployment is %s after the server exited, want failed", got)
 	}
 	wantAnswer(t, app, v3, later)
@@ -82,20 +81,21 @@ func TestShutdownFinishesOrHandsOver(t *testing.T) {
 	eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(stuck) })
 	srv.proc.signal(syscall.SIGTERM)
 	srv.proc.waitExit(t, deployWait)
-	if got := s.dbStatus(stuck); got != "verifying" {
+	if got := s.storedStatus(app, stuck); got != "verifying" {
 		t.Fatalf("the deployment that exceeded the limit is %s, want verifying", got)
 	}
 	wantAnswer(t, app, v3, later)
 
 	// 4. 확인 중인 작업만 있는 서버: 확정을 붙잡아 둔 채 종료 신호를 보내면 기다리지 않고 종료한다.
 	s.hold("observe")
+	observed := s.appCommands(app, "observe")
 	restart(heldLimit.String())
 	eventually(t, 30*time.Second, "the server to start settling", func() bool {
-		return slices.Contains(s.appCommandStatuses(app, "observe"), "delivered")
+		return s.appCommands(app, "observe") > observed
 	})
 	srv.proc.signal(syscall.SIGTERM)
 	srv.proc.waitExit(t, deployWait)
-	if got := s.dbStatus(stuck); got != "verifying" {
+	if got := s.storedStatus(app, stuck); got != "verifying" {
 		t.Fatalf("the verifying deployment is %s after the server exited, want still verifying", got)
 	}
 

@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strconv"
@@ -135,27 +134,32 @@ func TestProxyUnreadableHoldsQueuedWork(t *testing.T) {
 // 기준 21: 대기 중인 작업이 있으면 그 작업보다 먼저 복구되고, 복구가 뒤이은 배포의 대상을 덮어쓰지 않는다.
 // 복구 등록을 허락받은 직후 그 서버가 죽어도, 대기 중이던 배포는 그 등록이 끝난 뒤에 시작하고 대상은 그 배포의 것이 된다.
 func TestProxyRepairSurvivesServerKill(t *testing.T) {
-	s := newSystem(t, systemOptions{servers: 2, lease: "3s", checkInterval: "60s", proxy: newOwnProxy(t)})
+	// 서버 한 대로 시작해, 등록을 허락한 서버가 그 서버로 정해지게 한다. failOver가 한 대를 더 띄운 뒤 그 서버를 멈춘다.
+	// 임대는 붙잡아 둔 결과가 새 서버에 닿기 전에 만료되지 않을 만큼 길게 둔다.
+	s := newSystem(t, systemOptions{lease: "15s", checkInterval: "60s", proxy: newOwnProxy(t)})
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
 	a := s.deployed(app, repo, v1)
 
 	s.agent.kill()
-	eventually(t, 20*time.Second, "the servers to see the agent as disconnected", func() bool { return !s.agentConnected() })
+	s.waitAgentTimeout()
 	v2 := repo.commit("second")
 	id := s.push(repo, v2)
+	eventually(t, 15*time.Second, "the deployment to wait for the agent", func() bool { return s.waitsForAgent(app, id) })
 	s.loseApp(app)
 
-	// 등록을 허락받은 직후에 붙잡고, 그 서버를 죽인 뒤 바로 푼다.
-	s.hold("granted")
+	// 등록 호출이 끝난 뒤 결과를 보고하기 전에 에이전트를 붙잡고, 허락한 서버를 죽인 뒤 푼다.
+	// 허락 기한(5초) 검사를 지난 지점이라 서버를 바꾸는 데 걸린 시간이 등록의 결과를 바꾸지 않는다.
+	s.hold("switched")
 	s.agent = s.startAgent("agent-restarted", s.agentURL, s.token)
 	eventually(t, deployWait, "the registration to be granted", func() bool {
-		return slices.Equal(s.appCommandStatuses(app, "register"), []string{"started"})
+		registers := s.appSent(app, "register")
+		return len(registers) == 1 && registers[0].granted()
 	})
-	s.killHolder(app)
-	s.release("granted")
 	s.eventuallyAnswers(app, v1, a)
+	s.failOver()
+	s.release("switched")
 
 	// 대기 중이던 배포는 확인 중이나 실패가 되지 않고, 넘겨받은 서버가 실행해 성공한다.
 	deadline := time.Now().Add(deployWait)
@@ -176,14 +180,10 @@ func TestProxyRepairSurvivesServerKill(t *testing.T) {
 	time.Sleep(4 * time.Second)
 	s.wantAnswer(app, v2, id)
 	wantContainers(t, app, id)
-	var registeredFirst bool
-	if err := s.st.Pool().QueryRow(context.Background(), `
-		SELECT (SELECT max(finished_at) FROM commands WHERE app_id = b.app_id AND kind = 'register') <= b.created_at
-		FROM commands b WHERE b.deployment_id = $1 AND b.kind = 'build'`, id).Scan(&registeredFirst); err != nil || !registeredFirst {
-		t.Fatalf("the build was created before the registration had finished (%v)", err)
-	}
-	if got := s.appCommandStatuses(app, "register"); !slices.Equal(got, []string{"finished"}) {
-		t.Fatalf("register commands = %v, want one finished", got)
+	// 넘겨받은 서버가 등록의 결과를 받아들인 뒤에야 에이전트가 그 배포의 빌드 명령을 받았다.
+	registers, builds := s.appSent(app, "register"), s.sent(id, "build")
+	if len(registers) != 1 || !registers[0].Accepted || len(builds) != 1 || builds[0].deliveredAt < registers[0].acceptedAt {
+		t.Fatalf("register commands = %+v and build commands = %+v, want one accepted registration result before the build", registers, builds)
 	}
 }
 

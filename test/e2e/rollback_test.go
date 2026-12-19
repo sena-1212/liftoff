@@ -88,7 +88,7 @@ func TestRollbackToEarlierImage(t *testing.T) {
 		t.Fatalf("images of the two deployments are %q and %q, want two different images", ia, ib)
 	}
 	wantAnswer(t, app, sha, b)
-	buildsBefore := s.buildCommands(app)
+	buildsBefore := s.appCommands(app, "build")
 
 	// 긴 요청은 B가 받은 것을 확인한 뒤에 롤백을 요청한다.
 	resp := holdSlowRequest(t, proxyURL, host)
@@ -111,7 +111,7 @@ func TestRollbackToEarlierImage(t *testing.T) {
 	}
 	// 응답의 빌드 표식이 A다: B가 아니라 A의 이미지가 서비스한다.
 	wantAnswer(t, app, sha, a)
-	if got := s.buildCommands(app); got != buildsBefore || s.commandCount(rb, "build") != 0 {
+	if got := s.appCommands(app, "build"); got != buildsBefore || s.commandCount(rb, "build") != 0 {
 		t.Fatalf("build commands went from %d to %d; a rollback must not build", buildsBefore, got)
 	}
 	if !s.paused(app) {
@@ -291,11 +291,9 @@ func TestRollbackSurvivesServerRestart(t *testing.T) {
 
 	// 롤백이 실행되기 전에 서버를 멈추려고, 에이전트를 멈춰 롤백을 대기로 남긴다.
 	s.agent.kill()
-	eventually(t, 20*time.Second, "the servers to see the agent as disconnected", func() bool { return !s.agentConnected() })
+	s.waitAgentTimeout()
 	rb := s.mustRollback(app, a)
-	if got := s.record(app, rb).Status; got != "queued" {
-		t.Fatalf("rollback is %s without an agent, want queued", got)
-	}
+	eventually(t, 15*time.Second, "the rollback to wait for the agent", func() bool { return s.waitsForAgent(app, rb) })
 
 	s.restartServers()
 	if got := s.record(app, rb).Status; got != "queued" || !s.paused(app) {
@@ -360,7 +358,7 @@ func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	}
 
 	// 멈춘 동안의 push는 건너뜀으로 기록되고 빌드하지 않는다.
-	builds := s.buildCommands(app)
+	builds := s.appCommands(app, "build")
 	v4 := repo.commit("fourth")
 	skipped := s.push(repo, v4)
 	if got := s.record(app, skipped).Status; got != "skipped" {
@@ -378,7 +376,7 @@ func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	if got := s.record(app, again).Status; got != "skipped" {
 		t.Fatalf("push after the restart is %s, want skipped", got)
 	}
-	if got := s.buildCommands(app); got != builds {
+	if got := s.appCommands(app, "build"); got != builds {
 		t.Fatalf("build commands went from %d to %d while auto deploy was paused", builds, got)
 	}
 	wantAnswer(t, app, v3, c)

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
@@ -157,15 +159,16 @@ func TestProxyRepairUsesServingDeploymentTimeout(t *testing.T) {
 	}
 	s.loseApp(app)
 	s.eventuallyAnswers(app, sha, id)
-	eventually(t, 10*time.Second, "the repair turn to be released", func() bool { return s.holder(app) == nil })
-	var timeout time.Duration
-	if err := s.st.Pool().QueryRow(t.Context(), `
-		SELECT (c.payload->>'DeployTimeout')::bigint
-		FROM commands c JOIN apps a ON a.id = c.app_id
-		WHERE a.name = $1 AND c.kind = 'register' AND c.status = 'finished'`, app).Scan(&timeout); err != nil {
+	// 앱이 다시 응답하므로 재등록 명령은 이미 에이전트에 갔다. 그 명령이 받은 헬스체크 대기를 본다.
+	registers := s.appSent(app, "register")
+	if len(registers) != 1 {
+		t.Fatalf("%d register commands, want 1", len(registers))
+	}
+	var sent agent.SwitchPayload
+	if err := json.Unmarshal(registers[0].Payload, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if timeout != 25*time.Second {
-		t.Fatalf("proxy repair timeout = %s, want serving deployment timeout of 25s", timeout)
+	if sent.DeployTimeout != 25*time.Second {
+		t.Fatalf("proxy repair timeout = %s, want serving deployment timeout of 25s", sent.DeployTimeout)
 	}
 }

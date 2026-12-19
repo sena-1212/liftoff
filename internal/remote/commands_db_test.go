@@ -50,7 +50,7 @@ func TestRunnerCommandsForOneContainer(t *testing.T) {
 		want = append(want, more...)
 		// 남는 명령이 더 없는지 보도록 차례가 놓인 뒤에 비교한다.
 		f.eventually(what, func() bool {
-			return len(commands()) >= len(want) && f.query(`SELECT turn_holder IS NULL FROM apps WHERE id = $1`, app.ID)
+			return len(commands()) >= len(want) && f.idle(app)
 		})
 		if got := commands(); !slices.Equal(got, want) {
 			t.Fatalf("%s: commands = %q\nwant %q", what, got, want)
