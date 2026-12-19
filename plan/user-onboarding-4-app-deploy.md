@@ -268,5 +268,5 @@ e2e
 - `last_deployment.status`는 `store.Status` 그대로 `queued`, `running`, `verifying`, `succeeded`, `failed`, `skipped`, `canceled` 중 하나다.
 - 화면은 `POST /api/apps`에 `Content-Type: application/json`으로 `port`와 `health_path`를 채워 보낸다. 생략하면 서버가 8080과 `/`를 쓴다.
 - 실제 확인(2026-12-19, 로컬 서버·개발용 App·smee, 저장소 `sena-1212/liftoff-sample-app`): 생성, 직접 push, `--no-ff` 병합, 이름 변경(`liftoff-test-app`) 뒤 push가 배포까지 됐다. 이름을 바꿔도 앱 이름은 그대로다(공개 주소라서). 저장소를 제외하면 `repository_removed`가 표시되고, 다시 연결하면 지워졌다. 다시 연결 뒤 push의 첫 배포는 전날 다른 DB에서 남은 같은 이름 컨테이너와 충돌해 실패했고, 다시 배포하면 성공했다(실행 환경 문제, 문제 4-A).
-- 운영 확인(2026-12-19, 서버·에이전트 `7969272`, 화면 `7969272`): 운영용 App 웹훅은 API 호스트로 받는다(ping 서명 통과). 운영 화면에서 `sena-1212/liftoff-sample-app`으로 앱을 만들어 첫 배포, 직접 push 배포, 저장소 제외 시 접근 끊김 표시, 다시 연결 뒤 push 배포까지 확인했다. 운영용 App 저장소 권한(Contents·Metadata 읽기)은 사용자가 설정 화면에서 확인했다.
+- 운영 확인(2026-12-19, 서버·에이전트 `7969272`, 화면 `7969272`): 운영용 App 웹훅은 API 호스트로 받는다(ping 서명 통과). 운영 화면에서 `sena-1212/liftoff-sample-app`으로 앱을 만들어 첫 배포, 직접 push 배포, `--no-ff` 병합 배포, 저장소 제외 시 접근 끊김 표시, 다시 연결 뒤 push 배포까지 확인했다. 운영용 App 저장소 권한(Contents·Metadata 읽기)은 사용자가 설정 화면에서 확인했다.
 - `internal/api/repositories.go`도 바뀌었다. 설치 목록 확인을 사용자 앱 생성과 같이 쓰려고 함수로 뺐고 동작은 같다.
