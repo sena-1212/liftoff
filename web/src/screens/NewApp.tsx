@@ -565,25 +565,35 @@ function CreateForm({ repository, query }: CreateFormProps) {
       },
       {
         onSuccess: () => navigate('/'),
-        onError: (failed) => {
+        onError: (failed, sent) => {
           const failedCode = failed instanceof ApiError ? failed.code : undefined;
           if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
             setAdvancedOpen(true);
+          }
+          // 앞서 응답을 놓친 요청을 서버가 뒤늦게 저장했다면 이름이 이미 쓰이는 것으로 온다.
+          // 같은 앱이면 만들어진 것이므로 새 이름으로 또 만들지 않게 첫 화면으로 보낸다.
+          if (failedCode === 'name_taken') {
+            check.mutate(sent, { onSuccess: (result) => result === 'created' && navigate('/') });
           }
         },
       },
     );
   };
 
-  // 만들어졌으면 만든 것처럼 첫 화면으로, 아니면 다시 시도할 수 있게 푼다.
+  // 만들어졌으면 만든 것처럼 첫 화면으로 간다. 같은 이름의 다른 앱이면 이름을 고치게 풀고,
+  // 아직 없으면 서버가 처리 중일 수 있어 모르는 채로 둔다.
   const verify = () => {
     if (!create.variables) return;
     check.mutate(create.variables, {
       onSuccess: (result) => {
         if (result === 'created') navigate('/');
-        else create.reset();
+        else if (result === 'other') create.reset();
       },
     });
+  };
+  const retry = () => {
+    create.reset();
+    check.reset();
   };
 
   return (
@@ -663,20 +673,23 @@ function CreateForm({ repository, query }: CreateFormProps) {
                 description={
                   check.isError
                     ? '확인하지 못했습니다. 잠시 후 다시 확인해 주세요.'
-                    : '응답을 받지 못했습니다. 확인한 뒤 다시 시도해 주세요.'
+                    : check.data === 'absent'
+                      ? '아직 찾지 못했습니다. 서버가 처리 중일 수 있으니 잠시 후 다시 확인해 주세요.'
+                      : '응답을 받지 못했습니다. 확인한 뒤 다시 시도해 주세요.'
                 }
                 endContent={
-                  <Button label="확인하기" size="sm" isLoading={check.isPending} onClick={verify} />
+                  <>
+                    <Button
+                      label="확인하기"
+                      size="sm"
+                      isLoading={check.isPending}
+                      onClick={verify}
+                    />
+                    {check.data === 'absent' && (
+                      <Button label="다시 만들기" size="sm" onClick={retry} />
+                    )}
+                  </>
                 }
-              />
-            </div>
-          )}
-          {check.data === 'absent' && (
-            <div role="status">
-              <Banner
-                status="info"
-                title="앱이 만들어지지 않았습니다"
-                description="다시 시도해 주세요."
               />
             </div>
           )}

@@ -1647,19 +1647,55 @@ describe('저장소 선택', () => {
         },
       );
 
-      test('만들어지지 않았다고 확인되면 알리고, 다시 만들 수 있다', async () => {
+      test('아직 찾지 못하면 만들어지지 않았다고 단정하지 않고, 다시 확인하거나 다시 만들 수 있다', async () => {
         lose(false, 'network');
         open('/apps/new');
         await pick('my-app');
         await create();
         await unsure();
         await click('확인하기');
-        await screen.findByText('앱이 만들어지지 않았습니다');
-        expect(isOff(await nameInput())).toBe(false);
+        await screen.findByText(/^아직 찾지 못했습니다/);
+        expect(screen.queryByText('앱이 만들어지지 않았습니다')).toBeNull();
+        // 서버가 뒤늦게 저장해, 다시 확인하면 만들어진 앱이 보인다.
+        server.apps.push(app('my-app', 'haneul-dev/my-app'));
+        await click('확인하기');
+        await heading('앱');
+        expect(server.posted).toHaveLength(1);
+      });
+
+      test('아직 찾지 못해 다시 만들 때 뒤늦게 저장돼 있었다면, 새 앱을 만들지 않고 첫 화면으로 간다', async () => {
+        lose(false, 'network');
+        const router = open('/apps/new');
+        await pick('my-app');
+        await create();
+        await unsure();
+        await click('확인하기');
+        await screen.findByText(/^아직 찾지 못했습니다/);
+        // 확인한 뒤 서버가 저장을 끝낸다.
+        server.apps.push(app('my-app', 'haneul-dev/my-app'));
         server.override.clear();
+        await click('다시 만들기');
+        expect(isOff(await nameInput())).toBe(false);
         await create();
         await heading('앱');
+        expect(router.state.location.pathname).toBe('/');
         expect(server.posted).toHaveLength(2);
+        expect(server.apps).toHaveLength(1);
+      });
+
+      test('저장되지 않았으면 다시 만든 요청이 그대로 만들어진다', async () => {
+        lose(false, 'network');
+        open('/apps/new');
+        await pick('my-app');
+        await create();
+        await unsure();
+        await click('확인하기');
+        await screen.findByText(/^아직 찾지 못했습니다/);
+        server.override.clear();
+        await click('다시 만들기');
+        await create();
+        await heading('앱');
+        expect(server.apps).toHaveLength(1);
       });
 
       test('같은 이름의 다른 저장소 앱이 있으면 이름이 이미 쓰인다고 알린다', async () => {
@@ -1671,6 +1707,30 @@ describe('저장소 선택', () => {
         await click('확인하기');
         await screen.findByText('이미 사용 중인 이름입니다.');
         expect(screen.getByRole('textbox', { name: '앱 이름' }).ariaInvalid).toBe('true');
+      });
+
+      test('이름이 이미 쓰이는데 같은 저장소·브랜치의 앱이면 만들어진 것으로 보고 첫 화면으로 간다', async () => {
+        server.apps.push(app('my-app', 'haneul-dev/my-app'));
+        const router = open('/apps/new');
+        await pick('my-app');
+        await create();
+        await heading('앱');
+        expect(router.state.location.pathname).toBe('/');
+        expect(server.posted).toHaveLength(1);
+      });
+
+      test('이름이 이미 쓰이는데 다른 브랜치의 앱이면 이름 오류를 보인다', async () => {
+        vi.useFakeTimers();
+        server.apps.push(app('my-app', 'haneul-dev/my-app', 'develop'));
+        const router = open('/apps/new');
+        await pick('my-app');
+        await create();
+        await screen.findByText('이미 사용 중인 이름입니다.');
+        // 확인이 끝나도록 시계를 흘려 보낸 뒤에도 화면은 그대로다.
+        await act(() => vi.advanceTimersByTimeAsync(5_000));
+        expect(server.requests).toContain('GET /api/apps/my-app');
+        expect(router.state.location.pathname).toBe('/apps/new');
+        expect(screen.getByText('이미 사용 중인 이름입니다.')).toBeTruthy();
       });
 
       test('확인하지 못하면 모르는 채로 두고, 다시 확인할 수 있다', async () => {
