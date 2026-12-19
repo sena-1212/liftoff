@@ -423,10 +423,115 @@ func TestResumeDeploysLastHeldCommit(t *testing.T) {
 	wantAnswer(t, app, v5, e)
 }
 
+// redeployAfterRunning은 진행 중인 배포의 전환을 붙잡은 채 source를 다시 배포해 202로 대기하는지 보고, 전환을 풀면
+// 앞선 배포가 끝난 뒤에야 다시 배포의 빌드가 시작되는지 본다. 다시 배포의 기록 ID를 돌려준다(빌드는 풀어 둔다).
+func (s *system) redeployAfterRunning(app string, repo *gitRepo, source int64) int64 {
+	t := s.t
+	t.Helper()
+	s.hold("switch")
+	running := s.push(repo, repo.commit(fmt.Sprintf("running-%d", source)))
+	eventually(t, deployWait, "the switch command to reach the agent", func() bool {
+		switches := s.sent(running, "switch")
+		return len(switches) == 1 && switches[0].Granted == nil
+	})
+	status, body := s.redeploy(app, source)
+	if status != http.StatusAccepted {
+		t.Fatalf("redeploy of %d while a deployment runs: %d %v, want 202", source, status, body)
+	}
+	id := actionID(t, body)
+	if rec := s.record(app, id); rec.Status != "queued" || rec.Kind != "redeploy" || rec.CommitSHA != s.record(app, source).CommitSHA {
+		t.Fatalf("redeploy record = %+v, want a queued redeploy of %d", rec, source)
+	}
+	s.hold("build")
+	s.release("switch")
+	eventually(t, deployWait, "the agent to hold the build of the redeploy", func() bool { return s.buildHeld(id) })
+	if got := s.record(app, running).Status; got != "succeeded" {
+		t.Fatalf("the redeploy started building while the earlier deployment was %s", got)
+	}
+	s.release("build")
+	return id
+}
+
+// 다시 배포 요구 1·2·4: 지금 서비스 중인 성공한 자동 배포를 다시 배포해 성공하면 새 기록이 서비스한다. 같은 커밋이어도
+// 새로 빌드하고, 헬스체크에 실패하면 전환하지 않고 기존 컨테이너가 계속 서비스한다. 진행 중인 배포가 있으면 받아 대기했다가
+// 그 배포가 끝난 뒤 실행한다. 롤백 기록에서 만든 다시 배포도 빌드 단계를 거친다.
+func TestRedeploySucceededDeployment(t *testing.T) {
+	s := newSystem(t, systemOptions{deployTimeout: "4s"})
+	repo := newRepo(t)
+	// 시험이 ready-now를 보낸 컨테이너만 헬스체크를 통과한다. 앱의 헬스체크 대기를 길게 두고 시작한다.
+	v1 := repo.commitApp(sampleConfig{HealthHeld: true})
+	app := s.registerAppWith(repo, map[string]any{"deploy_timeout_seconds": int(heldLimit.Seconds())})
+	a := s.push(repo, v1)
+	sampleControl(t, deploy.ContainerName(app, a), appPort, "ready-now")
+	s.waitStatus(app, a, "succeeded", deployWait)
+
+	// 서비스 중인 성공한 자동 배포를 다시 배포한다.
+	status, body := s.redeploy(app, a)
+	if status != http.StatusAccepted {
+		t.Fatalf("redeploy of the serving deployment: %d %v", status, body)
+	}
+	serving := actionID(t, body)
+	sampleControl(t, deploy.ContainerName(app, serving), appPort, "ready-now")
+	if rec := s.waitStatus(app, serving, "succeeded", deployWait); rec.Kind != "redeploy" || rec.CommitSHA != v1 || !rec.Serving {
+		t.Fatalf("redeploy record = %+v, want the serving redeploy of %s", rec, v1)
+	}
+	wantAnswer(t, app, v1, serving)
+	if s.commandCount(serving, "build") != 1 {
+		t.Fatalf("the redeploy of the serving commit sent %d build commands, want 1", s.commandCount(serving, "build"))
+	}
+
+	// 같은 커밋을 다시 배포해 헬스체크에 실패하면 기존 컨테이너가 계속 서비스한다. 헬스체크 대기는 기본값으로 되돌린다.
+	if status, body := s.api(http.MethodPatch, "/apps/"+app, map[string]any{"deploy_timeout_seconds": 0}); status != http.StatusOK {
+		t.Fatalf("reset the deploy timeout of the app: %d %v", status, body)
+	}
+	status, body = s.redeploy(app, a)
+	if status != http.StatusAccepted {
+		t.Fatalf("redeploy of the serving commit: %d %v", status, body)
+	}
+	unhealthy := actionID(t, body)
+	if rec := s.waitStatus(app, unhealthy, "failed", deployWait); rec.Failure == nil || rec.Failure.Stage != "switch" {
+		t.Fatalf("failure of the unhealthy redeploy = %+v, want stage switch", rec.Failure)
+	}
+	wantAnswer(t, app, v1, serving)
+	if !s.record(app, serving).Serving {
+		t.Fatalf("serving record changed after the failed redeploy: %+v", s.record(app, serving))
+	}
+
+	// 진행 중인 배포가 있는 동안 성공한 기록을 다시 배포하면 대기했다가 그 배포가 끝난 뒤 실행한다.
+	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath})
+	v2 := repo.commit("second")
+	b := s.deployed(app, repo, v2)
+	waited := s.redeployAfterRunning(app, repo, b)
+	if rec := s.waitStatus(app, waited, "succeeded", deployWait); !rec.Serving {
+		t.Fatalf("redeploy after the running deployment = %+v", rec)
+	}
+	wantAnswer(t, app, v2, waited)
+
+	// 롤백 기록에서 만든 다시 배포는 새로 빌드한다. 롤백이 멈춘 자동 배포는 그대로 멈춰 있다.
+	rollback := s.mustRollback(app, b)
+	s.waitStatus(app, rollback, "succeeded", deployWait)
+	wantAnswer(t, app, v2, b)
+	status, body = s.redeploy(app, rollback)
+	if status != http.StatusAccepted {
+		t.Fatalf("redeploy of a rollback: %d %v", status, body)
+	}
+	fromRollback := actionID(t, body)
+	if rec := s.waitStatus(app, fromRollback, "succeeded", deployWait); rec.CommitSHA != v2 || !rec.Serving {
+		t.Fatalf("redeploy of the rollback = %+v", rec)
+	}
+	if s.commandCount(fromRollback, "build") != 1 {
+		t.Fatalf("the redeploy of a rollback sent %d build commands, want 1", s.commandCount(fromRollback, "build"))
+	}
+	wantAnswer(t, app, v2, fromRollback)
+	if !s.paused(app) {
+		t.Fatal("a redeploy resumed auto deploy")
+	}
+}
+
 // 기준 14: 실패한 배포를 다시 배포하면 새 push 없이 같은 SHA의 새 기록이 생기고, 성공하면 그 SHA가 응답한다.
-// 실패한 다시 배포도 다시 배포할 수 있다. 자동 배포가 멈춘 동안에도 실행되고 멈춤은 그대로다.
-// 끝나지 않은 작업이 있는 앱에서는 거절되고 이력이 늘지 않는다. 다시 배포할 수 없는 대상은 queue의 TestRedeployRules와
-// api의 TestActionRejections가 확인한다.
+// 실패한 다시 배포도 다시 배포할 수 있다. 진행 중인 배포가 있으면 받아 대기했다가 그 배포가 끝난 뒤 실행한다.
+// 자동 배포가 멈춘 동안에도 실행되고 멈춤은 그대로다. 다시 배포할 수 없는 대상은 queue의 TestRedeployRejectsSources와
+// api의 TestRedeployResponses가 확인한다.
 func TestRedeployFailedDeployment(t *testing.T) {
 	s := newSystem(t, systemOptions{})
 	repo := newRepo(t)
@@ -479,21 +584,12 @@ func TestRedeployFailedDeployment(t *testing.T) {
 	}
 	wantAnswer(t, app, v2, ok)
 
-	// 끝나지 않은 작업이 있으면 거절하고 이력이 늘지 않는다.
-	s.hold("build")
-	v3 := repo.commit("third")
-	running := s.push(repo, v3)
-	eventually(t, 30*time.Second, "the agent to hold the build", func() bool { return s.buildHeld(running) })
-	before := s.state(app)
-	status, body := s.redeploy(app, failed)
-	if status != http.StatusConflict || errorCode(body) != "unfinished_work" {
-		t.Fatalf("redeploy while a deployment runs: %d %v, want 409 unfinished_work", status, body)
+	// 진행 중인 배포가 있어도 받아 대기했다가, 그 배포가 끝난 뒤 실행한다.
+	waited := s.redeployAfterRunning(app, repo, failed)
+	if rec := s.waitStatus(app, waited, "succeeded", deployWait); rec.CommitSHA != v2 || !rec.Serving {
+		t.Fatalf("redeploy after the running deployment = %+v", rec)
 	}
-	if after := s.state(app); after != before {
-		t.Fatalf("rejected redeploy changed the app:\n before %s\n after  %s", before, after)
-	}
-	s.release("build")
-	s.waitStatus(app, running, "succeeded", deployWait)
+	wantAnswer(t, app, v2, waited)
 
 	// 자동 배포가 멈춘 동안에도 다시 배포는 실행되고, 끝난 뒤에도 멈춰 있다.
 	s.waitStatus(app, s.mustRollback(app, a), "succeeded", deployWait)

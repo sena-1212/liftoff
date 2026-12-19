@@ -558,8 +558,163 @@ func TestHistoryShowsServingFailureAndTimes(t *testing.T) {
 	}
 }
 
+// publicHistory는 앱들의 공개 이력과 앱 정보를 글자열 하나로 읽는다.
+func publicHistory(t *testing.T, srv *httptest.Server, apps ...string) string {
+	t.Helper()
+	var out strings.Builder
+	for _, app := range apps {
+		status, body := get(t, srv.URL+"/apps/"+app)
+		if status != http.StatusOK {
+			t.Fatalf("app %s: %d %v", app, status, body)
+		}
+		raw, _ := json.Marshal([]any{body, history(t, srv, app)})
+		out.Write(raw)
+		out.WriteString("\n")
+	}
+	return out.String()
+}
+
+// 다시 배포 요구 1·3·4: 끝난 기록은 결과와 관계없이 202로 받아 대기시키고, 앞선 작업이 있어도 unfinished_work로
+// 거절하지 않는다. 끝나지 않았거나 커밋이 정해지지 않은 원본은 409 not_redeployable과 까닭을 주고 이력을 바꾸지 않는다.
+func TestRedeployResponses(t *testing.T) {
+	srv, st, _ := newFrozenBlogServer(t)
+	const shopURL = "https://github.com/acme/shop.git"
+	if status, body := postJSON(t, srv.URL+"/apps", fmt.Sprintf(`{"name":"shop","repo_url":%q,"branch":"main"}`, shopURL)); status != http.StatusCreated {
+		t.Fatalf("register shop: %d %v", status, body)
+	}
+	// blog: 배포 1은 서비스했던 기록, 2는 서비스 중.
+	q := agentQueue(t, st)
+	releaseTurn(t, q, serveTwo(t, srv, q))
+
+	redeploy := func(id any) (int, map[string]any) {
+		t.Helper()
+		return postJSON(t, fmt.Sprintf("%s/apps/blog/deployments/%v/redeploy", srv.URL, id), "")
+	}
+	accepted := func(source any, sha string) float64 {
+		t.Helper()
+		status, body := redeploy(source)
+		id, _ := body["deployment_id"].(float64)
+		if status != http.StatusAccepted || id == 0 || body["auto_deploy_paused"] != false {
+			t.Fatalf("redeploy of %v: %d %v, want 202 with the new deployment", source, status, body)
+		}
+		rec := history(t, srv, "blog")[0]
+		if rec["id"] != id || rec["kind"] != "redeploy" || rec["status"] != "queued" || rec["commit_sha"] != sha {
+			t.Fatalf("new record = %v, want a queued redeploy of %s", rec, sha)
+		}
+		return id
+	}
+	// 서비스했던 기록과 서비스 중인 기록 모두 받고, 나중 것만 대기한다.
+	first := accepted(1, sha1)
+	accepted(2, sha2)
+	if items := history(t, srv, "blog"); items[1]["id"] != first || items[1]["status"] != "skipped" {
+		t.Fatalf("earlier redeploy = %v, want skipped", items[1])
+	}
+	// 진행 중인 배포가 있어도 받는다.
+	turn, err := q.ClaimTurn(t.Context(), queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil {
+		t.Fatalf("claim: %v, %v", turn, err)
+	}
+	if job, err := q.StartNext(t.Context(), *turn); err != nil || job == nil {
+		t.Fatalf("start: %v, %v", job, err)
+	}
+	running := history(t, srv, "blog")[0]["id"]
+	accepted(1, sha1)
+
+	type rejection struct {
+		name, reason, source string
+	}
+	check := func(r rejection) {
+		t.Helper()
+		before := publicHistory(t, srv, "blog", "shop")
+		status, body := redeploy(r.source)
+		detail, _ := body["error"].(map[string]any)
+		message, _ := detail["message"].(string)
+		if status != http.StatusConflict || errorCode(body) != "not_redeployable" || !strings.Contains(message, r.reason) ||
+			strings.Contains(message, "only a failed") {
+			t.Errorf("redeploy of %s: %d %v, want 409 not_redeployable saying %q", r.name, status, body, r.reason)
+		}
+		if after := publicHistory(t, srv, "blog", "shop"); after != before {
+			t.Errorf("redeploy of %s changed the history\nbefore:\n%s\nafter:\n%s", r.name, before, after)
+		}
+	}
+	check(rejection{"a running deployment", "has not finished", fmt.Sprint(running)})
+	status, body := postJSON(t, srv.URL+"/apps/blog/deployments", "")
+	latest, _ := body["deployment_id"].(float64)
+	if status != http.StatusAccepted || latest == 0 {
+		t.Fatalf("deploy latest: %d %v", status, body)
+	}
+	check(rejection{"a queued deploy latest", "has not finished", fmt.Sprint(latest)})
+	pushBlog(t, srv, sha2) // 대기 중인 최신 배포는 커밋이 정해지지 않은 채 건너뜀이 된다
+	check(rejection{"a skipped deploy latest without a commit", "never resolved", fmt.Sprint(latest)})
+}
+
+// newFrozenBlogServer는 시계를 고정한 저장소로 blog 앱과 sha1의 대기 중인 배포 하나를 가진 서버를 만든다.
+// 시계가 멈춰 있어 시험이 오래 걸려도 에이전트 연결이 끊긴 것으로 보이지 않는다.
+func newFrozenBlogServer(t *testing.T) (*httptest.Server, *store.Store, string) {
+	t.Helper()
+	st, dsn := storetest.New(t)
+	storetest.Freeze(st)
+	srv := newEnabledDeployLatestServer(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(srv.Close)
+	registerBlog(t, srv)
+	pushBlog(t, srv, sha1)
+	return srv, st, dsn
+}
+
+// resumeFirst는 실제 큐를 감싸, 핸들러가 앱을 읽은 뒤 다시 배포 접수에 들어온 순간 다른 요청의 재개(마지막 커밋 배포
+// 지정)가 먼저 확정된 상황을 만든다. 재개를 실제 큐로 끝낸 뒤 원래 요청을 그대로 위임한다.
+type resumeFirst struct {
+	*queue.Queue
+	resumed    *int64
+	resumedErr error
+}
+
+func (r *resumeFirst) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, bool, error) {
+	r.resumed, r.resumedErr = r.ResumeAutoDeploy(ctx, appID, true)
+	return r.Queue.RequestRedeploy(ctx, appID, sourceID)
+}
+
+// 다시 배포 요구 6: 다시 배포의 202 응답은 접수할 때 본 멈춤 여부를 준다. 다시 배포 요청이 앱을 읽은 뒤 다른 요청의
+// 재개가 먼저 확정되면, 다시 배포는 재개가 만든 자동 배포를 건너뛰고 멈추지 않았다고 답한다.
+func TestRedeployReportsPauseSeenWhenAccepted(t *testing.T) {
+	st, _ := storetest.New(t)
+	storetest.Freeze(st)
+	requests := &resumeFirst{Queue: queue.New(st, "api")}
+	server := api.New(st, requests, []byte(testSecret), testOperatorToken, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := httptest.NewServer(server.Handler())
+	t.Cleanup(srv.Close)
+	registerBlog(t, srv)
+	pushBlog(t, srv, sha1)
+	q := agentQueue(t, st)
+	releaseTurn(t, q, serveTwo(t, srv, q))
+	if status, body := postJSON(t, srv.URL+"/apps/blog/rollbacks", `{"deployment_id":1}`); status != http.StatusAccepted {
+		t.Fatalf("rollback: %d %v", status, body)
+	}
+	finishNext(t, q, deploy.Result{Outcome: deploy.Succeeded})
+	pushBlog(t, srv, sha2) // 멈춘 동안의 push. 재개가 이 커밋으로 자동 배포를 만든다
+	if _, app := get(t, srv.URL+"/apps/blog"); app["auto_deploy_paused"] != true {
+		t.Fatalf("app = %v, want auto deploy paused before the redeploy", app)
+	}
+
+	status, body := postJSON(t, srv.URL+"/apps/blog/deployments/2/redeploy", "")
+	if requests.resumedErr != nil || requests.resumed == nil {
+		t.Fatalf("resume = %v, %v; want a new auto deployment", requests.resumed, requests.resumedErr)
+	}
+	if status != http.StatusAccepted || body["auto_deploy_paused"] != false {
+		t.Fatalf("redeploy after the resume: %d %v, want 202 with auto_deploy_paused false", status, body)
+	}
+	items := history(t, srv, "blog")
+	if items[0]["id"] != body["deployment_id"] || items[0]["status"] != "queued" ||
+		items[1]["id"] != float64(*requests.resumed) || items[1]["status"] != "skipped" {
+		t.Fatalf("history = %v, want the redeploy queued after the resumed auto deployment was skipped", items[:2])
+	}
+	if _, app := get(t, srv.URL+"/apps/blog"); app["auto_deploy_paused"] != false {
+		t.Fatalf("app = %v, want auto deploy resumed", app)
+	}
+}
+
 // 기준 10·12·14: 롤백·재개·다시 배포를 거절할 때는 까닭에 맞는 HTTP 상태와 오류 코드를 주고 아무것도 바꾸지 않는다.
-// 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRedeployRules)이 확인하고, 여기서는 오류가
+// 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRedeployRejectsSources, TestRedeployDuringRollback)이 확인하고, 여기서는 오류가
 // 응답으로 바뀌는 것을 본다. 전환 중(switch_in_progress)은 e2e TestRollbackRejections가 실제 전환으로 확인한다.
 func TestActionRejections(t *testing.T) {
 	srv, st, dsn, _ := newAuthServerWithStore(t)
@@ -603,7 +758,6 @@ func TestActionRejections(t *testing.T) {
 		{"rollback to a deployment of another app", rollbacks, `{"deployment_id":4}`, http.StatusNotFound, "deployment_not_found"},
 		{"rollback to a missing deployment", rollbacks, `{"deployment_id":987654321}`, http.StatusNotFound, "deployment_not_found"},
 		{"rollback without a deployment", rollbacks, `{}`, http.StatusBadRequest, "invalid_request"},
-		{"redeploy of a succeeded deployment", "/apps/blog/deployments/1/redeploy", "", http.StatusConflict, "not_redeployable"},
 		{"redeploy of a deployment of another app", "/apps/blog/deployments/4/redeploy", "", http.StatusNotFound, "deployment_not_found"},
 		{"redeploy of a missing deployment", "/apps/blog/deployments/987654321/redeploy", "", http.StatusNotFound, "deployment_not_found"},
 	})
@@ -615,7 +769,7 @@ func TestActionRejections(t *testing.T) {
 	check([]rejection{
 		{"second rollback", rollbacks, `{"deployment_id":1}`, http.StatusConflict, "rollback_unfinished"},
 		{"resume during a rollback", resume, `{"deploy_latest":true}`, http.StatusConflict, "rollback_unfinished"},
-		{"redeploy while work is unfinished", "/apps/blog/deployments/3/redeploy", "", http.StatusConflict, "unfinished_work"},
+		{"redeploy during a rollback", "/apps/blog/deployments/3/redeploy", "", http.StatusConflict, "rollback_unfinished"},
 	})
 }
 

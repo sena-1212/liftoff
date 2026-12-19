@@ -142,7 +142,7 @@ func TestRunnerExternalBuilderRecordsCommits(t *testing.T) {
 	}
 
 	b.set(func() { b.head, b.fail = commitB, false })
-	redeploy, err := f.agent.q.RequestRedeploy(t.Context(), app.ID, failed)
+	redeploy, _, err := f.agent.q.RequestRedeploy(t.Context(), app.ID, failed)
 	if err != nil {
 		t.Fatal(err)
 	}

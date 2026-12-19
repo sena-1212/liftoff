@@ -19,7 +19,7 @@ type DeploymentRequests interface {
 	RequestRollback(ctx context.Context, appID, targetID int64) (int64, error)
 	ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool) (*int64, error)
 	RequestDeployLatest(ctx context.Context, appID int64) (int64, bool, error)
-	RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, error)
+	RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, bool, error)
 }
 
 type rollbackRequest struct {
@@ -80,10 +80,10 @@ func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, err er
 		writeError(w, http.StatusConflict, "switch_in_progress", "the running deployment is already switching traffic; try again when it has finished")
 	case errors.Is(err, queue.ErrVerifying):
 		writeError(w, http.StatusConflict, "verifying", "the outcome of a deployment is being verified; try again when it is settled")
-	case errors.Is(err, queue.ErrNotRedeployable):
-		writeError(w, http.StatusConflict, "not_redeployable", "only a failed auto deployment, redeploy, or deploy latest with a known commit can be redeployed")
-	case errors.Is(err, queue.ErrUnfinishedWork):
-		writeError(w, http.StatusConflict, "unfinished_work", "the app has work that has not finished")
+	case errors.Is(err, queue.ErrSourceUnfinished):
+		writeError(w, http.StatusConflict, "not_redeployable", "this deployment has not finished yet; redeploy it after it has finished")
+	case errors.Is(err, queue.ErrCommitUnresolved):
+		writeError(w, http.StatusConflict, "not_redeployable", "the commit of this deployment was never resolved, so there is nothing to redeploy")
 	default:
 		s.internalError(w, r, err)
 	}
@@ -154,7 +154,7 @@ func (s *Server) handleDeployLatest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, actionResponse{DeploymentID: &id, AutoDeployPaused: paused})
 }
 
-// handleRedeploy는 실패한 기록의 알려진 커밋을 새 push 없이 다시 배포한다.
+// handleRedeploy는 끝난 기록의 커밋을 새 push 없이 다시 배포하도록 접수한다. 앞선 작업이 있으면 대기한다.
 func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 	sourceID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || sourceID <= 0 {
@@ -165,11 +165,11 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, err := s.requests.RequestRedeploy(r.Context(), app.ID, sourceID)
+	id, paused, err := s.requests.RequestRedeploy(r.Context(), app.ID, sourceID)
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
 	}
 	s.log.InfoContext(r.Context(), "redeploy accepted", "app", app.Name, "source", sourceID, "deployment", id)
-	writeJSON(w, http.StatusAccepted, actionResponse{DeploymentID: &id, AutoDeployPaused: app.AutoDeployPaused})
+	writeJSON(w, http.StatusAccepted, actionResponse{DeploymentID: &id, AutoDeployPaused: paused})
 }

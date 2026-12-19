@@ -446,11 +446,13 @@ func TestOnlyLastQueuedAutoDeploymentWaits(t *testing.T) {
 	if got := f.status(fourth.ID); got != store.StatusQueued {
 		t.Fatalf("last deployment is %s, want queued", got)
 	}
-	// 다시 배포 같은 다른 종류의 대기 기록은 건너뛰지 않는다.
-	redeploy := f.enqueue(blog)
-	f.push(blog)
-	if got := f.status(redeploy); got != store.StatusQueued {
-		t.Fatalf("queued redeploy became %s", got)
+	// 대기 중인 다시 배포도 나중 push가 건너뛴다.
+	redeploy, _, err := f.q.RequestRedeploy(context.Background(), blog.ID, second.ID)
+	if got := f.deployment(blog, fourth.ID).Status; err != nil || got != store.StatusSkipped {
+		t.Fatalf("redeploy = %d, %v; queued push is %s", redeploy, err, got)
+	}
+	if last := f.push(blog); f.deployment(blog, redeploy).Status != store.StatusSkipped || last.Status != store.StatusQueued {
+		t.Fatalf("queued redeploy became %s", f.deployment(blog, redeploy).Status)
 	}
 }
 
