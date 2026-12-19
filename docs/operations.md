@@ -66,7 +66,7 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 - Setup URL은 `<화면의 주소>/apps/new`로 하고 `Redirect on update`를 켠다. 저장소를 고르거나 바꾼 사용자가 Liftoff로 돌아온다.
 - `Request user authorization (OAuth) during installation`은 끈다. 켜면 Setup URL을 쓸 수 없다.
 - Repository permissions는 Contents 읽기와 GitHub가 함께 켜는 Metadata 읽기만 둔다.
-- Webhook의 Active를 켜고 Push를 구독한다. 운영용 Webhook URL은 `https://app.mainship.cloud/webhooks/github-app`이다. 앞단에서 이 경로를 서버로 보내는지 확인한다. 기존 운영자 앱의 `/webhooks/github`는 그대로 둔다.
+- Webhook의 Active를 켜고 Push를 구독한다. 운영용 Webhook URL은 API 주소의 `https://api.mainship.cloud/webhooks/github-app`이다. 화면 주소(`app.mainship.cloud`)는 `/api/`만 서버로 보낸다. 기존 운영자 앱의 `/webhooks/github`는 그대로 둔다.
 - Optional features의 `User-to-server token expiration`을 켠다. 끄면 새어 나간 사용자 토큰이 만료되지 않는다.
 - 설치 범위는 `Any account`로 한다. `Only on this account`로 두면 다른 사람이 로그인할 수 없다.
 

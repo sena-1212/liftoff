@@ -42,7 +42,7 @@ e2e
 - `docs/operations.md`, `docs/design.md`, `units/user-onboarding.md`, `plan/user-onboarding-4-app-deploy.md`
 
 `liftoff-infra`(별도 PR)
-- `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `liftoff-infra/docs/`
+- `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `liftoff-infra/docs/`, `liftoff-infra/README.md`
 
 ## 작업 순서
 먼저 `make dev-up`으로 시험 환경을 띄운다. `make e2e`는 한 번에 하나만 돌린다.
@@ -196,10 +196,10 @@ e2e
   - 운영 적용은 머지 뒤에 한다. apply와 공개는 사용자 승인을 받는다.
     1. `liftoff-infra` PR: 비밀 두 개(App 개인 키, App 웹훅 비밀값)와 서버 환경 변수, 문서. 값은 사용자가 Secret Manager에 직접 넣는다.
     2. 에이전트 이미지를 먼저 적용한다. 그다음 서버 이미지를 적용한다.
-    3. 사용자가 운영용 App에서 웹훅을 켜고 Push를 구독한다. 주소는 `https://app.mainship.cloud/webhooks/github-app`이고, 운영자 웹훅이 받는 호스트와 같은지 확인한다. 저장소 권한이 Contents와 Metadata 읽기뿐인지도 확인한다.
+    3. 사용자가 운영용 App에서 웹훅을 켜고 Push를 구독한다. 주소는 운영자 웹훅과 같은 API 호스트의 `https://api.mainship.cloud/webhooks/github-app`이다. 저장소 권한이 Contents와 Metadata 읽기뿐인지도 확인한다.
     4. 화면을 공개한다. 운영팀 계정으로 앱 생성, push 배포, 저장소 제외와 복구를 확인한다.
     5. 전체 시험과 운영 확인을 마친 뒤 `check-spec`을 돌리고, 통과하면 `units/user-onboarding.md`의 4단위를 `완료`로 바꾼다.
-  - 파일: `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-4-app-deploy.md`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `liftoff-infra/docs/`
+  - 파일: `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-4-app-deploy.md`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `liftoff-infra/docs/`, `liftoff-infra/README.md`
   - 확인: `make test`, `make lint`, `make web-check`, `make e2e` 전체(한 번에 하나), 위의 실제 확인, `check-spec`
 
 ## 테스트
@@ -267,3 +267,4 @@ e2e
 - `app_limit_reached`에는 숫자를 넣지 않는다. 화면은 `GET /api/apps`의 `limit`을 쓴다.
 - `last_deployment.status`는 `store.Status` 그대로 `queued`, `running`, `verifying`, `succeeded`, `failed`, `skipped`, `canceled` 중 하나다.
 - 화면은 `POST /api/apps`에 `Content-Type: application/json`으로 `port`와 `health_path`를 채워 보낸다. 생략하면 서버가 8080과 `/`를 쓴다.
+- 실제 확인(2026-12-19, 로컬 서버·개발용 App·smee, 저장소 `sena-1212/liftoff-sample-app`): 생성, 직접 push, `--no-ff` 병합, 이름 변경(`liftoff-test-app`) 뒤 push가 배포까지 됐다. 이름을 바꿔도 앱 이름은 그대로다(공개 주소라서). 저장소를 제외하면 `repository_removed`가 표시되고, 다시 연결하면 지워졌다. 다시 연결 뒤 push의 첫 배포는 전날 다른 DB에서 남은 같은 이름 컨테이너와 충돌해 실패했고, 다시 배포하면 성공했다(실행 환경 문제, 문제 4-A).
