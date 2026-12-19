@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 // registerAppWith는 registerApp과 같되 요청 본문에 필드를 더한다.
@@ -164,7 +164,7 @@ func TestProxyRepairUsesServingDeploymentTimeout(t *testing.T) {
 	if len(registers) != 1 {
 		t.Fatalf("%d register commands, want 1", len(registers))
 	}
-	var sent agent.SwitchPayload
+	var sent protocol.SwitchPayload
 	if err := json.Unmarshal(registers[0].Payload, &sent); err != nil {
 		t.Fatal(err)
 	}

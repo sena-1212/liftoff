@@ -37,6 +37,31 @@ func (f *fixture) runningCommand() (queue.Job, string) {
 	return *job, id
 }
 
+type retryLog struct {
+	bytes.Buffer
+	retry chan struct{}
+}
+
+func (l *retryLog) Write(data []byte) (int, error) {
+	n, err := l.Buffer.Write(data)
+	if bytes.Contains(data, []byte("retrying")) {
+		select {
+		case l.retry <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func (l *retryLog) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-l.retry:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no retry after DB failure")
+	}
+}
+
 type waited struct {
 	cmd queue.Command
 	err error
@@ -67,13 +92,13 @@ func receive(t *testing.T, ch <-chan waited) waited {
 // 명령을 기다리는 동안 DB 연결이 끊겼다 돌아오면 이어서 기다린다. 로그는 첫 실패와 복구만 남긴다.
 func TestWaitCommandSurvivesDBOutage(t *testing.T) {
 	f, proxy := newProxiedFixture(t)
-	var logs bytes.Buffer
+	logs := retryLog{retry: make(chan struct{}, 1)}
 	f.q.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	_, id := f.runningCommand()
 	got := f.wait(id, 0)
 
 	proxy.Cut()
-	time.Sleep(time.Second)
+	logs.wait(t)
 	if _, err := f.st.Pool().Exec(context.Background(),
 		`UPDATE commands SET status = 'finished', outcome = 'ok' WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
@@ -142,8 +167,10 @@ func TestWaitCommandReportsNotDeliveredWhenVoidingWasUnclear(t *testing.T) {
 	if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void' WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
+	logs := retryLog{retry: make(chan struct{}, 1)}
+	f.q.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	got := f.wait(id, time.Millisecond)
-	time.Sleep(time.Second)
+	logs.wait(t)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

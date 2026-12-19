@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sena-1212/liftoff/internal/webhook"
 )
 
 // App은 등록된 앱이다.
@@ -243,10 +245,10 @@ func (s *Store) SaveAccess(ctx context.Context, c AccessCheck, reason string) er
 		return err
 	}
 	defer tx.Rollback(ctx)
+	repoURL := "https://github.com/" + c.FullName
 	_, err = tx.Exec(ctx, `UPDATE apps SET access_checked_at=$2,access_lost_reason=NULLIF($3,''),
- github_installation_id=$4,repo_full_name=$5,repo_url='https://github.com/'||$5,
- repo_key=lower('https://github.com/'||$5)
- WHERE id=$1 AND (access_checked_at IS NULL OR access_checked_at<$2)`, c.AppID, c.Started, reason, c.InstallationID, c.FullName)
+ github_installation_id=$4,repo_full_name=$5,repo_url=$6,repo_key=$7
+ WHERE id=$1 AND (access_checked_at IS NULL OR access_checked_at<$2)`, c.AppID, c.Started, reason, c.InstallationID, c.FullName, repoURL, webhook.RepoKey(repoURL))
 	if err != nil {
 		return err
 	}

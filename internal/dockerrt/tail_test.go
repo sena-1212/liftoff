@@ -56,8 +56,13 @@ func TestOutputTailCapacityAndUTF8Boundary(t *testing.T) {
 		for range size / len(chunk) {
 			tail.Write(chunk)
 		}
-		if cap(tail.buf) != outputTailBytes || tail.size != min(outputTailBytes, size) {
-			t.Fatalf("after %d bytes, buffer size = %d, capacity = %d", size, tail.size, cap(tail.buf))
+		tail.Write([]byte("end"))
+		want := strings.Repeat("a", min(size, outputTailBytes-3)) + "end"
+		if size+3 > outputTailBytes {
+			want = "..." + want
+		}
+		if got := tail.String(); got != want {
+			t.Fatalf("after %d bytes, tail = %q, want %q", size, got, want)
 		}
 	}
 	var tail outputTail

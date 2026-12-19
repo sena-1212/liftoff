@@ -77,7 +77,14 @@ func TestRunnerExternalBuildSurvivesServerLoss(t *testing.T) {
 	if !b.has(&b.uncanceled, interrupted) {
 		t.Fatal("the old build was canceled, want it to succeed before the server notices the lost turn")
 	}
-	time.Sleep(500 * time.Millisecond)
+	f.eventually("the old server exits", func() bool {
+		select {
+		case <-f.done:
+			return true
+		default:
+			return false
+		}
+	})
 	assertInterruptedBuild(t, f, app, interrupted, next)
 	if got := len(b.requests()); got != 3 {
 		t.Fatalf("got %d builds, want 3", got)
@@ -150,7 +157,7 @@ func TestRunnerShutdownDuringExternalBuild(t *testing.T) {
 			if tc.ignoreCancel {
 				release()
 				f.eventually("the canceled build returns", func() bool { return b.has(&b.returned, id) })
-				time.Sleep(500 * time.Millisecond)
+				f.eventually("the old server exits", exited)
 			}
 			assertInterruptedBuild(t, f, app, id, first)
 		})

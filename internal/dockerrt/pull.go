@@ -25,7 +25,7 @@ func (r *Runtime) EnsureImage(ctx context.Context, ref string) error {
 	if _, err := r.cli.ImageInspect(ctx, ref); err == nil {
 		return nil
 	} else if !errdefs.IsNotFound(err) {
-		return imagePullError("inspect local image", err)
+		return r.pullFailure(ctx, "inspect local image", err, "")
 	}
 
 	auth, anonymousReason, err := readRegistryAuth(r.RegistryConfig, ref)
@@ -34,9 +34,9 @@ func (r *Runtime) EnsureImage(ctx context.Context, ref string) error {
 	}
 	response, err := r.cli.ImagePull(ctx, ref, client.ImagePullOptions{RegistryAuth: auth})
 	if err != nil {
-		err = imagePullError("request Docker pull", err)
+		err = r.pullFailure(ctx, "request Docker pull", err, auth)
 	} else if err = response.Wait(ctx); err != nil {
-		err = imagePullError("wait for Docker pull", err)
+		err = r.pullFailure(ctx, "wait for Docker pull", err, auth)
 	}
 	if err != nil && anonymousReason != "" {
 		return fmt.Errorf("%w (%s)", err, anonymousReason)
@@ -102,6 +102,36 @@ var (
 
 func pullWord(word string) *regexp.Regexp {
 	return regexp.MustCompile(`(?:^|[\s:"'(])` + word + `(?:$|[\s:,."')])`)
+}
+
+// Docker 원문은 인증 정보를 제거한 뒤 에이전트 로그에만 남긴다.
+var (
+	pullUserInfo      = regexp.MustCompile(`(https?://)[^/\s]+@`)
+	pullQuery         = regexp.MustCompile(`(https?://[^?\s]+)\?[^\s]+`)
+	pullAuthorization = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s]+`)
+)
+
+func (r *Runtime) pullFailure(ctx context.Context, action string, err error, header string) error {
+	if r.log != nil {
+		message := pullUserInfo.ReplaceAllString(err.Error(), "${1}[redacted]@")
+		message = pullQuery.ReplaceAllString(message, "${1}?[redacted]")
+		message = pullAuthorization.ReplaceAllString(message, "${1} [redacted]")
+		if header != "" {
+			auth, decodeErr := authconfig.Decode(header)
+			if decodeErr != nil {
+				message = "[redacted]"
+			} else {
+				raw := base64.StdEncoding.EncodeToString([]byte(auth.Username + ":" + auth.Password))
+				for _, secret := range []string{header, raw, auth.Password, auth.Username, auth.IdentityToken, auth.RegistryToken} {
+					if secret != "" {
+						message = strings.ReplaceAll(message, secret, "[redacted]")
+					}
+				}
+			}
+		}
+		r.log.WarnContext(ctx, action, "error", message)
+	}
+	return imagePullError(action, err)
 }
 
 // imagePullError는 인증 값을 담을 수 있는 Docker와 레지스트리의 원문을 보고하지 않는다.

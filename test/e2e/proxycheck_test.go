@@ -114,7 +114,7 @@ func TestProxyUnreadableHoldsQueuedWork(t *testing.T) {
 	t.Cleanup(func() { tryDocker("start", s.proxyName()) })
 	v2 := repo.commit("second")
 	id := s.push(repo, v2)
-	time.Sleep(8 * time.Second) // 점검이 여러 번 돈다
+	s.waitChecks(app, 3)
 	if got := s.record(app, id); got.Status != "queued" {
 		t.Fatalf("deployment is %s while the proxy cannot be read, want queued", got.Status)
 	}
@@ -213,8 +213,8 @@ func TestProxyMismatchIsShownNotFixed(t *testing.T) {
 
 	eventually(t, 30*time.Second, "the history to show the proxy mismatch", func() bool { return s.proxyMismatch(app) })
 	records := s.history(app)
-	time.Sleep(5 * time.Second) // 점검이 여러 번 돈다
-	s.wantAnswer(app, v1, a)    // 대상은 자동으로 바뀌지 않는다
+	s.waitChecks(app, 3)
+	s.wantAnswer(app, v1, a) // 대상은 자동으로 바뀌지 않는다
 	if !s.proxyMismatch(app) || !s.record(app, b).Serving || len(s.history(app)) != len(records) {
 		t.Fatalf("while mismatched: mismatch %t, recorded serving %t, %d records (were %d)",
 			s.proxyMismatch(app), s.record(app, b).Serving, len(s.history(app)), len(records))

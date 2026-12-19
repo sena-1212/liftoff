@@ -215,7 +215,7 @@ func TestRunnerRollbackCancelsExternalBuild(t *testing.T) {
 			if got := b.has(&b.uncanceled, third); got != tc.unaware {
 				t.Fatalf("the build ended with a live context = %t, want %t", got, tc.unaware)
 			}
-			time.Sleep(500 * time.Millisecond) // 늦은 결과로 무언가를 한다면 할 시간을 준다
+			f.waitReleased(app)
 
 			if got := len(b.requests()); got != 3 {
 				t.Fatalf("%d builds, want 3: a rollback must not build", got)
@@ -366,8 +366,6 @@ func TestRunnerRetriesRegistryPruneAfterInterval(t *testing.T) {
 
 // 에이전트가 정리 명령을 가져가지 않았으면 레지스트리도 정리하지 않고, 정리한 것으로 적지 않는다(다음 점검에서 정리한다).
 func TestRunnerSkipsRegistryPruneWhenAgentPruneIsNotDelivered(t *testing.T) {
-	// 전달 기한은 명령을 만든 때부터 잰다. 그때를 밖에서 알 수 없어 차례가 놓일 때까지 기한만큼씩 시계를 민다.
-	// 기한이 짧아 그동안 민 시간은 에이전트 연결 기한과 점검 주기에 한참 못 미친다.
 	const deliverWithin = 10 * time.Millisecond
 	f, images := startRunnerWithImages(t, true, func(r *Runner) {
 		r.deliverWithin = deliverWithin
@@ -378,8 +376,9 @@ func TestRunnerSkipsRegistryPruneWhenAgentPruneIsNotDelivered(t *testing.T) {
 	// 전환을 끝낸 뒤로 에이전트가 폴링을 멈춘다. 서버에는 연결돼 있고 남은 자리를 모르는 에이전트로 남는다.
 	f.agent.set(func(fa *fakeAgent) { fa.starveOnSwitch = starveUnknown })
 	id := f.push(app)
+	f.eventually("deployment succeeds", func() bool { return f.status(id) == "succeeded" })
+	f.expireUndelivered(app, deliverWithin)
 	f.eventually("the deployment succeeds and its turn gives up on the undelivered prune", func() bool {
-		f.clock.Advance(deliverWithin)
 		return f.status(id) == "succeeded" && f.turnsEnded(app) > 0
 	})
 	if got := images.got(); len(got) != 0 {
@@ -419,7 +418,7 @@ func TestRunnerSkipsRegistryPruneAfterLosingTheTurn(t *testing.T) {
 		defer f.agent.mu.Unlock()
 		return slices.ContainsFunc(f.agent.refused, func(cmd queue.Command) bool { return cmd.Kind == queue.CommandPrune })
 	})
-	time.Sleep(time.Second) // Runner가 무효가 된 명령을 알아채고 다음 일을 할 시간을 준다
+	f.waitReleased(app)
 	if got := images.got(); len(got) != 0 {
 		t.Fatalf("registry prunes = %+v after the turn was lost, want none", got)
 	}

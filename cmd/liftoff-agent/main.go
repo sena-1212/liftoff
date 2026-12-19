@@ -11,7 +11,6 @@ import (
 	"math"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -90,6 +89,7 @@ func run(logger *slog.Logger) error {
 	}
 	runtime := dockerrt.NewRuntime(cli, proxyContainer, limits, logger.With("component", "docker"))
 	runtime.RegistryConfig = os.Getenv("LIFTOFF_REGISTRY_CONFIG")
+	runtime.AllowPrivilegeEscalation = os.Getenv("LIFTOFF_APP_ALLOW_PRIVILEGE_ESCALATION") == "true"
 	a := &agent.Agent{
 		Server:        agent.NewHTTPServer(serverURL, os.Getenv("LIFTOFF_AGENT_TOKEN")),
 		Builder:       builder,
@@ -107,19 +107,7 @@ func run(logger *slog.Logger) error {
 		Log:           logger.With("component", "agent"),
 	}
 
-	// 시험 전용: 이 폴더에 중단 지점 이름의 파일이 있는 동안 그 지점에서 멈춘다.
-	if dir := os.Getenv("LIFTOFF_TEST_HOLD_DIR"); dir != "" {
-		logger.Warn("test hold points are enabled: commands stop while a hold file exists", "dir", dir)
-		a.Hold = func(ctx context.Context, point string) {
-			for ctx.Err() == nil {
-				if _, err := os.Stat(filepath.Join(dir, point)); err != nil {
-					return
-				}
-				time.Sleep(100 * time.Millisecond)
-			}
-		}
-	}
-
+	configureHolds(a, logger)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	warnDockerCPUCapacity(ctx, logger, cli, limits.NanoCPUs)

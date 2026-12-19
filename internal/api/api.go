@@ -24,10 +24,11 @@ type Server struct {
 	store *store.Store
 	// logins는 로그인 콜백이 사용자·토큰·세션을 저장하는 곳이다. 운영에서는 store다.
 	// 시험이 단계별 저장 실패를 내려고 다른 구현을 넣는다.
-	logins           loginStore
-	queue            *queue.Queue
-	webhookSecret    []byte
-	AppWebhookSecret []byte
+	logins                                          loginStore
+	queue                                           *queue.Queue
+	webhookSecret                                   []byte
+	AppWebhookSecret                                []byte
+	PreviousWebhookSecret, PreviousAppWebhookSecret []byte
 	// operatorTokenHash는 관리 경로가 받는 운영자 토큰의 SHA-256 값이다. 토큰 값 자체는 두지 않는다.
 	operatorTokenHash []byte
 	log               *slog.Logger
@@ -61,11 +62,11 @@ type Server struct {
 
 // New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
 // operatorToken이 비어 있으면 관리 경로는 모든 요청을 거부한다.
-func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *slog.Logger) *Server {
+func New(st *store.Store, q *queue.Queue, webhookSecret []byte, operatorToken string, logger *slog.Logger) *Server {
 	return &Server{
 		store:             st,
 		logins:            st,
-		queue:             queue.New(st, "api"),
+		queue:             q,
 		webhookSecret:     webhookSecret,
 		operatorTokenHash: hashOperatorToken(operatorToken),
 		log:               logger,
@@ -97,7 +98,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", s.handleAgentGrant)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)
 	mux.Handle("/api/", s.webAPI())
-	return s.logRequests(mux)
+	// 에이전트의 폴링 제한(10초)과 웹훅 본문 읽기 제한(20초)보다 길게 둔다.
+	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	}))
 }
 
 // webAPI는 화면이 부르는 /api/ 경로다. 쿠키로 인증하므로, 다른 출처의 화면이 사용자 몰래 보낸 변경 요청을 거절한다.

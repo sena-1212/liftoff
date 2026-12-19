@@ -6,8 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sena-1212/liftoff/internal/agent"
-	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
@@ -48,7 +47,7 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req agent.PollRequest
+	var req protocol.PollRequest
 	if !decodeAgentRequest(w, r, &req) {
 		return
 	}
@@ -57,18 +56,14 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 남은 자리를 알리지 않는 옛 에이전트에는 지금처럼 넘긴다(nil).
-	var capacity *queue.Capacity
-	if req.Capacity != nil {
-		capacity = &queue.Capacity{Commands: req.Capacity.Commands, Builds: req.Capacity.Builds}
-	}
-	commands, err := s.queue.Poll(r.Context(), machine, req.InstanceID, req.Running, capacity)
+	commands, err := s.queue.Poll(r.Context(), machine, req.InstanceID, req.Running, req.Capacity)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	resp := agent.PollResponse{Commands: make([]agent.CommandMessage, 0, len(commands))}
+	resp := protocol.PollResponse{Commands: make([]protocol.CommandMessage, 0, len(commands))}
 	for _, c := range commands {
-		resp.Commands = append(resp.Commands, agent.CommandMessage{ID: c.ID, Kind: string(c.Kind), Payload: c.Payload})
+		resp.Commands = append(resp.Commands, protocol.CommandMessage{ID: c.ID, Kind: string(c.Kind), Payload: c.Payload})
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -78,7 +73,7 @@ func (s *Server) handleAgentGrant(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req agent.GrantRequest
+	var req protocol.GrantRequest
 	if !decodeAgentRequest(w, r, &req) {
 		return
 	}
@@ -91,7 +86,7 @@ func (s *Server) handleAgentGrant(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, agent.GrantResponse{Granted: granted})
+	writeJSON(w, http.StatusOK, protocol.GrantResponse{Granted: granted})
 }
 
 func (s *Server) handleAgentResult(w http.ResponseWriter, r *http.Request) {
@@ -99,12 +94,12 @@ func (s *Server) handleAgentResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req agent.ResultRequest
+	var req protocol.ResultRequest
 	if !decodeAgentRequest(w, r, &req) {
 		return
 	}
 	switch req.Outcome {
-	case agent.OutcomeOK, agent.OutcomeFailed, agent.OutcomeUnknown:
+	case protocol.OutcomeOK, protocol.OutcomeFailed, protocol.OutcomeUnknown:
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_request", "outcome must be ok, failed or unknown")
 		return

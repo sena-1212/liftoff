@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ func TestEnsureImageUsesLocalDigest(t *testing.T) {
 func TestEnsureImageReloadsAuthAndWaitsForPull(t *testing.T) {
 	const user = "test-user"
 	passwords := []string{"first:test-password", "second:test-password"}
+	var logs strings.Builder
 	var pulls atomic.Int32
 	config := filepath.Join(t.TempDir(), "config.json")
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
@@ -59,14 +61,14 @@ func TestEnsureImageReloadsAuthAndWaitsForPull(t *testing.T) {
 			fmt.Fprintln(w, `{"status":"pull started"}`)
 			if attempt == 0 {
 				raw := base64.StdEncoding.EncodeToString([]byte(user + ":" + passwords[attempt]))
-				fmt.Fprintf(w, `{"errorDetail":{"message":%q}}`, "unauthorized: "+user+" "+passwords[attempt]+" "+raw+" "+header)
+				fmt.Fprintf(w, `{"errorDetail":{"message":%q}}`, "unauthorized: "+user+" "+passwords[attempt]+" "+raw+" "+header+" https://hidden:credential@registry.example/path?sig=private Bearer secret-token")
 			}
 		default:
 			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	r := Runtime{cli: cli, RegistryConfig: config}
+	r := Runtime{cli: cli, RegistryConfig: config, log: slog.New(slog.NewTextHandler(&logs, nil))}
 	for attempt, password := range passwords {
 		auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
 		data := fmt.Sprintf(`{"auths":{"unrelated.example":{"auth":"wrong"},"registry.example:5000":{"auth":%q}}}`, auth)
@@ -78,12 +80,40 @@ func TestEnsureImageReloadsAuthAndWaitsForPull(t *testing.T) {
 		}
 		err := r.EnsureImage(t.Context(), pullTestRef)
 		if attempt == 0 {
+			if !strings.Contains(logs.String(), "unauthorized:") || !strings.Contains(logs.String(), "registry.example/path") {
+				t.Fatal("missing Docker diagnostic")
+			}
+			for _, secret := range []string{user, password, auth, "hidden", "credential", "private", "secret-token", "eyJ"} {
+				if strings.Contains(logs.String(), secret) {
+					t.Fatal("credentials in agent log")
+				}
+			}
 			if err == nil || err.Error() != "wait for Docker pull: registry authentication or access denied" {
 				t.Error("pull stream error did not become the expected credential-free failure")
 			}
 		} else if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestPullFailureLogHidesRegistryTokens(t *testing.T) {
+	const identity, bearer = "identity-token-value", "registry-token-value"
+	header, err := authconfig.Encode(registry.AuthConfig{IdentityToken: identity, RegistryToken: bearer, ServerAddress: "registry.example:5000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	r := Runtime{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	err = r.pullFailure(t.Context(), "pull image", errors.New("unauthorized: "+identity+" "+bearer), header)
+	if !strings.Contains(logs.String(), "unauthorized:") {
+		t.Fatal("missing Docker diagnostic")
+	}
+	if strings.Contains(logs.String(), identity) || strings.Contains(logs.String(), bearer) {
+		t.Fatal("registry token in agent log")
+	}
+	if err == nil || strings.Contains(err.Error(), identity) || strings.Contains(err.Error(), bearer) {
+		t.Error("pull failure did not become a token-free error")
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 // HTTPServer는 서버 API를 HTTP로 부른다. 에이전트가 먼저 연결하므로 에이전트는 수신 포트를 열지 않는다.
@@ -35,25 +37,25 @@ const defaultPollTimeout = 10 * time.Second
 
 var _ Server = (*HTTPServer)(nil)
 
-func (s *HTTPServer) Poll(ctx context.Context, req PollRequest) (PollResponse, error) {
+func (s *HTTPServer) Poll(ctx context.Context, req protocol.PollRequest) (protocol.PollResponse, error) {
 	timeout := s.PollTimeout
 	if timeout <= 0 {
 		timeout = defaultPollTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var resp PollResponse
+	var resp protocol.PollResponse
 	err := s.post(ctx, "/agent/v1/poll", req, &resp)
 	return resp, err
 }
 
-func (s *HTTPServer) Grant(ctx context.Context, commandID string, req GrantRequest) (GrantResponse, error) {
-	var resp GrantResponse
+func (s *HTTPServer) Grant(ctx context.Context, commandID string, req protocol.GrantRequest) (protocol.GrantResponse, error) {
+	var resp protocol.GrantResponse
 	err := s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/grant", req, &resp)
 	return resp, err
 }
 
-func (s *HTTPServer) Result(ctx context.Context, commandID string, req ResultRequest) error {
+func (s *HTTPServer) Result(ctx context.Context, commandID string, req protocol.ResultRequest) error {
 	return s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/result", req, nil)
 }
 

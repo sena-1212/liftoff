@@ -52,7 +52,7 @@ func newServerWithDSN(t *testing.T) (*httptest.Server, string) {
 }
 
 func newEnabledDeployLatestServer(st *store.Store, logger *slog.Logger) *httptest.Server {
-	server := api.New(st, []byte(testSecret), testOperatorToken, logger)
+	server := api.New(st, queue.New(st, "api"), []byte(testSecret), testOperatorToken, logger)
 	server.DeployLatestEnabled = true
 	return httptest.NewServer(server.Handler())
 }
@@ -60,7 +60,7 @@ func newEnabledDeployLatestServer(st *store.Store, logger *slog.Logger) *httptes
 func TestDeployLatestDisabled(t *testing.T) {
 	st, _ := storetest.New(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httptest.NewServer(api.New(st, []byte(testSecret), testOperatorToken, logger).Handler())
+	server := httptest.NewServer(api.New(st, queue.New(st, "api"), []byte(testSecret), testOperatorToken, logger).Handler())
 	defer server.Close()
 	status, body := postJSON(t, server.URL+"/apps/blog/deployments", "")
 	if status != http.StatusServiceUnavailable || errorCode(body) != "deploy_latest_disabled" {
@@ -174,7 +174,7 @@ func TestGetAppHost(t *testing.T) {
 		{"mainship.site", "blog.mainship.site"},
 	} {
 		t.Run(c.want, func(t *testing.T) {
-			server := api.New(st, []byte(testSecret), testOperatorToken, logger)
+			server := api.New(st, queue.New(st, "api"), []byte(testSecret), testOperatorToken, logger)
 			server.AppDomain = c.domain
 			srv := httptest.NewServer(server.Handler())
 			defer srv.Close()

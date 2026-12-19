@@ -1,9 +1,11 @@
 package appaccess
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -117,7 +119,7 @@ func TestAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := Worker{Store: st, App: github.App{Login: github.Login{APIURL: srv.URL}, PrivateKey: key}}
+	worker := Worker{Log: slog.Default(), Store: st, App: github.App{Login: github.Login{APIURL: srv.URL}, PrivateKey: key}}
 	p := queue.Pending{Kind: store.KindAuto, OwnerID: user.ID, Branch: "main", AccessCheck: store.AccessCheck{AppID: a.ID, RepoID: 2, InstallationID: 3, FullName: "o/r"}}
 	check := func(mode string) queue.Decision {
 		state.Store(mode)
@@ -254,5 +256,37 @@ func TestRetryDelayIsNeverZero(t *testing.T) {
 		if d := retryDelay(0, err, time.Minute); d != time.Second {
 			t.Fatal(after, d)
 		}
+	}
+}
+
+// recordHandler는 남긴 문구를 모으고 첫 기록에서 cancel을 부른다.
+type recordHandler struct {
+	cancel   context.CancelFunc
+	messages *[]string
+}
+
+func (h recordHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h recordHandler) Handle(_ context.Context, r slog.Record) error {
+	*h.messages = append(*h.messages, r.Message)
+	h.cancel()
+	return nil
+}
+func (h recordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h recordHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestWorkerWithoutLogUsesDefaultLogger(t *testing.T) {
+	st, _ := storetest.New(t)
+	st.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var messages []string
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(slog.New(recordHandler{cancel: cancel, messages: &messages}))
+
+	// 닫힌 DB로 확인을 가져오지 못하면 오류를 남기고, 기록이 cancel을 불러 Run이 끝난다.
+	Worker{Store: st}.Run(ctx)
+	if len(messages) == 0 || messages[0] != "저장소 접근 확인 실패" {
+		t.Fatalf("default logger messages = %q", messages)
 	}
 }

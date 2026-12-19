@@ -22,6 +22,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 func dockerAPI(t *testing.T, handler http.HandlerFunc) *client.Client {
@@ -103,6 +104,7 @@ func testStartContainer(t *testing.T, port int, wantEnv []string) {
 			host := opts.HostConfig
 			if host == nil || host.NetworkMode != "blog-net" || host.Memory != limits.Memory || host.MemorySwap != limits.Memory ||
 				host.NanoCPUs != limits.NanoCPUs || host.PidsLimit == nil || *host.PidsLimit != limits.Pids ||
+				host.Init != nil || !slices.Contains(host.SecurityOpt, "no-new-privileges") ||
 				host.RestartPolicy.Name != container.RestartPolicyUnlessStopped || opts.NetworkingConfig != nil {
 				t.Errorf("container create options = %+v", host)
 			}
@@ -118,6 +120,34 @@ func testStartContainer(t *testing.T, port int, wantEnv []string) {
 	err := r.Start(t.Context(), deploy.ContainerSpec{Port: port, AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"})
 	if err != nil || lists != 2 || !strings.Contains(logs.String(), "example Docker warning") {
 		t.Fatalf("Start() = %v, network lists = %d, logs = %q", err, lists, logs.String())
+	}
+}
+
+func TestStartCanAllowPrivilegeEscalation(t *testing.T) {
+	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method + " " + req.URL.Path {
+		case "GET /networks":
+			json.NewEncoder(w).Encode([]network.Summary{{ID: "blog-net", Labels: map[string]string{LabelAppID: "42", LabelApp: "blog"}}})
+		case "POST /containers/create":
+			var opts container.CreateRequest
+			if err := json.NewDecoder(req.Body).Decode(&opts); err != nil {
+				t.Error(err)
+			}
+			if opts.HostConfig == nil || slices.Contains(opts.HostConfig.SecurityOpt, "no-new-privileges") {
+				t.Errorf("container create options = %+v", opts.HostConfig)
+			}
+			fmt.Fprint(w, `{"Id":"blog-1"}`)
+		case "POST /containers/blog-1/start":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	r := NewRuntime(cli, "proxy", Limits{Pids: 1}, slog.New(slog.DiscardHandler))
+	r.AllowPrivilegeEscalation = true
+	if err := r.Start(t.Context(), deploy.ContainerSpec{AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -251,7 +281,7 @@ func TestPruneImages(t *testing.T) {
 
 func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 	var granted, sent atomic.Bool
-	result := make(chan agent.ResultRequest, 1)
+	result := make(chan protocol.ResultRequest, 1)
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
 		case "POST /agent/v1/poll":
@@ -261,9 +291,10 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"commands":[{"id":"prune","kind":"prune","payload":{"app_id":42,"app_name":"blog","keep":["sha256:keep"]}}]}`)
 		case "POST /agent/v1/commands/prune/grant":
+			granted.Store(true) // 허락할 때 생긴 이미지는 미리 정한 삭제 후보에 없다.
 			fmt.Fprint(w, `{"granted":true}`)
 		case "POST /agent/v1/commands/prune/result":
-			var got agent.ResultRequest
+			var got protocol.ResultRequest
 			if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
 				t.Error(err)
 			}
@@ -286,12 +317,6 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	a := &agent.Agent{
 		Server: agent.NewHTTPServer(cli.DaemonHost(), ""), ImagePruner: NewRuntime(cli, "proxy", Limits{}, log), Log: log,
-		Hold: func(_ context.Context, point string) {
-			if point == "granted" {
-				// 허락 응답 뒤 새 라벨 이미지가 생긴다. 허락 전에 정한 후보가 아니므로 지우지 않는다.
-				granted.Store(true)
-			}
-		},
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	done := make(chan struct{})
@@ -299,8 +324,8 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	select {
 	case got := <-result:
-		var images agent.PruneResult
-		if err := json.Unmarshal(got.Result, &images); err != nil || got.Outcome != agent.OutcomeOK ||
+		var images protocol.PruneResult
+		if err := json.Unmarshal(got.Result, &images); err != nil || got.Outcome != protocol.OutcomeOK ||
 			!slices.Equal(images.Removed, []string{"sha256:old"}) || !granted.Load() {
 			t.Fatalf("prune result = %+v, images = %+v, decode error = %v", got, images, err)
 		}
@@ -314,9 +339,9 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 // Docker에 닿지 못하면 오류다.
 func TestStateMapsDockerStatus(t *testing.T) {
 	cases := map[string]string{
-		"running": agent.ContainerRunning, "paused": agent.ContainerPaused, "restarting": agent.ContainerRestarting,
-		"exited": agent.ContainerStopped, "created": agent.ContainerStopped, "dead": agent.ContainerDead,
-		"removing": agent.ContainerRemoving,
+		"running": protocol.ContainerRunning, "paused": protocol.ContainerPaused, "restarting": protocol.ContainerRestarting,
+		"exited": protocol.ContainerStopped, "created": protocol.ContainerStopped, "dead": protocol.ContainerDead,
+		"removing": protocol.ContainerRemoving,
 	}
 	for status, want := range cases {
 		t.Run(status, func(t *testing.T) {
@@ -337,7 +362,7 @@ func TestStateMapsDockerStatus(t *testing.T) {
 			http.Error(w, `{"message":"No such container: blog-1"}`, http.StatusNotFound)
 		})
 		r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if got, err := r.State(t.Context(), "blog-1"); err != nil || got != agent.ContainerMissing {
+		if got, err := r.State(t.Context(), "blog-1"); err != nil || got != protocol.ContainerMissing {
 			t.Fatalf("State() = %q, %v; want missing", got, err)
 		}
 	})

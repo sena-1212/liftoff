@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
@@ -45,7 +45,7 @@ type fakeAgent struct {
 	// targetUnknown이 참이면 조회는 되지만 프록시의 대상을 읽지 못했다고 답한다.
 	targetUnknown bool
 	// restart가 있으면 restart 명령의 결과를 정한다(ok가 false면 실패로 답한다). 없으면 시작해 running이 된다.
-	restart func(container string) (result agent.RestartResult, ok bool)
+	restart func(container string) (result protocol.RestartResult, ok bool)
 	// restartUnknown이 참이면 restart를 허락받은 뒤 결과를 unknown으로 알린다(Docker 시작이 답하지 않은 것).
 	restartUnknown bool
 	// loseSwitch가 참이면 전환을 허락받은 뒤 대상을 바꾸지 않고 결과를 unknown으로 알린다(전환 호출을 잃은 것).
@@ -58,6 +58,8 @@ type fakeAgent struct {
 	failNextObserve bool
 	// pruneFails가 참이면 이미지 정리를 실패로 답한다.
 	pruneFails bool
+	// deliveryClock은 전달과 다음 폴링의 보고 시각을 구별해야 하는 시험에서만 쓴다.
+	deliveryClock *storetest.Clock
 	// beforeGrant가 있으면 명령을 가져간 뒤 허락을 요청하기 전에 부른다.
 	beforeGrant func(cmd queue.Command)
 	// dropResponse가 있으면 폴링으로 받은 명령마다 부르고, 하나라도 참이면 그 응답을 통째로 버린다(응답 유실).
@@ -199,10 +201,13 @@ func (a *fakeAgent) pollOnce(ctx context.Context) ([]queue.Command, error) {
 	}
 	cmds, err := a.q.Poll(ctx, a.machine, "fake-agent", ids, capacity)
 	a.mu.Lock()
-	drop := a.dropResponse
+	drop, clock := a.dropResponse, a.deliveryClock
 	a.mu.Unlock()
 	if drop != nil && slices.ContainsFunc(cmds, drop) {
 		return nil, err
+	}
+	if len(cmds) > 0 && clock != nil {
+		clock.Advance(time.Microsecond)
 	}
 	return cmds, err
 }
@@ -236,7 +241,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		a.mu.Unlock()
 	}()
 	if cmd.Kind.NeedsGrant() {
-		info, _ := json.Marshal(agent.SwitchGrantInfo{ProxyInstance: fakeProxy, DrainTimeout: drainTimeout})
+		info, _ := json.Marshal(protocol.SwitchGrantInfo{ProxyInstance: fakeProxy, DrainTimeout: drainTimeout})
 		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", "", info)
 		if err != nil || !granted {
 			a.mu.Lock()
@@ -264,7 +269,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 				return
 			}
 		}
-		built := agent.BuildResult{}
+		built := protocol.BuildResult{}
 		if req.CommitSHA == "" && req.AppName != "legacy" {
 			built.CommitSHA = fakeBranchHead
 		}
@@ -278,7 +283,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		}
 		result = built
 	case queue.CommandSwitch, queue.CommandRegister:
-		var req agent.SwitchPayload
+		var req protocol.SwitchPayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
 		if a.loseSwitch {
@@ -299,10 +304,10 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 				t.Errorf("starve: %v", err)
 			}
 		}
-		result = agent.SwitchResult{Call: deploy.CallSucceeded, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
+		result = protocol.SwitchResult{Call: deploy.CallSucceeded, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
 			TargetKnown: true, Target: req.Container}
 	case queue.CommandObserve:
-		var req agent.ObservePayload
+		var req protocol.ObservePayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
 		fails := a.observeFails || a.failNextObserve
@@ -320,13 +325,13 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		if !targetKnown {
 			target = ""
 		}
-		res := agent.ObserveResult{SwitchResult: agent.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
+		res := protocol.ObserveResult{SwitchResult: protocol.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
 		if req.InspectContainer != "" && known {
-			res.Container = &agent.ContainerStatus{State: state}
+			res.Container = &protocol.ContainerStatus{State: state}
 		}
 		result = res
 	case queue.CommandRestart:
-		var req agent.RestartPayload
+		var req protocol.RestartPayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
 		hook, unknown := a.restart, a.restartUnknown
@@ -335,12 +340,12 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 			a.finish(ctx, t, cmd, queue.OutcomeUnknown, "docker start did not answer", nil)
 			return
 		}
-		res, ok := agent.RestartResult{Started: true, State: agent.ContainerRunning}, true
+		res, ok := protocol.RestartResult{Started: true, State: protocol.ContainerRunning}, true
 		if hook != nil {
 			res, ok = hook(req.Container)
 		} else {
 			a.mu.Lock()
-			a.containers[req.Container] = agent.ContainerRunning
+			a.containers[req.Container] = protocol.ContainerRunning
 			a.mu.Unlock()
 		}
 		if !ok {
@@ -349,13 +354,13 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		}
 		result = res
 	case queue.CommandSweep:
-		var req agent.SweepPayload
+		var req protocol.SweepPayload
 		json.Unmarshal(cmd.Payload, &req)
-		result = agent.SweepResult{Removed: req.Remove, Absent: []string{}}
+		result = protocol.SweepResult{Removed: req.Remove, Absent: []string{}}
 	case queue.CommandPrune:
-		var req agent.PrunePayload
+		var req protocol.PrunePayload
 		json.Unmarshal(cmd.Payload, &req)
-		res := agent.PruneResult{Removed: []string{}, InUse: []string{}}
+		res := protocol.PruneResult{Removed: []string{}, InUse: []string{}}
 		a.mu.Lock()
 		if a.pruneFails {
 			outcome, reason = queue.OutcomeFailed, "docker refused"
@@ -611,7 +616,7 @@ func (f *runnerFixture) startedOrSwitched(app store.App, id int64) bool {
 		}
 	}
 	for _, cmd := range f.agent.commandsOf(queue.CommandSwitch, app.Name) {
-		if payloadOf[agent.SwitchPayload](f.t, cmd).DeploymentID == id {
+		if payloadOf[protocol.SwitchPayload](f.t, cmd).DeploymentID == id {
 			return true
 		}
 	}
@@ -652,7 +657,7 @@ func TestRunnerSwitchAndRegisterUseAppDomain(t *testing.T) {
 				if len(cmds) != 1 {
 					t.Fatalf("%s commands = %d, want 1", kind, len(cmds))
 				}
-				var req agent.SwitchPayload
+				var req protocol.SwitchPayload
 				if err := json.Unmarshal(cmds[0].Payload, &req); err != nil {
 					t.Fatal(err)
 				}
@@ -776,7 +781,6 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 	f.eventually("c is checked while a is deploying", func() bool {
 		return len(f.agent.answeredOf(queue.CommandObserve, c.Name, queue.OutcomeOK)) > checksOfC
 	})
-	time.Sleep(time.Second)
 	if got := f.status(aID); got != "running" {
 		t.Fatalf("the deployment of a is %s, want running", got)
 	}
@@ -830,8 +834,6 @@ func TestRunnerSkipsMachineWithoutFreeSlots(t *testing.T) {
 // 남은 자리를 알린 뒤 차례를 잡기 전에 자리가 찼거나 보고가 늦어, 에이전트가 점검 명령을 가져가지 않으면 기한 뒤 그 명령을
 // 무효로 하고 차례를 재시도 간격과 대기 사유와 함께 놓는다(유지보수 자리를 쥐고 있지 않는다).
 func TestRunnerReleasesTurnWhenMaintenanceCommandIsNotTaken(t *testing.T) {
-	// 전달 기한은 명령을 만든 때부터 잰다. 그때를 밖에서 알 수 없어 차례가 놓일 때까지 기한만큼씩 시계를 민다.
-	// 기한이 짧아 그동안 민 시간은 에이전트 연결 기한에 한참 못 미친다.
 	const deliverWithin = 10 * time.Millisecond
 	f := startTimedRunner(t, func(r *Runner) { r.deliverWithin = deliverWithin; r.CheckInterval = time.Hour })
 	c := f.app("c")
@@ -847,8 +849,8 @@ func TestRunnerReleasesTurnWhenMaintenanceCommandIsNotTaken(t *testing.T) {
 	if cmds, err := f.agent.q.Poll(t.Context(), f.agent.machine, "fake-agent", nil, nil); err != nil || len(cmds) != 0 {
 		t.Fatalf("poll = %+v, %v, want no commands yet", cmds, err)
 	}
+	f.expireUndelivered(c, deliverWithin)
 	f.eventually("the check turn gives up on the undelivered command", func() bool {
-		f.clock.Advance(deliverWithin)
 		return f.turnsEnded(c) > turns
 	})
 	f.stop()
@@ -885,8 +887,6 @@ func TestRunnerReleasesTurnWhenMaintenanceCommandIsNotTaken(t *testing.T) {
 // 배포 뒤 정리 명령이 전달되지 않아도(남은 자리를 알리지 않아 명령은 만들어지지만 에이전트가 가져가지 않는다) 그 앱의
 // 다음 대기 배포는 재시도 간격 없이 곧바로 시작한다.
 func TestRunnerStartsNextDeploymentWhenPostDeploymentPruneIsNotTaken(t *testing.T) {
-	// 전달 기한은 명령을 만든 때부터 잰다. 그때를 밖에서 알 수 없어 차례가 놓일 때까지 기한만큼씩 시계를 민다.
-	// 기한이 짧아 그동안 민 시간은 에이전트 연결 기한에 한참 못 미친다.
 	const deliverWithin = 10 * time.Millisecond
 	f := startTimedRunner(t, func(r *Runner) { r.deliverWithin = deliverWithin; r.CheckInterval = time.Hour })
 	app := f.app("blog")
@@ -899,8 +899,9 @@ func TestRunnerStartsNextDeploymentWhenPostDeploymentPruneIsNotTaken(t *testing.
 	f.eventually("the first build is waiting at the gate", func() bool { return f.agent.building(first) })
 	next := f.push(app)
 	gate <- struct{}{}
+	f.eventually("first deployment succeeds", func() bool { return f.status(first) == "succeeded" })
+	f.expireUndelivered(app, deliverWithin)
 	f.eventually("the first deployment succeeds and its turn gives up on the undelivered prune", func() bool {
-		f.clock.Advance(deliverWithin)
 		return f.status(first) == "succeeded" && f.turnsEnded(app) > 0
 	})
 	// 시계가 멈춰 있어 재시도 간격이 걸렸다면 다음 배포는 시작하지 못한다.
@@ -996,12 +997,12 @@ func TestRunnerWaitsForDrainAfterLostSwitchResult(t *testing.T) {
 	<-f.done
 	removed := func() bool {
 		for _, cmd := range f.agent.commandsOf(queue.CommandRemove, app.Name) {
-			if payloadOf[agent.RemovePayload](t, cmd).Container == old {
+			if payloadOf[protocol.RemovePayload](t, cmd).Container == old {
 				return true
 			}
 		}
 		for _, cmd := range f.agent.commandsOf(queue.CommandSweep, app.Name) {
-			if slices.Contains(payloadOf[agent.SweepPayload](t, cmd).Remove, old) {
+			if slices.Contains(payloadOf[protocol.SweepPayload](t, cmd).Remove, old) {
 				return true
 			}
 		}
@@ -1018,4 +1019,17 @@ func TestRunnerWaitsForDrainAfterLostSwitchResult(t *testing.T) {
 	f.clock.Advance(time.Microsecond)
 	f.stop, f.done = f.startServer(&Runner{Queue: q, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond})
 	f.eventually("the old container is removed after draining", removed)
+}
+
+// 명령이 DB에 접수된 뒤에만 시계를 한 번 민다. 폴링 횟수는 에이전트의 연결 시한에 영향을 주지 않는다.
+func (f *runnerFixture) expireUndelivered(app store.App, within time.Duration) {
+	f.t.Helper()
+	f.eventually("a command awaits delivery", func() bool {
+		var pending bool
+		if err := f.st.Pool().QueryRow(f.t.Context(), "SELECT EXISTS (SELECT 1 FROM commands WHERE app_id=$1 AND status='pending')", app.ID).Scan(&pending); err != nil {
+			f.t.Fatal(err)
+		}
+		return pending
+	})
+	f.clock.Advance(within + time.Microsecond)
 }

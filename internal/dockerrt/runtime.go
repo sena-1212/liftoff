@@ -17,6 +17,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 const (
@@ -34,6 +35,8 @@ type Runtime struct {
 	limits         Limits
 	log            *slog.Logger
 	RegistryConfig string
+	// AllowPrivilegeEscalation은 운영자가 머신의 앱 컨테이너에서 no-new-privileges를 끌 때만 켠다.
+	AllowPrivilegeEscalation bool
 }
 
 // Limits는 개별 앱 컨테이너에 적용할 자원 한도다.
@@ -61,18 +64,23 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	if spec.Port > 0 {
 		env = []string{"PORT=" + strconv.Itoa(spec.Port)}
 	}
+	var securityOpt []string
+	if !r.AllowPrivilegeEscalation {
+		securityOpt = []string{"no-new-privileges"}
+	}
 	created, err := r.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: spec.Name,
 		Config: &container.Config{
 			Image: spec.Image,
 			Env:   env,
-			Labels: map[string]string{
+			Labels: resourceLabels(map[string]string{
 				LabelAppID:        appID,
 				LabelApp:          spec.AppName,
 				LabelDeploymentID: strconv.FormatInt(spec.DeploymentID, 10),
-			},
+			}),
 		},
 		HostConfig: &container.HostConfig{
+			SecurityOpt:   securityOpt,
 			NetworkMode:   container.NetworkMode(networkID),
 			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
 			Resources: container.Resources{
@@ -118,7 +126,7 @@ func (r *Runtime) appNetwork(ctx context.Context, appID, appName string) (string
 	name := fmt.Sprintf("liftoff-app-%s-%s", appID, appName)
 	created, err := r.cli.NetworkCreate(ctx, name, client.NetworkCreateOptions{
 		Driver: "bridge",
-		Labels: map[string]string{LabelAppID: appID, LabelApp: appName},
+		Labels: resourceLabels(map[string]string{LabelAppID: appID, LabelApp: appName}),
 	})
 	if errdefs.IsConflict(err) {
 		// 동시에 만든 네트워크라도 라벨이 맞을 때만 사용한다.
@@ -195,7 +203,7 @@ func attachedTo(info client.ContainerInspectResult, networkID, networkName strin
 }
 
 // PlanImagePrune은 허락을 받기 전에 삭제 후보의 ID를 정한다.
-func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (agent.PruneResult, error), error) {
+func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (protocol.PruneResult, error), error) {
 	id := strconv.FormatInt(appID, 10)
 	images, err := r.cli.ImageList(ctx, client.ImageListOptions{All: true, Filters: appLabelFilters(id, appName)})
 	if err != nil {
@@ -210,13 +218,13 @@ func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName strin
 			candidates = append(candidates, img)
 		}
 	}
-	return func(ctx context.Context) (agent.PruneResult, error) {
+	return func(ctx context.Context) (protocol.PruneResult, error) {
 		return r.pruneImages(ctx, appName, candidates)
 	}, nil
 }
 
-func (r *Runtime) pruneImages(ctx context.Context, appName string, candidates []image.Summary) (agent.PruneResult, error) {
-	res := agent.PruneResult{Removed: []string{}, InUse: []string{}}
+func (r *Runtime) pruneImages(ctx context.Context, appName string, candidates []image.Summary) (protocol.PruneResult, error) {
+	res := protocol.PruneResult{Removed: []string{}, InUse: []string{}}
 	containers, err := r.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return res, deploy.Failf("cannot list containers for image pruning: %v", err)
@@ -378,11 +386,11 @@ func (r *Runtime) paused(ctx context.Context, name string) pausedState {
 	return pausedNo
 }
 
-// State는 컨테이너의 상태를 Liftoff의 상태 값으로 돌려준다. 컨테이너가 없으면 agent.ContainerMissing이다.
+// State는 컨테이너의 상태를 Liftoff의 상태 값으로 돌려준다. 컨테이너가 없으면 protocol.ContainerMissing이다.
 func (r *Runtime) State(ctx context.Context, name string) (string, error) {
 	info, err := r.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
-		return agent.ContainerMissing, nil
+		return protocol.ContainerMissing, nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("inspect container %s: %w", name, err)
@@ -399,17 +407,17 @@ func (r *Runtime) State(ctx context.Context, name string) (string, error) {
 func containerState(status container.ContainerState) string {
 	switch status {
 	case container.StateRunning:
-		return agent.ContainerRunning
+		return protocol.ContainerRunning
 	case container.StatePaused:
-		return agent.ContainerPaused
+		return protocol.ContainerPaused
 	case container.StateRestarting:
-		return agent.ContainerRestarting
+		return protocol.ContainerRestarting
 	case container.StateCreated, container.StateExited:
-		return agent.ContainerStopped
+		return protocol.ContainerStopped
 	case container.StateDead:
-		return agent.ContainerDead
+		return protocol.ContainerDead
 	case container.StateRemoving:
-		return agent.ContainerRemoving
+		return protocol.ContainerRemoving
 	default:
 		return string(status)
 	}

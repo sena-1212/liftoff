@@ -79,3 +79,34 @@ func TestAppWebhook(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookSecretRotation(t *testing.T) {
+	for _, overlap := range []bool{true, false} {
+		srv, _, _ := newWebServer(t, func(s *Server) {
+			s.AppWebhookSecret = []byte("app")
+			if overlap {
+				s.PreviousAppWebhookSecret = []byte("old-app")
+				s.PreviousWebhookSecret = []byte("old-op")
+			}
+		})
+		for _, tc := range []struct{ path, current, previous string }{
+			{"/webhooks/github", "webhook-secret", "old-op"},
+			{"/webhooks/github-app", "app", "old-app"},
+		} {
+			for _, key := range []string{"webhook-secret", "app", "old-app", "old-op", ""} {
+				req := httptest.NewRequest("POST", tc.path, strings.NewReader("{}"))
+				req.Header.Set(webhook.HeaderEvent, "ping")
+				req.Header.Set(webhook.HeaderSignature, webhook.Sign([]byte(key), []byte("{}")))
+				w := httptest.NewRecorder()
+				srv.Config.Handler.ServeHTTP(w, req)
+				want := 401
+				if key == tc.current || overlap && key == tc.previous {
+					want = 200
+				}
+				if w.Code != want {
+					t.Errorf("%s overlap=%t key=%q: got %d, want %d", tc.path, overlap, key, w.Code, want)
+				}
+			}
+		}
+	}
+}

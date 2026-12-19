@@ -15,9 +15,10 @@ import (
 type Proxy struct {
 	upstream string
 
-	mu    sync.Mutex
-	state proxyState
-	conns map[net.Conn]struct{}
+	mu       sync.Mutex
+	state    proxyState
+	conns    map[net.Conn]struct{}
+	rejected chan struct{}
 }
 
 type proxyState int
@@ -55,6 +56,13 @@ func OpenProxied(t *testing.T, dsn string) (*store.Store, *Proxy) {
 // Cut은 열린 연결을 끊고 새 연결도 받자마자 끊는다.
 func (p *Proxy) Cut() { p.set(proxyCut, true) }
 
+// Rejected는 Cut 뒤 첫 새 연결을 거절하면 닫힌다.
+func (p *Proxy) Rejected() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rejected
+}
+
 // Stall은 연결을 열어 둔 채 아무것도 전달하지 않는다. 새 연결도 같다.
 func (p *Proxy) Stall() { p.set(proxyStalled, false) }
 
@@ -65,6 +73,9 @@ func (p *Proxy) set(state proxyState, closeOpen bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.state = state
+	if state == proxyCut {
+		p.rejected = make(chan struct{})
+	}
 	if closeOpen {
 		for c := range p.conns {
 			_ = c.Close()
@@ -111,6 +122,11 @@ func (p *Proxy) add(conns ...net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.state == proxyCut {
+		select {
+		case <-p.rejected:
+		default:
+			close(p.rejected)
+		}
 		return false
 	}
 	for _, c := range conns {

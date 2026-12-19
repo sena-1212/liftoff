@@ -366,7 +366,7 @@ func TestCrashedAppRestarts(t *testing.T) {
 	eventually(t, 30*time.Second, "the app to answer again", func() bool {
 		req, _ := http.NewRequest(http.MethodGet, proxyURL+"/", nil)
 		req.Host = host
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := appClient.Do(req)
 		if err != nil {
 			return false
 		}

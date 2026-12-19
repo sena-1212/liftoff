@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 // fakeStates는 컨테이너 상태를 이름별로 기억한다. 시작하면 running이 된다.
@@ -34,7 +36,7 @@ func (f *fakeStates) State(ctx context.Context, name string) (string, error) {
 	if state, ok := f.states[name]; ok {
 		return state, nil
 	}
-	return ContainerMissing, nil
+	return protocol.ContainerMissing, nil
 }
 
 func (f *fakeStates) StartStopped(ctx context.Context, name string) error {
@@ -44,7 +46,7 @@ func (f *fakeStates) StartStopped(ctx context.Context, name string) error {
 	if f.startErr != nil {
 		return f.startErr
 	}
-	f.states[name] = ContainerRunning
+	f.states[name] = protocol.ContainerRunning
 	return nil
 }
 
@@ -62,10 +64,10 @@ func TestObserveReportsContainerState(t *testing.T) {
 		inspect string
 		want    string // 빈 값이면 상태를 알리지 않는다
 	}{
-		{"running", &fakeStates{states: map[string]string{"liftoff-blog-1": ContainerRunning}}, "liftoff-blog-1", ContainerRunning},
-		{"stopped", &fakeStates{states: map[string]string{"liftoff-blog-1": ContainerStopped}}, "liftoff-blog-1", ContainerStopped},
-		{"missing", &fakeStates{states: map[string]string{}}, "liftoff-blog-1", ContainerMissing},
-		{"not asked", &fakeStates{states: map[string]string{"liftoff-blog-1": ContainerRunning}}, "", ""},
+		{"running", &fakeStates{states: map[string]string{"liftoff-blog-1": protocol.ContainerRunning}}, "liftoff-blog-1", protocol.ContainerRunning},
+		{"stopped", &fakeStates{states: map[string]string{"liftoff-blog-1": protocol.ContainerStopped}}, "liftoff-blog-1", protocol.ContainerStopped},
+		{"missing", &fakeStates{states: map[string]string{}}, "liftoff-blog-1", protocol.ContainerMissing},
+		{"not asked", &fakeStates{states: map[string]string{"liftoff-blog-1": protocol.ContainerRunning}}, "", ""},
 		{"cannot read", &fakeStates{readErr: errors.New("docker unreachable")}, "liftoff-blog-1", ""},
 		{"no state reader", nil, "liftoff-blog-1", ""},
 	}
@@ -77,10 +79,10 @@ func TestObserveReportsContainerState(t *testing.T) {
 				states = tc.states
 			}
 			a := quietAgent(server, states)
-			a.execute(t.Context(), command(t, "c", KindObserve, ObservePayload{AppName: "blog", InspectContainer: tc.inspect}))
+			a.execute(t.Context(), command(t, "c", protocol.KindObserve, protocol.ObservePayload{AppName: "blog", InspectContainer: tc.inspect}))
 			got := server.results["c"]
-			var res ObserveResult
-			if err := json.Unmarshal(got.Result, &res); err != nil || got.Outcome != OutcomeOK {
+			var res protocol.ObserveResult
+			if err := json.Unmarshal(got.Result, &res); err != nil || got.Outcome != protocol.OutcomeOK {
 				t.Fatalf("observe result = %+v (%v)", got, err)
 			}
 			if !res.TargetKnown || res.Target != "liftoff-blog-1" {
@@ -108,18 +110,18 @@ func TestRestartStartsOnlyStoppedContainer(t *testing.T) {
 		startErr    error
 		readAfter   error
 		wantOutcome string // 빈 값이면 결과를 보내지 않는다
-		want        RestartResult
+		want        protocol.RestartResult
 		wantStarted bool
 	}{
-		{"stopped", ContainerStopped, true, nil, nil, OutcomeOK, RestartResult{Started: true, State: ContainerRunning}, true},
-		{"started but not read", ContainerStopped, true, nil, errors.New("docker unreachable"), OutcomeOK, RestartResult{Started: true}, true},
-		{"running", ContainerRunning, true, nil, nil, OutcomeOK, RestartResult{State: ContainerRunning}, false},
-		{"paused", ContainerPaused, true, nil, nil, OutcomeOK, RestartResult{State: ContainerPaused}, false},
-		{"restarting", ContainerRestarting, true, nil, nil, OutcomeOK, RestartResult{State: ContainerRestarting}, false},
-		{"dead", ContainerDead, true, nil, nil, OutcomeOK, RestartResult{State: ContainerDead}, false},
-		{"removed before the grant", "", true, nil, nil, OutcomeOK, RestartResult{State: ContainerMissing}, false},
-		{"not granted", ContainerStopped, false, nil, nil, OutcomeFailed, RestartResult{}, false},
-		{"start fails", ContainerStopped, true, errors.New("docker unreachable"), nil, OutcomeUnknown, RestartResult{}, true},
+		{"stopped", protocol.ContainerStopped, true, nil, nil, protocol.OutcomeOK, protocol.RestartResult{Started: true, State: protocol.ContainerRunning}, true},
+		{"started but not read", protocol.ContainerStopped, true, nil, errors.New("docker unreachable"), protocol.OutcomeOK, protocol.RestartResult{Started: true}, true},
+		{"running", protocol.ContainerRunning, true, nil, nil, protocol.OutcomeOK, protocol.RestartResult{State: protocol.ContainerRunning}, false},
+		{"paused", protocol.ContainerPaused, true, nil, nil, protocol.OutcomeOK, protocol.RestartResult{State: protocol.ContainerPaused}, false},
+		{"restarting", protocol.ContainerRestarting, true, nil, nil, protocol.OutcomeOK, protocol.RestartResult{State: protocol.ContainerRestarting}, false},
+		{"dead", protocol.ContainerDead, true, nil, nil, protocol.OutcomeOK, protocol.RestartResult{State: protocol.ContainerDead}, false},
+		{"removed before the grant", "", true, nil, nil, protocol.OutcomeOK, protocol.RestartResult{State: protocol.ContainerMissing}, false},
+		{"not granted", protocol.ContainerStopped, false, nil, nil, protocol.OutcomeFailed, protocol.RestartResult{}, false},
+		{"start fails", protocol.ContainerStopped, true, errors.New("docker unreachable"), nil, protocol.OutcomeUnknown, protocol.RestartResult{}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,7 +131,7 @@ func TestRestartStartsOnlyStoppedContainer(t *testing.T) {
 			}
 			server := newFakeServer(tc.granted)
 			a := quietAgent(server, states)
-			a.execute(t.Context(), command(t, "c", KindRestart, RestartPayload{Container: "liftoff-blog-1", AppName: "blog"}))
+			a.execute(t.Context(), command(t, "c", protocol.KindRestart, protocol.RestartPayload{Container: "liftoff-blog-1", AppName: "blog"}))
 			got, reported := server.results["c"]
 			switch {
 			case tc.wantOutcome == "" && reported:
@@ -137,8 +139,8 @@ func TestRestartStartsOnlyStoppedContainer(t *testing.T) {
 			case tc.wantOutcome != "" && got.Outcome != tc.wantOutcome:
 				t.Fatalf("result = %+v, want %s", got, tc.wantOutcome)
 			}
-			if tc.wantOutcome == OutcomeOK {
-				var res RestartResult
+			if tc.wantOutcome == protocol.OutcomeOK {
+				var res protocol.RestartResult
 				if err := json.Unmarshal(got.Result, &res); err != nil || res != tc.want {
 					t.Fatalf("result = %s (%v), want %+v", got.Result, err, tc.want)
 				}
@@ -154,8 +156,8 @@ func TestRestartStartsOnlyStoppedContainer(t *testing.T) {
 func TestRestartWithoutStateReaderFails(t *testing.T) {
 	server := newFakeServer(true)
 	a := quietAgent(server, nil)
-	a.execute(t.Context(), command(t, "c", KindRestart, RestartPayload{Container: "liftoff-blog-1", AppName: "blog"}))
-	if got := server.results["c"]; got.Outcome != OutcomeFailed || len(server.grants) != 0 {
+	a.execute(t.Context(), command(t, "c", protocol.KindRestart, protocol.RestartPayload{Container: "liftoff-blog-1", AppName: "blog"}))
+	if got := server.results["c"]; got.Outcome != protocol.OutcomeFailed || len(server.grants) != 0 {
 		t.Fatalf("result = %+v, grants = %v", got, server.grants)
 	}
 }
@@ -182,11 +184,11 @@ func TestRestartRechecksProxyTarget(t *testing.T) {
 		{name: "target unreadable", err: errors.New("proxy unavailable")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			states := &fakeStates{states: map[string]string{container: ContainerStopped}}
+			states := &fakeStates{states: map[string]string{container: protocol.ContainerStopped}}
 			a := quietAgent(newFakeServer(true), states)
 			a.Proxy = restartTargetProxy{ProxyDriver: a.Proxy, target: tc.target, err: tc.err}
-			_, skipped, err := a.restart(t.Context(), command(t, "c", KindRestart,
-				RestartPayload{AppName: "blog", Container: container}))
+			_, skipped, err := a.restart(t.Context(), command(t, "c", protocol.KindRestart,
+				protocol.RestartPayload{AppName: "blog", Container: container}))
 			if skipped || (err != nil) != (tc.err != nil) || len(states.started) != 0 {
 				t.Fatalf("restart = skipped %v, error %v, started %v", skipped, err, states.started)
 			}
@@ -207,10 +209,10 @@ func (s *deadlineContainerStates) StartStopped(ctx context.Context, _ string) er
 func TestRestartStartUsesGrantDeadline(t *testing.T) {
 	const container = "liftoff-blog-1"
 	states := &deadlineContainerStates{
-		ContainerStates: &fakeStates{states: map[string]string{container: ContainerStopped}},
+		ContainerStates: &fakeStates{states: map[string]string{container: protocol.ContainerStopped}},
 	}
 	a := quietAgent(newFakeServer(true), states)
-	cmd := command(t, "c", KindRestart, RestartPayload{AppName: "blog", Container: container})
+	cmd := command(t, "c", protocol.KindRestart, protocol.RestartPayload{AppName: "blog", Container: container})
 	before := time.Now()
 	_, skipped, err := a.restart(t.Context(), cmd)
 	after := time.Now()

@@ -1,3 +1,4 @@
+// Package agent는 머신에서 명령을 받아 Docker와 프록시로 실행한다.
 package agent
 
 import (
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
 const (
@@ -43,17 +45,17 @@ func removeTimeout(stopTimeout time.Duration) time.Duration {
 }
 
 // abortSettleDelay는 새 컨테이너를 일시 정지한 뒤 프록시의 대상을 다시 읽기 전에 기다리는 시간이다.
-// 정지 직전에 통과한 헬스체크가 대상 설치로 이어질 시간이다. 시험에서 줄일 수 있게 변수로 둔다.
-var abortSettleDelay = 2 * time.Second
+// 정지 직전에 통과한 헬스체크가 대상 설치로 이어질 시간이다.
+const abortSettleDelay = 2 * time.Second
 
 // unpauseDelay는 정지를 풀지 못했을 때 다시 시도하기 전에 기다리는 시간이다.
-var unpauseDelay = 500 * time.Millisecond
+const unpauseDelay = 500 * time.Millisecond
 
 // Server는 에이전트가 쓰는 서버 API다.
 type Server interface {
-	Poll(ctx context.Context, req PollRequest) (PollResponse, error)
-	Grant(ctx context.Context, commandID string, req GrantRequest) (GrantResponse, error)
-	Result(ctx context.Context, commandID string, req ResultRequest) error
+	Poll(ctx context.Context, req protocol.PollRequest) (protocol.PollResponse, error)
+	Grant(ctx context.Context, commandID string, req protocol.GrantRequest) (protocol.GrantResponse, error)
+	Result(ctx context.Context, commandID string, req protocol.ResultRequest) error
 }
 
 // ProxyDriver는 에이전트가 프록시를 다루는 방법이다. 전환 호출은 준비하고, 허락받은 뒤 시작하고, 조회한다.
@@ -84,7 +86,7 @@ type ContainerFreezer interface {
 
 // ContainerStates는 컨테이너의 상태를 읽고, 멈춘 컨테이너를 그 설정 그대로 다시 시작한다. 서비스 중인 컨테이너의 점검에 쓴다.
 type ContainerStates interface {
-	// State는 Container* 값 가운데 하나를 돌려준다. 컨테이너가 없으면 ContainerMissing이다.
+	// State는 Container* 값 가운데 하나를 돌려준다. 컨테이너가 없으면 protocol.ContainerMissing이다.
 	State(ctx context.Context, name string) (string, error)
 	// StartStopped는 멈춘 컨테이너를 시작한다.
 	StartStopped(ctx context.Context, name string) error
@@ -96,7 +98,7 @@ type ProxyNetworks interface {
 
 type ImagePruner interface {
 	// PlanImagePrune은 후보만 읽고, 허락 뒤 그 후보를 지울 함수를 돌려준다.
-	PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (PruneResult, error), error)
+	PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (protocol.PruneResult, error), error)
 }
 
 type ImagePuller interface {
@@ -123,8 +125,7 @@ type Agent struct {
 	MaxBuilds     int
 	InstanceID    string
 	Log           *slog.Logger
-	// Hold는 시험 전용 중단 지점이다. 정해진 지점에서 불리고, 돌아올 때까지 그 명령의 실행이 멈춘다.
-	Hold func(ctx context.Context, point string)
+	testHooks
 
 	mu      sync.Mutex
 	running map[string]bool // 명령 ID → 빌드 여부
@@ -152,7 +153,7 @@ func (a *Agent) Run(ctx context.Context) {
 			continue
 		}
 		for _, cmd := range resp.Commands {
-			isBuild := cmd.Kind == KindBuild
+			isBuild := cmd.Kind == protocol.KindBuild
 			a.mu.Lock()
 			if _, held := a.running[cmd.ID]; held {
 				a.mu.Unlock()
@@ -195,13 +196,7 @@ func (a *Agent) Run(ctx context.Context) {
 	a.wg.Wait()
 }
 
-func (a *Agent) hold(ctx context.Context, point string) {
-	if a.Hold != nil {
-		a.Hold(ctx, point)
-	}
-}
-
-func (a *Agent) pollRequest(maxCommands, maxBuilds int) PollRequest {
+func (a *Agent) pollRequest(maxCommands, maxBuilds int) protocol.PollRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ids := make([]string, 0, len(a.running))
@@ -212,10 +207,10 @@ func (a *Agent) pollRequest(maxCommands, maxBuilds int) PollRequest {
 			builds++
 		}
 	}
-	return PollRequest{
+	return protocol.PollRequest{
 		InstanceID: a.InstanceID,
 		Running:    ids,
-		Capacity: &Capacity{
+		Capacity: &protocol.Capacity{
 			Commands: max(0, maxCommands-len(ids)),
 			Builds:   max(0, maxBuilds-builds),
 		},
@@ -229,7 +224,7 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-func (a *Agent) execute(ctx context.Context, cmd CommandMessage) {
+func (a *Agent) execute(ctx context.Context, cmd protocol.CommandMessage) {
 	log := a.Log.With("command", cmd.ID, "kind", cmd.Kind)
 	log.Info("command received")
 	var (
@@ -238,23 +233,23 @@ func (a *Agent) execute(ctx context.Context, cmd CommandMessage) {
 		skipped bool // 허락받지 못해 실행하지 않았다. 결과를 보내지 않는다.
 	)
 	switch cmd.Kind {
-	case KindBuild:
+	case protocol.KindBuild:
 		result, skipped, err = a.build(ctx, cmd)
-	case KindStart:
+	case protocol.KindStart:
 		skipped, err = a.start(ctx, cmd)
-	case KindRemove:
+	case protocol.KindRemove:
 		skipped, err = a.remove(ctx, cmd)
-	case KindSwitch, KindRegister:
+	case protocol.KindSwitch, protocol.KindRegister:
 		result, skipped, err = a.switchTraffic(ctx, cmd)
-	case KindObserve:
+	case protocol.KindObserve:
 		result, err = a.observe(ctx, cmd)
-	case KindSweep:
+	case protocol.KindSweep:
 		result, skipped, err = a.sweep(ctx, cmd)
-	case KindPrune:
+	case protocol.KindPrune:
 		result, skipped, err = a.prune(ctx, cmd)
-	case KindAbort:
+	case protocol.KindAbort:
 		result, skipped, err = a.abort(ctx, cmd)
-	case KindRestart:
+	case protocol.KindRestart:
 		result, skipped, err = a.restart(ctx, cmd)
 	default:
 		err = deploy.Failf("unknown command kind %q", cmd.Kind)
@@ -266,7 +261,7 @@ func (a *Agent) execute(ctx context.Context, cmd CommandMessage) {
 	a.report(ctx, log, cmd.ID, result, err)
 }
 
-func (a *Agent) build(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
+func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result any, skipped bool, err error) {
 	var req deploy.BuildRequest
 	if err := json.Unmarshal(cmd.Payload, &req); err != nil {
 		return nil, false, deploy.Failf("invalid build payload: %v", err)
@@ -288,7 +283,7 @@ func (a *Agent) build(ctx context.Context, cmd CommandMessage) (result any, skip
 	return built, false, err
 }
 
-func (a *Agent) start(ctx context.Context, cmd CommandMessage) (skipped bool, err error) {
+func (a *Agent) start(ctx context.Context, cmd protocol.CommandMessage) (skipped bool, err error) {
 	var spec deploy.ContainerSpec
 	if err := json.Unmarshal(cmd.Payload, &spec); err != nil {
 		return false, deploy.Failf("invalid start payload: %v", err)
@@ -337,8 +332,8 @@ func (a *Agent) pullImage(ctx context.Context, ref string) error {
 	return nil
 }
 
-func (a *Agent) remove(ctx context.Context, cmd CommandMessage) (skipped bool, err error) {
-	var payload RemovePayload
+func (a *Agent) remove(ctx context.Context, cmd protocol.CommandMessage) (skipped bool, err error) {
+	var payload protocol.RemovePayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return false, deploy.Failf("invalid remove payload: %v", err)
 	}
@@ -373,8 +368,8 @@ func (a *Agent) remove(ctx context.Context, cmd CommandMessage) (skipped bool, e
 }
 
 // observe는 전환 상태와 대상을 조회한다. 정기 점검 요청에만 프록시 네트워크 연결을 복구한다.
-func (a *Agent) observe(ctx context.Context, cmd CommandMessage) (any, error) {
-	var payload ObservePayload
+func (a *Agent) observe(ctx context.Context, cmd protocol.CommandMessage) (any, error) {
+	var payload protocol.ObservePayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return nil, deploy.Failf("invalid observe payload: %v", err)
 	}
@@ -393,7 +388,7 @@ func (a *Agent) observe(ctx context.Context, cmd CommandMessage) (any, error) {
 		if err != nil {
 			return nil, deploy.Failf("proxy could not be observed: %v", err)
 		}
-		return NewSwitchResult(obs), nil
+		return protocol.NewSwitchResult(obs), nil
 	}
 	instanceCtx, cancelInstance := context.WithTimeout(ctx, callTimeout)
 	defer cancelInstance()
@@ -407,13 +402,13 @@ func (a *Agent) observe(ctx context.Context, cmd CommandMessage) (any, error) {
 	if targets, err := a.Proxy.Targets(targetCtx, payload.AppName); err == nil {
 		obs.Targets, obs.TargetKnown = targets, true
 	}
-	res := ObserveResult{SwitchResult: NewSwitchResult(obs)}
+	res := protocol.ObserveResult{SwitchResult: protocol.NewSwitchResult(obs)}
 	if payload.InspectContainer != "" && a.States != nil {
 		// 읽지 못하면 상태를 비워 보낸다. 서버는 모르는 상태로 보고 아무것도 바꾸지 않는다.
 		stateCtx, cancelState := context.WithTimeout(ctx, callTimeout)
 		defer cancelState()
 		if state, err := a.States.State(stateCtx, payload.InspectContainer); err == nil {
-			res.Container = &ContainerStatus{State: state}
+			res.Container = &protocol.ContainerStatus{State: state}
 		} else {
 			a.Log.Warn("could not read the container state", "container", payload.InspectContainer, "error", err)
 		}
@@ -424,8 +419,8 @@ func (a *Agent) observe(ctx context.Context, cmd CommandMessage) (any, error) {
 // restart는 멈춘 채 남은 서비스 중인 컨테이너를 다시 시작한다. 허락받은 뒤 상태를 다시 읽어 멈춰 있을 때만 시작한다.
 // 그 밖의 상태(돎, Docker가 다시 시작하는 중, 일시 정지(abort가 건 것일 수 있다), 없음, 지우는 중)면 아무것도 하지 않고
 // 읽은 상태를 알린다. 시작했으면 상태를 다시 읽어 알리되, 읽지 못하면 상태 없이 시작했다고만 알린다.
-func (a *Agent) restart(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
-	var payload RestartPayload
+func (a *Agent) restart(ctx context.Context, cmd protocol.CommandMessage) (result any, skipped bool, err error) {
+	var payload protocol.RestartPayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return nil, false, deploy.Failf("invalid restart payload: %v", err)
 	}
@@ -448,15 +443,15 @@ func (a *Agent) restart(ctx context.Context, cmd CommandMessage) (result any, sk
 	if err != nil {
 		return nil, false, deploy.Failf("nothing changed: cannot read the container state: %v", err)
 	}
-	if state != ContainerStopped {
-		return RestartResult{State: state}, false, nil
+	if state != protocol.ContainerStopped {
+		return protocol.RestartResult{State: state}, false, nil
 	}
 	targets, err := a.Proxy.Targets(readCtx, payload.AppName)
 	if err != nil {
 		return nil, false, deploy.Failf("container not restarted: cannot read proxy target: %v", err)
 	}
 	if !slices.Contains(targets, payload.Container) {
-		return RestartResult{State: state}, false, nil
+		return protocol.RestartResult{State: state}, false, nil
 	}
 	// 상태와 대상을 읽는 사이 허락 제한 시간이 지났으면 다른 서버가 차례를 넘겨받았을 수 있다.
 	if readCtx.Err() != nil || elapsedSince(asked) > grantWindow {
@@ -465,7 +460,7 @@ func (a *Agent) restart(ctx context.Context, cmd CommandMessage) (result any, sk
 	if err := a.States.StartStopped(readCtx, payload.Container); err != nil {
 		return nil, false, err
 	}
-	res := RestartResult{Started: true}
+	res := protocol.RestartResult{Started: true}
 	stateCtx, cancelState := context.WithTimeout(ctx, callTimeout)
 	defer cancelState()
 	if state, err := a.States.State(stateCtx, payload.Container); err == nil {
@@ -478,8 +473,8 @@ func (a *Agent) restart(ctx context.Context, cmd CommandMessage) (result any, sk
 
 // sweep은 서버가 정해 보낸 후보 컨테이너만 지운다. 후보가 아닌 컨테이너는 앱의 것이어도 지우지 않고,
 // 프록시의 현재 대상은 후보여도 지우지 않는다. 후보 가운데 이미 없는 것은 없다고 답한다.
-func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
-	var payload SweepPayload
+func (a *Agent) sweep(ctx context.Context, cmd protocol.CommandMessage) (result any, skipped bool, err error) {
+	var payload protocol.SweepPayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return nil, false, deploy.Failf("invalid sweep payload: %v", err)
 	}
@@ -513,7 +508,7 @@ func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skip
 		}
 	}
 	// 목록에 없는 후보는 이미 없다. 후보는 컨테이너 실행 명령이 끝난 기록의 것이라 목록을 읽은 뒤에 새로 생기지 않는다.
-	res := SweepResult{Removed: []string{}, Absent: []string{}}
+	res := protocol.SweepResult{Removed: []string{}, Absent: []string{}}
 	present := make([]string, 0, len(candidates))
 	for _, name := range candidates {
 		if slices.Contains(names, name) {
@@ -555,8 +550,8 @@ func (a *Agent) sweep(ctx context.Context, cmd CommandMessage) (result any, skip
 	return res, false, nil
 }
 
-func (a *Agent) prune(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
-	var payload PrunePayload
+func (a *Agent) prune(ctx context.Context, cmd protocol.CommandMessage) (result any, skipped bool, err error) {
+	var payload protocol.PrunePayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return nil, false, deploy.Failf("invalid prune payload: %v", err)
 	}
@@ -584,8 +579,8 @@ func (a *Agent) prune(ctx context.Context, cmd CommandMessage) (result any, skip
 // 일시 정지하면 그 뒤로는 그 컨테이너로 전환될 수 없다. 정지한 뒤에도 프록시의 대상이 아니면 정지한 채로 두고
 // (전환되지 않음. 서버가 결과를 기록한 뒤 지운다), 대상이면 풀어 그대로 둔다(전환됨).
 // 정지를 풀어야 하는데 풀지 못했으면 결과를 모른다고 알린다. 서비스 중인 컨테이너가 멈춰 있을 수 있어서다.
-func (a *Agent) abort(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
-	var payload AbortPayload
+func (a *Agent) abort(ctx context.Context, cmd protocol.CommandMessage) (result any, skipped bool, err error) {
+	var payload protocol.AbortPayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return nil, false, deploy.Failf("invalid abort payload: %v", err)
 	}
@@ -625,9 +620,9 @@ func (a *Agent) abort(ctx context.Context, cmd CommandMessage) (result any, skip
 		if err := a.unpause(ctx, payload.Container); err != nil {
 			return nil, false, fmt.Errorf("the current proxy target may be left paused: %w", err)
 		}
-		return AbortResult{Switched: true}, false, nil
+		return protocol.AbortResult{Switched: true}, false, nil
 	}
-	return AbortResult{Switched: false}, false, nil
+	return protocol.AbortResult{Switched: false}, false, nil
 }
 
 // unpause는 일시 정지를 푼다. 서비스 중인 컨테이너일 수 있으므로 몇 번 다시 시도한다.
@@ -649,8 +644,8 @@ func (a *Agent) unpause(ctx context.Context, name string) error {
 }
 
 // switchTraffic은 전환(switch)과 다시 등록(register)을 실행한다. 둘 다 프록시에 대상을 설치하는 같은 호출이다.
-func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result any, skipped bool, err error) {
-	var payload SwitchPayload
+func (a *Agent) switchTraffic(ctx context.Context, cmd protocol.CommandMessage) (result any, skipped bool, err error) {
+	var payload protocol.SwitchPayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return nil, false, deploy.Failf("invalid switch payload: %v", err)
 	}
@@ -683,7 +678,7 @@ func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result a
 	if req.DeployTimeout > 0 {
 		deployTimeout = req.DeployTimeout
 	}
-	info, _ := json.Marshal(SwitchGrantInfo{ProxyInstance: instance, DeployTimeout: deployTimeout, DrainTimeout: drainTimeout})
+	info, _ := json.Marshal(protocol.SwitchGrantInfo{ProxyInstance: instance, DeployTimeout: deployTimeout, DrainTimeout: drainTimeout})
 	if granted, err := a.grant(ctx, cmd.ID, handle, info, "granted"); err != nil || !granted {
 		return nil, !granted && err == nil, err
 	}
@@ -702,7 +697,7 @@ func (a *Agent) switchTraffic(ctx context.Context, cmd CommandMessage) (result a
 	var observeErr error
 	for {
 		obs, err := a.Proxy.Observe(switchCtx, cmd.ID, handle, req.AppName)
-		res := NewSwitchResult(obs)
+		res := protocol.NewSwitchResult(obs)
 		if err == nil && !res.TargetKnown {
 			err = errors.New("proxy target could not be read")
 		}
@@ -749,8 +744,8 @@ func (a *Agent) ensureProxyAttached(ctx context.Context, container string) error
 // 시간은 돌려주기 직전에, 곧 호출한 쪽이 실행을 시작하기 직전에 잰다. holdAt이 있으면 허락받은 직후 그 시험 지점에서 붙잡는다.
 func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.RawMessage, holdAt string) (bool, error) {
 	asked := time.Now()
-	req := GrantRequest{InstanceID: a.InstanceID, Handle: handle, Info: info}
-	ask := func() (GrantResponse, error) {
+	req := protocol.GrantRequest{InstanceID: a.InstanceID, Handle: handle, Info: info}
+	ask := func() (protocol.GrantResponse, error) {
 		attempt, cancel := context.WithTimeout(ctx, grantAttemptTimeout)
 		defer cancel()
 		return a.Server.Grant(attempt, commandID, req)
@@ -789,15 +784,15 @@ func elapsedSince(start time.Time) time.Duration {
 
 // report는 결과를 서버에 보낸다. 서버가 같은 결과를 한 번만 반영하므로 성공할 때까지 다시 보낸다.
 func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, result any, execErr error) {
-	req := ResultRequest{InstanceID: a.InstanceID, Outcome: OutcomeOK}
+	req := protocol.ResultRequest{InstanceID: a.InstanceID, Outcome: protocol.OutcomeOK}
 	var failure *deploy.Failure
 	switch {
 	case errors.As(execErr, &failure):
-		req.Outcome, req.Reason = OutcomeFailed, failure.Reason
+		req.Outcome, req.Reason = protocol.OutcomeFailed, failure.Reason
 	case execErr != nil:
-		req.Outcome, req.Reason = OutcomeUnknown, execErr.Error()
+		req.Outcome, req.Reason = protocol.OutcomeUnknown, execErr.Error()
 	}
-	if result != nil && req.Outcome != OutcomeUnknown {
+	if result != nil && req.Outcome != protocol.OutcomeUnknown {
 		req.Result, _ = json.Marshal(result)
 	}
 	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)

@@ -60,6 +60,29 @@ func TestRunRejectsBadOperatorToken(t *testing.T) {
 	}
 }
 
+// 교체 기간에 쓰는 운영자 웹훅의 이전 비밀값에 앞뒤 공백이나 제어 문자가 있으면 시작하지 않는다.
+// GitHub App 웹훅의 이전 비밀값과 받아들이는 경우는 login_test.go에 있다.
+func TestRunRejectsBadPreviousWebhookSecret(t *testing.T) {
+	const key = "LIFTOFF_WEBHOOK_SECRET_PREVIOUS"
+	for _, c := range []struct{ name, value, want string }{
+		{"trailing newline", "old-secret\n", key + " must not have leading or trailing whitespace"},
+		{"leading space", " old-secret", key + " must not have leading or trailing whitespace"},
+		{"middle tab", "old\tsecret", key + " must not contain control characters"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
+			t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
+			t.Setenv("LIFTOFF_LISTEN_ADDR", "127.0.0.1:0")
+			t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
+			t.Setenv(key, c.value)
+			err := run(discardLogger())
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("run() = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
 // 요구 6: 운영자 토큰을 설정한 채 다른 필수 설정이 없어 시작에 실패해도, 오류에 토큰 값이 없다.
 func TestRunFailureDoesNotShowOperatorToken(t *testing.T) {
 	t.Setenv("LIFTOFF_DATABASE_URL", "")
@@ -195,6 +218,9 @@ func TestOperatorToken(t *testing.T) {
 // 요구 11: 서버 구성의 읽기 상한은 헤더 10초, 헤더와 본문을 합쳐 20초다.
 func TestHTTPServerReadTimeouts(t *testing.T) {
 	srv := newHTTPServer("127.0.0.1:0", http.NotFoundHandler(), nil)
+	if srv.WriteTimeout <= srv.ReadTimeout {
+		t.Fatalf("write timeout %v leaves no room after reading the request", srv.WriteTimeout)
+	}
 	if srv.ReadHeaderTimeout != 10*time.Second || srv.ReadTimeout != 20*time.Second {
 		t.Fatalf("ReadHeaderTimeout = %v, ReadTimeout = %v, want 10s and 20s", srv.ReadHeaderTimeout, srv.ReadTimeout)
 	}

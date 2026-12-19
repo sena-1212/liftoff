@@ -8,14 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
 func (f *fixture) turn() *queue.Turn {
 	f.t.Helper()
+	f.refreshHeartbeat()
 	turn, err := f.q.ClaimTurn(context.Background(), everything)
 	if err != nil {
 		f.t.Fatal(err)
@@ -40,7 +41,7 @@ func (f *fixture) grantSwitch(job queue.Job, proxyInstance string) string {
 func (f *fixture) grantCommand(job queue.Job, kind queue.CommandKind, proxyInstance string) string {
 	f.t.Helper()
 	ctx := context.Background()
-	id, err := f.q.CreateCommand(ctx, job, kind, agent.SwitchPayload{
+	id, err := f.q.CreateCommand(ctx, job, kind, protocol.SwitchPayload{
 		Container: deploy.ContainerName(job.AppName, job.DeploymentID),
 	})
 	if err != nil {
@@ -436,7 +437,7 @@ func TestSweepPlanUsesTheProxyTheCallRanIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := f.turn()
-	observation, err := json.Marshal(agent.SwitchResult{Call: deploy.CallLost, CallProxy: "proxy-2", ProxyInstance: "proxy-2", TargetKnown: true})
+	observation, err := json.Marshal(protocol.SwitchResult{Call: deploy.CallLost, CallProxy: "proxy-2", ProxyInstance: "proxy-2", TargetKnown: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,8 +562,9 @@ func TestFinishVerifyingFailureIgnoresDrainGrace(t *testing.T) {
 
 // 명령을 가져간 에이전트가 재시작했거나 실행 중이라고 알리지 않으면 기다리던 서버는 결과를 알 수 없다고 본다.
 func TestWaitCommandDetectsLostAgent(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
+	f := newTimedFixture(t)
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
 	blog := f.app("blog")
 	f.push(blog)
 	job := f.claim()
@@ -592,8 +594,8 @@ func TestWaitCommandDetectsLostAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.q.CommandSilence = time.Second
-	deadline := time.Now().Add(1500 * time.Millisecond)
-	for time.Now().Before(deadline) {
+	for range 2 {
+		f.clock.Advance(750 * time.Millisecond)
 		if _, err := f.q.Poll(ctx, f.machine(), "agent-2", []string{second}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -603,6 +605,7 @@ func TestWaitCommandDetectsLostAgent(t *testing.T) {
 		}
 		cancel()
 	}
+	f.clock.Advance(f.q.CommandSilence + time.Microsecond)
 	if _, err := f.q.WaitCommand(ctx, second); !errors.Is(err, queue.ErrAgentLost) {
 		t.Fatalf("WaitCommand after the agent went silent: %v, want ErrAgentLost", err)
 	}

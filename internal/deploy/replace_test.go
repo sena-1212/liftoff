@@ -1,4 +1,4 @@
-package deploy
+package deploy_test
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
 // flowLog는 흐름이 시킨 일과 기록을 순서대로 적는다. failAt과 같은 일에는 err를 돌려준다.
@@ -24,34 +26,34 @@ func (l *flowLog) step(format string, args ...any) error {
 	return nil
 }
 
-func (l *flowLog) Build(ctx context.Context, req BuildRequest) (BuildResult, error) {
-	return BuildResult{Image: "img", CommitSHA: req.CommitSHA}, l.step("build")
+func (l *flowLog) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
+	return deploy.BuildResult{Image: "img", CommitSHA: req.CommitSHA}, l.step("build")
 }
 
-func (l *flowLog) Start(ctx context.Context, spec ContainerSpec) error {
+func (l *flowLog) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	return l.step("start %s", spec.Name)
 }
 
-func (l *flowLog) Remove(ctx context.Context, name string, opts ...RemoveOption) error {
+func (l *flowLog) Remove(ctx context.Context, name string, opts ...deploy.RemoveOption) error {
 	return l.step("remove %s", name)
 }
 
-func (l *flowLog) Switch(ctx context.Context, req SwitchRequest) error {
+func (l *flowLog) Switch(ctx context.Context, req deploy.SwitchRequest) error {
 	return l.step("switch to %v adding %v", req.Containers, req.Added)
 }
 
-func (l *flowLog) StageCompleted(ctx context.Context, stage Stage, result Result) error {
+func (l *flowLog) StageCompleted(ctx context.Context, stage deploy.Stage, result deploy.Result) error {
 	return l.step("completed %s %v", stage, result.Containers)
 }
 
-func (l *flowLog) Finished(ctx context.Context, result Result) error {
+func (l *flowLog) Finished(ctx context.Context, result deploy.Result) error {
 	return l.step("finished %s %v", result.Outcome, result.Containers)
 }
 
-func (l *flowLog) run(containers, previous []string) Result {
+func (l *flowLog) run(containers, previous []string) deploy.Result {
 	job := testJob()
 	job.Containers, job.PreviousContainers = containers, previous
-	return Flow{l, l, l}.Run(context.Background(), job, l)
+	return deploy.Flow{Builder: l, Runtime: l, Proxy: l}.Run(context.Background(), job, l)
 }
 
 func wantSteps(t *testing.T, l *flowLog, want []string) {
@@ -112,7 +114,7 @@ func TestFlowReplacesContainersOneByOne(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			l := &flowLog{}
-			if res := l.run(tt.new, tt.previous); res.Outcome != Succeeded || !slices.Equal(res.Containers, tt.new) {
+			if res := l.run(tt.new, tt.previous); res.Outcome != deploy.Succeeded || !slices.Equal(res.Containers, tt.new) {
 				t.Fatalf("result = %+v", res)
 			}
 			wantSteps(t, l, tt.want)
@@ -131,16 +133,16 @@ func TestFlowStopsInTheFirstReplacement(t *testing.T) {
 		name   string
 		failAt string
 		err    error
-		want   Outcome
+		want   deploy.Outcome
 		steps  []string
 	}{
-		{"start fails", "start n1", Failf("image not found"), Failed, append(slices.Clone(started), "finished failed [n1]", "remove n1")},
-		{"start unknown", "start n1", unknown, Unknown, started},
-		{"canceled", "completed start [n1]", ErrCanceled, Canceled, append(slices.Clone(staged), "finished canceled [n1]", "remove n1")},
-		{"switch fails", switched[4], Failf("unhealthy"), Failed, append(slices.Clone(switched), "finished failed [n1]", "remove n1")},
-		{"switch fails but the container stays", switched[4], &Failure{Reason: "too late", KeepContainer: true}, Failed,
+		{"start fails", "start n1", deploy.Failf("image not found"), deploy.Failed, append(slices.Clone(started), "finished failed [n1]", "remove n1")},
+		{"start unknown", "start n1", unknown, deploy.Unknown, started},
+		{"canceled", "completed start [n1]", deploy.ErrCanceled, deploy.Canceled, append(slices.Clone(staged), "finished canceled [n1]", "remove n1")},
+		{"switch fails", switched[4], deploy.Failf("unhealthy"), deploy.Failed, append(slices.Clone(switched), "finished failed [n1]", "remove n1")},
+		{"switch fails but the container stays", switched[4], &deploy.Failure{Reason: "too late", KeepContainer: true}, deploy.Failed,
 			append(slices.Clone(switched), "finished failed [n1]")},
-		{"switch unknown", switched[4], unknown, Unknown, switched},
+		{"switch unknown", switched[4], unknown, deploy.Unknown, switched},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -164,22 +166,22 @@ func TestFlowStopsInALaterReplacement(t *testing.T) {
 	tests := []struct {
 		name  string
 		err   error
-		stage Stage
+		stage deploy.Stage
 		steps []string // 마지막 일에서 err가 난다
 	}{
-		{"start fails", Failf("image not found"), StageStart, second[:7]},
-		{"start unknown", errors.New("connection lost"), StageStart, second[:7]},
-		{"canceled", ErrCanceled, StageStart, second[:8]},
-		{"stage not recorded", errors.New("database unavailable"), StageStart, second[:8]},
-		{"switch fails", Failf("unhealthy"), StageSwitch, second[:9]},
-		{"switch unknown", errors.New("connection lost"), StageSwitch, second[:9]},
-		{"result not recorded", errors.New("database unavailable"), StageSwitch, second},
+		{"start fails", deploy.Failf("image not found"), deploy.StageStart, second[:7]},
+		{"start unknown", errors.New("connection lost"), deploy.StageStart, second[:7]},
+		{"canceled", deploy.ErrCanceled, deploy.StageStart, second[:8]},
+		{"stage not recorded", errors.New("database unavailable"), deploy.StageStart, second[:8]},
+		{"switch fails", deploy.Failf("unhealthy"), deploy.StageSwitch, second[:9]},
+		{"switch unknown", errors.New("connection lost"), deploy.StageSwitch, second[:9]},
+		{"result not recorded", errors.New("database unavailable"), deploy.StageSwitch, second},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			l := &flowLog{failAt: tt.steps[len(tt.steps)-1], err: tt.err}
 			res := l.run([]string{"n1", "n2"}, []string{"p1", "p2"})
-			if res.Outcome != Unknown || res.Stage != tt.stage || !errors.Is(res.Err, tt.err) || !slices.Equal(res.Containers, []string{"n1", "n2"}) {
+			if res.Outcome != deploy.Unknown || res.Stage != tt.stage || !errors.Is(res.Err, tt.err) || !slices.Equal(res.Containers, []string{"n1", "n2"}) {
 				t.Fatalf("result = %+v, want unknown at %s with %v", res, tt.stage, tt.err)
 			}
 			wantSteps(t, l, tt.steps)
@@ -190,7 +192,7 @@ func TestFlowStopsInALaterReplacement(t *testing.T) {
 // 띄울 컨테이너가 없는 작업은 아무것도 띄우지 않고 성공으로 기록되면 안 된다.
 func TestFlowFailsWithoutContainers(t *testing.T) {
 	l := &flowLog{}
-	if res := l.run(nil, []string{"p1"}); res.Outcome != Failed || res.Stage != StageStart {
+	if res := l.run(nil, []string{"p1"}); res.Outcome != deploy.Failed || res.Stage != deploy.StageStart {
 		t.Fatalf("result = %+v", res)
 	}
 	wantSteps(t, l, []string{"build", "completed build []", "finished failed []"})

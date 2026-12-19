@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -42,28 +42,28 @@ func TestRunnerChecksEveryServingContainer(t *testing.T) {
 		r, turn := f.checkTurn(app)
 		turn.ServingContainers = []string{"n1", "n2", "n3"}
 		for _, name := range turn.ServingContainers {
-			f.setContainer(name, agent.ContainerRunning)
+			f.setContainer(name, protocol.ContainerRunning)
 		}
 		f.agent.set(func(fa *fakeAgent) { fa.seen = nil })
 		return f, app, r, turn, For(r.Queue, turn.Job())
 	}
 	inspected := func(f *runnerFixture, app store.App) (names []string) {
 		for _, cmd := range f.agent.commandsOf(queue.CommandObserve, app.Name) {
-			names = append(names, payloadOf[agent.ObservePayload](t, cmd).InspectContainer)
+			names = append(names, payloadOf[protocol.ObservePayload](t, cmd).InspectContainer)
 		}
 		return names
 	}
 	restarted := func(f *runnerFixture, app store.App) (names []string) {
 		for _, cmd := range f.agent.commandsOf(queue.CommandRestart, app.Name) {
-			names = append(names, payloadOf[agent.RestartPayload](t, cmd).Container)
+			names = append(names, payloadOf[protocol.RestartPayload](t, cmd).Container)
 		}
 		return names
 	}
 
 	t.Run("only the stopped one is started", func(t *testing.T) {
 		f, app, r, turn, exec := setup(t)
-		f.setContainer("n2", agent.ContainerStopped)
-		if open := r.checkContainers(t.Context(), r.Log, turn, exec, &agent.ContainerStatus{State: agent.ContainerRunning}, true); open {
+		f.setContainer("n2", protocol.ContainerStopped)
+		if open := r.checkContainers(t.Context(), r.Log, turn, exec, &protocol.ContainerStatus{State: protocol.ContainerRunning}, true); open {
 			t.Fatal("a restart is reported as open")
 		}
 		// 첫 컨테이너의 상태는 대상과 함께 읽은 것을 쓴다.
@@ -73,23 +73,23 @@ func TestRunnerChecksEveryServingContainer(t *testing.T) {
 		if got := restarted(f, app); !slices.Equal(got, []string{"n2"}) {
 			t.Errorf("restarted %v, want only n2", got)
 		}
-		if got := f.containerState(app); got.Name != "n3" || got.State != agent.ContainerRunning {
+		if got := f.containerState(app); got.Name != "n3" || got.State != protocol.ContainerRunning {
 			t.Errorf("last recorded state = %+v, want n3 running", got)
 		}
 	})
 	t.Run("not started when the proxy does not send traffic to it", func(t *testing.T) {
 		f, app, r, turn, exec := setup(t)
-		f.setContainer("n2", agent.ContainerStopped)
-		r.checkContainers(t.Context(), r.Log, turn, exec, &agent.ContainerStatus{State: agent.ContainerStopped}, false)
+		f.setContainer("n2", protocol.ContainerStopped)
+		r.checkContainers(t.Context(), r.Log, turn, exec, &protocol.ContainerStatus{State: protocol.ContainerStopped}, false)
 		if got := restarted(f, app); len(got) != 0 {
 			t.Errorf("restarted %v, want none", got)
 		}
 	})
 	t.Run("stops at a restart whose result is unknown", func(t *testing.T) {
 		f, app, r, turn, exec := setup(t)
-		f.setContainer("n2", agent.ContainerStopped)
+		f.setContainer("n2", protocol.ContainerStopped)
 		f.agent.set(func(fa *fakeAgent) { fa.restartUnknown = true })
-		if open := r.checkContainers(t.Context(), r.Log, turn, exec, &agent.ContainerStatus{State: agent.ContainerRunning}, true); !open {
+		if open := r.checkContainers(t.Context(), r.Log, turn, exec, &protocol.ContainerStatus{State: protocol.ContainerRunning}, true); !open {
 			t.Fatal("the unknown restart is not reported")
 		}
 		if got := inspected(f, app); !slices.Equal(got, []string{"n2"}) {
@@ -109,7 +109,7 @@ func TestConfirmSwitchAbortsOnlyAddedContainers(t *testing.T) {
 	grant := deploy.SwitchGrant{Containers: []string{"n1", "p2"}, Added: []string{"n1"}}
 	aborted := func() (names []string) {
 		for _, cmd := range f.agent.commandsOf(queue.CommandAbort, app.Name) {
-			names = append(names, payloadOf[agent.AbortPayload](t, cmd).Container)
+			names = append(names, payloadOf[protocol.AbortPayload](t, cmd).Container)
 		}
 		return names
 	}

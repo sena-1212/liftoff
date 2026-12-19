@@ -70,7 +70,7 @@ func TestStoppedServingContainerIsRestarted(t *testing.T) {
 	eventually(t, 20*time.Second, "the missing container to be shown", func() bool {
 		return s.appContainer(app)["state"] == "missing"
 	})
-	time.Sleep(5 * time.Second) // 점검이 여러 번 돈다
+	s.waitChecks(app, 3)
 	if got := containers(t, app); len(got) != 0 {
 		t.Fatalf("containers %v were created for the missing one", got)
 	}

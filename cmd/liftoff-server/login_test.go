@@ -61,6 +61,12 @@ func TestRunRejectsBadLoginConfig(t *testing.T) {
 			testCase{key, " " + testClientSecret, key + " must not have leading or trailing whitespace"},
 			testCase{key, "x\n" + testClientSecret, key + " must not contain control characters"})
 	}
+	// 이전 웹훅 비밀값은 비워 둘 수 있지만, 값이 있으면 현재 값과 같은 규칙으로 본다.
+	const previous = "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS"
+	cases = append(cases,
+		testCase{previous, "old-secret\n", previous + " must not have leading or trailing whitespace"},
+		testCase{previous, " old-secret", previous + " must not have leading or trailing whitespace"},
+		testCase{previous, "old\tsecret", previous + " must not contain control characters"})
 	for _, bad := range []string{"https://github.com/apps/liftoff-test", "apps/liftoff-test", "Liftoff Test", "liftoff_test", " liftoff-test", "liftoff-test\n", "-"} {
 		cases = append(cases, testCase{"LIFTOFF_GITHUB_APP_SLUG", bad, badSlug})
 	}
@@ -99,15 +105,22 @@ func TestRunRejectsBadLoginConfig(t *testing.T) {
 }
 
 // 설정이 모두 맞으면 설정 검사를 지나 DB에 연결한다. 위의 시험이 다른 까닭으로 실패한 것이 아님을 보인다.
+// 이전 웹훅 비밀값 두 개는 비어 있어도, 맞는 값이 있어도 받아들인다.
 func TestRunAcceptsLoginConfig(t *testing.T) {
-	t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
-	t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
-	t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
-	for key, value := range loginEnv {
-		t.Setenv(key, value)
-	}
-	if err := run(discardLogger()); err == nil || !strings.Contains(err.Error(), "store: ping") {
-		t.Fatalf("run() = %v, want the database connection error", err)
+	for _, previous := range []string{"", "old-secret"} {
+		t.Run("previous="+previous, func(t *testing.T) {
+			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
+			t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
+			t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
+			for key, value := range loginEnv {
+				t.Setenv(key, value)
+			}
+			t.Setenv("LIFTOFF_WEBHOOK_SECRET_PREVIOUS", previous)
+			t.Setenv("LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS", previous)
+			if err := run(discardLogger()); err == nil || !strings.Contains(err.Error(), "store: ping") {
+				t.Fatalf("run() = %v, want the database connection error", err)
+			}
+		})
 	}
 }
 
@@ -122,11 +135,27 @@ func TestReadLoginConfig(t *testing.T) {
 			}
 			return loginEnv[key]
 		})
+		if got.previousWebhookSecret != "" {
+			t.Errorf("previous webhook secret = %q without the variable, want none", got.previousWebhookSecret)
+		}
 		if err != nil || got.webURL != webURL || got.github.ClientID != "test-client-id" || got.github.ClientSecret != testClientSecret ||
 			got.github.AppSlug != "liftoff-test" || got.secrets == nil ||
 			!slices.Equal(got.adminGitHubIDs, []int64{1001, 9223372036854775807}) {
 			t.Errorf("readLoginConfig() with %s = %v", webURL, err)
 		}
+	}
+}
+
+// 이전 웹훅 비밀값을 넣으면 현재 값과 함께 읽는다.
+func TestReadLoginConfigWithPreviousWebhookSecret(t *testing.T) {
+	got, err := readLoginConfig(func(key string) string {
+		if key == "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS" {
+			return "old-secret"
+		}
+		return loginEnv[key]
+	})
+	if err != nil || got.webhookSecret != "sample-webhook-secret" || got.previousWebhookSecret != "old-secret" {
+		t.Fatalf("readLoginConfig() = current %q, previous %q, %v", got.webhookSecret, got.previousWebhookSecret, err)
 	}
 }
 
