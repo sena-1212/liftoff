@@ -536,7 +536,7 @@ func TestHistoryShowsServingFailureAndTimes(t *testing.T) {
 		t.Fatalf("history has %d records, want 4", len(items))
 	}
 	queued, failed, serving, old := items[0], items[1], items[2], items[3]
-	if reason, _ := queued["waiting_reason"].(string); queued["status"] != "queued" || queued["kind"] != "rollback" || reason == "" ||
+	if reason, _ := queued["waiting_reason"].(string); queued["status"] != "queued" || queued["kind"] != "rollback" || !strings.Contains(reason, "is not connected") ||
 		queued["finished_at"] != nil || queued["serving"] != false {
 		t.Errorf("queued record = %v", queued)
 	}
