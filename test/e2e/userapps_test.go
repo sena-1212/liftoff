@@ -127,7 +127,7 @@ func testUserApp(t *testing.T, custom bool) {
 	if deleted, err := st.DeleteGitHubToken(ctx, user.ID, sealed); err != nil || !deleted {
 		t.Fatal("delete user token", err)
 	}
-	runner := remote.Runner{Queue: q, Log: log, Gate: appaccess.Worker{Store: st, App: server.GitHubApp}, Interval: 100 * time.Millisecond, ImageRetain: remote.DefaultImageRetain}
+	runner := remote.Runner{Queue: q, Log: log, Gate: appaccess.Worker{Log: log, Store: st, App: server.GitHubApp}, Interval: 100 * time.Millisecond, ImageRetain: remote.DefaultImageRetain}
 	work, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); runner.Run(work) }()

@@ -160,10 +160,12 @@ func run(logger *slog.Logger) error {
 	apiServer.GitHubLogin = login.github
 	apiServer.GitHubApp = login.app
 	apiServer.AppWebhookSecret = []byte(login.webhookSecret)
+	apiServer.PreviousWebhookSecret = []byte(os.Getenv("LIFTOFF_WEBHOOK_SECRET_PREVIOUS"))
+	apiServer.PreviousAppWebhookSecret = []byte(login.previousWebhookSecret)
 	apiServer.UserAppLimit = login.userAppLimit
 	apiServer.Secrets = login.secrets
 	apiServer.AdminGitHubIDs = login.adminGitHubIDs
-	access := appaccess.Worker{Store: st, App: apiServer.GitHubApp, AdminIDs: login.adminGitHubIDs}
+	access := appaccess.Worker{Log: logger.With("component", "appaccess"), Store: st, App: apiServer.GitHubApp, AdminIDs: login.adminGitHubIDs}
 	runner := &remote.Runner{
 		Gate:  access,
 		Queue: q, Log: logger.With("component", "runner"),

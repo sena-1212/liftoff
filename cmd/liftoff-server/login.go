@@ -14,15 +14,16 @@ import (
 	"github.com/sena-1212/liftoff/internal/secretbox"
 )
 
-// loginConfig는 화면에서 하는 로그인, GitHub 연결, 사용자 관리의 설정이다. 앱 수 상한만 생략할 수 있다.
+// loginConfig는 화면에서 하는 로그인, GitHub 연결, 사용자 관리의 설정이다. 앱 수 상한과 이전 웹훅 시크릿은 생략할 수 있다.
 type loginConfig struct {
-	app            github.App
-	webhookSecret  string
-	userAppLimit   int
-	webURL         string
-	github         github.Login
-	secrets        *secretbox.Box
-	adminGitHubIDs []int64
+	app                   github.App
+	webhookSecret         string
+	previousWebhookSecret string
+	userAppLimit          int
+	webURL                string
+	github                github.Login
+	secrets               *secretbox.Box
+	adminGitHubIDs        []int64
 }
 
 // readLoginConfig는 로그인 설정을 읽는다. 오류에는 변수 이름만 넣고 값은 넣지 않는다.
@@ -55,6 +56,12 @@ func readLoginConfig(getenv func(string) string) (loginConfig, error) {
 	}
 	if c.webhookSecret, err = requiredToken(getenv, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET"); err != nil {
 		return loginConfig{}, err
+	}
+	const previous = "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS"
+	if getenv(previous) != "" {
+		if c.previousWebhookSecret, err = requiredToken(getenv, previous); err != nil {
+			return loginConfig{}, err
+		}
 	}
 	c.userAppLimit = 3
 	if v := getenv("LIFTOFF_USER_APP_LIMIT"); v != "" {

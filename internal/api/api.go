@@ -24,10 +24,11 @@ type Server struct {
 	store *store.Store
 	// logins는 로그인 콜백이 사용자·토큰·세션을 저장하는 곳이다. 운영에서는 store다.
 	// 시험이 단계별 저장 실패를 내려고 다른 구현을 넣는다.
-	logins           loginStore
-	queue            *queue.Queue
-	webhookSecret    []byte
-	AppWebhookSecret []byte
+	logins                                          loginStore
+	queue                                           *queue.Queue
+	webhookSecret                                   []byte
+	AppWebhookSecret                                []byte
+	PreviousWebhookSecret, PreviousAppWebhookSecret []byte
 	// operatorTokenHash는 관리 경로가 받는 운영자 토큰의 SHA-256 값이다. 토큰 값 자체는 두지 않는다.
 	operatorTokenHash []byte
 	log               *slog.Logger

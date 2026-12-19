@@ -7,7 +7,7 @@ import (
 )
 
 func (s *Server) handleAppWebhook(w http.ResponseWriter, r *http.Request) {
-	body := signedPayload(w, r, s.AppWebhookSecret)
+	body := signedPayload(w, r, s.AppWebhookSecret, s.PreviousAppWebhookSecret)
 	if body == nil {
 		return
 	}
