@@ -85,7 +85,7 @@ func TestAgentPollPassesCapacity(t *testing.T) {
 	if got := poll(`{"instance_id":"i-1","capacity":{"commands":2,"builds":0}}`); len(got) != 1 || got[0] != "observe" {
 		t.Fatalf("poll without a build slot = %v, want only the observe command", got)
 	}
-	// 받은 명령을 실행 중이라고 알리지 않으면 응답이 유실된 것으로 보고 다시 넘기므로, 에이전트처럼 알린다.
+	// 에이전트처럼 받은 명령을 실행 중이라고 알린다. 확인한 명령은 다시 오지 않고 남은 빌드만 온다.
 	if got := poll(`{"instance_id":"i-1","running":["` + observe + `"]}`); len(got) != 1 || got[0] != "build" {
 		t.Fatalf("poll without capacity = %v, want the build", got)
 	}

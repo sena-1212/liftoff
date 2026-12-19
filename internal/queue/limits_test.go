@@ -69,7 +69,6 @@ func TestPollRespectsCapacity(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].ID != observe {
 		t.Fatalf("poll without a build slot = %v (%v), want only the observe command", kinds(got), err)
 	}
-	f.clock.Advance(time.Second)
 	got, err = f.q.Poll(ctx, machine, "agent-1", []string{observe}, &queue.Capacity{Commands: 4, Builds: 1})
 	if err != nil || len(got) != 1 || got[0].ID != builds[0] {
 		t.Fatalf("poll with one build slot = %v (%v), want the oldest build only", kinds(got), err)

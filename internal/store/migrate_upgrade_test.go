@@ -210,7 +210,8 @@ func TestMigrateExternalBuild(t *testing.T) {
 	}
 }
 
-// 구버전이 넘긴 명령을 A가 이어받고, A가 넘긴 명령을 구버전이 보고할 수 있다.
+// 구버전이나 A가 기한 없이 넘긴 명령을 B가 이어받는다. 확인 여부를 알 수 없으므로 다시 넘기지 않고 결과는 받으며,
+// 보고가 끊기면 침묵 한도 뒤 유실로 판정한다. B가 넘긴 명령은 확인 기한이 지나면 다시 넘긴다.
 func TestMigrateCommandAck(t *testing.T) {
 	st, _ := storetest.NewEmpty(t)
 	clock := storetest.Freeze(st)
@@ -233,7 +234,7 @@ func TestMigrateCommandAck(t *testing.T) {
 		}
 		return id
 	}
-	old := legacyDelivery()
+	old, lost := legacyDelivery(), legacyDelivery()
 	errs := make(chan error, 2)
 	for range 2 {
 		go func() { errs <- st.Migrate(ctx) }()
@@ -246,7 +247,8 @@ func TestMigrateCommandAck(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	q := queue.New(st, "A")
+	q := queue.New(st, "B")
+	const ackWait = 2 * time.Second // 기본 침묵 한도에서 수신 확인을 기다리는 시간
 	poll := func(running []string, want string) {
 		t.Helper()
 		got, err := q.Poll(ctx, machine, "agent", running, nil)
@@ -254,21 +256,33 @@ func TestMigrateCommandAck(t *testing.T) {
 			t.Fatalf("poll = %+v, %v, want %q", got, err, want)
 		}
 	}
-	poll(nil, old)
+	poll(nil, "")
+	clock.Advance(ackWait)
+	poll(nil, "") // 기한이 없는 기존 전달 건은 시간이 지나도 다시 넘기지 않는다.
 	poll([]string{old}, "")
-	mixed := legacyDelivery()
-	poll(nil, mixed)
-	poll([]string{mixed}, "")
 	var id string
 	if err := st.Pool().QueryRow(ctx, `INSERT INTO commands(machine_id,app_id,generation,kind,payload)
  VALUES($1,$2,1,'observe','{}') RETURNING id::text`, machine, app).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	poll(nil, id)
-	poll(nil, id) // A의 최초 전달에는 아직 기한이 없다.
-	clock.Advance(time.Second)
-	if _, err := st.Pool().Exec(ctx, `UPDATE commands SET reported_at=$2 WHERE id=$1`, id, clock.Now()); err != nil {
-		t.Fatal(err)
+	poll(nil, "") // B의 최초 전달은 기한까지 확인을 기다린다.
+	clock.Advance(ackWait)
+	poll(nil, id)
+	poll([]string{id}, "")
+	clock.Advance(ackWait)
+	poll(nil, "")
+	if ok, err := q.FinishCommand(ctx, machine, old, "agent", queue.OutcomeOK, "", nil); err != nil || !ok {
+		t.Fatalf("result of a command delivered before the upgrade = %v, %v", ok, err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if cmd, err := q.WaitCommand(waitCtx, old); err != nil || cmd.Status != queue.CommandFinished {
+		t.Fatalf("WaitCommand(reported) = %s, %v, want finished", cmd.Status, err)
+	}
+	clock.Advance(q.CommandSilence)
+	if _, err := q.WaitCommand(waitCtx, lost); !errors.Is(err, queue.ErrAgentLost) {
+		t.Fatalf("WaitCommand(never reported) = %v, want ErrAgentLost", err)
 	}
 	poll(nil, "")
 	db := st.MigrationDB()
