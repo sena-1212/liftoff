@@ -1,5 +1,6 @@
 # main 검사와 이미지 빌드·게시, 화면 올리기. 검사와 이미지 빌드는 서로 기다리지 않고 병렬로 돌고, 둘 다 통과하면 게시한다.
 # 화면은 검사만 통과하면 올리고, 공개는 web-release.yml이 한다.
+# changes job이 마지막으로 성공한 main-ci 이후 바뀐 묶음을 보고, 입력이 바뀐 이미지·화면만 빌드·게시한다.
 # GITHUB_TOKEN으로 머지한 커밋은 push로 시작되지 않아 main-ci-after-merge.yml이 workflow_dispatch로 실행한다.
 name: main-ci
 
@@ -7,6 +8,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      selective:
+        # 손으로 실행하면 기본으로 전부 검사·게시한다. main-ci-after-merge는 true로 실행한다.
+        description: 마지막으로 성공한 main-ci 이후 바뀐 묶음만 돌린다.
+        type: boolean
+        default: false
+  # 코드가 바뀌지 않아도 새로 알려진 취약점을 찾도록 주 1회 전체 검사와 이미지 스캔을 한다. 게시는 하지 않는다.
+  schedule:
+    - cron: "17 18 * * 0" # 월요일 03:17 KST
 
 permissions:
   contents: read
@@ -15,13 +25,39 @@ permissions:
 # 새 실행에 밀려 취소되므로, 연속 push에서 커밋마다 검사·이미지 스캔이 끝까지 돌게 하려면 group을 두지 않는다.
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 마지막으로 성공한 main-ci 실행을 조회한다.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      go: ${{ steps.groups.outputs.go }}
+      web: ${{ steps.groups.outputs.web }}
+      docker: ${{ steps.groups.outputs.docker }}
+      image: ${{ steps.groups.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # 비교 기준이 몇 커밋 앞일지 모르므로 전체 기록을 받는다.
+          fetch-depth: 0
+      - id: groups
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELECTIVE: ${{ inputs.selective }}
+        run: .github/scripts/changed-groups.sh
+
   checks:
     name: checks
+    needs: changes
     uses: ./.github/workflows/checks.yml
     with:
-      go: true
-      web: true
-      docker: true
+      go: ${{ needs.changes.outputs.go == 'true' }}
+      web: ${{ needs.changes.outputs.web == 'true' }}
+      docker: ${{ needs.changes.outputs.docker == 'true' }}
     permissions:
       contents: read
       security-events: write
@@ -29,6 +65,8 @@ jobs:
 
   image:
     name: image (${{ matrix.image }})
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -65,13 +103,16 @@ jobs:
 
   publish:
     name: publish (${{ matrix.image }})
-    needs: [checks, image]
-    # checks 안에는 main에서 늘 건너뛰는 job(dependency-review)이 있어, 기본 조건에 맡기지 않고 결과를 직접 본다.
+    needs: [changes, checks, image]
+    # checks 안에는 건너뛰는 job(dependency-review, 바뀌지 않은 묶음)이 있어, 기본 조건에 맡기지 않고 결과를 직접 본다.
+    # schedule은 취약점 확인용이라 게시하지 않는다.
     if: >-
       ${{ !cancelled()
+        && needs.changes.outputs.image == 'true'
         && needs.checks.result == 'success'
         && needs.image.result == 'success'
-        && github.ref == 'refs/heads/main' }}
+        && github.ref == 'refs/heads/main'
+        && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -153,12 +194,14 @@ jobs:
 
   publish-web:
     name: publish-web
-    needs: checks
+    needs: [changes, checks]
     # publish와 같은 이유로 결과를 직접 본다.
     if: >-
       ${{ !cancelled()
+        && needs.changes.outputs.web == 'true'
         && needs.checks.result == 'success'
-        && github.ref == 'refs/heads/main' }}
+        && github.ref == 'refs/heads/main'
+        && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -195,7 +238,7 @@ jobs:
 
   main-ci-ok:
     name: main-ci-ok
-    needs: [checks, image, publish, publish-web]
+    needs: [changes, checks, image, publish, publish-web]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -208,14 +251,17 @@ jobs:
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          # skipped는 통과로 본다(예: main이 아닌 브랜치에서는 publish가 건너뛰어진다).
+          # skipped는 통과로 본다(예: 바뀌지 않은 묶음, main이 아닌 브랜치의 publish).
           if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
             echo "::error::실패하거나 취소된 job이 있다."
             exit 1
           fi
-          # main에서는 두 이미지와 화면이 모두 올라가야 성공이다. 건너뛴 것도 실패로 본다.
+          # main의 push·dispatch에서는 입력이 바뀐 이미지·화면이 올라가야 성공이다. 건너뛴 것도 실패로 본다.
+          # 묶음 값이 false로 확실할 때만 게시를 요구하지 않는다.
           if [ "$GITHUB_REF" = refs/heads/main ] &&
-            ! jq -e '.publish.result == "success" and .["publish-web"].result == "success"' <<<"$NEEDS" >/dev/null; then
-            echo "::error::main인데 이미지나 화면이 올라가지 않았다."
+            { [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; } &&
+            ! jq -e '(.changes.outputs.image == "false" or .publish.result == "success")
+              and (.changes.outputs.web == "false" or .["publish-web"].result == "success")' <<<"$NEEDS" >/dev/null; then
+            echo "::error::main인데 바뀐 이미지나 화면이 올라가지 않았다."
             exit 1
           fi

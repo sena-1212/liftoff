@@ -31,4 +31,5 @@ jobs:
             echo "main-ci 실행이 이미 있다: $GITHUB_SHA"
             exit 0
           fi
-          gh workflow run main-ci.yml --ref main
+          # 마지막으로 성공한 main-ci 이후 바뀐 묶음만 검사·게시한다.
+          gh workflow run main-ci.yml --ref main -f selective=true
