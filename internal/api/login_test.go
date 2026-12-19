@@ -647,42 +647,75 @@ func TestWebRequestsTimeOut(t *testing.T) {
 	}
 }
 
-// DB에 저장하지 못하면 JSON 대신 이유와 함께 화면으로 보내고, 세션 쿠키를 주지 않고, 원인을 오류 로그로 남긴다.
+// 사용자·토큰·세션 중 어느 단계에서 저장하지 못해도 JSON 대신 이유와 함께 화면으로 보내고, 세션 쿠키를 주지 않고,
+// 원인을 오류 로그로 남긴다.
 func TestLoginServerErrorReturnsToWeb(t *testing.T) {
-	srv, gh, proxy := startProxiedWebServer(t, nil)
-	b := newBrowser(t)
-	callback := b.startLogin(srv, gh, account(101, "octo"))
-	code, _ := callbackValues(t, callback)
-	proxy.Cut()
+	for _, step := range []string{"user", "token", "session"} {
+		t.Run(step, func(t *testing.T) {
+			srv, gh, _ := newWebServer(t, func(s *Server) { s.logins = failingLogins{s.logins, step} })
+			b := newBrowser(t)
+			callback := b.startLogin(srv, gh, account(101, "octo"))
+			code, _ := callbackValues(t, callback)
 
-	resp := b.send(srv, "GET", callback, nil)
-	if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || resp.body != nil {
-		t.Errorf("callback = %d, Location %q, body %s, want login_error=server", resp.status, resp.header.Get("Location"), resp.raw)
-	}
-	if resp.set[prodSessionCookie] != nil || len(b.cookies) != 0 {
-		t.Errorf("cookies after the failure = %v, want none", b.cookies)
-	}
-	srv.Close() // 핸들러가 끝나 로그를 남길 때까지 기다린다
+			resp := b.send(srv, "GET", callback, nil)
+			if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || resp.body != nil {
+				t.Errorf("callback = %d, Location %q, body %s, want login_error=server", resp.status, resp.header.Get("Location"), resp.raw)
+			}
+			if resp.set[prodSessionCookie] != nil || len(b.cookies) != 0 {
+				t.Errorf("cookies after the failure = %v, want none", b.cookies)
+			}
+			srv.Close() // 핸들러가 끝나 로그를 남길 때까지 기다린다
 
-	var logged bool
-	for _, raw := range strings.Split(strings.TrimSpace(srv.logs.String()), "\n") {
-		var line map[string]any
-		if err := json.Unmarshal([]byte(raw), &line); err != nil {
-			t.Fatalf("log line is not JSON: %v\n%s", err, raw)
-		}
-		cause, _ := line["error"].(string)
-		if line["level"] == "ERROR" && line["path"] == loginCallbackPath && cause != "" {
-			logged = true
-		}
+			var logged bool
+			for _, raw := range strings.Split(strings.TrimSpace(srv.logs.String()), "\n") {
+				var line map[string]any
+				if err := json.Unmarshal([]byte(raw), &line); err != nil {
+					t.Fatalf("log line is not JSON: %v\n%s", err, raw)
+				}
+				cause, _ := line["error"].(string)
+				if line["level"] == "ERROR" && line["path"] == loginCallbackPath && strings.Contains(cause, failedSaving(step).Error()) {
+					logged = true
+				}
+			}
+			if !logged {
+				t.Errorf("no error log with the cause:\n%s", srv.logs.String())
+			}
+			for _, secret := range []string{code, "user-token-for-", "refresh-token-for-", testClientSecret} {
+				if strings.Contains(srv.logs.String(), secret) {
+					t.Errorf("the log contains %q", secret)
+				}
+			}
+		})
 	}
-	if !logged {
-		t.Errorf("no error log with the cause:\n%s", srv.logs.String())
+}
+
+// failingLogins는 fail 단계의 저장만 실패시키고 나머지는 실제 저장소에 맡긴다.
+type failingLogins struct {
+	loginStore
+	fail string
+}
+
+func failedSaving(step string) error { return fmt.Errorf("cannot save the %s", step) }
+
+func (f failingLogins) SignInUser(ctx context.Context, githubID int64, login, avatarURL string) (store.User, error) {
+	if f.fail == "user" {
+		return store.User{}, failedSaving("user")
 	}
-	for _, secret := range []string{code, "user-token-for-", "refresh-token-for-", testClientSecret} {
-		if strings.Contains(srv.logs.String(), secret) {
-			t.Errorf("the log contains %q", secret)
-		}
+	return f.loginStore.SignInUser(ctx, githubID, login, avatarURL)
+}
+
+func (f failingLogins) SaveGitHubToken(ctx context.Context, userID int64, t store.SealedGitHubToken) error {
+	if f.fail == "token" {
+		return failedSaving("token")
 	}
+	return f.loginStore.SaveGitHubToken(ctx, userID, t)
+}
+
+func (f failingLogins) CreateSession(ctx context.Context, userID int64) (string, error) {
+	if f.fail == "session" {
+		return "", failedSaving("session")
+	}
+	return f.loginStore.CreateSession(ctx, userID)
 }
 
 func callbackValues(t *testing.T, callback string) (code, state string) {

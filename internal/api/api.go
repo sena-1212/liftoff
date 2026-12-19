@@ -21,7 +21,10 @@ const webRequestTimeout = 15 * time.Second
 
 // Server는 HTTP 요청을 처리한다. 상태는 모두 DB에 있어 여러 인스턴스를 함께 띄울 수 있다.
 type Server struct {
-	store            *store.Store
+	store *store.Store
+	// logins는 로그인 콜백이 사용자·토큰·세션을 저장하는 곳이다. 운영에서는 store다.
+	// 시험이 단계별 저장 실패를 내려고 다른 구현을 넣는다.
+	logins           loginStore
 	queue            *queue.Queue
 	webhookSecret    []byte
 	AppWebhookSecret []byte
@@ -61,6 +64,7 @@ type Server struct {
 func New(st *store.Store, webhookSecret []byte, operatorToken string, logger *slog.Logger) *Server {
 	return &Server{
 		store:             st,
+		logins:            st,
 		queue:             queue.New(st, "api"),
 		webhookSecret:     webhookSecret,
 		operatorTokenHash: hashOperatorToken(operatorToken),

@@ -12,6 +12,7 @@ PR1(시각)
 PR2(나머지 내부 의존)
 - `internal/api/api_test.go`, `internal/api/limits_test.go`, `internal/api/container_test.go`, `internal/api/githubtoken_test.go`, `internal/api/login_test.go`, `internal/api/users_test.go`, `internal/api/userapps_test.go`
 - `internal/remote/runner.go`(차례 처리의 시작과 끝을 알리는 시험 훅 `turnStarted`, 운영에서 nil)
+- `internal/api/api.go`, `internal/api/login.go`(로그인 콜백이 쓰는 저장 메서드 인터페이스 `loginStore`, 운영에서는 `*store.Store`)
 - `internal/remote/runner_db_test.go`, `internal/remote/runner_test.go`, `internal/remote/container_db_test.go`, `internal/remote/containers_db_test.go`, `internal/remote/commands_db_test.go`, `internal/remote/external_build_db_test.go`, `internal/remote/external_build_recovery_db_test.go`, `internal/remote/outage_db_test.go`
 - `internal/queue/limits_test.go`, `internal/queue/renew_test.go`, `internal/queue/restart_test.go`, `internal/queue/requests_test.go`(잠금 대기 확인을 `waitBlocked`로 모음)
 - `internal/dockerrt/runtime_test.go`(DEBUG 로그 확인 삭제)
@@ -61,6 +62,6 @@ PR2(나머지 내부 의존)
   - 전달 기한(`deliverWithin`)은 명령을 만든 DB 시각부터 잰다. 시계를 멈춘 시험은 그때를 밖에서 알 수 없어, 기한을 10ms로 두고 차례가 놓일 때까지 그만큼씩 시계를 민다.
   - 점검 주기가 초 단위가 아니면(예: 300ms) `ReleaseTurn`의 다음 점검 기한이 0초로 적혀, 시계를 멈춘 시험에서 점검이 연달아 돈다. 시계를 멈춘 시험은 주기를 초 단위로 둔다(제품 코드는 그대로 뒀다).
   - 상태 변경 이력은 `internal/store/users_test.go`의 `TestUserStatusChanges`가 이미 같은 순서로 확인하고 있어 api 시험의 SQL만 지웠다.
-  - `TestLoginServerErrorReturnsToWeb`은 표 이름을 바꿔 users·github_tokens·sessions 단계별로 실패시키던 것을 프록시로 DB를 끊는 한 경우로 바꿨다. 토큰·세션 저장 단계만 실패하는 경우는 확인하지 않는다.
+  - `TestLoginServerErrorReturnsToWeb`은 표 이름을 바꿔 users·github_tokens·sessions 단계별로 실패시키던 것을, 로그인 콜백이 쓰는 저장 메서드만 담은 인터페이스(`loginStore`)에 단계별로 실패하는 가짜를 넣는 방식으로 바꿨다. 인터페이스는 쓰는 쪽에 두고 구현은 구체 타입을 돌려주는 Go 권고(Go Code Review Comments)와 Grafana(`usertest.FakeUserService`)·Mattermost(store mocks)의 방식이다(사용자 결정, 2026-12-19).
   - e2e의 명령 수는 만든 수가 아니라 중계기를 지나 에이전트에 간 수다. 차례를 쥔 서버를 죽이는 시험은 서버 한 대로 시작해 한 대를 더 띄운 뒤 죽인다(`failOver`). 에이전트 연결 끊김은 `queue.AgentTimeout`+1초를 기다린 뒤 push하고 이력의 대기 사유로 판정한다(대기 기록이 없을 때의 연결 상태는 API에 없다).
   - 남긴 예외: `machine_id` 배치(`internal/remote/runner_db_test.go`의 `appOn`, `test/e2e/cluster_test.go`), 32비트 초과 ID 시험의 시퀀스 변경, DB 전체 비교(`dbSnapshot`, `dumpDatabase`), 경고·비밀 누출 로그 검사.
