@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -62,9 +63,6 @@ func (p abortProxy) Targets(ctx context.Context, appName string) ([]string, erro
 
 func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFreezer) protocol.ResultRequest {
 	t.Helper()
-	oldSettle, oldUnpause := abortSettleDelay, unpauseDelay
-	abortSettleDelay, unpauseDelay = 10*time.Millisecond, time.Millisecond
-	t.Cleanup(func() { abortSettleDelay, unpauseDelay = oldSettle, oldUnpause })
 
 	server := newFakeServer(granted, command(t, "c-abort", protocol.KindAbort, protocol.AbortPayload{Container: "liftoff-blog-2", AppName: "blog"}))
 	a := &Agent{
@@ -138,64 +136,67 @@ func TestAbort(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			freezer := &fakeFreezer{pauseErr: tt.pauseErr, unpauseErr: tt.unpauseErr}
-			proxy := abortProxy{fakeProxy: &fakeProxy{targets: targetList(tt.target)}, freezer: freezer, afterPause: tt.afterPause, failOnPause: tt.failOnPause}
-			res := runAbort(t, true, proxy, freezer)
-			if res.Outcome != tt.wantOutcome {
-				t.Fatalf("outcome = %q (%s), want %q", res.Outcome, res.Reason, tt.wantOutcome)
-			}
-			if !slices.Equal(freezer.ops, tt.wantOps) {
-				t.Fatalf("steps = %v, want %v", freezer.ops, tt.wantOps)
-			}
-			if tt.wantOutcome != protocol.OutcomeOK {
-				return
-			}
-			var got protocol.AbortResult
-			if err := json.Unmarshal(res.Result, &got); err != nil || got.Switched != tt.wantSwitched {
-				t.Fatalf("result = %s (%v), want switched %v", res.Result, err, tt.wantSwitched)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				freezer := &fakeFreezer{pauseErr: tt.pauseErr, unpauseErr: tt.unpauseErr}
+				proxy := abortProxy{fakeProxy: &fakeProxy{targets: targetList(tt.target)}, freezer: freezer, afterPause: tt.afterPause, failOnPause: tt.failOnPause}
+				res := runAbort(t, true, proxy, freezer)
+				if res.Outcome != tt.wantOutcome {
+					t.Fatalf("outcome = %q (%s), want %q", res.Outcome, res.Reason, tt.wantOutcome)
+				}
+				if !slices.Equal(freezer.ops, tt.wantOps) {
+					t.Fatalf("steps = %v, want %v", freezer.ops, tt.wantOps)
+				}
+				if tt.wantOutcome != protocol.OutcomeOK {
+					return
+				}
+				var got protocol.AbortResult
+				if err := json.Unmarshal(res.Result, &got); err != nil || got.Switched != tt.wantSwitched {
+					t.Fatalf("result = %s (%v), want switched %v", res.Result, err, tt.wantSwitched)
+				}
+			})
 		})
 	}
 }
 
 // 허락받지 못한 abort는 아무것도 하지 않고 결과도 보내지 않는다. 일시 정지할 수 없는 에이전트는 실패로 답한다.
 func TestAbortDoesNothingWithoutGrantOrFreezer(t *testing.T) {
-	freezer := &fakeFreezer{}
-	proxy := abortProxy{fakeProxy: &fakeProxy{targets: []string{"liftoff-blog-1"}}, freezer: freezer}
-	if res := runAbort(t, false, proxy, freezer); res.Outcome != "" || len(freezer.ops) != 0 {
-		t.Fatalf("without a grant: result %+v, steps %v; want neither", res, freezer.ops)
-	}
-	if res := runAbort(t, true, proxy, nil); res.Outcome != protocol.OutcomeFailed || len(freezer.ops) != 0 {
-		t.Fatalf("without a freezer: result %+v, steps %v; want a definite failure and no steps", res, freezer.ops)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		freezer := &fakeFreezer{}
+		proxy := abortProxy{fakeProxy: &fakeProxy{targets: []string{"liftoff-blog-1"}}, freezer: freezer}
+		if res := runAbort(t, false, proxy, freezer); res.Outcome != "" || len(freezer.ops) != 0 {
+			t.Fatalf("without a grant: result %+v, steps %v; want neither", res, freezer.ops)
+		}
+		if res := runAbort(t, true, proxy, nil); res.Outcome != protocol.OutcomeFailed || len(freezer.ops) != 0 {
+			t.Fatalf("without a freezer: result %+v, steps %v; want a definite failure and no steps", res, freezer.ops)
+		}
+	})
 }
 
 // 지우라는 컨테이너가 프록시의 대상이면 지우지 않고, 정지돼 있을 수 있으므로 풀어 둔다.
 // 끝났는지 모르는 전환을 막으려고 정지한 컨테이너가 그 뒤에 대상이 된 경우다.
 func TestRemoveUnpausesContainerThatIsTheTarget(t *testing.T) {
-	const container = "liftoff-blog-2"
-	oldDelay := unpauseDelay
-	unpauseDelay = time.Millisecond
-	t.Cleanup(func() { unpauseDelay = oldDelay })
+	synctest.Test(t, func(t *testing.T) {
+		const container = "liftoff-blog-2"
 
-	runtime := &deploytest.FakeRuntime{}
-	runtime.Start(context.Background(), deploy.ContainerSpec{Name: container, AppID: 7, AppName: "blog"})
-	freezer := &fakeFreezer{}
-	server := newFakeServer(true, command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: container, AppName: "blog"}))
-	a := &Agent{
-		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Freezer: freezer,
-		Proxy:      abortProxy{fakeProxy: &fakeProxy{targets: []string{container}}, freezer: freezer},
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	runUntil(t, a, server.done, 1, 5*time.Second)
+		runtime := &deploytest.FakeRuntime{}
+		runtime.Start(context.Background(), deploy.ContainerSpec{Name: container, AppID: 7, AppName: "blog"})
+		freezer := &fakeFreezer{}
+		server := newFakeServer(true, command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: container, AppName: "blog"}))
+		a := &Agent{
+			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Freezer: freezer,
+			Proxy:      abortProxy{fakeProxy: &fakeProxy{targets: []string{container}}, freezer: freezer},
+			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		runUntil(t, a, server.done, 1, 5*time.Second)
 
-	if got := server.results["c-remove"]; got.Outcome != protocol.OutcomeFailed {
-		t.Fatalf("remove result = %+v, want a definite failure for the current target", got)
-	}
-	if _, ok := runtime.Containers()[container]; !ok {
-		t.Fatal("the current proxy target was removed")
-	}
-	if want := []string{"target", "unpause " + container}; !slices.Equal(freezer.ops, want) {
-		t.Fatalf("steps = %v, want %v", freezer.ops, want)
-	}
+		if got := server.results["c-remove"]; got.Outcome != protocol.OutcomeFailed {
+			t.Fatalf("remove result = %+v, want a definite failure for the current target", got)
+		}
+		if _, ok := runtime.Containers()[container]; !ok {
+			t.Fatal("the current proxy target was removed")
+		}
+		if want := []string{"target", "unpause " + container}; !slices.Equal(freezer.ops, want) {
+			t.Fatalf("steps = %v, want %v", freezer.ops, want)
+		}
+	})
 }

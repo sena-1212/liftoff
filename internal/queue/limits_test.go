@@ -691,14 +691,16 @@ func TestGrantSeesLeaseExpiredWhileWaitingForTheLock(t *testing.T) {
 	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil || len(got) != 1 {
 		t.Fatalf("poll = %v, %v", kinds(got), err)
 	}
-	// 잠금 뒤 새 문장의 DB 시각으로 만료를 보는지가 시험 대상이라 실제 시계로 둔다(시험용 시계로는 now()와 구분되지 않는다).
-	// 잠그기 직전에 임대를 짧게 갱신해, Grant의 트랜잭션이 만료 전에 시작하고 잠금을 기다리는 동안 만료되게 한다.
-	f.q.Lease = 300 * time.Millisecond
-	if err := f.q.Renew(ctx, turn.Job()); err != nil {
+	// Grant가 잠금에 막힌 뒤 DB 시각으로 임대를 끝낸다. 트랜잭션 시작 시각에는 아직 유효하다.
+	tx, err := f.st.Pool().Begin(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	expired := time.Now().Add(f.q.Lease + 100*time.Millisecond)
-	holder, release := f.lockApp(blog)
+	defer tx.Rollback(ctx)
+	var holder int
+	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid() FROM apps WHERE id=$1 FOR NO KEY UPDATE", blog.ID).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
 	granted := make(chan error, 1)
 	var ok bool
 	go func() {
@@ -707,8 +709,12 @@ func TestGrantSeesLeaseExpiredWhileWaitingForTheLock(t *testing.T) {
 		granted <- err
 	}()
 	f.waitBlocked(holder, 1)
-	time.Sleep(time.Until(expired))
-	release()
+	if _, err := tx.Exec(ctx, "UPDATE apps SET turn_expires_at=clock_timestamp() WHERE id=$1", blog.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if err := <-granted; err != nil || ok {
 		t.Fatalf("grant = %v, %v; want refused for a lease that expired while waiting for the lock", ok, err)
 	}

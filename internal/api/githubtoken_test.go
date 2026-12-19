@@ -175,10 +175,14 @@ func TestGitHubTokenRefreshFailures(t *testing.T) {
 		{"timeout", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, errGitHubUnavailable},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			srv, gh, _, id := loggedIn(t, func(s *Server) { s.refreshTimeout = 2 * time.Second })
+			srv, gh, _, id := loggedIn(t, nil)
+			failed := srv
+			if c.name == "timeout" {
+				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.refreshTimeout = 2 * time.Second })
+			}
 			expireTokens(t, srv)
 			gh.breakPath(githubTokenPath, c.broken)
-			wantTokenError(t, srv, gh, id, c.want)
+			wantTokenError(t, failed, gh, id, c.want)
 			if n := gh.refreshCount(); n != 1 {
 				t.Errorf("%d refreshes, want 1", n)
 			}

@@ -45,11 +45,11 @@ func removeTimeout(stopTimeout time.Duration) time.Duration {
 }
 
 // abortSettleDelay는 새 컨테이너를 일시 정지한 뒤 프록시의 대상을 다시 읽기 전에 기다리는 시간이다.
-// 정지 직전에 통과한 헬스체크가 대상 설치로 이어질 시간이다. 시험에서 줄일 수 있게 변수로 둔다.
-var abortSettleDelay = 2 * time.Second
+// 정지 직전에 통과한 헬스체크가 대상 설치로 이어질 시간이다.
+const abortSettleDelay = 2 * time.Second
 
 // unpauseDelay는 정지를 풀지 못했을 때 다시 시도하기 전에 기다리는 시간이다.
-var unpauseDelay = 500 * time.Millisecond
+const unpauseDelay = 500 * time.Millisecond
 
 // Server는 에이전트가 쓰는 서버 API다.
 type Server interface {

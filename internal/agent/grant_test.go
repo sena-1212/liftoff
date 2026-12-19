@@ -36,24 +36,26 @@ func (s *lossyServer) Grant(ctx context.Context, id string, req protocol.GrantRe
 
 // 허락 응답이 한 번 유실돼도 같은 명령으로 다시 물어 실행한다. 실행은 한 번만 일어난다.
 func TestAgentAsksAgainWhenGrantResponseIsLost(t *testing.T) {
-	spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}
-	server := &lossyServer{fakeServer: newFakeServer(true, command(t, "c-start", protocol.KindStart, spec))}
-	runtime := &deploytest.FakeRuntime{}
-	a := &Agent{
-		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	runUntil(t, a, server.done, 1, 5*time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}
+		server := &lossyServer{fakeServer: newFakeServer(true, command(t, "c-start", protocol.KindStart, spec))}
+		runtime := &deploytest.FakeRuntime{}
+		a := &Agent{
+			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
+			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		runUntil(t, a, server.done, 1, 5*time.Second)
 
-	if got := server.results["c-start"]; got.Outcome != protocol.OutcomeOK {
-		t.Fatalf("start result = %+v, want ok after asking again", got)
-	}
-	if _, ok := runtime.Containers()["liftoff-blog-2"]; !ok {
-		t.Fatal("the container was not started")
-	}
-	if len(server.grants) != 2 || server.grants[0].InstanceID != server.grants[1].InstanceID {
-		t.Fatalf("grant requests = %+v, want the same request twice", server.grants)
-	}
+		if got := server.results["c-start"]; got.Outcome != protocol.OutcomeOK {
+			t.Fatalf("start result = %+v, want ok after asking again", got)
+		}
+		if _, ok := runtime.Containers()["liftoff-blog-2"]; !ok {
+			t.Fatal("the container was not started")
+		}
+		if len(server.grants) != 2 || server.grants[0].InstanceID != server.grants[1].InstanceID {
+			t.Fatalf("grant requests = %+v, want the same request twice", server.grants)
+		}
+	})
 }
 
 // stalledServer는 첫 허락 요청을 받아 적고도 응답을 보내지 않는 서버다. 요청한 쪽이 기다리기를 그만둘 때까지 붙잡는다.
@@ -77,21 +79,23 @@ func (s *stalledServer) Grant(ctx context.Context, id string, req protocol.Grant
 
 // 허락 응답이 오지 않으면 오래 기다리지 않고 다시 묻는다. 다시 물어 받은 허락은 처음 물은 때부터 제한 시간 안이어야 쓸 수 있다.
 func TestAgentAsksAgainWhenGrantResponseNeverComes(t *testing.T) {
-	spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}
-	server := &stalledServer{fakeServer: newFakeServer(true, command(t, "c-start", protocol.KindStart, spec))}
-	runtime := &deploytest.FakeRuntime{}
-	a := &Agent{
-		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		spec := deploy.ContainerSpec{Name: "liftoff-blog-2", Image: "img"}
+		server := &stalledServer{fakeServer: newFakeServer(true, command(t, "c-start", protocol.KindStart, spec))}
+		runtime := &deploytest.FakeRuntime{}
+		a := &Agent{
+			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: &fakeProxy{},
+			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
 
-	if got := server.results["c-start"]; got.Outcome != protocol.OutcomeOK {
-		t.Fatalf("start result = %+v, want ok: the second request must fit in the grant window", got)
-	}
-	if _, ok := runtime.Containers()["liftoff-blog-2"]; !ok {
-		t.Fatal("the container was not started")
-	}
+		if got := server.results["c-start"]; got.Outcome != protocol.OutcomeOK {
+			t.Fatalf("start result = %+v, want ok: the second request must fit in the grant window", got)
+		}
+		if _, ok := runtime.Containers()["liftoff-blog-2"]; !ok {
+			t.Fatal("the container was not started")
+		}
+	})
 }
 
 // slowTargetProxy는 대상을 조회하는 데 허락 제한 시간보다 오래 걸리는 프록시다.
@@ -104,21 +108,23 @@ func (p slowTargetProxy) Targets(ctx context.Context, appName string) ([]string,
 
 // 삭제는 허락을 구한 때부터 제한 시간 안에 시작해야 한다. 대상 조회가 그보다 오래 걸렸으면 지우지 않는다.
 func TestRemoveDoesNothingAfterGrantWindow(t *testing.T) {
-	runtime := &deploytest.FakeRuntime{}
-	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
-	server := newFakeServer(true, command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: "liftoff-blog-1", AppName: "blog"}))
-	a := &Agent{
-		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: slowTargetProxy{&fakeProxy{targets: []string{"other"}}},
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		runtime := &deploytest.FakeRuntime{}
+		runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1"})
+		server := newFakeServer(true, command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: "liftoff-blog-1", AppName: "blog"}))
+		a := &Agent{
+			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Proxy: slowTargetProxy{&fakeProxy{targets: []string{"other"}}},
+			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
 
-	if got := server.results["c-remove"]; got.Outcome != protocol.OutcomeFailed {
-		t.Fatalf("remove result = %+v, want a definite failure", got)
-	}
-	if _, ok := runtime.Containers()["liftoff-blog-1"]; !ok {
-		t.Fatal("the container was removed after the grant window")
-	}
+		if got := server.results["c-remove"]; got.Outcome != protocol.OutcomeFailed {
+			t.Fatalf("remove result = %+v, want a definite failure", got)
+		}
+		if _, ok := runtime.Containers()["liftoff-blog-1"]; !ok {
+			t.Fatal("the container was removed after the grant window")
+		}
+	})
 }
 
 // slowRereadProxy는 처음 한 번은 대상을 바로 알려 주고, 그 뒤의 조회는 허락 제한 시간보다 오래 걸리는 프록시다.
@@ -136,18 +142,20 @@ func (p slowRereadProxy) Targets(ctx context.Context, appName string) ([]string,
 
 // 정리도 지우기 직전의 대상 조회가 허락 제한 시간보다 오래 걸렸으면 지우지 않는다.
 func TestSweepDoesNotRemoveAfterSlowTargetRead(t *testing.T) {
-	runtime := &deploytest.FakeRuntime{}
-	runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1", AppID: 7, AppName: "blog"})
-	server := newFakeServer(true, command(t, "c-sweep", protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-1"}}))
-	a := &Agent{
-		Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Containers: runtime,
-		Proxy:      slowRereadProxy{&fakeProxy{targets: []string{"other"}}, new(atomic.Int32)},
-		InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
-	if _, ok := runtime.Containers()["liftoff-blog-1"]; !ok {
-		t.Fatal("a container was removed though reading the proxy target outlasted the grant window")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runtime := &deploytest.FakeRuntime{}
+		runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-1", AppID: 7, AppName: "blog"})
+		server := newFakeServer(true, command(t, "c-sweep", protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog", Remove: []string{"liftoff-blog-1"}}))
+		a := &Agent{
+			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Containers: runtime,
+			Proxy:      slowRereadProxy{&fakeProxy{targets: []string{"other"}}, new(atomic.Int32)},
+			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		runUntil(t, a, server.done, 1, grantWindow+5*time.Second)
+		if _, ok := runtime.Containers()["liftoff-blog-1"]; !ok {
+			t.Fatal("a container was removed though reading the proxy target outlasted the grant window")
+		}
+	})
 }
 
 // hangingTargetProxy는 대상 조회가 돌아오지 않는 프록시다(ctx가 끝날 때까지 막힌다).

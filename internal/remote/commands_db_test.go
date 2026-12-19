@@ -15,6 +15,8 @@ import (
 // 기대값은 커밋 3f38473에서 이 시험을 돌려 얻은 것과 같다. 때에 따라 끼어드는 이미지 정리(prune)는 뺀다.
 func TestRunnerCommandsForOneContainer(t *testing.T) {
 	f := startTimedRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
+	// 실제 에이전트는 응답을 받은 뒤 다음 트랜잭션에서 실행 중인 명령을 보고한다.
+	f.agent.set(func(a *fakeAgent) { a.deliveryClock = f.clock })
 	app := f.app("blog")
 	commands := func() []string {
 		t.Helper()

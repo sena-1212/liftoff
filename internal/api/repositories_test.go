@@ -292,7 +292,11 @@ func TestGitHubReadFailures(t *testing.T) {
 		{"429", answer(429, nil), 429, limited, "60"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			srv, gh, octo, _ := connected(t, func(s *Server) { s.githubTimeout = time.Second })
+			srv, gh, octo, _ := connected(t, nil)
+			failed := srv
+			if c.name == "hang" {
+				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.githubTimeout = time.Second })
+			}
 			gh.installations[101] = []fakeInstallation{{id: 7, login: "octo", repositories: repositoriesNamed("web")}}
 			for _, target := range []struct {
 				path, githubPath string
@@ -304,7 +308,7 @@ func TestGitHubReadFailures(t *testing.T) {
 			} {
 				gh.breakPath(target.githubPath, c.broken)
 				before, start := gh.callCount(), time.Now()
-				resp := octo.wantError(srv, target.path, c.status, c.code)
+				resp := octo.wantError(failed, target.path, c.status, c.code)
 				if got := resp.header.Get("Retry-After"); got != c.retryAfter {
 					t.Errorf("%s: Retry-After = %q, want %q", target.path, got, c.retryAfter)
 				}
@@ -324,10 +328,10 @@ func TestGitHubReadFailures(t *testing.T) {
 					}
 				}
 			}
-			srv.Close() // 핸들러가 끝나 로그를 남길 때까지 기다린다
+			failed.Close() // 핸들러가 끝나 로그를 남길 때까지 기다린다
 			for _, secret := range []string{"token-for-", "leaked-body"} {
-				if strings.Contains(srv.logs.String(), secret) {
-					t.Errorf("the log contains %q:\n%s", secret, srv.logs.String())
+				if strings.Contains(failed.logs.String(), secret) {
+					t.Errorf("the log contains %q:\n%s", secret, failed.logs.String())
 				}
 			}
 		})
@@ -373,11 +377,15 @@ func TestGitHubReadFailsWhileRefreshing(t *testing.T) {
 		"hang":         func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv, gh, octo, _ := connected(t, func(s *Server) { s.githubTimeout, s.refreshTimeout = 2*time.Second, time.Second })
+			srv, gh, octo, _ := connected(t, nil)
+			failed := srv
+			if name == "hang" {
+				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.githubTimeout, s.refreshTimeout = 2*time.Second, time.Second })
+			}
 			expireTokens(t, srv)
 			gh.breakPath(githubTokenPath, broken)
 			start := time.Now()
-			octo.wantError(srv, installationsPath, http.StatusServiceUnavailable, "github_unavailable")
+			octo.wantError(failed, installationsPath, http.StatusServiceUnavailable, "github_unavailable")
 			if elapsed := time.Since(start); elapsed > 5*time.Second {
 				t.Errorf("answered after %s", elapsed)
 			}

@@ -207,15 +207,6 @@ func startWebServer(t *testing.T, dsn string, gh *fakeGitHub, configure func(*Se
 	return startWebServerOn(t, st, gh, configure)
 }
 
-// startProxiedWebServer는 빈 DB에 프록시를 거쳐 연결한 서버를 띄운다. 시험이 프록시로 DB 장애를 낸다.
-func startProxiedWebServer(t *testing.T, configure func(*Server)) (*webServer, *fakeGitHub, *storetest.Proxy) {
-	t.Helper()
-	_, dsn := storetest.New(t)
-	gh := newFakeGitHub(t)
-	st, proxy := storetest.OpenProxied(t, dsn)
-	return startWebServerOn(t, st, gh, configure), gh, proxy
-}
-
 func startWebServerOn(t *testing.T, st *store.Store, gh *fakeGitHub, configure func(*Server)) *webServer {
 	t.Helper()
 	logs := &lockedBuffer{}
@@ -564,11 +555,11 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 		{"user without ID", userPath, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"login":"`+leak+`"}`) }, "", "github"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			srv, gh, _ := newWebServer(t, func(s *Server) {
-				if c.broken != nil && strings.Contains(c.name, "timeout") {
-					s.GitHubLogin.Timeout = 300 * time.Millisecond
-				}
-			})
+			srv, gh, dsn := newWebServer(t, nil)
+			failed := srv
+			if strings.Contains(c.name, "timeout") {
+				failed = startWebServer(t, dsn, gh, func(s *Server) { s.GitHubLogin.Timeout = 300 * time.Millisecond })
+			}
 			known := newBrowser(t)
 			known.login(srv, gh, account(101, "octo"))
 
@@ -583,7 +574,7 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 				if c.path != "" {
 					gh.breakPath(c.path, c.broken)
 				}
-				resp := b.send(srv, "GET", callback, nil)
+				resp := b.send(failed, "GET", callback, nil)
 				gh.breakPath(c.path, nil)
 				if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error="+c.want {
 					t.Errorf("callback = %d, Location %q, want login_error=%s", resp.status, resp.header.Get("Location"), c.want)
@@ -593,8 +584,8 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 				}
 				_, verifier, _ := strings.Cut(loginCookie, ".")
 				for _, secret := range []string{leak, code, "user-token-for-", "refresh-token-for-", testClientSecret, verifier} {
-					if strings.Contains(srv.logs.String(), secret) {
-						t.Errorf("the log contains %q:\n%s", secret, srv.logs.String())
+					if strings.Contains(failed.logs.String(), secret) {
+						t.Errorf("the log contains %q:\n%s", secret, failed.logs.String())
 					}
 				}
 			}
@@ -608,10 +599,12 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 
 // DB가 응답하지 않아도 화면의 요청은 제한 시간 안에 끝난다. 로그인 완료는 이유와 함께 화면으로, 다른 API는 500으로 답한다.
 func TestWebRequestsTimeOut(t *testing.T) {
-	srv, gh, proxy := startProxiedWebServer(t, func(s *Server) { s.webTimeout = time.Second })
+	setup, gh, dsn := newWebServer(t, nil)
+	stalled, proxy := storetest.OpenProxied(t, dsn)
+	srv := startWebServerOn(t, stalled, gh, func(s *Server) { s.webTimeout = time.Second })
 	known, b := newBrowser(t), newBrowser(t)
-	known.login(srv, gh, account(101, "octo"))
-	callback := b.startLogin(srv, gh, account(202, "newcomer"))
+	known.login(setup, gh, account(101, "octo"))
+	callback := b.startLogin(setup, gh, account(202, "newcomer"))
 
 	proxy.Stall()
 	// 제한 시간이 없어도 시험이 멈춰 있지 않게 10초 뒤에 연결을 끊는다. 그때는 아래의 걸린 시간 확인이 실패한다.

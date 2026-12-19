@@ -112,6 +112,7 @@ func (f *fixture) enqueue(app store.App) int64 {
 // 시작할 것이 없으면 nil이다.
 func (f *fixture) claim() *queue.Job {
 	f.t.Helper()
+	f.refreshHeartbeat()
 	job, err := startWork(context.Background(), f.q)
 	if err != nil {
 		f.t.Fatal(err)
@@ -561,5 +562,15 @@ func TestLeaseExpiryAndTakeover(t *testing.T) {
 	f.push(blog)
 	if next, err := startWork(ctx, other); err != nil || next != nil {
 		t.Fatalf("claimed %+v, %v while the app has a verifying deployment", next, err)
+	}
+}
+
+// 실제 시계를 쓰는 시험에서만 기본 머신의 연결을 유지한다. 남은 자리와 인스턴스는 바꾸지 않는다.
+func (f *fixture) refreshHeartbeat() {
+	f.t.Helper()
+	if f.clock == nil {
+		if _, err := f.st.Pool().Exec(f.t.Context(), "UPDATE machines SET agent_seen_at=now() WHERE name='default' AND agent_seen_at IS NOT NULL"); err != nil {
+			f.t.Fatal(err)
+		}
 	}
 }

@@ -28,7 +28,11 @@ func TestRunnerDeploymentSurvivesDBOutage(t *testing.T) {
 	f.eventually("the agent is building", func() bool { return f.agent.building(id) })
 
 	proxy.Cut()
-	time.Sleep(time.Second)
+	select {
+	case <-proxy.Rejected():
+	case <-time.After(10 * time.Second):
+		t.Fatal("no DB reconnect attempt")
+	}
 	proxy.Restore()
 	// 빌드는 연결이 돌아온 뒤에 끝난다.
 	f.agent.set(func(fa *fakeAgent) { delete(fa.hold, blog.Name) })

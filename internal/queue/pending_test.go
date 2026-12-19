@@ -67,7 +67,7 @@ func TestCheckTurnForAppThatNeverServed(t *testing.T) {
 
 // 대기 중인 작업을 시작하지 못하고 차례를 놓으면 그 까닭이 대기 사유로 보이고, 다음에 까닭 없이 놓으면 사라진다.
 func TestWaitReasonShownOnQueuedDeployment(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
 	dep := f.push(blog)
@@ -90,7 +90,7 @@ func TestWaitReasonShownOnQueuedDeployment(t *testing.T) {
 	if got := reason(); got != "the proxy could not be read" {
 		t.Fatalf("waiting reason = %q, want the reason the turn was released with", got)
 	}
-	time.Sleep(10 * time.Millisecond)
+	f.clock.Advance(10 * time.Millisecond)
 	turn = f.turn()
 	if turn == nil {
 		t.Fatal("the app turn was not claimed again")
