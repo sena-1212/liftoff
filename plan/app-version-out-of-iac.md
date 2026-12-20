@@ -3,12 +3,12 @@
 ## 바뀌는 파일
 liftoff-infra(PR 1)
 - `control-plane/gcp/project.tf`, `control-plane/gcp/secrets.tf`, `control-plane/gcp/iam.tf`, `control-plane/gcp/publish.tf`, `control-plane/gcp/server.tf`, `control-plane/gcp/cloud-init.yaml`, `control-plane/gcp/variables.tf`, `control-plane/gcp/outputs.tf`, `control-plane/gcp/ops.auto.tfvars`, `control-plane/gcp/terraform.tfvars.example`
-- `app-runtime/aws/secrets.tf`, `app-runtime/aws/iam.tf`, `app-runtime/aws/publish.tf`, `app-runtime/aws/vm.tf`, `app-runtime/aws/variables.tf`, `app-runtime/aws/outputs.tf`, `app-runtime/aws/ops.auto.tfvars`, `app-runtime/aws/terraform.tfvars.example`
+- `app-runtime/aws/secrets.tf`, `app-runtime/aws/publish.tf`, `app-runtime/aws/vm.tf`, `app-runtime/aws/variables.tf`, `app-runtime/aws/outputs.tf`, `app-runtime/aws/ops.auto.tfvars`, `app-runtime/aws/terraform.tfvars.example`
 - `docs/`
 
 liftoff(PR 2)
 - `.github/workflows/release.yml`(새 파일), `.github/scripts/release.sh`(새 파일)
-- `docs/operations.md`, `plan/ci-path-filters.md`, `plan/app-version-out-of-iac.md`
+- `docs/operations.md`, `spec/app-version-out-of-iac.md`, `plan/ci-path-filters.md`, `plan/app-version-out-of-iac.md`
 
 ## 작업 순서
 - [ ] 1. **서버 버전 저장소.**
@@ -31,8 +31,8 @@ liftoff(PR 2)
 - [ ] 4. **출시 권한.** GitHub OIDC의 `environment:production` sub만 받는 출시용 신원을 게시용(main sub)과 분리해 둔다.
   - GCP: WIF provider 조건이 main sub와 `environment:production` sub를 함께 받게 하고, 서비스 계정마다 자기 sub만 묶는다. 서비스 계정 `liftoff-releaser`: 파라미터 버전 추가, 서버 VM 조회, IAP 터널, OS Login 관리자(sudo), 서버 서비스 계정 사용, Artifact Registry 태그 변경.
   - AWS: 역할 `liftoff-release`: 에이전트 SSM 파라미터 읽기·쓰기, `AWS-RunShellScript`로 `liftoff-role=apps` 태그 VM에만 SendCommand와 결과 조회, EC2 조회, 에이전트 ECR 이미지 조회·태그 쓰기.
-  - 앱 VM에서 SendCommand가 실제로 도는지 먼저 확인한다(2026-12-19 운영자 프로필 AccessDenied). 인스턴스 역할 쪽이 막으면 `app-runtime/aws/iam.tf`를 고친다.
-  - 파일: `control-plane/gcp/publish.tf`, `control-plane/gcp/outputs.tf`, `app-runtime/aws/publish.tf`, `app-runtime/aws/iam.tf`, `app-runtime/aws/outputs.tf`
+  - 앱 VM에서 SendCommand가 실제로 도는지 먼저 확인한다(2026-12-19 운영자 프로필 AccessDenied). 인스턴스 역할 쪽이 막으면 plan을 고친다.
+  - 파일: `control-plane/gcp/publish.tf`, `control-plane/gcp/outputs.tf`, `app-runtime/aws/publish.tf`, `app-runtime/aws/outputs.tf`
   - 확인: plan, 적용 뒤 출시 신원으로 무해한 SendCommand(`true`)와 IAP SSH 접속이 성공한다.
 - [ ] 5. **infra 문서와 적용.**
   - 다이제스트 고르기·갱신·롤백 절차를 출시 워크플로 기준으로 고친다.
@@ -71,8 +71,11 @@ liftoff(PR 2)
 | 14 앱 응답 | 1초 간격 curl |
 
 ## 결정·메모
-- 서버 버전은 GCP Parameter Manager(`latest` 별칭 지원, AWS SSM 파라미터에 대응)에 둔다. 버전 기록이 클라우드에 남는다.
-- systemd 재시작은 기존 컨테이너를 먼저 멈추므로, "먼저 받고 실패면 기존 유지"는 재시작 경로(서버 `restart-server.sh`, 에이전트 SendCommand 명령)가 받기를 먼저 하는 것으로 지킨다. 에이전트는 이 명령을 SendCommand로 보내므로 cloud-init을 바꾸지 않고 앱 VM을 교체하지 않는다.
-- 저장소 값은 모든 대상이 받은 뒤에만 바꾼다. 재시작 중 실패하면 값은 새 다이제스트로 남고, 운영자가 이전 커밋으로 다시 실행해 되돌린다(자동 되돌리기는 범위 밖).
-- environment 자동 Deployment는 실행 ref(main)를 기록하므로 `deployment: false`로 끄고 입력 커밋으로 직접 만든다.
-- 구현은 infra(부팅·권한)를 Paseo Opus, liftoff 워크플로를 Sonnet 세션으로 하고, 리뷰는 다른 회사 모델(Sol) 새 세션. 브랜치 `feat/app-version-out-of-iac`.
+- 역할: 저장소 값(SSM·Parameter Manager)은 목표 버전, VM 확인은 실제 반영 결과, Deployment는 출시 이력(스크립트가 다시 읽지 않음), 태그는 이미지 보존이다. 서버 버전은 Parameter Manager(`latest` 별칭, SSM 파라미터에 대응)에 둔다.
+- 서버 유닛: ExecStartPre(`server-image.sh resolve`)가 운영 버전을 읽어 이미지가 없으면 받고 런타임 폴더에 값을 두며, ExecStart(`run`)가 그 값으로 띄운다(systemd는 ExecStartPre의 환경을 넘기지 않는다). 읽기·받기가 실패하면 옛 버전으로 대신 뜨지 않고 `Restart=always`가 다시 시도한다(에이전트와 같은 방식, Secret Manager도 시작마다 읽는다). 시작 중 받기 때문에 `TimeoutStartSec=10min`.
+- "먼저 받고 실패면 기존 유지"는 systemd 재시작이 기존 컨테이너를 먼저 멈추므로 재시작 경로가 지킨다: 서버 `restart-server.sh`(받기 전용 `--pull-only`, 유닛이 내려가도 쓰는 자체 인증 폴더), 에이전트는 SendCommand 명령. 그래서 앱 VM user_data는 바꾸지 않고 VM을 교체하지 않는다.
+- 처음 값: 서버 처음 버전과 에이전트 SSM 파라미터는 VM 켜기와 무관하게 항상 만들고(값이 없으면 `unset`, 이후 값 변경 무시) VM을 끄거나 값을 빼도 지워지지 않는다. VM을 켤 때만 처음 값이 필수다(빈 환경은 레지스트리를 먼저 만들고 이미지 게시 뒤 한 번 `-replace`로 실제 값을 넣는다). Parameter Manager 권한은 파라미터 단위로 줄 수 없어 프로젝트 단위다.
+- 출시 워크플로: gcloud는 WIF `auth` + `setup-gcloud`로 서비스 계정 로그인(OS Login에 계정 필요). environment 자동 Deployment는 실행 ref(main)를 기록하므로 `deployment: false`로 끄고 입력 커밋으로 직접 만든다. approvals API는 시도별 조회가 없어 다시 실행(`run_attempt>1`)은 거절하고 새 실행을 요구한다.
+- 실패 처리: 저장소 값은 모든 대상이 받은 뒤에만 바꾸고, 바꾼 뒤 대상을 다시 조회해 그사이 켜진 VM도 반영한다. 켜진 VM이 0대면 값만 바꾸고 성공이다. 태그는 옮기기 전 값을 Deployment payload에 남기고, 반영은 끝났는데 기록만 실패하면 "기록 미확정"으로 실패시킨 뒤 같은 커밋의 새 실행으로 맞춘다. 자동 되돌리기는 범위 밖이다.
+- 리뷰 기준(3라운드 반복 지적 뒤 설계 재검토로 정함): 외부 호출 하나가 실패해 일부만 반영되는 것은 허용하되 거짓 성공이 없고, 다시 실행으로 복구되고, 롤백 이미지가 남아야 한다. 서로 무관한 장애 둘이 겹치는 경우는 한계로 기록한다.
+- 구현은 infra(부팅·권한)를 Paseo Opus, liftoff 워크플로를 Sonnet 세션으로 했고, 리뷰는 Sol, 설계 재검토는 Fable·Astra. 브랜치 `feat/app-version-out-of-iac`.
