@@ -897,3 +897,36 @@ func TestOfflineTurnFractionalDelay(t *testing.T) {
 		})
 	}
 }
+
+func TestRemovalBeforeSwitchGrant(t *testing.T) {
+	for _, action := range []string{"delete", "takedown"} {
+		t.Run(action, func(t *testing.T) {
+			f := newFixture(t)
+			admin, owner := f.people()
+			app := f.userApp("site", owner)
+			job := f.claim()
+			id := f.create(*job, queue.CommandSwitch)[0]
+			f.poll("agent-1", nil, nil)
+			other := queue.New(f.st, "other")
+			var err error
+			if action == "delete" {
+				err = other.Delete(t.Context(), app.ID, owner.ID)
+			} else {
+				err = other.TakeDown(t.Context(), app.ID, "reason", admin.ID, 0)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if granted, err := f.q.Grant(t.Context(), f.machine(), id, "agent-1", "handle", nil); err != nil || granted {
+				t.Fatalf("late grant = %v, %v", granted, err)
+			}
+			if f.status(job.DeploymentID) != store.StatusCanceled {
+				t.Fatal("deployment not canceled")
+			}
+			f.goOffline(app)
+			if action == "takedown" && f.restore(app) != nil {
+				t.Fatal("restoring an unserved image")
+			}
+		})
+	}
+}

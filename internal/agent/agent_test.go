@@ -21,7 +21,7 @@ import (
 func (a *Agent) execute(ctx context.Context, cmd protocol.CommandMessage) {
 	a.initCommands()
 	if a.Tracker.Start(cmd.ID, cmd.Kind == protocol.KindBuild) {
-		a.runCommand(ctx, cmd)
+		a.runCommand(ctx, ctx, cmd)
 	}
 }
 

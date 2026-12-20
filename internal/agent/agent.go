@@ -190,12 +190,15 @@ func (a *Agent) Run(ctx context.Context) {
 			sleep(ctx, 2*pollInterval)
 			continue
 		}
+		for _, id := range resp.Cancel {
+			a.work.cancel(id)
+		}
 		for _, cmd := range resp.Commands {
 			// 다음 폴링보다 먼저 등록해야 실행 자리를 기다리는 명령도 ACK에 포함된다.
 			if a.Tracker.Start(cmd.ID, cmd.Kind == protocol.KindBuild) {
 				// 실행 자리를 기다리는 명령도 retire가 멈출 수 있게, 고루틴을 띄우기 전에 등록한다.
 				cmdCtx := a.work.begin(ctx, cmd)
-				wg.Go(func() { a.runCommand(cmdCtx, cmd) })
+				wg.Go(func() { a.runCommand(ctx, cmdCtx, cmd) })
 			}
 		}
 		if len(resp.Commands) == 0 {
@@ -227,7 +230,7 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-func (a *Agent) runCommand(ctx context.Context, cmd protocol.CommandMessage) {
+func (a *Agent) runCommand(lifetime, ctx context.Context, cmd protocol.CommandMessage) {
 	log := a.Log.With("command", cmd.ID, "kind", cmd.Kind)
 	log.Info("command received")
 	result, skipped, err := a.perform(ctx, cmd)
@@ -239,7 +242,7 @@ func (a *Agent) runCommand(ctx context.Context, cmd protocol.CommandMessage) {
 		return
 	}
 	a.Tracker.Reporting(cmd.ID)
-	a.report(ctx, log, cmd.ID, result, err)
+	a.report(lifetime, log, cmd.ID, result, err)
 	a.Tracker.Remember(cmd.ID, a.CommandSilence)
 }
 
@@ -831,9 +834,11 @@ func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, 
 	}
 	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)
 
-	// 종료 중에도 전송을 마칠 기회를 주되 모든 요청과 대기를 합쳐 기한을 제한한다.
-	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportTimeout)
+	// 실행 취소와 보고를 분리한다. 서버가 응답할 때까지 같은 결과를 보내고 종료 신호 뒤에만 유예를 제한한다.
+	sendCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(reportTimeout, cancel) })
+	defer stop()
 	backoff := time.Second
 	for attempt := 1; sendCtx.Err() == nil; attempt++ {
 		attemptCtx, stop := context.WithTimeout(sendCtx, reportAttemptTimeout)

@@ -15,7 +15,7 @@
 - `internal/store/migrations/0017_app_removal.sql`(새 파일)
 - `internal/store/apps.go`, `internal/store/deployments.go`, `internal/store/*_test.go`
 - `internal/queue/requests.go`, `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go`
-- `internal/protocol/protocol.go`
+- `internal/protocol/protocol.go`, `internal/agent/agent_test.go`, `internal/agent/client_test.go`, `internal/api/agent.go`, `internal/api/buildcancel_test.go`, `internal/store/migrations/0019_started_commands.sql`
 - `internal/store/migrations/0018_external_build_start.sql`, `internal/queue/offline.go`, `internal/queue/queue.go`, `internal/queue/turn.go`, `internal/remote/offline.go`, `internal/agent/agent.go`, `internal/protocol/protocol.go`, `internal/dockerrt/pull.go`, `internal/dockerrt/runtime.go`(4번)
 - `internal/remote/remote.go`, `internal/remote/runner.go`, `internal/remote/queue.go`, `internal/remote/*_test.go`, `internal/remote/*_db_test.go`
 - `internal/agent/agent.go`, `internal/agent/retire.go`(새 파일), `internal/agent/retire_test.go`(새 파일), `cmd/liftoff-agent/main.go`
@@ -70,7 +70,7 @@ e2e
       - 삭제 중이면 `ErrDeleting`, `version`이 다르면 `ErrStale`이다.
       - `restore_wanted`를 끈다. 서비스 버전이 있으면 `restore_deployment_id`를 그 배포로 채운다. 없으면(복원이 끝나기 전에 다시 내림) 기존 값을 둔다.
       - 대기 중인 배포는 `skipped`로 바꾼다. 빌드·시작 단계의 배포는 `canceled`로 바꾸고 `bumpGeneration`한다.
-      - 전환을 보냈거나 `verifying`인 배포는 기록을 그대로 둔다. settle이 실제 결과로 확정한다.
+      - 전환을 허락했거나 `verifying`인 배포는 기록을 그대로 둔다. settle이 실제 결과로 확정한다.
     - 풀기 `Restore(appID, version)`
       - 같은 검사 뒤 내림 열과 `offline_at`을 비운다.
       - `restore_deployment_id`가 있으면 `restore_wanted`를 켜고 그 배포를 원본으로 하는 `restore` 배포를 대기시킨다. 없으면 배포를 만들지 않는다.
@@ -95,7 +95,7 @@ e2e
     - 두 큐에서 내리기와 삭제를 동시에 넣으면 먼저 잠근 쪽만 결정되고 다른 쪽은 규칙대로 거절된다.
     - 성공한 내리기를 같은 `version`으로 다시 보내면 `ErrStale`이고 풀린 상태가 그대로다. 같은 이름으로 다시 만든 앱에 옛 ID의 삭제·내리기·풀기가 닿지 않는다.
     - 내린 동안 네 가지 요청과 push가 배포를 시작하지 못하고, 푼 뒤 그때의 push도 배포되지 않는다.
-    - 전환을 보낸 배포는 내린 뒤에도 settle이 확정하고, 그다음 offline이 돈다.
+    - 전환을 허락한 배포는 내린 뒤에도 settle이 확정하고, 그다음 offline이 돈다.
     - 내리기 → 풀기 → 새 배포 성공 → 다시 내리기 → 풀기에서 새 배포가 복원된다. 풀기 뒤 push가 먼저 성공하면 복원이 그 버전을 덮지 않는다.
 - [x] 3. **`retire` 명령(에이전트·프록시·Docker).**
   - `protocol.KindRetire`, `RetirePayload{AppID, AppName, RemoveImages, DryRun, StopTimeouts}`, `RetireResult{Targets, Containers, Images, Networks}`. `NeedsGrant`에 더한다.
@@ -221,6 +221,8 @@ e2e
 | 28 운영 확인 | 8번 |
 
 ## 결정·메모
+- 운영자 API는 이름으로 앱을 가리키며, 같은 이름 재생성 직후의 재전송은 막지 않는다. 화면의 변경 요청은 불변 ID로 구분한다.
+- 내림·삭제의 취소 경계는 전환 실행 허락이다. 폴링에서 실행 중인 취소 대상 빌드를 반복해서 알린다. 같은 인스턴스의 started 명령은 종료 결과를 기다리며, 에이전트는 서버가 일시 오류에서 회복할 때까지 결과를 다시 보낸다. 수신은 명령 ID별로 멱등이고 에이전트 종료 때만 전송 유예를 제한한다.
 - 내림·삭제는 상태를 DB에 적고, 그 앱의 차례를 잡은 Runner가 실제 상태를 맞춘다(Kubernetes 컨트롤러처럼 바라는 상태를 맞추는 방식). 요청 핸들러는 에이전트를 부르지 않으므로, 서버가 멈춰도 다른 서버가 이어 한다.
 - 앱 행은 지우지 않는다. 배포·명령 기록이 앱을 참조하고, 감사 기록도 남는다. 대신 이름 유일성을 삭제가 끝나지 않은 앱의 부분 인덱스로 바꾸고, 예약 검사와 삭제 완료는 이름 단위 잠금으로 순서를 맞춘다.
 - 삭제한 이름은 삭제가 끝난 뒤 7일 동안 같은 주인만 쓴다(사용자 결정, 2026-12-20). 다른 주인이 삭제한 주소를 가져가지 못하게 막는 방법은 서비스마다 다르다(Azure는 이름 예약, Heroku·GitLab Pages는 고유 주소, S3는 경고만). 기간은 일반 관례가 없어 제품 결정으로 정했다. 30일은 길다고 봤고, 주말이나 휴가 중에 실수로 지운 주인이 되찾을 시간을 주려고 1일 대신 7일로 했다.
@@ -228,7 +230,7 @@ e2e
 - 상한은 삭제를 요청한 순간이 아니라 주소가 응답하지 않게 된 뒤에 빠진다. 에이전트가 끊긴 동안 생성과 삭제를 반복해 응답하는 앱이 상한을 넘지 않게 하려는 것이다.
 - 풀면 내리기 전에 서비스하던 버전을 그 이미지로 다시 띄운다(AWS App Runner의 재개와 같음). 내린 동안의 push는 배포하지 않는다. 복원은 새 버전이 아니므로 승인·GitHub 확인과 빌드를 거치지 않는다. 4단위의 "서비스 중이던 앱은 승인 취소·접근 끊김에도 계속 응답"과 같은 원칙이다. 일시 실패로 복원을 잃지 않게 `restore_wanted`를 둔다.
 - 내린 앱은 컨테이너를 지우고 이미지는 남긴다. 멈춘 컨테이너를 남기면 기존 sweep과 자동 재시작의 대상이 되어 규칙이 복잡해진다.
-- 전환을 보냈거나 확인 중인 배포는 취소하지 않고 settle이 확정한 뒤 내린다. 기존 롤백이 이런 배포를 거절하는 이유와 같다. 결과를 모른 채 취소하면 서비스 버전을 잃는다.
+- 전환을 허락했거나 확인 중인 배포는 취소하지 않고 settle이 확정한 뒤 내린다. 기존 롤백이 이런 배포를 거절하는 이유와 같다. 결과를 모른 채 취소하면 서비스 버전을 잃는다.
 - 삭제는 허락받은 명령과 외부 빌드가 끝난 것을 확인한 뒤에 retire를 마지막으로 하고, 그다음 레지스트리 저장소를 지운다. 같은 에이전트 인스턴스의 명령이 결과 없이 남아 있으면, 이름을 풀지 않고 기다리면서 경보 로그를 남긴다. 프록시 서비스 이름이 앱 이름이라, 늦게 실행된 옛 명령이 같은 이름의 새 앱을 건드리지 않게 하려는 것이다. 레지스트리는 저장소째 지운다(저장소 이름에 앱 ID가 들어 있다).
 - 기능 스위치로 변경 API를 늦게 연다. 옛 서버가 남아 있으면 내린 앱의 push를 받거나 점검으로 다시 살릴 수 있기 때문이다. 마이그레이션은 열 추가와 인덱스 교체라서, 스위치를 켜기 전에는 서버를 이전 이미지로 되돌려도 된다. 켜고 나서 같은 이름을 다시 쓴 뒤에는 Down이 실패하므로, 고칠 때는 앞으로 고쳐 배포한다.
 - 승인이 취소된 주인은 조회와 삭제만 할 수 있다(spec 요구 6). 승인 대기 사용자는 앱이 없으므로 화면을 바꾸지 않는다.
@@ -245,7 +247,7 @@ e2e
 - 2번 구현에서 정한 것
   - 이미 내린 앱을 지금 `version`으로 또 내리면 `ErrTakenDown`, 내리지 않은 앱을 풀면 `ErrStale`이다. 둘 다 요청이 본 상태와 지금 상태가 다른 경우다.
   - `serving_deployment_id`는 retire가 성공한 뒤가 아니라 retire를 보내기 직전에 비운다(`BeginOffline`). 결과를 받기 전에 서버가 멈추면 지워진 컨테이너가 서비스 중으로 남고, 그 상태에서 풀면 복원 재시도 조건(서비스 버전 없음)이 맞지 않기 때문이다. 풀 때 다시 띄울 기록은 내리기 접수 때 `restore_deployment_id`에 따로 적어 둔다. 지운 것을 확인하면 `MarkOffline`이 `offline_at`만 적는다.
-  - 서비스 버전을 적는 경로(`serve`)는 내리지 않은 앱이면 대기 중인 `restore` 기록도 건너뜀으로 바꾼다. 전환을 보낸 채 내렸다 푼 배포가 성공한 뒤 복원이 그 버전을 덮지 않게 하려는 것이다. 내린 앱이면 `offline_at`을 비워 다시 내리게 한다.
+  - 서비스 버전을 적는 경로(`serve`)는 내리지 않은 앱이면 대기 중인 `restore` 기록도 건너뜀으로 바꾼다. 전환을 허락한 채 내렸다 푼 배포가 성공한 뒤 복원이 그 버전을 덮지 않게 하려는 것이다. 내린 앱이면 `offline_at`을 비워 다시 내리게 한다.
   - 내리기·삭제로 건너뛰거나 취소한 기록에는 이유(`the app is taken down`, `the app is being deleted`)를 `failure_reason`에 적는다. 세 접수는 `retry_after`를 비워 바로 차례를 잡게 한다.
   - offline 차례에서 Runner가 쓰는 기록 메서드(`Removal`, `BeginOffline`, `MarkOffline`, `FinishDelete`)도 큐에 있어 2번에서 함께 만들었다. 삭제 완료는 이름 잠금, 앱 행 잠금 순서로 잡는다.
   - 복원이 실패했을 때 다시 대기시키는 것은 4번에서 한다.

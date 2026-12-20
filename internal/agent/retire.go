@@ -232,3 +232,12 @@ func (a *Agent) retireRemaining(ctx context.Context, payload protocol.RetirePayl
 	})
 	return res, err
 }
+
+// cancel은 취소를 다시 받아도 이미 끝난 명령에 영향을 주지 않는다.
+func (w *appWork) cancel(id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if entry := w.entries[id]; entry != nil {
+		entry.cancel()
+	}
+}

@@ -403,8 +403,8 @@ func lockUserApp(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error)
 }
 
 // stopDeployments는 잠근 앱의 끝나지 않은 배포를 내림·삭제에 맞게 끝낸다. 대기 중인 기록은 건너뜀으로 바꾸고,
-// 전환 명령을 아직 만들지 않은 진행 중 기록은 취소로 바꾼 뒤 세대를 올린다(RequestRollback과 같은 규칙). 재개 후보로는
-// 표시하지 않는다. 전환 명령을 만들었거나 확인 중인 기록은 그대로 둔다. 결과를 모른 채 취소하면 서비스 버전을 잃으므로
+// 전환을 아직 허락하지 않은 진행 중 기록은 취소로 바꾼 뒤 세대를 올린다. Grant도 같은 앱 행을 잠근다. 재개 후보로는
+// 표시하지 않는다. 전환을 허락했거나 확인 중인 기록은 그대로 둔다. 결과를 모른 채 취소하면 서비스 버전을 잃으므로
 // 그 실행이나 확정(settle)이 실제 결과로 끝내고, 그 뒤에 내린다.
 func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, reason string) error {
 	if _, err := tx.Exec(ctx, `
@@ -417,7 +417,7 @@ func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, rea
 		UPDATE deployments d
 		SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), failure_reason = $2
 		WHERE d.app_id = $1 AND d.status = 'running'
-		  AND NOT EXISTS (SELECT 1 FROM commands c WHERE c.deployment_id = d.id AND c.kind = 'switch')`,
+		  AND NOT EXISTS (SELECT 1 FROM commands c WHERE c.deployment_id = d.id AND c.kind = 'switch' AND c.granted_at IS NOT NULL)`,
 		appID, reason, q.st.Now())
 	if err != nil {
 		return err

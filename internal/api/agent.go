@@ -16,6 +16,7 @@ import (
 
 // AgentCommands는 머신 인증 뒤 에이전트가 쓰는 명령 API다.
 type AgentCommands interface {
+	CanceledBuilds(context.Context, int64, string, []string) ([]string, error)
 	Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *protocol.Capacity) ([]queue.Command, error)
 	Grant(ctx context.Context, machineID int64, commandID, instanceID, handle string, info json.RawMessage) (bool, error)
 	FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error)
@@ -71,6 +72,13 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := protocol.PollResponse{Commands: make([]protocol.CommandMessage, 0, len(commands))}
+	if len(req.Running) > 0 {
+		resp.Cancel, err = s.commands.CanceledBuilds(r.Context(), machine, req.InstanceID, req.Running)
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
 	for _, c := range commands {
 		resp.Commands = append(resp.Commands, protocol.CommandMessage{ID: c.ID, Kind: string(c.Kind), Payload: c.Payload})
 	}

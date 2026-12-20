@@ -26,6 +26,8 @@ type Capacity struct {
 
 // PollResponse는 새로 전달하는 명령이다.
 type PollResponse struct {
+	// Cancel은 자리가 없어도 이미 실행 중인 명령을 중지할 수 있게 매 폴링마다 알린다.
+	Cancel   []string         `json:"cancel,omitempty"`
 	Commands []CommandMessage `json:"commands"`
 }
 
