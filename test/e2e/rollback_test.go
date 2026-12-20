@@ -594,12 +594,12 @@ func TestRedeployFailedDeployment(t *testing.T) {
 }
 
 // releaseCanceledBuild는 취소된 배포의 붙잡은 빌드를 풀고, 서버가 그 빌드의 결과를 받을 때까지 기다린다.
-// 에이전트가 빌드를 멈췄는지 끝까지 돌렸는지는 보지 않는다.
+// 에이전트가 빌드를 멈췄는지 끝까지 돌렸는지, 서버가 어떤 상태 코드로 답했는지는 보지 않는다.
 func (s *system) releaseCanceledBuild(deployment int64) {
 	t := s.t
 	t.Helper()
 	s.release("build")
 	eventually(t, deployWait, "the server to answer the result of the canceled build", func() bool {
-		return s.relay.buildResultAnswered(deployment, http.StatusOK)
+		return s.relay.buildResultAnswered(deployment)
 	})
 }

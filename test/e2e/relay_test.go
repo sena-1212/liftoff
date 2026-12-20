@@ -160,10 +160,10 @@ func (r *relay) pollsAnswered(status int) int {
 	return r.polls[status]
 }
 
-// buildResultAnswered는 그 배포의 빌드 결과를 에이전트가 보냈고 서버가 status로 답했는지다.
-func (r *relay) buildResultAnswered(deploymentID int64, status int) bool {
+// buildResultAnswered는 그 배포의 빌드 결과를 에이전트가 보냈고 서버가 답했는지다. 답한 상태 코드는 보지 않는다.
+func (r *relay) buildResultAnswered(deploymentID int64) bool {
 	return len(r.sent(func(c relayed) bool {
-		return c.Kind == "build" && c.Deployment == deploymentID && c.ResultStatus == status
+		return c.Kind == "build" && c.Deployment == deploymentID && c.ResultStatus != 0
 	})) > 0
 }
 

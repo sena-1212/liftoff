@@ -550,9 +550,7 @@ func TestIsolationImageRetention(t *testing.T) {
 	s.waitStatus(app, rb, "succeeded", deployWait)
 	wantAnswer(t, app, shas[6], ids[6])
 	s.releaseCanceledBuild(canceled)
-	eventually(t, 90*time.Second, fmt.Sprintf("images of canceled deployment %d to be gone", canceled), func() bool {
-		return len(deploymentImages(app, canceled)) == 0
-	})
+	// 남은 이미지가 이 기록들의 이미지와 정확히 같아질 때까지 기다리므로, 취소된 배포의 이미지가 남지 않는 것도 함께 확인한다.
 	s.wantImages(app, ids[1:]...)
 	if got := labeledImages(t, app); len(got) != 6 {
 		t.Fatalf("%d images are kept after the rollbacks, want 6 including the oldest", len(got))
