@@ -27,10 +27,10 @@ liftoff-infra(PR 2)
 - [x] 4. **liftoff 문서와 PR.** 이미지·화면은 배포할 커밋의 성공한 main-ci(push·dispatch) 요약에 적힌 출처 커밋을 쓴다고 적는다.
   - 파일: `docs/operations.md`, `plan/ci-path-filters.md`
   - 확인: `git diff --check`, 새 세션 로컬 리뷰 뒤 PR. 머지 뒤 main-ci가 두 이미지와 화면을 게시하는지 본다(워크플로가 바뀌어 전체 실행).
-- [ ] 5. **infra.** 같은 구조로 `terraform` 묶음 하나(`control-plane/`, `app-runtime/`, `*.md` 제외)와 전체 조건을 둔다. dispatch는 모두 true. fmt·validate·tflint·iac-scan은 `terraform`, secret-scan은 항상. `changes` job에 `actions: read`. 2부 2의 다이제스트 고르기를 4번과 같게 고친다.
+- [x] 5. **infra.** 같은 구조로 `terraform` 묶음 하나(`control-plane/`, `app-runtime/`, `*.md` 제외)와 전체 조건을 둔다. dispatch는 모두 true. fmt·validate·tflint·iac-scan은 `terraform`, secret-scan은 항상. `changes` job에 `actions: read`. 2부 2의 다이제스트 고르기를 4번과 같게 고친다.
   - 파일: liftoff-infra의 `.github/scripts/changed-groups.sh`, `.github/workflows/pr-ci.yml`, `.github/workflows/main-ci.yml`, `.github/workflows/checks.yml`, `docs/2-before-server-vm.md`
   - 확인: 임시 저장소 사례(문서만·tfvars만·워크플로·기준 없음), actionlint, 새 세션 로컬 리뷰 뒤 PR(사용자가 생성).
-- [ ] 6. **실제 실행 확인.** liftoff `AGENTS.md` 범위 규칙 한 줄 PR에서 PR은 changes·secret-scan·dependency-review·pr-ci-ok만, 머지 뒤 main-ci는 changes·secret-scan·main-ci-ok만 돌고 게시가 없는지 본다.
+- [x] 6. **실제 실행 확인.** liftoff `AGENTS.md` 범위 규칙 한 줄 PR에서 PR은 changes·secret-scan·dependency-review·pr-ci-ok만, 머지 뒤 main-ci는 changes·secret-scan·main-ci-ok만 돌고 게시가 없는지 본다.
   - 파일: `AGENTS.md`, `plan/ci-path-filters.md`
   - 확인: `gh run view`의 job 목록.
 
