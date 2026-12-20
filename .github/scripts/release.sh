@@ -143,6 +143,19 @@ set_tag() { # <태그> <다이제스트>
   fi
 }
 
+# Artifact Registry의 정리 정책은 태그 접두어별 개수를 셀 수 없어 출시가 직접 정리한다.
+# release- 태그를 이름(시각)순으로 정렬해 최근 5개를 남기고 나머지 태그만 지운다. 이미지는 지우지 않는다.
+# 실패해도 출시 결과는 바꾸지 않고, 남은 태그는 다음 출시 때 다시 정리된다. ECR은 수명 주기 규칙이 남긴다.
+prune_release_tags() {
+  local tags old tag
+  tags=$(gcloud artifacts docker tags list "$REPOSITORY" --format='value(tag.basename())') || return 1
+  old=$(grep -E '^release-[0-9]{8}T[0-9]{6}Z$' <<<"$tags" | sort | head -n -5) || true
+  for tag in $old; do
+    gcloud artifacts docker tags delete "$REPOSITORY:$tag" --quiet || return 1
+    log "오래된 보존 태그 삭제: $tag"
+  done
+}
+
 # --- 서버 ---------------------------------------------------------------------------------------
 
 server_project=
@@ -352,6 +365,10 @@ if [ -n "$old_production" ] && [ "$old_production" != "$digest" ]; then
   fail_note="previous 태그만 옮겨짐(원래 ${old_previous:0:19}). production은 그대로. 같은 커밋으로 다시 실행하면 맞춰진다."
 fi
 retry set_tag production "$digest"
+if [ "$COMPONENT" = server ] && ! prune_release_tags; then
+  echo "::warning::오래된 release 태그를 모두 정리하지 못했다. 다음 출시 때 다시 정리한다."
+  echo "- 경고: 오래된 release 태그 정리 실패(다음 출시 때 다시 정리)" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+fi
 
 # 8. 성공을 기록한다. 기록만 실패하면 실행을 실패로 끝내고 반영은 끝났음을 남긴다.
 fail_note="반영 완료·기록 미확정. VM·저장소 값·태그는 새 다이제스트. 같은 커밋으로 새로 승인받아 실행하면 기록이 맞춰진다."
