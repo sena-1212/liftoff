@@ -6,7 +6,9 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import html from '../index.html?raw';
 import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
+import pageTabsCss from './components/PageTabs.module.css';
 import { createQueryClient, refetchOnWindowReturn } from './queries';
+import adminAppsCss from './screens/AdminApps.module.css';
 import {
   adminApp,
   app,
@@ -2280,6 +2282,8 @@ describe('사용자 앱 관리', () => {
     const hint = (await screen.findByText('탐색')).closest('[popover]');
     expect(hint?.parentElement).toBe(tab.closest('[role="tablist"]')?.parentElement);
     expect(hint?.parentElement?.contains(tab)).toBe(true);
+    expect(pageTabsCss.tabs).toBeTruthy();
+    expect(hint?.parentElement?.classList.contains(pageTabsCss.tabs ?? '')).toBe(true);
   });
 
   test('일시 중지된 앱이 없으면 없다고 알린다', async () => {
@@ -2298,6 +2302,11 @@ describe('사용자 앱 관리', () => {
     expect(
       within(dialog).getByText('앱 소유자에게 그대로 보입니다. 512자까지 쓸 수 있습니다.'),
     ).toBeTruthy();
+    // 크기 조절 손잡이는 이 클래스의 CSS(`.reason textarea`)로 없앤다.
+    expect(adminAppsCss.reason).toBeTruthy();
+    expect(
+      within(dialog).getByRole('textbox', { name: '이유' }).parentElement?.classList,
+    ).toContain(adminAppsCss.reason);
     const submit = within(dialog).getByRole('button', { name: '일시 중지' });
     expect(isOff(submit)).toBe(true);
     const reason = within(dialog).getByRole('textbox', { name: /이유/ });

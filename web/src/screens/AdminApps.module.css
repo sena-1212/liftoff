@@ -2,6 +2,11 @@
   outline: none;
 }
 
+/* 짧은 이유를 적는 칸이라 크기 조절 손잡이를 두지 않는다. */
+.reason textarea {
+  resize: none;
+}
+
 .stale {
   margin-bottom: var(--spacing-4);
 }

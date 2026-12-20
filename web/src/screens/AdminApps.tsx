@@ -269,6 +269,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
             description="앱 소유자에게 그대로 보입니다. 512자까지 쓸 수 있습니다."
             width="100%"
             rows={3}
+            controlClassName={css.reason}
             value={reason}
             onChange={(next) => {
               setReason(next);
