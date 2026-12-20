@@ -959,3 +959,28 @@ var testKey = sync.OnceValue(func() *rsa.PrivateKey {
 func testKeyBase64() string {
 	return base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(testKey())}))
 }
+
+// webApp은 세션 쿠키로 앱 API를 호출한다. 삭제 뒤에는 같은 이름이 새 앱을 가리킬 수 있어 ID도 읽는다.
+func (s *system) webApp(session, method, path, body string, status int) (app struct {
+	ID      int64          `json:"id"`
+	State   store.AppState `json:"state"`
+	Version int64          `json:"version"`
+}) {
+	s.t.Helper()
+	req, err := http.NewRequest(method, s.serverURL+path, strings.NewReader(body))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: "liftoff_session", Value: session})
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := appClient.Do(req)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != status || json.Unmarshal(raw, &app) != nil {
+		s.t.Fatalf("%s %s: %d %s (%v)", method, path, resp.StatusCode, raw, err)
+	}
+	return app
+}
