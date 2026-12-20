@@ -28,11 +28,11 @@
 - `cmd/liftoff-server/main.go`
 
 e2e
-- `test/e2e/removal_test.go`(새 파일), `test/e2e/system_test.go`
+- `test/e2e/removal_test.go`(새 파일), `test/e2e/system_test.go`, `test/e2e/rollback_test.go`, `test/e2e/isolation_test.go`(취소된 배포의 빌드를 멈추게 되어 기대를 고침)
 
 화면
 - `web/src/screens/AdminApps.tsx`, `web/src/screens/AdminApps.module.css`, `web/src/screens/adminAppsQueries.ts`(새 파일)
-- `web/src/screens/usePager.tsx`, `web/src/components/AppStatus.tsx`, `web/src/components/FormDialog.tsx`, `web/src/components/FormDialog.module.css`, `web/src/screens/DeleteAppDialog.tsx`(새 파일), `web/src/screens/Users.tsx`(페이지 이동을 `usePager`로 뺌), `web/vite.config.ts`(첫 묶음 경고 한도)
+- `web/src/screens/usePager.tsx`, `web/src/components/AppStatus.tsx`, `web/src/components/FormDialog.tsx`, `web/src/components/FormDialog.module.css`, `web/src/screens/DeleteAppDialog.tsx`(새 파일), `web/src/screens/Users.tsx`(페이지 이동을 `usePager`로 뺌), `web/vite.config.ts`(첫 묶음 경고 한도), `web/src/components/PageTabs.tsx`(새 파일)·`web/src/components/PageTabs.module.css`(새 파일)·`web/src/screens/Users.module.css`(두 화면의 탭을 공용으로 모음, PR #61)
 - `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/screens/Root.tsx`, `web/src/screens/Waiting.tsx`, `web/src/components/AppFrame.tsx`, `web/src/App.tsx`
 - `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
 
@@ -187,7 +187,7 @@ e2e
     - 위 과정 내내 같은 VM의 다른 앱이 계속 응답한다.
   - 파일: `test/e2e/removal_test.go`, `test/e2e/system_test.go`
   - 확인: `make e2e RUN='TestRemoval'`, `go vet -tags e2e ./test/e2e/`
-- [ ] 8. **문서, 실제 확인, 리뷰, 운영 적용.**
+- [x] 8. **문서, 실제 확인, 리뷰, 운영 적용.**
   - 문서
     - `docs/design.md`: 내림·삭제는 바라는 상태를 DB에 두고 Runner가 맞춘다. 앱 행은 지우지 않고, 이름은 삭제가 끝난 뒤 7일 동안 같은 주인만 쓴다. 복원은 Gate를 거치지 않는다. 미결 사항의 "허락 뒤 에이전트가 멈춘 경우"에 삭제는 기다리고 내린 앱은 다시 맞춘다는 것을 더한다.
     - `docs/operations.md`: 적용 순서와 기능 스위치, 처음 쓴 뒤의 되돌리기 범위, 오래 멈춘 삭제를 찾는 방법
@@ -208,9 +208,9 @@ e2e
 | 1~3 관리자 목록·권한 | `internal/api/adminapps_test.go`, `internal/store/apps_test.go`, `web/src/App.test.tsx` |
 | 4 이유 필수 | `internal/api/adminapps_test.go`, `web/src/App.test.tsx` |
 | 5~6, 9, 11 주소·컨테이너·다른 앱·복원 | `test/e2e/removal_test.go`, `internal/remote/*_db_test.go` |
-| 7~8, 12 내린 동안·푼 뒤 배포 차단 | `internal/queue/requests_test.go`, `internal/remote/runner_db_test.go`, `internal/api/adminapps_test.go`(운영자 API, 서버 두 개) |
+| 7~8, 12 내린 동안·푼 뒤 배포 차단 | `internal/queue/removal_test.go`, `internal/remote/runner_db_test.go`, `internal/api/adminapps_test.go`(운영자 API, 서버 두 개) |
 | 10, 25, 26 주인 화면·삭제 안내·승인 취소 주인 | `web/src/App.test.tsx`, `internal/api/userapps_test.go` |
-| 13~14 순서·재전송 | `internal/queue/requests_test.go`(두 큐), `internal/api/adminapps_test.go`·`internal/api/userapps_test.go`(서버 두 개, 다시 만든 앱) |
+| 13~14 순서·재전송 | `internal/queue/removal_test.go`(두 큐), `internal/api/adminapps_test.go`·`internal/api/userapps_test.go`(서버 두 개, 다시 만든 앱) |
 | 15, 20 에이전트 정지·장애 뒤 마무리 | `internal/remote/*_db_test.go`, `internal/awsbuild/*_test.go` |
 | 16~17, 21 삭제 확인·남의 앱·삭제 중 표시 | `web/src/App.test.tsx`, `internal/api/userapps_test.go` |
 | 18~19, 24 배포·빌드 중지, 정리, 이름 재사용 격리 | `internal/remote/*_db_test.go`, `internal/agent/retire_test.go`, `internal/awsbuild/*_test.go`, `test/e2e/removal_test.go` |
@@ -272,6 +272,8 @@ e2e
   - 바뀐 앱을 돌려주는 변경 응답(삭제 202, 일시 중지·재개 200)은 버리지 않고 목록 캐시의 같은 ID에 먼저 반영한 뒤 목록을 다시 읽는다(`replaceApp`). 뒤이은 조회가 실패해도 삭제 메뉴가 남지 않고, 처리 중 상태라 5초 재조회가 이어진다. 거절(404·409) 토스트는 조회가 성공하기 전이라 목록을 새로고침했다고 말하지 않는다.
   - 삭제가 접수되면 메뉴와 카드가 사라지므로 초점을 화면 제목(`h1`)으로 옮긴다(WAI-ARIA APG dialog: 돌려줄 요소가 없으면 논리적인 다른 요소). `Home`의 `titleRef`는 `RefObject`로 받는다.
   - 승인 취소·일시 중지·삭제 중인 앱은 접근이 끊겨도 다시 연결로 배포가 시작되지 않으므로, 접근 끊김 안내에 "다음 push부터 배포합니다"와 다시 연결 버튼을 두지 않고 끊긴 사실과 이유만 알린다.
+- 에이전트가 취소된 배포의 빌드를 폴링으로 멈추게 되어(삭제·일시 중지가 빌드 자리를 오래 잡지 않게), 롤백이 취소한 빌드도 끝까지 돌지 않는다. 이 동작을 기대하던 e2e `TestRollbackCancelsHeldBuild`·`TestIsolationImageRetention`은 PR #60 뒤 check-spec의 전체 e2e에서 실패해, "빌드를 멈추고 이미지를 만들지 않는다"로 기대를 고쳤다.
+- 운영 확인(2026-12-21): `liftoff-sample-app`을 일시 중지하자 주소가 404가 되고 컨테이너가 지워졌다. 중지 중 push(`7fb047a`)는 `skipped`로만 남았다. 재개하자 중지 전 배포(42번, `5d2a879`)를 원본으로 한 `restore` 배포가 성공해 v6이 다시 응답했다. 삭제는 운영 시험용 앱 app-a·app-b의 정리로 확인했다(주소 404, 컨테이너·이미지·앱 네트워크 없음, ECR 저장소 삭제, `delete_finished_at` 기록). 화면의 삭제 버튼은 운영에서 따로 누르지 않고 `TestRemoval` e2e로 갈음했다(사용자 동의).
 
 ### API 계약
 | 요청 | 성공 응답 |
