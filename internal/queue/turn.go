@@ -369,14 +369,15 @@ func (q *Queue) lockTurn(ctx context.Context, tx pgx.Tx, turn Turn) error {
 // (아직 확정하거나 점검할 수 없었을 때 잠깐 쉬었다 다시 하려고 쓴다).
 // waitReason은 대기 중인 작업을 시작하지 못한 까닭이다. 비어 있지 않으면 그 앱의 대기 중인 기록에 대기 사유로 보인다.
 // 세대가 바뀌었으면(다른 쪽이 넘겨받았으면) 아무것도 하지 않는다.
+// PostgreSQL이 0과 비교하는 간격을 정수로 추론하면 초 미만이 잘리므로 초는 float8로 받는다.
 func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfter time.Duration, waitReason string) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	_, err := q.pool.Exec(ctx, `
 		UPDATE apps
 		SET turn_holder = NULL, turn_expires_at = NULL,
-		    next_check_at = CASE WHEN $4 >= 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $4) ELSE next_check_at END,
-		    retry_after = CASE WHEN $5 > 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $5) ELSE NULL END,
+		    next_check_at = CASE WHEN $4::float8 >= 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $4) ELSE next_check_at END,
+		    retry_after = CASE WHEN $5::float8 > 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $5) ELSE NULL END,
 		    wait_reason = NULLIF($6, '')
 		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
 		turn.AppID, turn.Generation, q.owner, nextCheck.Seconds(), retryAfter.Seconds(), waitReason, q.st.Now())

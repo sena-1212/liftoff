@@ -863,3 +863,37 @@ func TestRestoreSurvivesFailedRollback(t *testing.T) {
 		t.Fatalf("restore = %+v", job)
 	}
 }
+
+// 초 미만의 간격도 지켜야 시계를 멈춘 동안 점검이 계속 돌지 않는다.
+func TestOfflineTurnFractionalDelay(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		check, retry time.Duration
+	}{
+		{"check", 300 * time.Millisecond, 0},
+		{"retry", 0, 750 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTimedFixture(t)
+			admin, owner := f.people()
+			app, _ := f.servingUserApp("site", owner)
+			f.takeDown(app, admin)
+			turn := f.offlineTurn(app)
+			if _, err := f.q.BeginOffline(t.Context(), turn); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.q.MarkOffline(t.Context(), turn); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.q.ReleaseTurn(t.Context(), turn, tc.check, tc.retry, ""); err != nil {
+				t.Fatal(err)
+			}
+			f.clock.Advance(max(tc.check, tc.retry) - time.Microsecond)
+			if got := f.turn(); got != nil {
+				t.Fatalf("claimed %s before the deadline", got.Purpose)
+			}
+			f.clock.Advance(time.Microsecond)
+			f.offlineTurn(app)
+		})
+	}
+}
