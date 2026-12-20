@@ -129,7 +129,7 @@ tag_digest() { # <태그>
 
 set_tag() { # <태그> <다이제스트>
   if [ "$COMPONENT" = server ]; then
-    gcloud artifacts docker tags add "$REPOSITORY@$2" "$REPOSITORY:$1" --quiet
+    server_set_tag "$1" "$2"
   else
     local repo=${REPOSITORY#*/} manifest media
     manifest=$(aws ecr batch-get-image --repository-name "$repo" --image-ids "imageDigest=$2" \
@@ -141,6 +141,31 @@ set_tag() { # <태그> <다이제스트>
       grep -q ImageAlreadyExistsException "$work/err" || { cat "$work/err" >&2; return 1; }
     fi
   fi
+}
+
+# gcloud의 tags add는 이미 있는 태그를 지우고 다시 만들어 tags.delete 권한이 필요하다. 출시 계정은 writer(tags.update)이므로
+# 없는 태그는 tags add로 만들고, 있는 태그는 API로 가리키는 버전만 바꾼다.
+# https://cloud.google.com/artifact-registry/docs/reference/rest/v1/projects.locations.repositories.packages.tags/patch
+server_set_tag() { # <태그> <다이제스트>
+  local current host path project repo package name
+  # retry가 && 안에서 부르므로 set -e가 꺼져 있다. 조회 실패는 직접 돌려줘 retry가 조회부터 다시 하게 한다.
+  current=$(tag_digest "$1") || return 1
+  if [ -z "$current" ]; then
+    gcloud artifacts docker tags add "$REPOSITORY@$2" "$REPOSITORY:$1" --quiet
+    return
+  fi
+  [ "$current" != "$2" ] || return 0
+  host=${REPOSITORY%%/*}
+  path=${REPOSITORY#*/}
+  project=${path%%/*}
+  path=${path#*/}
+  repo=${path%%/*}
+  package=${path#*/}
+  name="projects/$project/locations/${host%-docker.pkg.dev}/repositories/$repo/packages/${package//\//%2F}"
+  jq -n --arg name "$name/tags/$1" --arg version "$name/versions/$2" '{name: $name, version: $version}' >"$work/tag.json"
+  printf 'Authorization: Bearer %s\n' "$(gcloud auth print-access-token)" |
+    curl -fsS --max-time 30 -H @- -H 'Content-Type: application/json' -X PATCH \
+      "https://artifactregistry.googleapis.com/v1/$name/tags/$1?updateMask=version" --data @"$work/tag.json" >/dev/null
 }
 
 # --- 서버 ---------------------------------------------------------------------------------------
