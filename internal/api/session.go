@@ -101,3 +101,15 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.setCookie(w, sessionCookie, "", -1)
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// requireOwner는 승인이 취소돼도 자기 앱의 조회와 삭제를 허용한다.
+func (s *Server) requireOwner(h userHandler) http.HandlerFunc {
+	return s.requireUser(func(w http.ResponseWriter, r *http.Request, u store.User) {
+		switch u.EffectiveStatus(s.AdminGitHubIDs) {
+		case store.UserApproved, store.UserRevoked:
+			h(w, r, u)
+		default:
+			writeError(w, 403, "approval_required", "the user has not been approved")
+		}
+	})
+}

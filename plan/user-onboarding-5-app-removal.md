@@ -24,7 +24,7 @@
 - `internal/deploy/deploy.go`, `internal/deploy/deploytest/fake.go`
 - `internal/awsbuild/awsbuild.go`, `internal/awsbuild/builder.go`, `internal/awsbuild/ecr.go`, `internal/awsbuild/*_test.go`
 - `internal/api/adminapps.go`, `internal/api/adminapps_test.go`(새 파일)
-- `internal/api/userapps.go`, `internal/api/userapps_test.go`, `internal/api/session.go`, `internal/api/api.go`, `internal/api/actions.go`, `internal/api/apps.go`
+- `internal/api/userapps.go`, `internal/api/userapps_test.go`, `internal/api/session.go`, `internal/api/api.go`, `internal/api/actions.go`
 - `cmd/liftoff-server/main.go`
 
 e2e
@@ -143,7 +143,7 @@ e2e
     - 내린 앱에 경로나 컨테이너가 되살아나면 다시 지우고, 복원 원본은 그대로다. 점검이 내린 앱을 재시작·재등록하지 않는다.
     - 내리는 중에 풀거나, 풀고 바로 다시 내려도 마지막 요청대로 끝난다. 복원 중 VM 장애가 복구되면 복원이 끝난다. 승인 취소·접근 끊김 중에도 복원된다.
     - 삭제는 started 명령과 외부 빌드가 끝나기 전에 끝나지 않는다. 끝난 뒤 같은 이름의 새 앱에 옛 앱의 명령이 허락되지 않는다.
-- [ ] 5. **API.**
+- [x] 5. **API.**
   - 관리자 API(`requireAdmin`)
     - `GET /api/admin/apps?filter=all|taken_down&page=&limit=`
     - `POST /api/admin/apps/{id}/takedown {reason, version}`
@@ -153,8 +153,8 @@ e2e
     - 새 `requireOwner`는 승인됐거나 승인이 취소된 사용자를 통과시킨다(관리자 규칙은 `EffectiveStatus` 그대로). `GET /api/apps`, `GET /api/apps/{name}`, `DELETE`가 이것을 쓴다. `POST /api/apps`는 `requireApproved` 그대로다.
   - 운영자 API는 차단 오류를 409 `app_taken_down`·`app_deleting`으로 답한다. 삭제가 끝난 앱은 404다.
   - 기능 스위치 `LIFTOFF_APP_REMOVAL_ENABLED`(기본 꺼짐): 꺼져 있으면 세 변경 API는 404다. 모든 서버·에이전트를 바꾼 뒤 켠다(8번).
-  - 내림 이유는 앞뒤 공백을 지운다. 비었거나 길이 상한을 넘으면 400 `invalid_reason`이다. 상한 값은 결정·메모의 미결 항목이다.
-  - 파일: `internal/api/adminapps.go`, `internal/api/adminapps_test.go`, `internal/api/userapps.go`, `internal/api/userapps_test.go`, `internal/api/session.go`, `internal/api/api.go`, `internal/api/actions.go`, `internal/api/apps.go`, `cmd/liftoff-server/main.go`
+  - 내림 이유는 앞뒤 공백을 지운다. 비었거나 길이 상한을 넘으면 400 `invalid_reason`이다. 상한은 유니코드 문자 512개다.
+  - 파일: `internal/api/adminapps.go`, `internal/api/adminapps_test.go`, `internal/api/userapps.go`, `internal/api/userapps_test.go`, `internal/api/session.go`, `internal/api/api.go`, `internal/api/actions.go`, `cmd/liftoff-server/main.go`
   - 확인: `make test PKG=./internal/api/`
     - 아래 `API 계약`의 상태별 시험
     - 같은 DB를 쓰는 서버 두 개로 기준 7·8·12~15·18·20·22·24
@@ -234,7 +234,9 @@ e2e
 - 승인이 취소된 주인은 조회와 삭제만 할 수 있다(spec 요구 6). 승인 대기 사용자는 앱이 없으므로 화면을 바꾸지 않는다.
 - 복원 원본은 서비스 버전을 적는 경로에서 함께 맞춘다. 내린 동안 settle이나 Runner가 끝낸 배포가 원본이 되고, 내리지 않은 상태에서 다른 배포가 서비스되면 복원 정보를 지운다.
 - 배포 중인 앱은 허락받은 명령이 끝날 때까지 기다리므로 늦게 내려간다. 최대 지연은 그 명령의 한도(시작 2분, 전환 최대 5분)다.
-- 미결: 내림 이유 길이 상한. 구현 때 공식 문서의 관례 값을 확인해 정하고 코드 주석에 출처를 단다.
+- 5번 구현에서 정한 것
+  - [Discord 감사 로그](https://docs.discord.com/developers/resources/audit-log)의 관리 작업 사유처럼 1~512자로 제한한다. 공백을 다듬고 PostgreSQL text에 넣을 수 없는 NUL도 거절한다.
+  - 네 운영자 요청은 이미 `actions.go`의 오류 처리를 함께 쓰므로 `apps.go` 변경은 없다. 변경 직후 삭제가 끝나도 같은 ID로 응답하도록 삭제 접수 뒤에도 `AdminAppByID`를 쓰고 주인에게는 사용자 표시 필드만 보낸다.
 - 1번 구현에서 정한 것
   - 이름 예약 검사가 앱을 만들 때마다 같은 이름의 삭제가 끝난 앱을 찾으므로 인덱스 `apps_deleted_name_idx (name) WHERE delete_finished_at IS NOT NULL`을 더했다.
   - 상한에 드는 앱 수는 `UserApp.CountsTowardLimit`로 앱마다 돌려준다. `ListUserApps`의 모양을 바꾸지 않고, API(5번)가 이 값을 세어 `count`로 답한다.

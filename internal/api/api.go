@@ -39,6 +39,7 @@ type Server struct {
 	AppDomain string
 	// DeployLatestEnabled는 서버와 에이전트 업그레이드가 끝난 뒤 최신 배포 접수를 연다.
 	DeployLatestEnabled bool
+	AppRemovalEnabled   bool
 
 	// WebURL은 화면의 주소(스킴과 호스트, 경로 없음)다. 로그인은 이 주소로만 돌아가고, 화면의 요청은 이 주소에서 온 것만 받는다.
 	// WebURL, GitHubLogin, Secrets 중 하나라도 비어 있으면 로그인을, AdminGitHubIDs가 비어 있으면 관리자 권한을 모두 거절한다.
@@ -117,12 +118,16 @@ func (s *Server) webAPI() http.Handler {
 	mux.HandleFunc("GET "+loginCallbackPath, s.requireLoginConfig(s.handleLoginCallback))
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
-	mux.HandleFunc("GET /api/apps", s.requireApproved(s.listUserApps))
-	mux.HandleFunc("GET /api/apps/{name}", s.requireApproved(s.getUserApp))
+	mux.HandleFunc("GET /api/apps", s.requireOwner(s.listUserApps))
+	mux.HandleFunc("GET /api/apps/{name}", s.requireOwner(s.getUserApp))
 	mux.HandleFunc("POST /api/apps", s.requireApproved(s.createUserApp))
 	mux.HandleFunc("GET /api/github/installations", s.requireLoginConfig(s.requireApproved(s.handleListInstallations)))
 	mux.HandleFunc("GET /api/github/installations/{id}/repositories", s.requireLoginConfig(s.requireApproved(s.handleListRepositories)))
 	mux.HandleFunc("GET /api/github/repositories/{owner}/{repo}/branches", s.requireLoginConfig(s.requireApproved(s.handleListBranches)))
+	mux.HandleFunc("GET /api/admin/apps", s.requireAdmin(s.listAdminApps))
+	mux.HandleFunc("POST /api/admin/apps/{id}/takedown", s.removalEnabled(s.requireAdmin(s.takeDownApp)))
+	mux.HandleFunc("POST /api/admin/apps/{id}/restore", s.removalEnabled(s.requireAdmin(s.restoreApp)))
+	mux.HandleFunc("DELETE /api/apps/{name}", s.removalEnabled(s.requireOwner(s.deleteUserApp)))
 	mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleListUsers))
 	mux.HandleFunc("POST /api/admin/users/{id}/approve", s.requireAdmin(s.handleApproveUser))
 	mux.HandleFunc("POST /api/admin/users/{id}/revoke", s.requireAdmin(s.handleRevokeUser))

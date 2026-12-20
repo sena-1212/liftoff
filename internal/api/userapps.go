@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,9 +17,18 @@ import (
 	"github.com/sena-1212/liftoff/internal/webhook"
 )
 
+type takedownResponse struct {
+	Reason  string    `json:"reason"`
+	At      time.Time `json:"at"`
+	ByLogin string    `json:"by_login,omitempty"`
+}
+
 type userAppResponse struct {
-	Name       string `json:"name"`
-	URL        string `json:"url"`
+	ID         int64             `json:"id"`
+	State      store.AppState    `json:"state"`
+	Takedown   *takedownResponse `json:"takedown"`
+	Name       string            `json:"name"`
+	URL        string            `json:"url"`
 	Repository struct {
 		FullName string `json:"full_name"`
 		HTMLURL  string `json:"html_url"`
@@ -43,7 +53,10 @@ type lastDeployment struct {
 }
 
 func (s *Server) userApp(a store.UserApp) userAppResponse {
-	out := userAppResponse{Name: a.Name, URL: "https://" + deploy.AppHost(a.Name, s.AppDomain), Branch: a.Branch, Port: a.Port, HealthPath: a.HealthPath, Serving: a.Serving}
+	out := userAppResponse{ID: a.ID, State: a.State, Name: a.Name, URL: "https://" + deploy.AppHost(a.Name, s.AppDomain), Branch: a.Branch, Port: a.Port, HealthPath: a.HealthPath, Serving: a.Serving}
+	if a.Takedown != nil {
+		out.Takedown = &takedownResponse{Reason: a.Takedown.Reason, At: a.Takedown.At}
+	}
 	out.Repository.FullName, out.Repository.HTMLURL = a.FullName, a.RepoURL
 	if d := a.Last; d != nil {
 		out.Last = &lastDeployment{d.Status, d.CommitSHA, d.CreatedAt, d.FailureReason}
@@ -63,10 +76,14 @@ func (s *Server) listUserApps(w http.ResponseWriter, r *http.Request, u store.Us
 		return
 	}
 	out := make([]userAppResponse, len(apps))
+	count := 0
 	for i, a := range apps {
 		out[i] = s.userApp(a)
+		if a.CountsTowardLimit {
+			count++
+		}
 	}
-	writeJSON(w, 200, map[string]any{"apps": out, "count": len(out), "limit": s.UserAppLimit})
+	writeJSON(w, 200, map[string]any{"apps": out, "count": count, "limit": s.UserAppLimit})
 }
 
 func (s *Server) getUserApp(w http.ResponseWriter, r *http.Request, u store.User) {
@@ -178,4 +195,30 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 	default:
 		writeJSON(w, 201, s.userApp(a))
 	}
+}
+
+func (s *Server) deleteUserApp(w http.ResponseWriter, r *http.Request, u store.User) {
+	id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+	if err != nil || id <= 0 {
+		s.writeActionError(w, r, store.ErrNotFound)
+		return
+	}
+	a, err := s.store.UserAppByName(r.Context(), u.ID, r.PathValue("name"))
+	if err == nil && a.ID != id {
+		err = store.ErrNotFound
+	}
+	if err == nil {
+		err = s.requests.Delete(r.Context(), id, u.ID)
+	}
+	if err != nil {
+		s.writeActionError(w, r, err)
+		return
+	}
+	// 접수 뒤 이미 삭제가 끝나고 이름을 다시 썼을 수도 있어 원래 ID로 읽는다.
+	updated, err := s.store.AdminAppByID(r.Context(), id)
+	if err != nil {
+		s.writeActionError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, s.userApp(updated.UserApp))
 }
