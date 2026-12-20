@@ -4,14 +4,17 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { ApiError, type App, deleteApp } from '../api';
 import { closeDialog, FormDialog } from '../components/FormDialog';
+import { appsQuery, replaceApp } from '../queries';
 
 interface DeleteAppDialogProps {
   app: App;
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
+  /** 삭제가 접수되어 대화상자가 닫힌 뒤. 초점을 돌려줄 메뉴가 사라지므로 다른 곳으로 옮긴다. */
+  onDeleted: () => void;
 }
 /** 앱 이름을 그대로 입력해야 삭제할 수 있다. */
-export function DeleteAppDialog({ app, isOpen, onOpenChange }: DeleteAppDialogProps) {
+export function DeleteAppDialog({ app, isOpen, onOpenChange, onDeleted }: DeleteAppDialogProps) {
   const toast = useToast();
   const client = useQueryClient();
   const [name, setName] = useState('');
@@ -23,7 +26,12 @@ export function DeleteAppDialog({ app, isOpen, onOpenChange }: DeleteAppDialogPr
 
   const remove = useMutation({
     mutationFn: () => deleteApp(app),
-    onSuccess: () => closeDialog(dialog.current, close),
+    onSuccess: async (deleted) => {
+      // 뒤이은 목록 조회가 실패해도 삭제 중으로 보이고, 삭제 중인 앱이므로 계속 다시 읽는다.
+      client.setQueryData(appsQuery.queryKey, (apps) => replaceApp(apps, deleted));
+      await closeDialog(dialog.current, close);
+      onDeleted();
+    },
     onError: (error) => {
       close();
       const code = error instanceof ApiError ? error.code : undefined;
@@ -32,9 +40,9 @@ export function DeleteAppDialog({ app, isOpen, onOpenChange }: DeleteAppDialogPr
         isAutoHide: true,
         body:
           code === 'app_taken_down'
-            ? '관리자가 앱을 일시 중지해 삭제할 수 없습니다. 목록을 새로고침했습니다.'
+            ? '관리자가 앱을 일시 중지해 삭제할 수 없습니다.'
             : code === 'app_not_found'
-              ? '앱을 찾을 수 없어 목록을 새로고침했습니다.'
+              ? '앱을 찾을 수 없습니다.'
               : `${app.name} 앱을 삭제하지 못했습니다. 다시 시도해 주세요.`,
       });
     },

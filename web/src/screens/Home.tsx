@@ -4,7 +4,7 @@ import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useQuery } from '@tanstack/react-query';
-import { lazy, type Ref, Suspense, useState } from 'react';
+import { lazy, type RefObject, Suspense, useState } from 'react';
 import { Link } from 'react-router';
 import type { App, DeploymentStatus, Me } from '../api';
 import { AppExample } from '../components/AppExample';
@@ -24,7 +24,7 @@ const DeleteAppDialog = lazy(async () => ({
 
 interface HomeProps {
   me: Me;
-  titleRef: Ref<HTMLHeadingElement>;
+  titleRef: RefObject<HTMLHeadingElement | null>;
 }
 
 /**
@@ -63,6 +63,9 @@ export function Home({ me, titleRef }: HomeProps) {
           count={apps.data.count}
           limit={apps.data.limit}
           canCreate={!isRevoked}
+          // 삭제한 앱의 카드와 메뉴는 사라지므로, 남는 화면 제목으로 초점을 옮긴다.
+          onDeleted={() => titleRef.current?.focus()}
+          isRevoked={isRevoked}
         />
       ) : (
         <>
@@ -129,9 +132,12 @@ interface AppListProps {
   count: number;
   limit: number;
   canCreate: boolean;
+  /** 승인이 취소된 주인이면 새 배포가 막혀 있다. */
+  isRevoked: boolean;
+  onDeleted: () => void;
 }
 
-function AppList({ apps, count, limit, canCreate }: AppListProps) {
+function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted }: AppListProps) {
   const isFull = count >= limit;
   return (
     <>
@@ -148,7 +154,7 @@ function AppList({ apps, count, limit, canCreate }: AppListProps) {
         {apps.map((app) => (
           // 같은 이름으로 다시 만든 앱은 다른 카드다. 열려 있던 삭제창이 새 앱을 가리키지 않게 ID로 구분한다.
           <li key={app.id}>
-            <AppCard app={app} />
+            <AppCard app={app} isRevoked={isRevoked} onDeleted={onDeleted} />
           </li>
         ))}
       </ul>
@@ -192,13 +198,21 @@ const when = new Intl.DateTimeFormat('ko-KR', {
   minute: '2-digit',
 });
 
-function AppCard({ app }: { app: App }) {
+interface AppCardProps {
+  app: App;
+  isRevoked: boolean;
+  onDeleted: () => void;
+}
+
+function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
   const [isDeleting, setDeleting] = useState(false);
   const [wantsDelete, setWantsDelete] = useState(false);
   const last = app.last_deployment;
   // 내렸거나 내리는 중인 앱은 관리자가 풀어야 삭제할 수 있다. 이미 삭제 중이면 다시 삭제할 수 없다.
   const isTakenDown = app.state === 'taking_down' || app.state === 'down';
   const canDelete = app.state === 'active' || app.state === 'restoring';
+  // 승인이 취소됐거나 일시 중지·삭제 중이면 접근을 되찾아도 배포가 시작되지 않는다.
+  const isBlocked = isRevoked || isTakenDown || app.state === 'deleting';
   const deployment = last && DEPLOYMENT[last.status];
   const host = app.url.replace(/^https?:\/\//, '');
   return (
@@ -256,7 +270,7 @@ function AppCard({ app }: { app: App }) {
           </dd>
         </div>
       </dl>
-      {app.access.lost && <AccessLost app={app} />}
+      {app.access.lost && <AccessLost app={app} isBlocked={isBlocked} />}
       {isTakenDown && <p className={css.cannotDelete}>관리자가 재개해야 삭제할 수 있습니다.</p>}
       <div className={css.deploy}>
         <span className={css.label}>마지막 배포</span>
@@ -273,7 +287,12 @@ function AppCard({ app }: { app: App }) {
       {wantsDelete && (
         // 삭제는 드물어서 대화상자 코드는 처음 열 때 받는다. 한 번 열면 닫는 동안에도 그대로 둔다.
         <Suspense fallback={null}>
-          <DeleteAppDialog app={app} isOpen={isDeleting} onOpenChange={setDeleting} />
+          <DeleteAppDialog
+            app={app}
+            isOpen={isDeleting}
+            onOpenChange={setDeleting}
+            onDeleted={onDeleted}
+          />
         </Suspense>
       )}
     </article>
@@ -290,18 +309,21 @@ function TakenDown({ reason }: { reason: string }) {
   );
 }
 
-function AccessLost({ app }: { app: App }) {
+/** 배포가 다른 이유로 막혀 있으면(`isBlocked`) 접근이 끊긴 사실만 알린다. 다시 연결해도 배포되지 않는다. */
+function AccessLost({ app, isBlocked }: { app: App; isBlocked: boolean }) {
   const { reason, reconnect_url: reconnect } = app.access;
   if (reason === 'private_repository') {
     return (
       <Banner
         status="warning"
         title="비공개 저장소는 배포할 수 없습니다"
-        description="저장소를 공개로 바꾸면 다음 push부터 배포합니다."
+        description={isBlocked ? undefined : '저장소를 공개로 바꾸면 다음 push부터 배포합니다.'}
       />
     );
   }
   const why = reason && Object.hasOwn(ACCESS_LOST, reason) ? ACCESS_LOST[reason] : undefined;
+  if (isBlocked)
+    return <Banner status="warning" title="저장소에 접근할 수 없습니다" description={why} />;
   return (
     <Banner
       status="warning"

@@ -196,7 +196,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
         type: 'error',
         isAutoHide: true,
         body: alreadyChanged
-          ? `${app.name} 앱이 이미 변경되어 목록을 새로고침했습니다.`
+          ? `${app.name} 앱이 이미 변경되었습니다.`
           : `${app.name} 앱을 ${isDown ? '재개하지' : '일시 중지하지'} 못했습니다. 다시 시도해 주세요.`,
       });
     },

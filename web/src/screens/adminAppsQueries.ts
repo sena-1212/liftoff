@@ -1,6 +1,13 @@
 import { keepPreviousData, queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
-import { type AdminApp, type AdminAppFilter, listAdminApps, restoreApp, takeDownApp } from '../api';
-import { isChanging, isNotWaiting, pollInterval } from '../queries';
+import {
+  type AdminApp,
+  type AdminAppFilter,
+  type AdminAppPage,
+  listAdminApps,
+  restoreApp,
+  takeDownApp,
+} from '../api';
+import { isChanging, isNotWaiting, pollInterval, replaceApp } from '../queries';
 
 // 관리 화면에서만 쓰는 요청이라, 첫 화면 묶음에 넣지 않고 이 화면 파일과 함께 받는다.
 
@@ -32,7 +39,13 @@ export function useChangeApp(callbacks: {
       action.type === 'takedown'
         ? takeDownApp(action.target, action.reason)
         : restoreApp(action.target),
-    onSuccess: callbacks.onSuccess,
+    onSuccess: (changed: AdminApp) => {
+      // 목록을 다시 읽다 실패해도 바뀐 상태가 보이고, 처리 중이면 계속 다시 읽는다.
+      client.setQueriesData<AdminAppPage>({ queryKey: ['admin', 'apps'] }, (page) =>
+        replaceApp(page, changed),
+      );
+      return callbacks.onSuccess(changed);
+    },
     onError: callbacks.onError,
     // 목록을 다시 읽을 때까지 진행 중으로 두어, 처리한 앱의 버튼을 다시 누르지 못하게 한다.
     // 주인의 목록도 바뀌므로 함께 다시 읽는다.

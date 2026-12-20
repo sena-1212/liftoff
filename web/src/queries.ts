@@ -34,6 +34,16 @@ export const isChanging = (apps: Pick<App, 'state' | 'last_deployment'>[] | unde
       SETTLING.has(state) || (last && IN_PROGRESS.has(last.status)),
   ) ?? false;
 
+/** 앱 목록에서 같은 ID의 앱을 서버가 돌려준 바뀐 앱으로 바꾼다. 목록을 아직 읽지 않았으면 그대로 둔다. */
+export function replaceApp<L extends { apps: { id: number }[] }>(
+  list: L | undefined,
+  changed: L['apps'][number],
+): L | undefined {
+  return (
+    list && { ...list, apps: list.apps.map((each) => (each.id === changed.id ? changed : each)) }
+  );
+}
+
 /** 같은 조회가 이어서 실패한 횟수. 성공하면 지운다. */
 const failures = new WeakMap<object, number>();
 
