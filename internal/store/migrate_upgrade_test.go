@@ -333,3 +333,130 @@ func TestMigrateCommandIndexAfterInterruption(t *testing.T) {
 		t.Fatal("recovered commands_unacked_idx is invalid or has the wrong keys or predicate")
 	}
 }
+
+// 0017을 적용해도 있던 앱·배포·명령은 그대로이고 이름은 계속 하나만 쓴다(이 마이그레이션을 모르는 서버의 판정 포함).
+// 되돌리면 복원 기록과 retire 명령을 이전 스키마가 받는 값으로 바꾼다. 삭제한 이름을 다시 쓴 뒤에는 되돌리지 못하고
+// 아무것도 바뀌지 않는다.
+func TestMigrateAppRemoval(t *testing.T) {
+	_, dsn := storetest.NewEmpty(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.MigrateTo(ctx, 16); err != nil {
+		t.Fatal(err)
+	}
+	const insertApp = `
+		INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id, owner_id,
+		                  github_repo_id, github_installation_id, repo_full_name)
+		VALUES ($1, '/repos/blog', '/repos/blog', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default'), $2::bigint,
+		        CASE WHEN $2::bigint IS NOT NULL THEN 5 END, CASE WHEN $2::bigint IS NOT NULL THEN 7 END,
+		        CASE WHEN $2::bigint IS NOT NULL THEN 'o/r' END)
+		RETURNING id`
+	var userID, appID, operatorID, servingID int64
+	if err := st.Pool().QueryRow(ctx, `INSERT INTO users (github_id, github_login, avatar_url) VALUES (1, 'owner', '') RETURNING id`).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pool().QueryRow(ctx, insertApp, "blog", userID).Scan(&appID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pool().QueryRow(ctx, insertApp, "operator", nil).Scan(&operatorID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pool().QueryRow(ctx, `
+		INSERT INTO deployments (app_id, commit_sha, kind, status, image) VALUES ($1, 'a', 'auto', 'succeeded', 'image-a') RETURNING id`,
+		appID).Scan(&servingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE apps SET serving_deployment_id = $2 WHERE id = $1`, appID, servingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO commands (machine_id, app_id, generation, kind, payload)
+		SELECT machine_id, id, 1, 'observe', '{}' FROM apps WHERE id = $1`, appID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate over step-16 data: %v", err)
+	}
+	apps, total, err := st.ListAllUserApps(ctx, store.AdminAppFilter{Limit: 10})
+	if err != nil || total != 1 || len(apps) != 1 {
+		t.Fatalf("user apps after the migration = %+v, total %d, %v", apps, total, err)
+	}
+	if a := apps[0]; a.ID != appID || a.State != store.AppActive || !a.Serving || a.Version != 0 || a.Takedown != nil || !a.CountsTowardLimit {
+		t.Fatalf("user app after the migration = %+v, want active, serving and untouched", a)
+	}
+	// 이름은 계속 하나다. 이전 서버는 유일성 위반의 이름(apps_name_key)으로 판정한다.
+	if _, err := st.CreateApp(ctx, store.NewApp{Name: "blog", RepoURL: "/r", RepoKey: "/r", Branch: "main", HealthPath: "/up", Port: 80}); !errors.Is(err, store.ErrAppNameTaken) {
+		t.Fatalf("CreateApp with a used name = %v, want ErrAppNameTaken", err)
+	}
+	_, err = st.Pool().Exec(ctx, insertApp, "operator", nil)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" || pgErr.ConstraintName != "apps_name_key" {
+		t.Fatalf("insert of a used name as the previous server does it = %v, want a unique violation of apps_name_key", err)
+	}
+
+	// 새 종류의 기록과 명령.
+	if _, err := st.Pool().Exec(ctx, `
+		INSERT INTO deployments (app_id, commit_sha, kind, status, image, source_deployment_id) VALUES
+		($1, 'a', 'restore', 'queued', 'image-a', $2), ($1, 'a', 'restore', 'failed', 'image-a', $2)`, appID, servingID); err != nil {
+		t.Fatalf("insert restore deployments: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO commands (machine_id, app_id, generation, kind, payload)
+		SELECT machine_id, id, 1, 'retire', '{}' FROM apps WHERE id = $1`, appID); err != nil {
+		t.Fatalf("insert a retire command: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE apps SET taken_down_at = now(), takedown_reason = 'abuse', taken_down_by = $2,
+		removal_version = 1, restore_deployment_id = $3 WHERE id = $1`, appID, userID, servingID); err != nil {
+		t.Fatal(err)
+	}
+
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 16); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	var restores, queued, retires, columns int
+	if err := st.Pool().QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM deployments WHERE kind = 'redeploy'),
+		       (SELECT count(*) FROM deployments WHERE status = 'queued'),
+		       (SELECT count(*) FROM commands WHERE kind = 'retire'),
+		       (SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'apps'
+		            AND column_name IN ('taken_down_at', 'deleted_at', 'delete_finished_at', 'removal_version'))`).Scan(
+		&restores, &queued, &retires, &columns); err != nil {
+		t.Fatal(err)
+	}
+	if restores != 2 || queued != 0 || retires != 0 || columns != 0 {
+		t.Fatalf("after migrating down: %d restores kept as redeploy, %d queued, %d retire commands, %d new columns; want 2, 0, 0, 0",
+			restores, queued, retires, columns)
+	}
+	_, err = st.Pool().Exec(ctx, insertApp, "blog", userID)
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" || pgErr.ConstraintName != "apps_name_key" {
+		t.Fatalf("insert of a used name after migrating down = %v, want a unique violation of apps_name_key", err)
+	}
+
+	// 다시 올린 뒤 삭제한 이름을 다시 쓰면 같은 이름의 행이 둘이라 되돌릴 수 없다.
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE apps SET deleted_at = now(), offline_at = now(), delete_finished_at = now() WHERE id = $1`, appID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: "blog", RepoURL: "/r", RepoKey: "/r", Branch: "main", HealthPath: "/up", Port: 80},
+		OwnerID: userID, RepoID: 1, InstallationID: 2, FullName: "o/r"}, "b", 3); err != nil {
+		t.Fatalf("recreate the deleted name: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 16); err == nil {
+		t.Fatal("migrating down with a reused name succeeded, want an error")
+	}
+	if n, err := st.ListUserApps(ctx, userID); err != nil || len(n) != 1 {
+		t.Fatalf("apps after the failed down migration = %+v, %v, want the schema and data unchanged", n, err)
+	}
+}

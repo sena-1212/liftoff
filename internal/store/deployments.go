@@ -15,7 +15,12 @@ const (
 	KindRollback     Kind = "rollback"
 	KindRedeploy     Kind = "redeploy"
 	KindDeployLatest Kind = "deploy_latest"
+	// KindRestore는 내린 앱을 풀 때 내리기 전에 서비스하던 기록의 이미지로 빌드 없이 다시 띄우는 기록이다.
+	KindRestore Kind = "restore"
 )
+
+// TakenDownSkipReason은 내린 앱이 받은 push를 건너뛴 기록에 남기는 이유다.
+const TakenDownSkipReason = "the app is taken down"
 
 // Status는 배포 기록의 상태다.
 type Status string
@@ -79,6 +84,8 @@ func (s *Store) SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appI
 // CreateAutoDeployments는 push의 저장소와 브랜치를 등록한 앱마다 대기 상태의 자동 배포를 만든다.
 // 그 앱에 아직 시작하지 않은 자동 배포·최신 배포·다시 배포가 있으면 건너뜀으로 바꾼다(마지막 하나만 대기).
 // 자동 배포가 멈춘 앱에는 건너뜀 상태의 기록을 만든다.
+// 관리자가 내린 앱에도 건너뜀 기록만 만들되 재개 후보로 표시하지 않는다. 풀어도 그때의 커밋은 배포되지 않는다.
+// 삭제를 요청한 앱은 push를 받지 않는다.
 // 맞는 앱이 없으면 빈 목록을 돌려주고 전달 ID만 남긴다: 그 전달은 나중에 다시 와도 배포를 만들지 않는다.
 // 이미 받은 전달 ID면 ErrDuplicateDelivery를 돌려준다. 전달 ID는 DeliveryRetention 동안 보관한다.
 // 서버 여러 대가 같은 전달을 동시에 받아도 전달 ID의 유일 제약 때문에 한 대만 배포를 만든다.
@@ -100,13 +107,15 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 
 	// 앱 행을 잠가, 같은 앱의 접수가 한 번에 하나씩 처리되게 한다.
 	type target struct {
-		ID     int64
-		Paused bool
+		ID        int64
+		Paused    bool
+		TakenDown bool
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT id, auto_deploy_paused FROM apps
-		WHERE branch = $2 AND (($3::bigint = 0 AND owner_id IS NULL AND repo_key = $1) OR
-            (owner_id IS NOT NULL AND github_repo_id = $3)) ORDER BY id FOR NO KEY UPDATE`,
+		SELECT a.id, a.auto_deploy_paused, a.taken_down_at IS NOT NULL FROM apps a
+		WHERE a.branch = $2 AND a.deleted_at IS NULL
+		  AND (($3::bigint = 0 AND a.owner_id IS NULL AND a.repo_key = $1) OR
+            (a.owner_id IS NOT NULL AND a.github_repo_id = $3)) ORDER BY a.id FOR NO KEY UPDATE`,
 		push.RepoKey, push.Branch, push.RepoID)
 	if err != nil {
 		return nil, err
@@ -133,7 +142,13 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 			}
 		}
 		var row pgx.Row
-		if app.Paused {
+		if app.TakenDown {
+			row = tx.QueryRow(ctx, `
+				INSERT INTO deployments (app_id, commit_sha, kind, status, delivery_id, finished_at, failure_reason)
+				VALUES ($1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), $5)
+				RETURNING `+deploymentColumns,
+				app.ID, push.CommitSHA, push.DeliveryID, s.Now(), TakenDownSkipReason)
+		} else if app.Paused {
 			// 멈춘 동안의 push는 빌드하지 않는다. 재개 때 고를 수 있게 표시해 둔다.
 			row = tx.QueryRow(ctx, `
 				INSERT INTO deployments (app_id, commit_sha, kind, status, delivery_id, finished_at, held_by_pause)

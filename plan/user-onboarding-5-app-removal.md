@@ -43,7 +43,7 @@ e2e
 - `liftoff-infra/docs/`
 
 ## 작업 순서
-- [ ] 1. **스키마와 저장.**
+- [x] 1. **스키마와 저장.**
   - 마이그레이션 `0017_app_removal.sql`(열 추가는 모두 NULL이나 0 기본값)
     - `apps`: `taken_down_at`, `takedown_reason`, `taken_down_by`(users 참조), `removal_version`(내리기·풀기마다 1 증가), `deleted_at`, `deleted_by`, `offline_at`(경로·컨테이너를 지운 것을 확인한 시각), `restore_deployment_id`(deployments 참조), `restore_wanted`(풀었는데 아직 복원이 성공하지 않음), `delete_finished_at`
     - `deployments`: `kind`에 `restore`, `external_build_id`(외부 빌드 ID)
@@ -233,6 +233,11 @@ e2e
 - 복원 원본은 서비스 버전을 적는 경로에서 함께 맞춘다. 내린 동안 settle이나 Runner가 끝낸 배포가 원본이 되고, 내리지 않은 상태에서 다른 배포가 서비스되면 복원 정보를 지운다.
 - 배포 중인 앱은 허락받은 명령이 끝날 때까지 기다리므로 늦게 내려간다. 최대 지연은 그 명령의 한도(시작 2분, 전환 최대 5분)다.
 - 미결: 내림 이유 길이 상한. 구현 때 공식 문서의 관례 값을 확인해 정하고 코드 주석에 출처를 단다.
+- 1번 구현에서 정한 것
+  - 이름 예약 검사가 앱을 만들 때마다 같은 이름의 삭제가 끝난 앱을 찾으므로 인덱스 `apps_deleted_name_idx (name) WHERE delete_finished_at IS NOT NULL`을 더했다.
+  - 상한에 드는 앱 수는 `UserApp.CountsTowardLimit`로 앱마다 돌려준다. `ListUserApps`의 모양을 바꾸지 않고, API(5번)가 이 값을 세어 `count`로 답한다.
+  - 내린 앱의 push를 건너뜀으로 남기는 것은 `CreateAutoDeployments`(store)에 있어서 1번에서 함께 했다. 이유는 `failure_reason`에 `the app is taken down`으로 적는다.
+  - Down은 대기 중인 `restore` 기록을 건너뜀으로, 나머지 `restore` 기록의 종류를 `redeploy`로 바꾼 뒤 제약을 되돌린다(이전 코드는 `restore`를 모른다).
 - `kamal-proxy remove`는 없는 서비스에 오류를 낸다고 알려져 있으나, 공식 문서로는 확인하지 못했다. 운영 버전에서 e2e로 확인한다.
 
 ### API 계약
