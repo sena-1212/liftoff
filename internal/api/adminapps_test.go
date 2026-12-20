@@ -113,6 +113,27 @@ func TestAppRemovalAPI(t *testing.T) {
 	check(admin, a, "POST", take, body, 409, "app_changed")
 	check(owner, a, "DELETE", del, "", 202, `"state":"deleting"`)
 	check(owner, b, "DELETE", del, "", 202, `"state":"deleting"`)
+	// 액션과 계정은 로그로 추적할 수 있지만 이유 본문은 남기지 않는다.
+	logs := a.logs.String() + b.logs.String()
+	if strings.Contains(logs, "정책 위반") {
+		t.Fatal("reason in request log")
+	}
+	for action, actor := range map[string]int64{"takedown": userID(t, a, 1), "restore": userID(t, a, 1), "delete": uid} {
+		found := false
+		for line := range strings.Lines(logs) {
+			var entry struct {
+				Action     string
+				Actor, App int64
+				Version    *int64
+			}
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Action == action && entry.Actor == actor && entry.App == app.ID && (action == "delete" || entry.Version != nil) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing actor and app for %s", action)
+		}
+	}
 	check(admin, b, "POST", restore, `{"version":1}`, 409, "app_deleting")
 	check(admin, a, "POST", take, body, 409, "app_deleting")
 	blocked("app_deleting")

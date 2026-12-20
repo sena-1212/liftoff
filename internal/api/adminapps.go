@@ -82,18 +82,18 @@ func (s *Server) takeDownApp(w http.ResponseWriter, r *http.Request, u store.Use
 		writeError(w, 400, "invalid_reason", "a reason of 1 to 512 characters is required")
 		return
 	}
-	s.changeApp(w, r, in.Version, func(id, version int64) error { return s.requests.TakeDown(r.Context(), id, reason, u.ID, version) })
+	s.changeApp(w, r, "takedown", u.ID, in.Version, func(id, version int64) error { return s.requests.TakeDown(r.Context(), id, reason, u.ID, version) })
 }
 
-func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request, u store.User) {
 	var in struct{ Version *int64 }
 	if !decodeOptionalBody(w, r, &in) {
 		return
 	}
-	s.changeApp(w, r, in.Version, func(id, version int64) error { _, err := s.requests.Restore(r.Context(), id, version); return err })
+	s.changeApp(w, r, "restore", u.ID, in.Version, func(id, version int64) error { _, err := s.requests.Restore(r.Context(), id, version); return err })
 }
 
-func (s *Server) changeApp(w http.ResponseWriter, r *http.Request, version *int64, change func(int64, int64) error) {
+func (s *Server) changeApp(w http.ResponseWriter, r *http.Request, action string, actor int64, version *int64, change func(int64, int64) error) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		s.writeActionError(w, r, store.ErrNotFound)
@@ -107,6 +107,7 @@ func (s *Server) changeApp(w http.ResponseWriter, r *http.Request, version *int6
 		s.writeActionError(w, r, err)
 		return
 	}
+	s.log.InfoContext(r.Context(), "app change accepted", "action", action, "actor", actor, "app", id, "version", *version)
 	a, err := s.store.AdminAppByID(r.Context(), id)
 	if err != nil {
 		s.writeActionError(w, r, err)

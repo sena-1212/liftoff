@@ -214,6 +214,7 @@ func (s *Server) deleteUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		s.writeActionError(w, r, err)
 		return
 	}
+	s.log.InfoContext(r.Context(), "app change accepted", "action", "delete", "actor", u.ID, "app", id)
 	// 접수 뒤 이미 삭제가 끝나고 이름을 다시 썼을 수도 있어 원래 ID로 읽는다.
 	updated, err := s.store.AdminAppByID(r.Context(), id)
 	if err != nil {
