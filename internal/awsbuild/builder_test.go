@@ -417,3 +417,44 @@ func TestRemoveRepositoryAndStopBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type missingBuilds struct{ fakeBuilds }
+
+func (missingBuilds) BatchGetBuilds(context.Context, *codebuild.BatchGetBuildsInput, ...func(*codebuild.Options)) (*codebuild.BatchGetBuildsOutput, error) {
+	return &codebuild.BatchGetBuildsOutput{BuildsNotFound: []string{"gone"}}, nil
+}
+func TestMissingBuildIsFinished(t *testing.T) {
+	b := testBuilder(missingBuilds{}, fakeImages{})
+	if done, err := b.BuildFinished(t.Context(), "gone"); err != nil || !done {
+		t.Fatal(done, err)
+	}
+	if done, err := b.BuildFinished(t.Context(), "other"); err == nil || done {
+		t.Fatal(done, err)
+	}
+}
+
+// 예약을 기록하는 데 걸린 시간만큼 ECR 호출에 쓸 수 있는 시간이 줄어든다.
+type slowReservation struct{ until time.Time }
+
+func (s *slowReservation) Reserve(_ context.Context, within time.Duration) error {
+	s.until = time.Now().Add(within)
+	time.Sleep(time.Second)
+	return nil
+}
+func (*slowReservation) Record(context.Context, string) error { return nil }
+
+type waitingRegistry struct{ fakeImages }
+
+func (waitingRegistry) DescribeRepositories(ctx context.Context, _ *ecr.DescribeRepositoriesInput, _ ...func(*ecr.Options)) (*ecr.DescribeRepositoriesOutput, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+func TestPrepareRepositoryWithinReservation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tracker := &slowReservation{}
+		b := testBuilder(fakeBuilds{}, waitingRegistry{})
+		if _, err := b.BuildTracked(t.Context(), testRequest, tracker); err == nil || time.Now().After(tracker.until) {
+			t.Fatalf("ECR request ended at %v, reservation ends %v: %v", time.Now(), tracker.until, err)
+		}
+	})
+}

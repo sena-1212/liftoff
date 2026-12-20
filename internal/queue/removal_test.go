@@ -974,3 +974,61 @@ func TestRetireExecSurvivesLostAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalBuildDeadline(t *testing.T) {
+	for _, id := range []string{"", "known"} {
+		f := newTimedFixture(t)
+		_, owner := f.people()
+		app := f.userApp("site", owner)
+		job := f.claim()
+		ctx := t.Context()
+		if err := f.q.ReserveBuild(ctx, *job, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if id != "" {
+			if err := f.q.RecordBuild(ctx, job.DeploymentID, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.q.Delete(ctx, app.ID, owner.ID); err != nil {
+			t.Fatal(err)
+		}
+		turn := f.offlineTurn(app)
+		ids, starting, err := f.q.ExternalBuilds(ctx, turn)
+		if err != nil || starting != (id == "") || ids[job.DeploymentID] != id {
+			t.Fatal(ids, starting, err)
+		}
+		f.clock.Advance(time.Minute)
+		ids, starting, err = f.q.ExternalBuilds(ctx, turn)
+		if err != nil || starting || len(ids) > 0 {
+			t.Fatal("expired build still blocks deletion", ids, starting, err)
+		}
+	}
+}
+
+func TestFinishDeleteRemovesMaintenanceHistory(t *testing.T) {
+	f := newFixture(t)
+	_, owner := f.people()
+	app := f.userApp("site", owner)
+	ctx := t.Context()
+	if err := f.q.Delete(ctx, app.ID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	turn := f.offlineTurn(app)
+	id := f.grantCommand(turn.Job(), queue.CommandRetire, "proxy")
+	f.commandDone(id)
+	if _, err := f.q.MarkOffline(ctx, turn); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.FinishDelete(ctx, turn); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := f.st.Pool().QueryRow(ctx, "SELECT count(*) FROM commands WHERE app_id=$1 AND deployment_id IS NULL", app.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	f.userApp(app.Name, owner)
+	if ok, err := f.q.Grant(ctx, f.machine(), id, "agent-1", "handle-1", nil); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+}

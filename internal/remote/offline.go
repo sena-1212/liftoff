@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -30,6 +31,18 @@ func (b trackedBuild) Record(ctx context.Context, id string) error {
 	return b.q.RecordBuild(context.WithoutCancel(ctx), b.job.DeploymentID, id)
 }
 
+// 외부 서비스 오류 원문에는 자격 증명이 들어갈 수 있다. 작업과 오류 코드만 남긴다.
+func cleanupError(operation string, err error) error {
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) {
+		return fmt.Errorf("%s: %s", operation, coded.ErrorCode())
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%s: %w", operation, err)
+	}
+	return fmt.Errorf("%s: %T", operation, err)
+}
+
 // stopBuilds는 중지 요청이 성공해도 다음 조회에서 종료를 확인하기 전까지 기다린다.
 func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
 	ids, starting, err := r.Queue.ExternalBuilds(ctx, turn)
@@ -46,11 +59,11 @@ func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
 		}
 		done, err := builder.BuildFinished(call, id)
 		if err != nil {
-			return errors.New("could not check external build")
+			return cleanupError("check external build", err)
 		}
 		if !done {
 			if err := builder.StopBuild(call, id); err != nil {
-				return errors.New("could not stop external build")
+				return cleanupError("stop external build", err)
 			}
 			waiting = true
 		} else if err := r.Queue.RecordBuild(ctx, dep, ""); err != nil {
@@ -63,10 +76,23 @@ func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
 	return nil
 }
 
+// 내린 앱은 다음 점검에서도 중지를 요청한다. 빌드 조회 실패가 복원이나 점검을 미루지 않게 한다.
+func (r *Runner) stopAfterRetire(ctx context.Context, turn queue.Turn, state queue.Removal) error {
+	err := r.stopBuilds(ctx, turn)
+	if err != nil && !state.Deleting {
+		r.Log.WarnContext(ctx, "external build cleanup deferred until next check", "app", turn.AppName, "error", err)
+		return nil
+	}
+	return err
+}
+
 func (e *Executor) retire(ctx context.Context, p protocol.RetirePayload) (protocol.RetireResult, error) {
 	cmd, err := e.run(ctx, queue.CommandRetire, p)
 	var result *protocol.RetireResult
-	if err != nil || json.Unmarshal(cmd.Result, &result) != nil || result == nil {
+	if err != nil {
+		return protocol.RetireResult{}, fmt.Errorf("retire app: %w", err)
+	}
+	if json.Unmarshal(cmd.Result, &result) != nil || result == nil {
 		return protocol.RetireResult{}, errors.New("could not confirm agent retirement")
 	}
 	return *result, nil
@@ -86,7 +112,9 @@ func (r *Runner) offline(ctx context.Context, log *slog.Logger, turn queue.Turn,
 		if ctx.Err() == nil {
 			log.Warn("app cleanup deferred", "error", err)
 		}
-		r.release(log, turn, -1, retryDelay, "waiting for app cleanup")
+		// 경과 시간에 첫 간격을 더하면 연속 실패 시 간격이 두 배가 된다. 상한은 접근 확인과 같다.
+		delay := min(turn.RemovalAge+retryDelay, 5*time.Minute)
+		r.release(log, turn, -1, delay, "waiting for app cleanup")
 		return
 	}
 	r.release(log, turn, r.CheckInterval, 0, "")
@@ -95,9 +123,6 @@ func (r *Runner) offline(ctx context.Context, log *slog.Logger, turn queue.Turn,
 func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor) (bool, error) {
 	state, err := r.Queue.Removal(ctx, turn)
 	if err != nil || !state.Wanted() {
-		return false, err
-	}
-	if err := r.stopBuilds(ctx, turn); err != nil {
 		return false, err
 	}
 	open, err := r.Queue.CommandsOpen(ctx, turn)
@@ -111,8 +136,11 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 	if state.Offline && !state.Deleting {
 		p.DryRun = true
 		result, err := exec.retire(ctx, p)
-		if err != nil || result.Offline() {
+		if err != nil {
 			return false, err
+		}
+		if result.Offline() {
+			return false, r.stopAfterRetire(ctx, turn, state)
 		}
 		p.DryRun = false
 	}
@@ -134,7 +162,11 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 		return false, errors.New("proxy targets or containers remain")
 	}
 	state, err = r.Queue.MarkOffline(ctx, turn)
-	if err != nil || !state.Deleting {
+	if err != nil || !state.Wanted() {
+		return false, err
+	}
+	// 외부 빌드는 VM의 경로와 컨테이너를 건드리지 않는다. 트래픽을 끊은 뒤 저장소를 지우기 전에만 기다린다.
+	if err := r.stopAfterRetire(ctx, turn, state); err != nil || !state.Deleting {
 		return false, err
 	}
 	// 내리기를 보낸 사이 풀고 삭제했으면 삭제용 명령을 다시 보낸다.
@@ -145,7 +177,7 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 		call, cancel := context.WithTimeout(ctx, r.pruneImagesWithin)
 		defer cancel()
 		if err := r.Images.RemoveRepository(call, turn.AppID, turn.AppName); err != nil {
-			return false, errors.New("could not remove image repository")
+			return false, cleanupError("remove image repository", err)
 		}
 	} else if r.Builder != nil {
 		return false, errors.New("image registry unavailable")

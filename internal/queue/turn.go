@@ -95,6 +95,8 @@ const (
 
 // Turn은 잡은 작업 차례다. 차례를 잡은 동안 그 앱의 배포, 롤백, 확정, 프록시 점검은 이 서버만 한다.
 type Turn struct {
+	// RemovalAge는 내림·삭제 접수부터 차례를 잡기까지 지난 시간이다.
+	RemovalAge time.Duration
 	Restoring  bool
 	OwnerID    int64
 	AppID      int64
@@ -136,15 +138,18 @@ func (t Turn) Job() Job {
 func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, error) {
 	turn := Turn{AppID: appID}
 	var servingID *int64
+	var age float64
 	if err := tx.QueryRow(ctx, `
 		UPDATE apps
 		SET generation = generation + 1, turn_holder = $2, turn_expires_at = coalesce($4::timestamptz, now()) + make_interval(secs => $3)
 		WHERE id = $1
-		RETURNING generation, machine_id, name, health_path, port, serving_deployment_id, COALESCE(owner_id,0), restore_wanted`,
+		RETURNING generation, machine_id, name, health_path, port, serving_deployment_id, COALESCE(owner_id,0), restore_wanted,
+		       GREATEST(0,extract(epoch FROM coalesce($4::timestamptz,now())-coalesce(deleted_at,taken_down_at)))::float8`,
 		appID, q.owner, q.Lease.Seconds(), q.st.Now()).Scan(&turn.Generation, &turn.MachineID, &turn.AppName,
-		&turn.HealthPath, &turn.Port, &servingID, &turn.OwnerID, &turn.Restoring); err != nil {
+		&turn.HealthPath, &turn.Port, &servingID, &turn.OwnerID, &turn.Restoring, &age); err != nil {
 		return Turn{}, err
 	}
+	turn.RemovalAge = time.Duration(age * float64(time.Second))
 	if _, err := tx.Exec(ctx, `
 		UPDATE commands SET status = 'void', finished_at = coalesce($3::timestamptz, now())
 		WHERE app_id = $1 AND status IN ('pending', 'delivered') AND generation < $2`, appID, turn.Generation, q.st.Now()); err != nil {
@@ -710,6 +715,10 @@ func (q *Queue) FinishDelete(ctx context.Context, turn Turn) error {
 	if tag.RowsAffected() != 1 {
 		return ErrNotOffline
 	}
+	// 삭제가 끝나면 점검 차례가 더 오지 않는다. 배포 기록에 속한 명령은 보존한다.
+	if _, err := tx.Exec(ctx, `DELETE FROM commands WHERE app_id=$1 AND deployment_id IS NULL AND status IN ('finished','void')`, turn.AppID); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -806,7 +815,8 @@ func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
 	if err != nil {
 		return Sweep{}, err
 	}
-	if later {
+	// 드레인 유예는 이전 버전의 정리에만 적용한다. 앱을 내릴 때는 모든 컨테이너의 종료 대기가 필요하다.
+	if later && turn.Purpose != PurposeOffline {
 		return Sweep{}, ErrSweepLater
 	}
 	rows, err := q.pool.Query(ctx, `

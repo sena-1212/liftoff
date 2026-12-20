@@ -54,7 +54,8 @@ func (q *Queue) ReserveBuild(ctx context.Context, job Job, within time.Duration)
 func (q *Queue) RecordBuild(ctx context.Context, deploymentID int64, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
-	_, err := q.pool.Exec(ctx, `UPDATE deployments SET external_build_id=NULLIF($2,''),external_build_until=NULL WHERE id=$1`, deploymentID, id)
+	_, err := q.pool.Exec(ctx, `UPDATE deployments SET external_build_id=NULLIF($2,''),
+ external_build_until=CASE WHEN $2<>'' THEN external_build_until END WHERE id=$1`, deploymentID, id)
 	return err
 }
 
@@ -63,7 +64,8 @@ func (q *Queue) ExternalBuilds(ctx context.Context, turn Turn) (map[int64]string
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	rows, err := q.pool.Query(ctx, `SELECT id,coalesce(external_build_id,'') FROM deployments
- WHERE app_id=$1 AND (external_build_id IS NOT NULL OR external_build_until>coalesce($2::timestamptz,now()))`, turn.AppID, q.st.Now())
+ WHERE app_id=$1 AND (external_build_id IS NOT NULL OR external_build_until IS NOT NULL)
+ AND (external_build_until IS NULL OR external_build_until>coalesce($2::timestamptz,now()))`, turn.AppID, q.st.Now())
 	if err != nil {
 		return nil, false, err
 	}

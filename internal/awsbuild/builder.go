@@ -62,12 +62,17 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 	if req.CommitSHA != "" && !gitref.IsCommitSHA(req.CommitSHA) {
 		return result, deploy.Failf("invalid commit SHA")
 	}
+	// 예약에 걸린 시간도 저장소 준비 한도에 넣어 예약이 먼저 끝나지 않게 한다.
+	prepare, cancel := context.WithTimeout(ctx, callTimeout)
 	if tracker != nil {
-		if err := tracker.Reserve(ctx, callTimeout); err != nil {
+		if err := tracker.Reserve(prepare, callTimeout); err != nil {
+			cancel()
 			return result, err
 		}
 	}
-	if err := b.ensureRepository(ctx, repo); err != nil {
+	err = b.ensureRepository(prepare, repo)
+	cancel()
+	if err != nil {
 		return result, b.failure(ctx, req, "could not prepare ECR repository", err)
 	}
 	image := b.registry.host + "/" + repo
@@ -370,6 +375,9 @@ func (b *Builder) BuildFinished(ctx context.Context, id string) (bool, error) {
 	out, err := b.builds.BatchGetBuilds(ctx, &codebuild.BatchGetBuildsInput{Ids: []string{id}})
 	if err != nil {
 		return false, err
+	}
+	if out != nil && slices.Contains(out.BuildsNotFound, id) {
+		return true, nil
 	}
 	if out == nil || len(out.Builds) != 1 || aws.ToString(out.Builds[0].Id) != id {
 		return false, errors.New("BatchGetBuilds returned no matching build")

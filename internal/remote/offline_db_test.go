@@ -155,18 +155,22 @@ func TestRunnerDeleteWaitsForBuildAndRegistry(t *testing.T) {
 	for n := int32(1); n <= 2; n++ {
 		f.eventually("stop requested", func() bool { return b.stops.Load() == n })
 		f.waitReleased(app)
-		if len(f.agent.commandsOf(queue.CommandRetire, app.Name)) != 0 {
-			t.Fatal("retired before build stopped")
+		if len(f.agent.answeredOf(queue.CommandRetire, app.Name, queue.OutcomeOK)) == 0 || images.calls.Load() != 0 {
+			t.Fatal("must retire before the build stops and keep its repository until then")
 		}
 		if n == 2 {
 			b.done.Store(true)
 		}
-		f.clock.Advance(retryDelay)
+		f.clock.Advance((retryDelay << (n - 1)) - time.Microsecond)
+		if turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Maintenance: true}); err != nil || turn != nil {
+			t.Fatalf("cleanup retried before backoff ended: %+v %v", turn, err)
+		}
+		f.clock.Advance(time.Microsecond)
 	}
 	f.eventually("registry failure", func() bool { return images.calls.Load() == 1 })
 	f.waitReleased(app)
 	f.waitState(app, store.AppDeleting)
-	f.clock.Advance(retryDelay)
+	f.clock.Advance(4 * retryDelay)
 	f.eventually("deleted", func() bool { _, err := f.st.AppByName(ctx, app.Name); return errors.Is(err, store.ErrNotFound) })
 	if images.calls.Load() != 2 || f.status(first) != "canceled" {
 		t.Fatal("cleanup incomplete")
@@ -306,4 +310,42 @@ func TestRestoreWaitsForProxyRemoval(t *testing.T) {
 	f.agent.set(func(a *fakeAgent) { delete(a.targets, app.Name); a.removeCall = deploy.CallLost })
 	f.clock.Advance(retryDelay)
 	f.eventually("restored after remove exited", func() bool { return f.servingID(app) == *id })
+}
+
+func TestTakedownDoesNotWaitForDrainOrBuild(t *testing.T) {
+	for _, cause := range []string{"drain", "unavailable builder", "start response lost"} {
+		t.Run(cause, func(t *testing.T) {
+			f := startTimedRunner(t, func(r *Runner) {})
+			app, owner, first := f.ownerApp()
+			f.eventually("serving", func() bool { return f.servingID(app) == first })
+			f.waitReleased(app)
+			ctx := t.Context()
+			var err error
+			switch cause {
+			case "drain":
+				_, err = f.st.Pool().Exec(ctx, "UPDATE apps SET sweep_after=$2 WHERE id=$1", app.ID, f.clock.Now().Add(time.Hour))
+			case "unavailable builder":
+				_, err = f.st.Pool().Exec(ctx, "UPDATE deployments SET external_build_id='old' WHERE id=$1", first)
+			case "start response lost":
+				_, err = f.st.Pool().Exec(ctx, "UPDATE deployments SET external_build_until=$2 WHERE id=$1", first, f.clock.Now().Add(time.Hour))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := f.turnsEnded(app)
+			if err := queue.New(f.st, "other").TakeDown(ctx, app.ID, "reason", owner, 0); err != nil {
+				t.Fatal(err)
+			}
+			f.eventually("first cleanup turn", func() bool { return f.turnsEnded(app) > before })
+			got, err := f.st.AdminAppByID(ctx, app.ID)
+			if err != nil || got.State != store.AppDown {
+				t.Fatalf("state after cleanup = %s, %v", got.State, err)
+			}
+			f.agent.set(func(a *fakeAgent) {
+				if a.targets[app.Name] != "" {
+					t.Error("target still registered")
+				}
+			})
+		})
+	}
 }

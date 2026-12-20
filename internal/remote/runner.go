@@ -340,7 +340,11 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	// 이전 서버에서 시작한 retire가 새 컨테이너를 지우지 못하게 한다.
 	if turn.OwnerID != 0 {
 		if open, err := r.Queue.CommandsOpen(quick, turn); err != nil || open {
-			log.Warn("waiting for earlier agent commands before deployment")
+			if err != nil {
+				log.Error("could not check earlier agent commands", "error", err)
+			} else {
+				log.Warn("waiting for earlier agent commands before deployment")
+			}
 			r.release(log, turn, -1, retryDelay, "waiting for earlier agent commands")
 			return
 		}
