@@ -467,7 +467,7 @@ func (q *Queue) TakeDown(ctx context.Context, appID int64, reason string, by, ve
 		UPDATE apps
 		SET taken_down_at = coalesce($4::timestamptz, now()), takedown_reason = $2, taken_down_by = $3,
 		    removal_version = removal_version + 1, offline_at = NULL, restore_wanted = false,
-		    restore_deployment_id = COALESCE(serving_deployment_id, restore_deployment_id), retry_after = NULL
+		    restore_deployment_id = COALESCE(serving_deployment_id, restore_deployment_id), retry_after = NULL, removal_attempts = 0
 		WHERE id = $1`, appID, reason, by, q.st.Now()); err != nil {
 		return err
 	}
@@ -516,7 +516,7 @@ func (q *Queue) Restore(ctx context.Context, appID, version int64) (*int64, erro
 	if _, err := tx.Exec(ctx, `
 		UPDATE apps
 		SET taken_down_at = NULL, takedown_reason = NULL, taken_down_by = NULL, offline_at = NULL,
-		    removal_version = removal_version + 1, restore_wanted = $2, retry_after = NULL
+		    removal_version = removal_version + 1, restore_wanted = $2, retry_after = NULL, removal_attempts = 0
 		WHERE id = $1`, appID, restoreID != nil); err != nil {
 		return nil, err
 	}
@@ -550,7 +550,7 @@ func (q *Queue) Delete(ctx context.Context, appID, ownerID int64) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE apps
 		SET deleted_at = coalesce($3::timestamptz, now()), deleted_by = $2, offline_at = NULL,
-		    restore_wanted = false, restore_deployment_id = NULL, retry_after = NULL,
+		    restore_wanted = false, restore_deployment_id = NULL, retry_after = NULL, removal_attempts = 0,
 		    access_check_requested_at = NULL, access_check_after = NULL, access_check_lease_until = NULL
 		WHERE id = $1`, appID, ownerID, q.st.Now()); err != nil {
 		return err

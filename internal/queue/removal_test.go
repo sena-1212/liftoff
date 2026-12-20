@@ -898,6 +898,43 @@ func TestOfflineTurnFractionalDelay(t *testing.T) {
 	}
 }
 
+// 정리를 미룬 간격은 연달아 미룬 횟수마다 두 배가 되고 상한에서 멈춘다. 정리를 마치고 놓거나 새 요청을 받으면 처음부터다.
+func TestDeferRemovalBackoff(t *testing.T) {
+	// 얼린 시계에서는 에이전트 연결 기록이 갱신되지 않으므로 간격을 짧게 둔다.
+	const ms = time.Millisecond
+	f := newTimedFixture(t)
+	admin, owner := f.people()
+	app, _ := f.servingUserApp("site", owner)
+	f.takeDown(app, admin)
+	turn := f.offlineTurn(app)
+	for i, want := range []time.Duration{100 * ms, 200 * ms, 300 * ms, 300 * ms} {
+		if turn.RemovalAttempts != i {
+			t.Fatalf("attempts = %d, want %d", turn.RemovalAttempts, i)
+		}
+		if err := f.q.DeferRemoval(t.Context(), turn, 100*ms, 300*ms, "waiting"); err != nil {
+			t.Fatal(err)
+		}
+		f.clock.Advance(want - time.Microsecond)
+		if got := f.turn(); got != nil {
+			t.Fatalf("attempt %d: claimed %s before %s", i, got.Purpose, want)
+		}
+		f.clock.Advance(time.Microsecond)
+		turn = f.offlineTurn(app)
+	}
+	f.releaseTurn(turn, 0)
+	if turn = f.offlineTurn(app); turn.RemovalAttempts != 0 {
+		t.Fatalf("attempts after a clean release = %d", turn.RemovalAttempts)
+	}
+	if err := f.q.DeferRemoval(t.Context(), turn, 100*ms, 300*ms, "waiting"); err != nil {
+		t.Fatal(err)
+	}
+	f.restore(app)
+	f.takeDown(app, admin)
+	if turn = f.offlineTurn(app); turn.RemovalAttempts != 0 {
+		t.Fatalf("attempts after a new request = %d", turn.RemovalAttempts)
+	}
+}
+
 func TestRemovalBeforeSwitchGrant(t *testing.T) {
 	for _, action := range []string{"delete", "takedown"} {
 		t.Run(action, func(t *testing.T) {

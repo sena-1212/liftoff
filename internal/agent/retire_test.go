@@ -263,18 +263,23 @@ func TestRetireStopsOtherCommandsOfTheAppFirst(t *testing.T) {
 		})
 		go a.Run(ctx)
 		<-server.polls
+		// 한 폴링에 받은 명령끼리는 자리를 잡는 순서가 정해져 있지 않다. 두 pull이 자리를 잡은 뒤에 기다릴 명령을 보낸다.
 		server.replies <- protocol.PollResponse{Commands: []protocol.CommandMessage{
 			command(t, "pull-blog", protocol.KindStart, deploy.ContainerSpec{Name: "liftoff-blog-10", Image: "reg/blog@sha256:aaa", AppID: 7, AppName: "blog"}),
 			command(t, "pull-shop", protocol.KindStart, deploy.ContainerSpec{Name: "liftoff-shop-11", Image: "reg/shop@sha256:bbb", AppID: 9, AppName: "shop"}),
+		}}
+		<-server.polls
+		synctest.Wait()
+		server.replies <- protocol.PollResponse{Commands: []protocol.CommandMessage{
 			command(t, "waiting-blog", protocol.KindStart, deploy.ContainerSpec{Name: "liftoff-blog-12", Image: "reg/blog@sha256:ccc", AppID: 7, AppName: "blog"}),
 		}}
 		<-server.polls
 		synctest.Wait()
 		mu.Lock()
-		started := len(pulling)
+		started := maps.Clone(pulling)
 		mu.Unlock()
-		if started != 2 {
-			t.Fatalf("%d pulls started, want 2 with one command waiting for a slot", started)
+		if len(started) != 2 || !started["reg/blog@sha256:aaa"] || !started["reg/shop@sha256:bbb"] {
+			t.Fatalf("pulls started: %v, want blog and shop with one command waiting for a slot", started)
 		}
 
 		// retire를 실행 자리를 거치지 않고 바로 실행한다. 자리가 나는 순서는 정해져 있지 않아서, 자리를 기다리는 명령이

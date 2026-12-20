@@ -34,6 +34,7 @@ type RunnerQueue interface {
 	LeaseDuration() time.Duration
 	Renew(context.Context, queue.Job) error
 	ReleaseTurn(ctx context.Context, turn queue.Turn, nextCheck, retryAfter time.Duration, waitReason string) error
+	DeferRemoval(ctx context.Context, turn queue.Turn, first, most time.Duration, waitReason string) error
 	TakeOverExpired(context.Context) (bool, error)
 	UpdateWaitingReasons(context.Context) error
 	HasFreeCommands(context.Context, int64) (bool, error)

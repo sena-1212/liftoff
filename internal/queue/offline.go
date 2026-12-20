@@ -112,13 +112,14 @@ func (q *Queue) retryRestore(ctx context.Context, tx pgx.Tx, appID, id int64, pe
 	return err
 }
 
-// CanceledBuilds는 이미 허락한 빌드 중 배포가 취소된 것을 실행한 에이전트에만 돌려준다.
+// CanceledBuilds는 이미 허락한 빌드 중 배포가 더는 진행 중이 아닌 것(취소, 무응답·서버 교대로 실패 확정 등)을 실행한
+// 에이전트에만 돌려준다. 진행 중이 아닌 기록의 빌드 결과는 세대 확인으로 어차피 반영되지 않는다.
 // 응답이 유실되면 다음 폴링에서 다시 알린다. 결과가 오기 전에 명령을 닫지는 않는다.
 func (q *Queue) CanceledBuilds(ctx context.Context, machineID int64, instance string, running []string) ([]string, error) {
 	rows, err := q.pool.Query(ctx, `
  SELECT c.id::text FROM commands c JOIN deployments d ON d.id=c.deployment_id
  WHERE c.machine_id=$1 AND c.agent_instance_id=$2 AND c.id=ANY($3::uuid[])
- AND c.status='started' AND c.kind='build' AND d.status='canceled'`, machineID, instance, running)
+ AND c.status='started' AND c.kind='build' AND d.status<>'running'`, machineID, instance, running)
 	if err != nil {
 		return nil, err
 	}

@@ -73,10 +73,9 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := protocol.PollResponse{Commands: make([]protocol.CommandMessage, 0, len(commands))}
 	if len(req.Running) > 0 {
-		resp.Cancel, err = s.commands.CanceledBuilds(r.Context(), machine, req.InstanceID, req.Running)
-		if err != nil {
-			s.internalError(w, r, err)
-			return
+		// Poll이 이미 명령을 delivered로 바꿨으므로 실패해도 받은 명령은 돌려준다. 취소는 다음 폴링에서 다시 알린다.
+		if resp.Cancel, err = s.commands.CanceledBuilds(r.Context(), machine, req.InstanceID, req.Running); err != nil {
+			s.log.WarnContext(r.Context(), "canceled builds lookup failed", "machine", machine, "error", err)
 		}
 	}
 	for _, c := range commands {

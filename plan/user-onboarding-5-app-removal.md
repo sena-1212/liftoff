@@ -15,7 +15,7 @@
 - `internal/store/migrations/0017_app_removal.sql`(새 파일)
 - `internal/store/apps.go`, `internal/store/deployments.go`, `internal/store/*_test.go`
 - `internal/queue/requests.go`, `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go`
-- `internal/protocol/protocol.go`, `internal/agent/agent_test.go`, `internal/agent/client_test.go`, `internal/agent/grant_test.go`, `internal/api/agent.go`, `internal/api/buildcancel_test.go`, `internal/store/migrations/0019_started_commands.sql`
+- `internal/protocol/protocol.go`, `internal/agent/agent_test.go`, `internal/agent/client_test.go`, `internal/agent/grant_test.go`, `internal/api/agent.go`, `internal/api/buildcancel_test.go`, `internal/store/migrations/0019_started_commands.sql`, `internal/store/migrations/0020_removal_attempts.sql`(새 파일)
 - `internal/store/migrations/0018_external_build_start.sql`, `internal/queue/offline.go`, `internal/queue/queue.go`, `internal/queue/turn.go`, `internal/remote/offline.go`, `internal/agent/agent.go`, `internal/protocol/protocol.go`, `internal/dockerrt/pull.go`, `internal/dockerrt/runtime.go`(4번)
 - `internal/remote/remote.go`, `internal/remote/runner.go`, `internal/remote/queue.go`, `internal/remote/*_test.go`, `internal/remote/*_db_test.go`
 - `internal/agent/agent.go`, `internal/agent/retire.go`(새 파일), `internal/agent/retire_test.go`(새 파일), `cmd/liftoff-agent/main.go`
@@ -222,7 +222,7 @@ e2e
 ## 결정·메모
 - 경로 삭제도 전환처럼 실행 전에 Docker exec 핸들을 허락과 함께 기록한다. 결과가 불명확하거나 에이전트가 바뀌면 기존 settle이 핸들로 종료를 확인한 뒤에만 복원·재정리·이름 해제를 진행한다. 같은 에이전트가 실행 중이면 컨테이너 정리까지 기다린다.
 - 운영자 API의 설정 변경과 네 배포 요청은 이름에 선택적으로 `?id=`를 붙인다(사용자 결정, 2026-12-20). 조회에서 받은 앱 ID를 보내면 변경 트랜잭션에서 이름과 ID가 모두 일치해야 한다. 생략하면 기존처럼 이름으로 가리킨다. 사용자 삭제는 계속 ID가 필수다.
-- 내림·삭제의 취소 경계는 전환 실행 허락이다. 폴링에서 실행 중인 취소 대상 빌드를 반복해서 알린다. 같은 인스턴스의 started 명령은 종료 결과를 기다리며, 에이전트는 서버가 일시 오류에서 회복할 때까지 결과를 다시 보낸다. 수신은 명령 ID별로 멱등이고 에이전트 종료 때만 전송 유예를 제한한다. 첫 허락 응답을 잃은 뒤 거절되면 실행하지 않았다고 보고한다.
+- 내림·삭제의 취소 경계는 전환 실행 허락이다. 폴링에서 실행 중인 빌드 가운데 배포가 진행 중이 아닌 것(취소, 무응답·서버 교대로 실패 확정)을 반복해서 알린다. 이 조회가 실패해도 폴링은 받은 명령을 돌려준다. 같은 인스턴스의 started 명령은 종료 결과를 기다리며, 에이전트는 서버가 일시 오류에서 회복할 때까지 결과를 다시 보낸다. 수신은 명령 ID별로 멱등이고 에이전트 종료 때만 전송 유예를 제한한다. 첫 허락 응답을 잃은 뒤 거절되면 실행하지 않았다고 보고한다.
 - 내림·삭제는 상태를 DB에 적고, 그 앱의 차례를 잡은 Runner가 실제 상태를 맞춘다(Kubernetes 컨트롤러처럼 바라는 상태를 맞추는 방식). 요청 핸들러는 에이전트를 부르지 않으므로, 서버가 멈춰도 다른 서버가 이어 한다.
 - 앱 행은 지우지 않는다. 배포·명령 기록이 앱을 참조하고, 감사 기록도 남는다. 대신 이름 유일성을 삭제가 끝나지 않은 앱의 부분 인덱스로 바꾸고, 예약 검사와 삭제 완료는 이름 단위 잠금으로 순서를 맞춘다.
 - 삭제한 이름은 삭제가 끝난 뒤 7일 동안 같은 주인만 쓴다(사용자 결정, 2026-12-20). 다른 주인이 삭제한 주소를 가져가지 못하게 막는 방법은 서비스마다 다르다(Azure는 이름 예약, Heroku·GitLab Pages는 고유 주소, S3는 경고만). 기간은 일반 관례가 없어 제품 결정으로 정했다. 30일은 길다고 봤고, 주말이나 휴가 중에 실수로 지운 주인이 되찾을 시간을 주려고 1일 대신 7일로 했다.
@@ -235,7 +235,7 @@ e2e
 - 기능 스위치로 변경 API를 늦게 연다. 옛 서버가 남아 있으면 내린 앱의 push를 받거나 점검으로 다시 살릴 수 있기 때문이다. 마이그레이션은 열 추가와 인덱스 교체라서, 스위치를 켜기 전에는 서버를 이전 이미지로 되돌려도 된다. 켜고 나서 같은 이름을 다시 쓴 뒤에는 Down이 실패하므로, 고칠 때는 앞으로 고쳐 배포한다.
 - 승인이 취소된 주인은 조회와 삭제만 할 수 있다(spec 요구 6). 승인 대기 사용자는 앱이 없으므로 화면을 바꾸지 않는다.
 - 복원 원본은 서비스 버전을 적는 경로에서 함께 맞춘다. 내린 동안 settle이나 Runner가 끝낸 배포가 원본이 되고, 내리지 않은 상태에서 다른 배포가 서비스되면 복원 정보를 지운다.
-- 배포 중인 앱은 허락받은 명령이 끝날 때까지 기다리므로 늦게 내려간다. 명령의 실행 시간 외에도 에이전트 재연결과 결과 재전송, 프록시 호출 확정이 필요해 최대 지연을 보장하지 않는다. 정리 실패는 접수 후 경과 시간에 기본 재시도 간격을 더해 최대 5분까지 미룬다. 삭제 완료 시 해당 앱의 종료된 유지보수 명령도 지운다.
+- 배포 중인 앱은 허락받은 명령이 끝날 때까지 기다리므로 늦게 내려간다. 명령의 실행 시간 외에도 에이전트 재연결과 결과 재전송, 프록시 호출 확정이 필요해 최대 지연을 보장하지 않는다. 정리를 마치지 못하면 연달아 미룬 횟수(`0020`의 `removal_attempts`)마다 간격을 두 배로 늘려 최대 5분까지 미루고, 정리를 마치거나 새 요청을 받으면 처음부터 센다(Kubernetes 작업 큐처럼 항목별 실패 횟수로 정한다). 남은 경로·컨테이너·이미지·네트워크는 그 경고 로그에 적는다. 삭제 완료 시 해당 앱의 종료된 유지보수 명령도 지운다.
 - 5번 구현에서 정한 것
   - 내림 이유는 1~512자로 제한한다(사용자 결정, 2026-12-20). 확인한 사례는 Discord 감사 로그 512자와 Twitch 차단 사유 500자뿐이고, GitHub·GitLab·Mastodon은 상한을 문서에 두지 않는다. 공백을 다듬고 PostgreSQL text에 넣을 수 없는 NUL도 거절한다.
   - 운영자 변경 요청의 ID 불일치는 사용자 삭제와 같은 오류 응답을 쓴다. 변경 직후 삭제가 끝나도 같은 ID로 응답하도록 삭제 접수 뒤에도 `AdminAppByID`를 쓰고 주인에게는 사용자 표시 필드만 보낸다.

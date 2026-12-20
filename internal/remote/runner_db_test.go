@@ -242,8 +242,13 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		info, _ := json.Marshal(protocol.SwitchGrantInfo{ProxyInstance: fakeProxy, DrainTimeout: drainTimeout})
 		handle := ""
 		a.mu.Lock()
-		if cmd.Kind == queue.CommandRetire && a.removeCall != "" {
-			handle = "remove-handle"
+		if cmd.Kind == queue.CommandRetire {
+			// 실제 에이전트처럼 지우는 retire는 늘 경로 삭제 exec의 핸들과 함께 허락받는다.
+			var p protocol.RetirePayload
+			json.Unmarshal(cmd.Payload, &p)
+			if !p.DryRun {
+				handle = "remove-handle"
+			}
 		}
 		a.mu.Unlock()
 		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", handle, info)
@@ -363,7 +368,8 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		}
 		res := protocol.ObserveResult{SwitchResult: protocol.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
 		if req.Handle == "remove-handle" {
-			res.Call = call
+			// 정하지 않았으면 경로 삭제 exec가 결과 없이 끝난 것으로 답한다.
+			res.Call = cmp.Or(call, deploy.CallLost)
 		}
 		if req.InspectContainer != "" && known {
 			res.Container = &protocol.ContainerStatus{State: state}

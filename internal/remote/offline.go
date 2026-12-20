@@ -112,9 +112,10 @@ func (r *Runner) offline(ctx context.Context, log *slog.Logger, turn queue.Turn,
 		if ctx.Err() == nil {
 			log.Warn("app cleanup deferred", "error", err)
 		}
-		// 경과 시간에 첫 간격을 더하면 연속 실패 시 간격이 두 배가 된다. 상한은 접근 확인과 같다.
-		delay := min(turn.RemovalAge+retryDelay, 5*time.Minute)
-		r.release(log, turn, -1, delay, "waiting for app cleanup")
+		// 연달아 미룬 횟수로 간격을 늘린다. 상한은 접근 확인과 같다.
+		if err := r.Queue.DeferRemoval(context.Background(), turn, retryDelay, 5*time.Minute, "waiting for app cleanup"); err != nil {
+			log.Error("could not release the app turn", "error", err)
+		}
 		return
 	}
 	r.release(log, turn, r.CheckInterval, 0, "")
@@ -159,7 +160,7 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 		return false, err
 	}
 	if !result.Offline() {
-		return false, errors.New("proxy targets or containers remain")
+		return false, remainError(result)
 	}
 	state, err = r.Queue.MarkOffline(ctx, turn)
 	if err != nil || !state.Wanted() {
@@ -170,8 +171,12 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 		return false, err
 	}
 	// 내리기를 보낸 사이 풀고 삭제했으면 삭제용 명령을 다시 보낸다.
-	if !p.RemoveImages || !result.Clean() {
-		return false, errors.New("app resources remain")
+	if !p.RemoveImages {
+		return false, errors.New("delete requested during takedown retire; retrying with image removal")
+	}
+	if !result.Clean() {
+		// 외부 태그가 붙었거나 다른 컨테이너가 쓰는 이미지는 지우지 않고 남는다. 운영자가 찾을 수 있게 남은 것을 적는다.
+		return false, remainError(result)
 	}
 	if r.Images != nil {
 		call, cancel := context.WithTimeout(ctx, r.pruneImagesWithin)
@@ -184,4 +189,10 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 	}
 	err = r.Queue.FinishDelete(ctx, turn)
 	return err == nil, err
+}
+
+// remainError는 retire 뒤 머신에 남은 그 앱의 것을 적은 오류다. 이름과 ID뿐이라 비밀값이 없다.
+func remainError(r protocol.RetireResult) error {
+	return fmt.Errorf("app resources remain: targets=%v containers=%v images=%v networks=%v",
+		r.Targets, r.Containers, r.Images, r.Networks)
 }
