@@ -72,6 +72,9 @@ type ProxyDriver interface {
 	Targets(ctx context.Context, appName string) ([]string, error)
 	// Timeouts는 헬스체크 대기 시간과 드레인 시간이다. 헬스체크 대기는 전환 요청이 정하지 않았을 때 쓰는 기본값이다.
 	Timeouts() (deployTimeout, drainTimeout time.Duration)
+	// Remove는 앱의 경로를 프록시에서 지운다. 그 뒤로 프록시는 그 앱의 주소를 어느 컨테이너로도 보내지 않는다.
+	// 경로가 이미 없으면 성공이다.
+	Remove(ctx context.Context, appName string) error
 }
 
 // ContainerLister는 한 앱의 컨테이너 이름을 돌려준다(멈춘 것 포함). 남은 컨테이너 정리에 쓴다.
@@ -104,6 +107,19 @@ type ImagePruner interface {
 	PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (protocol.PruneResult, error), error)
 }
 
+// AppResources는 앱 하나가 머신에 남긴 이미지와 네트워크를 라벨(앱 ID와 앱 이름)로 찾아 지우고 읽는다.
+// 삭제하는 앱의 retire에 쓴다. 컨테이너는 ContainerLister와 Runtime으로 지운다.
+type AppResources interface {
+	// RemoveAppImages는 그 앱의 이미지를 지운다. 이미 없으면 성공이다.
+	RemoveAppImages(ctx context.Context, appID int64, appName string) error
+	// RemoveAppNetworks는 그 앱의 네트워크에서 프록시를 떼고 네트워크를 지운다. 프록시의 다른 네트워크 연결은 그대로 둔다.
+	// 이미 없으면 성공이다.
+	RemoveAppNetworks(ctx context.Context, appID int64, appName string) error
+	// AppImages와 AppNetworks는 남아 있는 그 앱의 이미지와 네트워크다.
+	AppImages(ctx context.Context, appID int64, appName string) ([]string, error)
+	AppNetworks(ctx context.Context, appID int64, appName string) ([]string, error)
+}
+
 type ImagePuller interface {
 	// EnsureImage는 이미지가 없으면 한 번 받는다. 오류는 자격 증명 없이 보고할 수 있어야 한다.
 	EnsureImage(ctx context.Context, ref string) error
@@ -124,10 +140,12 @@ type Agent struct {
 	ProxyNetworks ProxyNetworks
 	ImagePruner   ImagePruner
 	ImagePuller   ImagePuller
-	MaxCommands   int
-	MaxBuilds     int
-	InstanceID    string
-	Log           *slog.Logger
+	// Resources가 없으면 삭제하는 앱의 retire 명령은 실패로 답하고, 내린 앱의 retire는 남은 이미지와 네트워크를 알리지 않는다.
+	Resources   AppResources
+	MaxCommands int
+	MaxBuilds   int
+	InstanceID  string
+	Log         *slog.Logger
 	testHooks
 
 	// Tracker는 인스턴스별 중복 실행을 막는다. 기본값은 메모리 저장소다.
@@ -136,6 +154,8 @@ type Agent struct {
 	CommandSilence time.Duration
 
 	commands, builds chan struct{}
+	// work는 받아서 아직 끝내지 않은 명령이다. 삭제하는 앱의 retire가 그 앱의 다른 명령을 멈추는 데 쓴다.
+	work appWork
 }
 
 func (a *Agent) initCommands() {
@@ -171,7 +191,9 @@ func (a *Agent) Run(ctx context.Context) {
 		for _, cmd := range resp.Commands {
 			// 다음 폴링보다 먼저 등록해야 실행 자리를 기다리는 명령도 ACK에 포함된다.
 			if a.Tracker.Start(cmd.ID, cmd.Kind == protocol.KindBuild) {
-				wg.Go(func() { a.runCommand(ctx, cmd) })
+				// 실행 자리를 기다리는 명령도 retire가 멈출 수 있게, 고루틴을 띄우기 전에 등록한다.
+				cmdCtx := a.work.begin(ctx, cmd)
+				wg.Go(func() { a.runCommand(cmdCtx, cmd) })
 			}
 		}
 		if len(resp.Commands) == 0 {
@@ -207,6 +229,8 @@ func (a *Agent) runCommand(ctx context.Context, cmd protocol.CommandMessage) {
 	log := a.Log.With("command", cmd.ID, "kind", cmd.Kind)
 	log.Info("command received")
 	result, skipped, err := a.perform(ctx, cmd)
+	// 결과를 보내기 전에 끝났다고 적는다. 이 명령이 끝나기를 기다리는 retire가 결과 전송(재시도 포함)까지 기다리지 않는다.
+	a.work.end(cmd.ID)
 	if skipped {
 		a.Tracker.Forget(cmd.ID)
 		log.Info("command not started; nothing was done")
@@ -255,6 +279,8 @@ func (a *Agent) perform(ctx context.Context, cmd protocol.CommandMessage) (resul
 		result, skipped, err = a.abort(ctx, cmd)
 	case protocol.KindRestart:
 		result, skipped, err = a.restart(ctx, cmd)
+	case protocol.KindRetire:
+		result, skipped, err = a.retire(ctx, cmd)
 	default:
 		err = deploy.Failf("unknown command kind %q", cmd.Kind)
 	}

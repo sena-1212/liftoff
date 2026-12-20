@@ -74,6 +74,9 @@ const (
 	KindPrune = "prune"
 	// KindRestart는 멈춘 채 남은 서비스 중인 컨테이너를 다시 시작한다. 허락이 필요하다.
 	KindRestart = "restart"
+	// KindRetire는 관리자가 내렸거나 주인이 삭제하는 앱을 머신에서 치운다: 프록시 경로와 앱의 컨테이너를 지우고,
+	// 삭제하는 앱이면 이미지와 앱 네트워크도 지운다. 허락이 필요하다. 이 명령을 모르는 옛 에이전트는 실패로 답한다.
+	KindRetire = "retire"
 )
 
 // 컨테이너 상태. 주기 점검이 서비스 중인 컨테이너를 읽은 값이고, DB와 운영자 API에 그대로 남는다.
@@ -255,6 +258,38 @@ type PruneResult struct {
 	// InUse는 컨테이너가 쓰는 이미지와 Docker가 충돌로 거절해 지우지 못한 이미지다.
 	InUse []string `json:"in_use"`
 }
+
+// RetirePayload는 retire 명령의 내용이다. 에이전트는 앱 ID와 앱 이름 라벨이 둘 다 맞는 것만 지운다.
+// 같은 이름으로 다시 만든 앱은 ID가 달라 건드리지 않는다.
+type RetirePayload struct {
+	AppID   int64  `json:"app_id"`
+	AppName string `json:"app_name"`
+	// RemoveImages면 삭제하는 앱이다. 이 에이전트에 남은 그 앱의 다른 명령을 먼저 멈추고, 이미지와 앱 네트워크도 지운다.
+	// 내린 앱은 풀 때 다시 띄워야 하므로 이미지와 네트워크를 남긴다.
+	RemoveImages bool `json:"remove_images,omitempty"`
+	// DryRun이면 아무것도 지우지 않고 남은 것만 읽어 알린다. 내린 앱을 주기마다 다시 맞출 때 쓴다.
+	DryRun bool `json:"dry_run,omitempty"`
+	// StopTimeouts는 컨테이너마다의 종료 대기다(RemovePayload.StopTimeout과 같다). 없는 컨테이너는 에이전트의 기본값을 쓴다.
+	StopTimeouts map[string]time.Duration `json:"stop_timeouts,omitempty"`
+}
+
+// RetireResult는 retire 명령의 결과다. 지운 뒤(DryRun이면 지우지 않고) 라벨로 다시 읽어 남아 있는 것을 알린다.
+// 서버는 남은 것이 없을 때까지 다시 보낸다.
+type RetireResult struct {
+	// Targets는 프록시에 남은 그 앱의 대상이다. 경로가 없으면 비어 있다.
+	Targets []string `json:"targets"`
+	// Containers는 남은 그 앱의 컨테이너다(멈춘 것 포함).
+	Containers []string `json:"containers"`
+	// Images와 Networks는 남은 그 앱의 이미지와 네트워크다. 내린 앱에서는 남아 있는 것이 정상이다.
+	Images   []string `json:"images"`
+	Networks []string `json:"networks"`
+}
+
+// Offline은 그 앱의 주소가 더는 그 앱으로 가지 않고 컨테이너가 없는지다.
+func (r RetireResult) Offline() bool { return len(r.Targets) == 0 && len(r.Containers) == 0 }
+
+// Clean은 그 앱이 머신에 남긴 것이 하나도 없는지다.
+func (r RetireResult) Clean() bool { return r.Offline() && len(r.Images) == 0 && len(r.Networks) == 0 }
 
 // AbortPayload는 abort 명령의 내용이다. Container는 전환하려던 새 컨테이너다.
 type AbortPayload struct {

@@ -13,6 +13,7 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
 	"github.com/sena-1212/liftoff/internal/agent"
@@ -105,17 +106,72 @@ func appLabelFilters(appID, appName string) client.Filters {
 	return make(client.Filters).Add("label", LabelAppID+"="+appID, LabelApp+"="+appName)
 }
 
-func (r *Runtime) findAppNetwork(ctx context.Context, appID, appName string) (string, error) {
+// appNetworks는 앱 ID와 앱 이름 라벨이 둘 다 맞는 네트워크다. 필터가 무시되는 경우에 대비해 라벨을 다시 확인한다.
+func (r *Runtime) appNetworks(ctx context.Context, appID, appName string) ([]network.Summary, error) {
 	networks, err := r.cli.NetworkList(ctx, client.NetworkListOptions{Filters: appLabelFilters(appID, appName)})
 	if err != nil {
-		return "", fmt.Errorf("list networks: %w", err)
+		return nil, fmt.Errorf("list networks: %w", err)
 	}
+	var matched []network.Summary
 	for _, net := range networks.Items {
 		if net.Labels[LabelAppID] == appID && net.Labels[LabelApp] == appName {
-			return net.ID, nil
+			matched = append(matched, net)
 		}
 	}
-	return "", nil
+	return matched, nil
+}
+
+func (r *Runtime) findAppNetwork(ctx context.Context, appID, appName string) (string, error) {
+	networks, err := r.appNetworks(ctx, appID, appName)
+	if err != nil || len(networks) == 0 {
+		return "", err
+	}
+	return networks[0].ID, nil
+}
+
+var _ agent.AppResources = (*Runtime)(nil)
+
+// AppNetworks는 그 앱의 네트워크 이름을 돌려준다.
+func (r *Runtime) AppNetworks(ctx context.Context, appID int64, appName string) ([]string, error) {
+	networks, err := r.appNetworks(ctx, strconv.FormatInt(appID, 10), appName)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(networks))
+	for _, net := range networks {
+		names = append(names, net.Name)
+	}
+	return names, nil
+}
+
+// RemoveAppNetworks는 그 앱의 네트워크를 지운다. Docker는 컨테이너가 연결된 네트워크를 지우지 않으므로 프록시를 그
+// 네트워크에서만 먼저 뗀다. 프록시의 다른 앱 네트워크 연결은 건드리지 않는다. 앱의 컨테이너가 아직 연결돼 있으면
+// Docker가 거절하고, 호출한 쪽이 컨테이너를 지운 뒤 다시 부른다. 네트워크가 이미 없으면 성공이다.
+func (r *Runtime) RemoveAppNetworks(ctx context.Context, appID int64, appName string) error {
+	networks, err := r.appNetworks(ctx, strconv.FormatInt(appID, 10), appName)
+	if err != nil {
+		return err
+	}
+	for _, net := range networks {
+		proxy, err := r.cli.ContainerInspect(ctx, r.proxyContainer, client.ContainerInspectOptions{})
+		switch {
+		case errdefs.IsNotFound(err): // 프록시가 없으면 뗄 것도 없다
+		case err != nil:
+			return fmt.Errorf("inspect proxy %s: %w", r.proxyContainer, err)
+		case attachedTo(proxy, net.ID, net.Name):
+			if _, err := r.cli.NetworkDisconnect(ctx, net.ID, client.NetworkDisconnectOptions{Container: proxy.Container.ID}); err != nil {
+				// 다른 명령이 먼저 뗐으면 Docker의 오류 문구 대신 실제 연결 상태로 판단한다.
+				current, inspectErr := r.cli.ContainerInspect(ctx, r.proxyContainer, client.ContainerInspectOptions{})
+				if inspectErr != nil || attachedTo(current, net.ID, net.Name) {
+					return fmt.Errorf("detach proxy %s from network %s: %w", r.proxyContainer, net.Name, err)
+				}
+			}
+		}
+		if _, err := r.cli.NetworkRemove(ctx, net.ID, client.NetworkRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
+			return fmt.Errorf("remove network %s: %w", net.Name, err)
+		}
+	}
+	return nil
 }
 
 func (r *Runtime) appNetwork(ctx context.Context, appID, appName string) (string, error) {
@@ -202,25 +258,67 @@ func attachedTo(info client.ContainerInspectResult, networkID, networkName strin
 	return false
 }
 
-// PlanImagePrune은 허락을 받기 전에 삭제 후보의 ID를 정한다.
-func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (protocol.PruneResult, error), error) {
+// appImages는 앱 ID와 앱 이름 라벨이 둘 다 맞는 이미지다. 필터가 무시되는 경우에 대비해 라벨을 다시 확인한다.
+func (r *Runtime) appImages(ctx context.Context, appID int64, appName string) ([]image.Summary, error) {
 	id := strconv.FormatInt(appID, 10)
 	images, err := r.cli.ImageList(ctx, client.ImageListOptions{All: true, Filters: appLabelFilters(id, appName)})
+	if err != nil {
+		return nil, err
+	}
+	var matched []image.Summary
+	for _, img := range images.Items {
+		if img.Labels[LabelAppID] == id && img.Labels[LabelApp] == appName {
+			matched = append(matched, img)
+		}
+	}
+	return matched, nil
+}
+
+// PlanImagePrune은 허락을 받기 전에 삭제 후보의 ID를 정한다.
+func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (protocol.PruneResult, error), error) {
+	images, err := r.appImages(ctx, appID, appName)
 	if err != nil {
 		return nil, deploy.Failf("cannot list images of %s: %v", appName, err)
 	}
 	var candidates []image.Summary
-	for _, img := range images.Items {
+	for _, img := range images {
 		kept := slices.Contains(keep, img.ID) || slices.ContainsFunc(img.RepoDigests, func(ref string) bool {
 			return slices.Contains(keep, ref)
 		})
-		if img.Labels[LabelAppID] == id && img.Labels[LabelApp] == appName && !kept {
+		if !kept {
 			candidates = append(candidates, img)
 		}
 	}
 	return func(ctx context.Context) (protocol.PruneResult, error) {
 		return r.pruneImages(ctx, appName, candidates)
 	}, nil
+}
+
+// AppImages는 그 앱의 이미지 가운데 Liftoff가 지우는 것의 ID를 돌려준다. Liftoff가 붙이지 않은 태그가 있는 이미지는
+// 정리(prune)와 같이 지우지 않으므로 남은 것으로 세지 않는다.
+func (r *Runtime) AppImages(ctx context.Context, appID int64, appName string) ([]string, error) {
+	images, err := r.appImages(ctx, appID, appName)
+	if err != nil {
+		return nil, fmt.Errorf("list images of %s: %w", appName, err)
+	}
+	ids := make([]string, 0, len(images))
+	for _, img := range images {
+		if !hasForeignTag(appName, img) {
+			ids = append(ids, img.ID)
+		}
+	}
+	return ids, nil
+}
+
+// RemoveAppImages는 그 앱의 이미지를 모두 지운다. 정리(prune)에서 남길 이미지가 없는 경우와 같다: 컨테이너가 쓰는 이미지와
+// Liftoff가 붙이지 않은 태그가 있는 이미지는 지우지 않는다. 지우지 못한 것은 AppImages로 다시 읽으면 남아 있다.
+func (r *Runtime) RemoveAppImages(ctx context.Context, appID int64, appName string) error {
+	images, err := r.appImages(ctx, appID, appName)
+	if err != nil {
+		return fmt.Errorf("list images of %s: %w", appName, err)
+	}
+	_, err = r.pruneImages(ctx, appName, images)
+	return err
 }
 
 func (r *Runtime) pruneImages(ctx context.Context, appName string, candidates []image.Summary) (protocol.PruneResult, error) {

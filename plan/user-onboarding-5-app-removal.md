@@ -17,8 +17,8 @@
 - `internal/queue/requests.go`, `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go`
 - `internal/protocol/protocol.go`
 - `internal/remote/remote.go`, `internal/remote/runner.go`, `internal/remote/queue.go`, `internal/remote/*_test.go`, `internal/remote/*_db_test.go`
-- `internal/agent/agent.go`, `internal/agent/retire_test.go`(새 파일), `cmd/liftoff-agent/main.go`
-- `internal/kamalproxy/kamalproxy.go`, `internal/kamalproxy/kamalproxy_test.go`
+- `internal/agent/agent.go`, `internal/agent/retire.go`(새 파일), `internal/agent/retire_test.go`(새 파일), `cmd/liftoff-agent/main.go`
+- `internal/kamalproxy/kamalproxy.go`, `internal/kamalproxy/*_test.go`
 - `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go`
 - `internal/deploy/deploy.go`, `internal/deploy/deploytest/fake.go`
 - `internal/awsbuild/awsbuild.go`, `internal/awsbuild/builder.go`, `internal/awsbuild/ecr.go`, `internal/awsbuild/*_test.go`
@@ -96,19 +96,19 @@ e2e
     - 내린 동안 네 가지 요청과 push가 배포를 시작하지 못하고, 푼 뒤 그때의 push도 배포되지 않는다.
     - 전환을 보낸 배포는 내린 뒤에도 settle이 확정하고, 그다음 offline이 돈다.
     - 내리기 → 풀기 → 새 배포 성공 → 다시 내리기 → 풀기에서 새 배포가 복원된다. 풀기 뒤 push가 먼저 성공하면 복원이 그 버전을 덮지 않는다.
-- [ ] 3. **`retire` 명령(에이전트·프록시·Docker).**
-  - `protocol.KindRetire`, `RetirePayload{AppID, AppName, RemoveImages, StopTimeouts}`. `NeedsGrant`에 더한다.
+- [x] 3. **`retire` 명령(에이전트·프록시·Docker).**
+  - `protocol.KindRetire`, `RetirePayload{AppID, AppName, RemoveImages, DryRun, StopTimeouts}`, `RetireResult{Targets, Containers, Images, Networks}`. `NeedsGrant`에 더한다.
   - 에이전트는 다음 순서로 실행한다.
     1. 허락을 받는다.
     2. `RemoveImages`면 이 에이전트에서 같은 앱 ID로 진행 중인 작업(허락 전 이미지 pull 포함)을 취소하고 끝날 때까지 기다린다. 서버가 void로 바꾼 `delivered` 명령의 pull이 retire 뒤에 끝나 이미지를 남기지 않게 하려는 것이다.
-    3. 프록시 경로를 지운다(`kamal-proxy remove <앱>`). 서비스가 없다는 오류는 성공으로 본다(구현 때 운영 버전에서 e2e로 확인).
+    3. 프록시 경로를 지운다(`kamal-proxy remove <앱>`). 명령이 오류로 끝나면 서비스 목록을 다시 읽어, 그 앱이 없으면 성공으로 본다.
     4. 두 라벨(app-id, app)이 맞는 컨테이너를 모두 정지·삭제한다.
     5. `RemoveImages`면 같은 라벨의 이미지를 지운다. 앱 네트워크는 프록시를 그 네트워크에서만 분리한 뒤 지운다(Docker는 연결된 컨테이너가 있으면 네트워크를 지우지 않는다).
-    6. 남은 경로·컨테이너·이미지를 라벨로 다시 읽어 결과에 담는다.
+    6. 남은 경로·컨테이너·이미지·네트워크를 다시 읽어 결과에 담는다.
   - 같은 명령에 `DryRun`을 두어 지우지 않고 남은 것만 읽는다. 내린 앱의 다시 맞추기가 쓴다.
   - 인터페이스는 에이전트의 경계에 더한다. `agent.ProxyDriver`에 경로 삭제, `agent`의 컨테이너·이미지 경계에 라벨 단위 정리를 둔다. 배포 흐름의 `deploy.Proxy`·`deploy.Runtime`은 바꾸지 않는다.
   - 옛 에이전트는 이 명령을 모르므로 8번의 순서로 적용한다.
-  - 파일: `internal/protocol/protocol.go`, `internal/agent/agent.go`, `internal/agent/retire_test.go`, `cmd/liftoff-agent/main.go`, `internal/kamalproxy/kamalproxy.go`, `internal/kamalproxy/kamalproxy_test.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go`, `internal/deploy/deploytest/fake.go`
+  - 파일: `internal/protocol/protocol.go`, `internal/queue/queue.go`, `internal/agent/agent.go`, `internal/agent/retire.go`, `internal/agent/retire_test.go`, `cmd/liftoff-agent/main.go`, `internal/kamalproxy/kamalproxy.go`, `internal/kamalproxy/*_test.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go`, `internal/deploy/deploytest/fake.go`
   - 확인: `make test PKG='./internal/agent/ ./internal/kamalproxy/ ./internal/dockerrt/'`
     - 허락 기한이 지난 retire는 실행하지 않는다.
     - 이름이 같고 ID가 다른 앱의 컨테이너·이미지·네트워크는 남는다.
@@ -246,7 +246,13 @@ e2e
   - 내리기·삭제로 건너뛰거나 취소한 기록에는 이유(`the app is taken down`, `the app is being deleted`)를 `failure_reason`에 적는다. 세 접수는 `retry_after`를 비워 바로 차례를 잡게 한다.
   - offline 차례에서 Runner가 쓰는 기록 메서드(`Removal`, `BeginOffline`, `MarkOffline`, `FinishDelete`)도 큐에 있어 2번에서 함께 만들었다. 삭제 완료는 이름 잠금, 앱 행 잠금 순서로 잡는다.
   - 복원이 실패했을 때 다시 대기시키는 것은 4번에서 한다.
-- `kamal-proxy remove`는 없는 서비스에 오류를 낸다고 알려져 있으나, 공식 문서로는 확인하지 못했다. 운영 버전에서 e2e로 확인한다.
+- 3번 구현에서 정한 것
+  - `kamal-proxy remove`는 없는 서비스에 `Error: service not found`와 종료 코드 1로 답한다(고정한 이미지 v0.10.4에서 직접 실행해 확인, 2026-12-20). 구현은 이 문구에 기대지 않고, 오류로 끝나면 서비스 목록을 다시 읽어 그 앱이 없을 때만 성공으로 본다. 실제 프록시로는 7번 e2e가 한 번 더 확인한다.
+  - `retire`는 허락을 물은 때부터 5초(`grantWindow`) 안에 지우기를 시작하지 못하면 아무것도 지우지 않고 실패로 답한다. 시작한 뒤에는 끝까지 한다(4번에서 서버가 같은 에이전트의 `started` 명령이 끝나기를 기다린다). `DryRun`도 허락을 받는다(허락은 명령 종류 단위다).
+  - 지우기를 시작한 뒤의 오류는 실패가 아니라 결과 모름(`unknown`)으로 알린다. 일부만 지워졌을 수 있어서다. 서버는 다음 차례에 다시 보내고, 이미 없는 것은 지운 것으로 본다.
+  - 같은 앱의 다른 명령을 멈추는 것은 내용에 앱 ID가 있는 명령(build, start, sweep, prune, retire)만 한다. 전환·등록·삭제·재시작·조회 명령은 앱 ID를 싣지 않고, 허락을 받은 뒤에만 무언가를 바꾸므로 서버의 무효 처리로 막힌다. 실행 자리를 기다리는 명령도 멈춘다.
+  - 이미지는 기존 정리(prune)와 같은 규칙으로 지운다: 컨테이너가 쓰는 이미지와 Liftoff가 붙이지 않은 태그가 있는 이미지는 지우지 않는다. 결과의 남은 이미지에는 Liftoff가 붙이지 않은 태그가 있는 이미지를 넣지 않는다(삭제가 그 이미지 때문에 끝나지 않으면 안 된다).
+  - 라벨 단위 정리는 새 경계 `agent.AppResources`(이미지·네트워크 지우기와 읽기)에 두고 `dockerrt.Runtime`이 구현한다. 이 경계가 없는 에이전트는 삭제 retire에 실패로 답한다.
 - 6번(화면) 구현 메모
   - 관리자 메뉴는 `User apps`(제목 "사용자 앱")다. 기존 `Apps`·`Users`처럼 영어 메뉴와 한글 제목을 짝지었다.
   - 행 단추는 내리는 중·내린 앱이면 `풀기`, 서비스 중·되돌리는 중이면 `내리기`, 삭제 중이면 없다(내리는 중에 풀거나 되돌리는 중에 내려도 마지막 요청대로 끝난다는 4번에 맞춤). 주인 화면의 삭제 메뉴는 서비스 중·되돌리는 중에만 있다(서버 `Delete`가 내린 앱만 거절).

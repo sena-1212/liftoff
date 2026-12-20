@@ -462,13 +462,14 @@ const (
 	CommandAbort    CommandKind = protocol.KindAbort    // 끝났는지 모르는 전환의 새 컨테이너를 멈춰 결과를 확정
 	CommandPrune    CommandKind = protocol.KindPrune    // 앱의 쓰지 않는 이미지 정리
 	CommandRestart  CommandKind = protocol.KindRestart  // 멈춘 채 남은 서비스 중인 컨테이너를 다시 시작
+	CommandRetire   CommandKind = protocol.KindRetire   // 내리거나 삭제하는 앱의 경로·컨테이너(삭제면 이미지·네트워크도) 정리
 )
 
 // NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령과, 무효가 된 채 빌드 자리를 잡지 않도록 빌드가 그렇다.
 func (k CommandKind) NeedsGrant() bool {
 	switch k {
 	case CommandBuild, CommandStart, CommandSwitch, CommandRemove, CommandRegister, CommandSweep, CommandAbort, CommandPrune,
-		CommandRestart:
+		CommandRestart, CommandRetire:
 		return true
 	}
 	return false

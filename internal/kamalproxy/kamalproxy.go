@@ -114,6 +114,27 @@ func (d *Driver) Targets(ctx context.Context, appName string) ([]string, error) 
 	return containers, nil
 }
 
+// Remove는 앱의 서비스를 프록시에서 지운다. 그 뒤로 프록시는 그 앱의 주소를 어느 컨테이너로도 보내지 않는다.
+// 서비스가 이미 없으면 성공이다. kamal-proxy는 없는 서비스를 지우라고 하면 오류로 끝나므로("Error: service not found"),
+// 오류 문구 대신 그 뒤에 읽은 목록으로 판단한다.
+func (d *Driver) Remove(ctx context.Context, appName string) error {
+	out, code, err := d.run(ctx, "kamal-proxy", "remove", appName)
+	if err != nil {
+		return err
+	}
+	if code == 0 {
+		return nil
+	}
+	services, listErr := d.List(ctx)
+	if listErr != nil {
+		return fmt.Errorf("kamal-proxy remove exited with %d: %s (and the services could not be listed: %v)", code, strings.TrimSpace(out), listErr)
+	}
+	if _, registered := services[appName]; registered {
+		return fmt.Errorf("kamal-proxy remove exited with %d: %s", code, strings.TrimSpace(out))
+	}
+	return nil
+}
+
 // Instance는 프록시 프로세스를 구별하는 값을 돌려준다. 프록시 컨테이너가 재시작하거나 새로 만들어지면 바뀐다.
 // 전환 호출이 남기는 값과 같은 방법으로 컨테이너 안에서 읽는다.
 func (d *Driver) Instance(ctx context.Context) (string, error) {

@@ -52,6 +52,83 @@ type FakeRuntime struct {
 	mu           sync.Mutex
 	containers   map[string]deploy.ContainerSpec
 	stopTimeouts []time.Duration
+	images       map[string]appKey // 이미지 ID → 앱
+	networks     map[string]appKey // 네트워크 이름 → 앱
+}
+
+// appKey는 앱 ID와 앱 이름 라벨이다. 실제 구현처럼 둘 다 맞는 것만 그 앱의 것으로 본다.
+type appKey struct {
+	id   int64
+	name string
+}
+
+// AddImage와 AddNetwork는 그 앱의 라벨이 붙은 이미지와 네트워크가 머신에 있는 것으로 만든다.
+func (r *FakeRuntime) AddImage(appID int64, appName, image string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.images == nil {
+		r.images = map[string]appKey{}
+	}
+	r.images[image] = appKey{appID, appName}
+}
+
+func (r *FakeRuntime) AddNetwork(appID int64, appName, network string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.networks == nil {
+		r.networks = map[string]appKey{}
+	}
+	r.networks[network] = appKey{appID, appName}
+}
+
+// AppImages는 남아 있는 그 앱의 이미지다.
+func (r *FakeRuntime) AppImages(ctx context.Context, appID int64, appName string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return keysOf(r.images, appKey{appID, appName}), nil
+}
+
+// AppNetworks는 남아 있는 그 앱의 네트워크다.
+func (r *FakeRuntime) AppNetworks(ctx context.Context, appID int64, appName string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return keysOf(r.networks, appKey{appID, appName}), nil
+}
+
+// RemoveAppImages는 그 앱의 이미지를 모두 지운다.
+func (r *FakeRuntime) RemoveAppImages(ctx context.Context, appID int64, appName string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, image := range keysOf(r.images, appKey{appID, appName}) {
+		delete(r.images, image)
+	}
+	return nil
+}
+
+// RemoveAppNetworks는 그 앱의 네트워크를 지운다. 실제 Docker처럼 그 앱의 컨테이너가 남아 있으면 지우지 않는다.
+func (r *FakeRuntime) RemoveAppNetworks(ctx context.Context, appID int64, appName string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, spec := range r.containers {
+		if spec.AppID == appID && spec.AppName == appName {
+			return fmt.Errorf("network of %s has active endpoints: %s", appName, name)
+		}
+	}
+	for _, network := range keysOf(r.networks, appKey{appID, appName}) {
+		delete(r.networks, network)
+	}
+	return nil
+}
+
+func keysOf(m map[string]appKey, app appKey) []string {
+	var keys []string
+	for key, owner := range m {
+		if owner == app {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // StopTimeouts는 Remove가 받은 종료 대기 시간을 부른 순서대로 돌려준다. 정하지 않았으면 0이다.
@@ -131,6 +208,14 @@ func (p *FakeProxy) Switch(ctx context.Context, req deploy.SwitchRequest) error 
 		p.targets = map[string][]string{}
 	}
 	p.targets[req.AppName] = slices.Clone(req.Containers)
+	return nil
+}
+
+// Remove는 앱의 경로를 지운다. 이미 없으면 성공이다.
+func (p *FakeProxy) Remove(ctx context.Context, appName string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.targets, appName)
 	return nil
 }
 
