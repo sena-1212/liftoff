@@ -23,6 +23,7 @@ import (
 // fakeAgent는 시험용 에이전트다. 명령을 Poll로 가져가 허락이 필요하면 Grant를 받고 바로 성공으로 답한다.
 // 프록시의 대상은 앱마다 기억해 전환과 조회에 쓴다. hold가 닫히지 않은 앱의 빌드는 끝내지 않고 실행 중으로 알린다.
 type fakeAgent struct {
+	removeCall                            deploy.CallState
 	retireFails, startFails, imageMissing bool
 	afterGrant                            func(queue.Command)
 	q                                     *queue.Queue
@@ -239,7 +240,13 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 	}()
 	if cmd.Kind.NeedsGrant() {
 		info, _ := json.Marshal(protocol.SwitchGrantInfo{ProxyInstance: fakeProxy, DrainTimeout: drainTimeout})
-		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", "", info)
+		handle := ""
+		a.mu.Lock()
+		if cmd.Kind == queue.CommandRetire && a.removeCall != "" {
+			handle = "remove-handle"
+		}
+		a.mu.Unlock()
+		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", handle, info)
 		if err != nil || !granted {
 			a.mu.Lock()
 			a.refused = append(a.refused, cmd)
@@ -349,11 +356,15 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		target := a.targets[req.AppName]
 		state, known := a.containers[req.InspectContainer]
 		targetKnown := !a.targetUnknown
+		call := a.removeCall
 		a.mu.Unlock()
 		if !targetKnown {
 			target = ""
 		}
 		res := protocol.ObserveResult{SwitchResult: protocol.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
+		if req.Handle == "remove-handle" {
+			res.Call = call
+		}
 		if req.InspectContainer != "" && known {
 			res.Container = &protocol.ContainerStatus{State: state}
 		}

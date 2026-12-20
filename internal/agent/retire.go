@@ -108,8 +108,18 @@ func (a *Agent) retire(ctx context.Context, cmd protocol.CommandMessage) (result
 	case payload.RemoveImages && a.Resources == nil:
 		return nil, false, deploy.Failf("nothing removed: this agent cannot remove the images and networks of an app")
 	}
+	var handle string
+	var remove func(context.Context) error
+	if !payload.DryRun {
+		prepare, cancel := context.WithTimeout(ctx, callTimeout)
+		handle, remove, err = a.Proxy.PrepareRemove(prepare, payload.AppName)
+		cancel()
+		if err != nil || handle == "" || remove == nil {
+			return nil, false, deploy.Failf("nothing removed: could not prepare proxy removal: %v", err)
+		}
+	}
 	asked := time.Now()
-	if granted, err := a.grant(ctx, cmd.ID, "", nil, "granted"); err != nil || !granted {
+	if granted, err := a.grant(ctx, cmd.ID, handle, nil, "granted"); err != nil || !granted {
 		return nil, !granted && err == nil, err
 	}
 	if payload.DryRun {
@@ -134,7 +144,7 @@ func (a *Agent) retire(ctx context.Context, cmd protocol.CommandMessage) (result
 	}
 	a.hold(ctx, "retire")
 	// 여기부터는 일부만 지워졌을 수 있으므로 오류를 확실한 실패로 알리지 않는다(결과 모름). 서버가 다시 보낸다.
-	if err := a.retireApp(ctx, payload); err != nil {
+	if err := a.retireApp(ctx, payload, remove); err != nil {
 		return nil, false, err
 	}
 	res, err := a.retireRemaining(ctx, payload)
@@ -146,7 +156,7 @@ func (a *Agent) retire(ctx context.Context, cmd protocol.CommandMessage) (result
 
 // retireApp은 경로, 컨테이너, (삭제하는 앱이면) 이미지와 네트워크 순서로 지운다. 경로를 지우지 못하면 거기서 멈춘다.
 // 컨테이너는 하나가 실패해도 나머지를 지우고, 하나라도 남으면 이미지와 네트워크는 다음에 지운다.
-func (a *Agent) retireApp(ctx context.Context, payload protocol.RetirePayload) error {
+func (a *Agent) retireApp(ctx context.Context, payload protocol.RetirePayload, remove func(context.Context) error) error {
 	call := func(what string, f func(context.Context) error) error {
 		callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 		defer cancel()
@@ -155,9 +165,7 @@ func (a *Agent) retireApp(ctx context.Context, payload protocol.RetirePayload) e
 		}
 		return nil
 	}
-	if err := call("remove the proxy route", func(ctx context.Context) error {
-		return a.Proxy.Remove(ctx, payload.AppName)
-	}); err != nil {
+	if err := call("remove the proxy route", remove); err != nil {
 		return err
 	}
 	var names []string

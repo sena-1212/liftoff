@@ -34,7 +34,11 @@ const (
 		FROM deployments d WHERE d.app_id = a.id AND ` + sqlDue + ` ORDER BY d.id LIMIT 1
 	), false))`
 	// 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록). 작업 차례가 비었는데 남아 있으면 그 호출을 시킨 실행이 멈춘 것이다.
-	sqlHasOpenCall = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind IN ('switch', 'register') AND c.status = 'started')`
+	// retire는 에이전트가 실행 중이면 컨테이너 정리까지 기다린다. 결과를 잃었거나 인스턴스가 바뀐 때만 exec를 조회한다.
+	sqlOpenCall = `c.status = 'started' AND (c.kind IN ('switch', 'register') OR
+    (c.kind = 'retire' AND c.handle IS NOT NULL AND (c.outcome = 'unknown' OR c.agent_instance_id IS DISTINCT FROM
+       (SELECT m.agent_instance_id FROM machines m WHERE m.id=c.machine_id))))`
+	sqlHasOpenCall = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND ` + sqlOpenCall + `)`
 	// 허락받고 결과가 아직 없는 restart. 허락된 Docker 시작은 서버가 차례를 잃은 뒤에도 계속될 수 있으므로, 확실한 결과가
 	// 오거나 확정 절차가 기한 뒤에 확정할 때까지 배포와 점검을 막는다. 상태는 허락할 때 started가 되므로 늘 허락받은 것이다.
 	sqlHasOpenRestart = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind = 'restart' AND c.status = 'started')`
@@ -415,7 +419,7 @@ type Unsettled struct {
 	Deployment *Verifying
 	// Switch는 그 기록의 전환 명령이다(상태와 무관). 전환 명령을 만든 적이 없으면 nil이다.
 	Switch *Command
-	// OpenCalls는 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록)이다.
+	// OpenCalls는 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록, 경로 삭제)이다.
 	OpenCalls []Command
 	// OpenRestarts는 허락받고 결과가 아직 없는 restart 명령이다.
 	OpenRestarts []OpenRestart
@@ -447,8 +451,8 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 	defer cancel()
 	var u Unsettled
 	rows, err := q.pool.Query(ctx, `
-		SELECT `+commandColumns+` FROM commands
-		WHERE app_id = $1 AND kind IN ('switch', 'register') AND status = 'started'
+		SELECT `+commandColumns+` FROM commands c
+		WHERE app_id = $1 AND `+sqlOpenCall+`
 		ORDER BY created_at, id`, turn.AppID)
 	if err != nil {
 		return u, err

@@ -917,7 +917,7 @@ func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, i
 		tag, err := q.pool.Exec(ctx, `
 			UPDATE commands SET outcome = 'unknown', reason = NULLIF($4, '')
 			WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3
-			  AND status = 'started' AND kind IN ('switch', 'register', 'restart')`,
+			  AND status = 'started' AND (kind IN ('switch', 'register', 'restart') OR (kind='retire' AND handle IS NOT NULL))`,
 			commandID, machineID, instanceID, reason)
 		if err != nil {
 			return false, err

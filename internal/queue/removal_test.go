@@ -930,3 +930,47 @@ func TestRemovalBeforeSwitchGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestRetireExecSurvivesLostAgent(t *testing.T) {
+	for _, lost := range []string{"agent", "result"} {
+		t.Run(lost, func(t *testing.T) {
+			f := newFixture(t)
+			admin, owner := f.people()
+			app, _ := f.servingUserApp("site", owner)
+			f.takeDown(app, admin)
+			turn := f.offlineTurn(app)
+			if _, err := f.q.BeginOffline(t.Context(), turn); err != nil {
+				t.Fatal(err)
+			}
+			id := f.grantCommand(turn.Job(), queue.CommandRetire, "proxy")
+			f.releaseTurn(turn, 0)
+			if lost == "agent" {
+				f.heartbeat("agent-2")
+			} else {
+				ok, err := f.q.FinishCommand(t.Context(), f.machine(), id, "agent-1", queue.OutcomeUnknown, "timeout", nil)
+				if err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			if open, err := f.q.CommandsOpen(t.Context(), turn); err != nil || !open {
+				t.Fatalf("lost track of proxy removal: %v, %v", open, err)
+			}
+			f.restore(app)
+			next, err := f.q.ClaimTurn(t.Context(), everything)
+			if err != nil || next == nil || next.Purpose != queue.PurposeSettle {
+				t.Fatalf("restore before checking remove: %+v, %v", next, err)
+			}
+			pending, err := f.q.Unsettled(t.Context(), *next)
+			if err != nil || len(pending.OpenCalls) != 1 || pending.OpenCalls[0].Handle != "handle-1" {
+				t.Fatal(pending, err)
+			}
+			if ok, err := f.q.SettleCommand(t.Context(), *next, id, nil); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			f.releaseTurn(*next, 0)
+			if job := f.claim(); job == nil || job.Kind != store.KindRestore {
+				t.Fatal(job)
+			}
+		})
+	}
+}

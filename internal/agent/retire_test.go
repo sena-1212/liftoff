@@ -20,6 +20,10 @@ import (
 )
 
 // Remove는 대상을 비운다. fakeProxy는 앱 하나의 대상만 적는다.
+func (p *fakeProxy) PrepareRemove(_ context.Context, appName string) (string, func(context.Context) error, error) {
+	return "remove-" + appName, func(ctx context.Context) error { return p.Remove(ctx, appName) }, nil
+}
+
 func (p *fakeProxy) Remove(ctx context.Context, appName string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -40,6 +44,10 @@ func (p *routeProxy) Targets(ctx context.Context, appName string) ([]string, err
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.routes[appName]), nil
+}
+
+func (p *routeProxy) PrepareRemove(_ context.Context, appName string) (string, func(context.Context) error, error) {
+	return "remove-" + appName, func(ctx context.Context) error { return p.Remove(ctx, appName) }, nil
 }
 
 func (p *routeProxy) Remove(ctx context.Context, appName string) error {
@@ -130,8 +138,8 @@ func TestRetireRemovesTheAppByLabels(t *testing.T) {
 		if len(otherImages) != 1 || len(otherNetworks) != 1 {
 			t.Fatalf("remove images %t: the recreated app lost images %v or networks %v", removeImages, otherImages, otherNetworks)
 		}
-		if len(server.grants) != 1 {
-			t.Fatalf("grants = %d, want 1", len(server.grants))
+		if len(server.grants) != 1 || server.grants[0].Handle == "" {
+			t.Fatalf("expected one grant with a removal handle, got %+v", server.grants)
 		}
 	}
 }

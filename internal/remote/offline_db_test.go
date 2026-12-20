@@ -281,3 +281,29 @@ func TestRunnerRemovalDuringDeployment(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreWaitsForProxyRemoval(t *testing.T) {
+	f := startTimedRunner(t, func(r *Runner) {})
+	app, owner, first := f.ownerApp()
+	f.eventually("serving", func() bool { return f.servingID(app) == first })
+	f.waitReleased(app)
+	f.agent.set(func(a *fakeAgent) { a.retireFails = true; a.removeCall = deploy.CallRunning })
+	q := queue.New(f.st, "other")
+	if err := q.TakeDown(t.Context(), app.ID, "reason", owner, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.eventually("lost result", func() bool { return len(f.agent.answeredOf(queue.CommandRetire, app.Name, queue.OutcomeUnknown)) > 0 })
+	f.waitReleased(app)
+	before := f.turnsEnded(app)
+	id, err := q.Restore(t.Context(), app.ID, 1)
+	if id == nil || err != nil {
+		t.Fatal(id, err)
+	}
+	f.eventually("checked the outstanding call", func() bool { return f.turnsEnded(app) > before })
+	if got := f.status(*id); got != "queued" {
+		t.Fatalf("restore while remove is running: %s", got)
+	}
+	f.agent.set(func(a *fakeAgent) { delete(a.targets, app.Name); a.removeCall = deploy.CallLost })
+	f.clock.Advance(retryDelay)
+	f.eventually("restored after remove exited", func() bool { return f.servingID(app) == *id })
+}

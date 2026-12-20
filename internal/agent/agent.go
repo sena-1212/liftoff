@@ -72,9 +72,8 @@ type ProxyDriver interface {
 	Targets(ctx context.Context, appName string) ([]string, error)
 	// Timeouts는 헬스체크 대기 시간과 드레인 시간이다. 헬스체크 대기는 전환 요청이 정하지 않았을 때 쓰는 기본값이다.
 	Timeouts() (deployTimeout, drainTimeout time.Duration)
-	// Remove는 앱의 경로를 프록시에서 지운다. 그 뒤로 프록시는 그 앱의 주소를 어느 컨테이너로도 보내지 않는다.
-	// 경로가 이미 없으면 성공이다.
-	Remove(ctx context.Context, appName string) error
+	// PrepareRemove는 조회할 핸들과 허락 뒤 실행할 함수를 돌려준다. 이미 사라진 경로도 성공이다.
+	PrepareRemove(ctx context.Context, appName string) (handle string, run func(context.Context) error, err error)
 }
 
 // ContainerLister는 한 앱의 컨테이너 이름을 돌려준다(멈춘 것 포함). 남은 컨테이너 정리에 쓴다.

@@ -8,15 +8,17 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// CommandsOpen은 지금 에이전트에서 아직 끝날 수 있는 명령을 센다. 이전 인스턴스는 다시 실행하지 않는다.
+// CommandsOpen은 지금 에이전트의 미완료 명령을 확인한다. 경로 삭제 exec는 차례를 잡은 뒤
+// 인스턴스가 바뀌어도 프록시에 남을 수 있어 settle이 닫기 전까지 기다린다.
 func (q *Queue) CommandsOpen(ctx context.Context, turn Turn) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	var open bool
 	err := q.pool.QueryRow(ctx, `SELECT EXISTS (
  SELECT 1 FROM commands c JOIN machines m ON m.id=c.machine_id
- WHERE c.app_id=$1 AND c.status='started' AND c.agent_instance_id IS NOT DISTINCT FROM m.agent_instance_id
- AND (c.kind='retire' OR $2))`, turn.AppID, turn.Purpose == PurposeOffline || turn.Restoring).Scan(&open)
+ WHERE c.app_id=$1 AND c.status='started' AND (
+     (c.kind='retire' AND c.handle IS NOT NULL) OR
+     (c.agent_instance_id IS NOT DISTINCT FROM m.agent_instance_id AND (c.kind='retire' OR $2))))`, turn.AppID, turn.Purpose == PurposeOffline || turn.Restoring).Scan(&open)
 	return open, err
 }
 

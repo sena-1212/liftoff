@@ -873,6 +873,17 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			}
 			return result{}, false
 		}
+		if call.Kind == queue.CommandRetire {
+			// 경로는 이름으로 지운다. 옛 호출이 늦게 시작하거나 계속 실행되는 동안 복원하거나 이름을 풀지 않는다.
+			switch obs.Call {
+			case deploy.CallSucceeded, deploy.CallRejected, deploy.CallLost, deploy.CallMissing:
+				return result{raw: obsCmd}, true
+			case deploy.CallNotStarted:
+				return result{raw: obsCmd}, call.GrantedAt != nil && !obsCmd.CreatedAt.Before(call.GrantedAt.Add(deploy.GrantTimeout))
+			default:
+				return result{}, false
+			}
+		}
 		judgement, err := JudgeObserved(call, obs, obsCmd.CreatedAt)
 		if err != nil {
 			log.Error("settle: cannot judge the proxy call", "command", call.ID, "error", err)
