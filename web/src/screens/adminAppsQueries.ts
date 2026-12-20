@@ -15,16 +15,23 @@ export const adminAppsQuery = (filter: AdminAppFilter, page: number) =>
     refetchOnReconnect: isNotWaiting,
   });
 
-export type AppAction = { type: 'takedown'; reason: string } | { type: 'restore' };
+// target은 관리자가 확인창을 열 때 본 앱이다. 목록이 그사이 새로 읽혀도 그때의 ID와 버전으로 보내,
+// 다른 관리자가 바꾼 상태를 덮지 않고 409로 알린다.
+export type AppAction = { target: AdminApp } & (
+  | { type: 'takedown'; reason: string }
+  | { type: 'restore' }
+);
 
-export function useChangeApp(
-  app: AdminApp,
-  callbacks: { onSuccess: (changed: AdminApp) => Promise<void>; onError: (error: Error) => void },
-) {
+export function useChangeApp(callbacks: {
+  onSuccess: (changed: AdminApp) => Promise<void>;
+  onError: (error: Error) => void;
+}) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (action: AppAction) =>
-      action.type === 'takedown' ? takeDownApp(app, action.reason) : restoreApp(app),
+      action.type === 'takedown'
+        ? takeDownApp(action.target, action.reason)
+        : restoreApp(action.target),
     onSuccess: callbacks.onSuccess,
     onError: callbacks.onError,
     // 목록을 다시 읽을 때까지 진행 중으로 두어, 처리한 앱의 버튼을 다시 누르지 못하게 한다.

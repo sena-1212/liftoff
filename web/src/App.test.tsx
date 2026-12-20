@@ -2310,6 +2310,27 @@ describe('사용자 앱 관리', () => {
     expect((await row('shop')).getByText('서비스 중')).toBeTruthy();
   });
 
+  test('풀기 창을 연 사이 목록이 바뀌면 연 순간의 버전으로 보내 다른 관리자의 변경을 덮지 않는다', async () => {
+    refetchOnWindowReturn();
+    const blog = adminApp('blog', 'minji-kim', { state: 'down', version: 3 });
+    server.adminApps = [blog];
+    open('/admin/apps');
+    fireEvent.click(await button('blog 풀기'));
+    const dialog = await screen.findByRole('alertdialog');
+    // 그사이 다른 관리자가 풀었다가 새 이유로 다시 내렸다.
+    blog.version = 5;
+    comeBack();
+    await waitFor(() =>
+      expect(server.requests.filter((each) => each.startsWith('GET /api/admin/apps')).length).toBe(
+        2,
+      ),
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: '풀기' }));
+    await waitFor(() =>
+      expect(server.bodies.get(`POST /api/admin/apps/${blog.id}/restore`)).toEqual({ version: 3 }),
+    );
+  });
+
   test.each([
     [409, 'app_changed'],
     [409, 'app_deleting'],
@@ -2463,6 +2484,20 @@ describe('내 앱의 내림과 삭제', () => {
     }
     fireEvent.change(input, { target: { value: 'my-app' } });
     expect(isOff(remove)).toBe(false);
+    expect(server.requests.some((each) => each.startsWith('DELETE'))).toBe(false);
+  });
+
+  test('삭제창을 연 사이 같은 이름의 앱이 새로 만들어지면 창이 닫히고 새 앱을 지우지 않는다', async () => {
+    refetchOnWindowReturn();
+    open();
+    const dialog = await openMenu('my-app');
+    fireEvent.change(within(dialog).getByLabelText(/삭제하려면 앱 이름/), {
+      target: { value: 'my-app' },
+    });
+    const old = server.apps[0]?.id ?? 0;
+    server.apps[0] = app('my-app', 'haneul-dev/my-app', 'main', { id: old + 100 });
+    comeBack();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(server.requests.some((each) => each.startsWith('DELETE'))).toBe(false);
   });
 

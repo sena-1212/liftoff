@@ -161,6 +161,12 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
   const [isHandled, setHandled] = useState(false);
   const takedownRef = useRef<HTMLDialogElement>(null);
   const restoreRef = useRef<HTMLDialogElement>(null);
+  // 확인창을 연 순간의 앱. 열린 동안 목록이 새로 읽혀도 이 값으로 요청한다.
+  const opened = useRef(app);
+  const open = (kind: 'takedown' | 'restore') => {
+    opened.current = app;
+    setDialog(kind);
+  };
 
   // 내리는 중이거나 내린 앱은 풀고, 그 밖의 앱은 내린다. 내리는 중에 풀거나 되돌리는 중에 내려도 마지막 요청대로 끝난다.
   const isDown = app.state === 'taking_down' || app.state === 'down';
@@ -170,7 +176,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
     setInvalidReason(false);
   };
 
-  const change = useChangeApp(app, {
+  const change = useChangeApp({
     onSuccess: async () => {
       setHandled(true);
       await closeDialog((dialog === 'takedown' ? takedownRef : restoreRef).current, close);
@@ -238,7 +244,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
             size="sm"
             isLoading={change.isPending && dialog === null}
             isDisabled={isHandled && isStale}
-            onClick={() => (isDown ? setDialog('restore') : setDialog('takedown'))}
+            onClick={() => open(isDown ? 'restore' : 'takedown')}
           >
             {action}
           </Button>
@@ -247,12 +253,14 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
           dialogRef={takedownRef}
           title="앱을 내리시겠습니까?"
           isOpen={dialog === 'takedown'}
-          onOpenChange={(open) => (open ? setDialog('takedown') : close())}
+          onOpenChange={(isOpen) => (isOpen ? open('takedown') : close())}
           submitLabel="내리기"
           submitVariant="destructive"
           isSubmitDisabled={isEmpty}
           isSubmitting={change.isPending}
-          onSubmit={() => change.mutate({ type: 'takedown', reason: reason.trim() })}
+          onSubmit={() =>
+            change.mutate({ target: opened.current, type: 'takedown', reason: reason.trim() })
+          }
         >
           <p>{app.name} 앱의 주소가 응답하지 않고 컨테이너가 멈춥니다.</p>
           <TextArea
@@ -272,14 +280,14 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
         <AlertDialog
           ref={restoreRef}
           isOpen={dialog === 'restore'}
-          onOpenChange={(open) => (open ? setDialog('restore') : close())}
+          onOpenChange={(isOpen) => (isOpen ? open('restore') : close())}
           title="앱을 다시 올리시겠습니까?"
           description={`${app.name} 앱이 내리기 전에 서비스하던 버전으로 다시 응답합니다.`}
           cancelLabel="닫기"
           actionLabel="풀기"
           actionVariant="primary"
           isActionLoading={change.isPending}
-          onAction={() => change.mutate({ type: 'restore' })}
+          onAction={() => change.mutate({ target: opened.current, type: 'restore' })}
         />
       </td>
     </tr>

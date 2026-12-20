@@ -146,7 +146,8 @@ function AppList({ apps, count, limit, canCreate }: AppListProps) {
       </div>
       <ul className={css.apps} aria-label="내 앱">
         {apps.map((app) => (
-          <li key={app.name}>
+          // 같은 이름으로 다시 만든 앱은 다른 카드다. 열려 있던 삭제창이 새 앱을 가리키지 않게 ID로 구분한다.
+          <li key={app.id}>
             <AppCard app={app} />
           </li>
         ))}
