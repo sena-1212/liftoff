@@ -3,7 +3,7 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
-import { Tab, TabList } from '@astryxdesign/core/TabList';
+import { Tab } from '@astryxdesign/core/TabList';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { useToast } from '@astryxdesign/core/Toast';
 import { useQuery } from '@tanstack/react-query';
@@ -16,6 +16,7 @@ import { EmptyState } from '../components/EmptyState';
 import { closeDialog, FormDialog } from '../components/FormDialog';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
+import { PageTabs } from '../components/PageTabs';
 import { meQuery } from '../queries';
 import css from './AdminApps.module.css';
 import { adminAppsQuery, useChangeApp } from './adminAppsQueries';
@@ -42,9 +43,7 @@ export function AdminApps() {
   return (
     <AppFrame me={me.data} title="사용자 앱">
       <title>사용자 앱 | Liftoff</title>
-      <TabList
-        role="tablist"
-        className={css.tabs}
+      <PageTabs
         aria-label="구분"
         value={filter}
         onChange={(next) => setParams(next === 'all' ? {} : { filter: next })}
@@ -52,7 +51,7 @@ export function AdminApps() {
         {ORDER.map((each) => (
           <Tab key={each} value={each} label={FILTER[each]} panelId="admin-apps" />
         ))}
-      </TabList>
+      </PageTabs>
       <AppList key={`${me.data.login}/${filter}`} filter={filter} />
     </AppFrame>
   );
@@ -105,7 +104,7 @@ function AppList({ filter }: { filter: AdminAppFilter }) {
             <thead>
               <tr>
                 <th scope="col">앱</th>
-                <th scope="col">주인</th>
+                <th scope="col">소유자</th>
                 <th scope="col">저장소</th>
                 <th scope="col">상태</th>
                 <th scope="col">
@@ -216,7 +215,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
         </div>
       </td>
       <td className={css.owner}>
-        <span className={css.ownerLabel}>주인</span>
+        <span className={css.ownerLabel}>소유자</span>
         {app.owner.login}
       </td>
       <td>
@@ -264,12 +263,13 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
             change.mutate({ target: opened.current, type: 'takedown', reason: reason.trim() })
           }
         >
-          <p>{app.name} 앱의 주소가 응답하지 않고 컨테이너가 멈춥니다.</p>
+          <p>{app.name} 앱의 주소가 응답하지 않고 컨테이너가 중지됩니다.</p>
           <TextArea
             label="이유"
-            description="앱 주인에게 그대로 보입니다. 512자까지 쓸 수 있습니다."
+            description="앱 소유자에게 그대로 보입니다. 512자까지 쓸 수 있습니다."
             width="100%"
             rows={3}
+            controlClassName={css.reason}
             value={reason}
             onChange={(next) => {
               setReason(next);

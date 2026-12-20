@@ -57,7 +57,7 @@ export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: Ap
               Apps
             </Link>
             {me.admin && <NavLink to="/admin/users">Users</NavLink>}
-            {me.admin && <NavLink to="/admin/apps">User apps</NavLink>}
+            {me.admin && <NavLink to="/admin/apps">User Apps</NavLink>}
           </nav>
         )}
       </header>

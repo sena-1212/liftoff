@@ -6,7 +6,9 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import html from '../index.html?raw';
 import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
+import pageTabsCss from './components/PageTabs.module.css';
 import { createQueryClient, refetchOnWindowReturn } from './queries';
+import adminAppsCss from './screens/AdminApps.module.css';
 import {
   adminApp,
   app,
@@ -183,7 +185,7 @@ describe('상태별 화면', () => {
     expect(tabs()).toEqual([
       ['Apps', '/'],
       ['Users', '/admin/users'],
-      ['User apps', '/admin/apps'],
+      ['User Apps', '/admin/apps'],
     ]);
   });
 
@@ -2232,12 +2234,12 @@ describe('사용자 앱 관리', () => {
     expect(server.requests.some((each) => each.includes('/api/admin/apps'))).toBe(false);
   });
 
-  test('모든 사용자의 앱을 주인, 주소, 저장소·브랜치, 상태와 함께 보인다', async () => {
+  test('모든 사용자의 앱을 소유자, 주소, 저장소·브랜치, 상태와 함께 보인다', async () => {
     open('/admin/apps');
     await heading('사용자 앱');
     expect(screen.getAllByRole('columnheader').map((each) => each.textContent)).toEqual([
       '앱',
-      '주인',
+      '소유자',
       '저장소',
       '상태',
       '작업',
@@ -2270,6 +2272,20 @@ describe('사용자 앱 관리', () => {
     ]);
   });
 
+  // 방향키 안내는 PageTabs의 CSS(`.tabs > [popover]`)로 숨긴다. 시험 환경은 CSS를 읽지 않으므로, 숨기는 선택자가 가리키는 자리에 안내가 그려지는지만 지킨다. 숨겨지는 것은 브라우저에서 확인한다.
+  test('탭에 키보드로 들어오면 방향키 안내가 탭 목록 바로 아래 popover로 그려진다', async () => {
+    open('/admin/apps');
+    await heading('사용자 앱');
+    const tab = screen.getByRole('tab', { name: '전체' });
+    vi.spyOn(tab, 'matches').mockImplementation((selector) => selector === ':focus-visible');
+    tab.focus();
+    const hint = (await screen.findByText('탐색')).closest('[popover]');
+    expect(hint?.parentElement).toBe(tab.closest('[role="tablist"]')?.parentElement);
+    expect(hint?.parentElement?.contains(tab)).toBe(true);
+    expect(pageTabsCss.tabs).toBeTruthy();
+    expect(hint?.parentElement?.classList.contains(pageTabsCss.tabs ?? '')).toBe(true);
+  });
+
   test('일시 중지된 앱이 없으면 없다고 알린다', async () => {
     server.adminApps = [adminApp('blog', 'minji-kim')];
     open('/admin/apps?filter=taken_down');
@@ -2280,6 +2296,17 @@ describe('사용자 앱 관리', () => {
     open('/admin/apps');
     fireEvent.click(await button('blog 일시 중지'));
     const dialog = await screen.findByRole('dialog', { name: '앱을 일시 중지하시겠습니까?' });
+    expect(
+      within(dialog).getByText('blog 앱의 주소가 응답하지 않고 컨테이너가 중지됩니다.'),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText('앱 소유자에게 그대로 보입니다. 512자까지 쓸 수 있습니다.'),
+    ).toBeTruthy();
+    // 크기 조절 손잡이는 이 클래스의 CSS(`.reason textarea`)로 없앤다.
+    expect(adminAppsCss.reason).toBeTruthy();
+    expect(
+      within(dialog).getByRole('textbox', { name: '이유' }).parentElement?.classList,
+    ).toContain(adminAppsCss.reason);
     const submit = within(dialog).getByRole('button', { name: '일시 중지' });
     expect(isOff(submit)).toBe(true);
     const reason = within(dialog).getByRole('textbox', { name: /이유/ });
@@ -2555,6 +2582,11 @@ describe('내 앱의 내림과 삭제', () => {
   test('앱 이름을 그대로 입력하기 전에는 삭제 버튼이 꺼져 있다', async () => {
     open();
     const dialog = await openMenu('my-app');
+    expect(
+      within(dialog).getByText(
+        '삭제하면 앱 주소가 더 이상 응답하지 않고, 컨테이너와 이미지가 삭제됩니다. 되돌릴 수 없습니다.',
+      ),
+    ).toBeTruthy();
     const input = within(dialog).getByLabelText(/삭제하려면 앱 이름\(my-app\)/);
     const remove = within(dialog).getByRole('button', { name: '삭제' });
     expect(isOff(remove)).toBe(true);

@@ -1,17 +1,10 @@
-/* 탭마다 목록 길이가 달라 스크롤바가 생겼다 없어져도 화면이 옆으로 밀리지 않게 한다. */
-:global(html):has(.tabs) {
-  overflow-y: scroll;
-}
-
-/* 탭 글자의 왼쪽을 제목과, 밑줄 색을 위쪽 탭과 맞춘다. */
-.tabs {
-  --color-accent: var(--color-text-primary);
-
-  margin: var(--spacing-3) calc(-1 * var(--spacing-3)) var(--spacing-4);
-}
-
 .panel {
   outline: none;
+}
+
+/* 짧은 이유를 적는 칸이라 크기 조절 손잡이를 두지 않는다. */
+.reason textarea {
+  resize: none;
 }
 
 .stale {
@@ -57,8 +50,9 @@
   width: 160px;
 }
 
+/* 버튼 글자("일시 중지")가 잘리지 않을 만큼 넓힌다. 글꼴에 따라 글자 폭이 달라지므로 여유를 둔다. */
 .table th:nth-child(5) {
-  width: 104px;
+  width: 8rem;
 }
 
 .table td:nth-child(5) {

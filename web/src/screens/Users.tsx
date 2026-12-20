@@ -4,7 +4,7 @@ import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
-import { Tab, TabList } from '@astryxdesign/core/TabList';
+import { Tab } from '@astryxdesign/core/TabList';
 import { useToast } from '@astryxdesign/core/Toast';
 import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
@@ -13,6 +13,7 @@ import { ApiError, PAGE_SIZE, type Status, type User } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { EmptyState } from '../components/EmptyState';
 import { Loading } from '../components/Loading';
+import { PageTabs } from '../components/PageTabs';
 import { USER_STATUS, UserStatus } from '../components/StatusText';
 import { meQuery } from '../queries';
 import css from './Users.module.css';
@@ -40,9 +41,7 @@ export function Users() {
   return (
     <AppFrame me={me.data} title="사용자">
       <title>사용자 | Liftoff</title>
-      <TabList
-        role="tablist"
-        className={css.tabs}
+      <PageTabs
         aria-label="상태"
         value={status}
         onChange={(next) => setParams(next === 'pending' ? {} : { status: next })}
@@ -50,7 +49,7 @@ export function Users() {
         {ORDER.map((s) => (
           <Tab key={s} value={s} label={USER_STATUS[s]} panelId="users" />
         ))}
-      </TabList>
+      </PageTabs>
       <UserList key={`${me.data.login}/${status}`} status={status} />
     </AppFrame>
   );

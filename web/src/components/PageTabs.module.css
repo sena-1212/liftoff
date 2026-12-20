@@ -1,0 +1,19 @@
+/* 탭마다 목록 길이가 달라 스크롤바가 생겼다 없어져도 화면이 옆으로 밀리지 않게 한다. */
+:global(html):has(.tabs) {
+  overflow-y: scroll;
+}
+
+/* 탭 글자의 왼쪽을 제목과, 밑줄 색을 위쪽 탭과 맞춘다. */
+.tabs {
+  --color-accent: var(--color-text-primary);
+
+  margin: var(--spacing-3) calc(-1 * var(--spacing-3)) var(--spacing-4);
+}
+
+/*
+ * 탭에 키보드로 들어올 때 라이브러리가 띄우는 "← → 탐색" 말풍선을 숨긴다.
+ * 탭 목록은 말풍선을 끄는 속성이 없고, 말풍선은 탭 목록 바로 아래 popover로 그려진다.
+ */
+.tabs > [popover] {
+  display: none;
+}
