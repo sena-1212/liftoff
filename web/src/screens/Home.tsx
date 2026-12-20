@@ -257,7 +257,7 @@ function AppCard({ app }: { app: App }) {
         </div>
       </dl>
       {app.access.lost && <AccessLost app={app} />}
-      {isTakenDown && <p className={css.cannotDelete}>관리자가 풀어야 삭제할 수 있습니다.</p>}
+      {isTakenDown && <p className={css.cannotDelete}>관리자가 재개해야 삭제할 수 있습니다.</p>}
       <div className={css.deploy}>
         <span className={css.label}>마지막 배포</span>
         {last && deployment ? (
@@ -284,7 +284,7 @@ function TakenDown({ reason }: { reason: string }) {
   return (
     <Banner
       status="warning"
-      title="관리자가 이 앱을 내렸습니다"
+      title="관리자가 이 앱을 일시 중지했습니다"
       description={<span className={css.reason}>{reason}</span>}
     />
   );

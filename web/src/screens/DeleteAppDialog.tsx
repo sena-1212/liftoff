@@ -32,7 +32,7 @@ export function DeleteAppDialog({ app, isOpen, onOpenChange }: DeleteAppDialogPr
         isAutoHide: true,
         body:
           code === 'app_taken_down'
-            ? '관리자가 앱을 내려 삭제할 수 없습니다. 목록을 새로고침했습니다.'
+            ? '관리자가 앱을 일시 중지해 삭제할 수 없습니다. 목록을 새로고침했습니다.'
             : code === 'app_not_found'
               ? '앱을 찾을 수 없어 목록을 새로고침했습니다.'
               : `${app.name} 앱을 삭제하지 못했습니다. 다시 시도해 주세요.`,

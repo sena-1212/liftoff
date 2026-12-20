@@ -174,7 +174,7 @@ e2e
   - 승인 취소 사용자: `Root`가 `Waiting` 대신 `Home`을 보이고, 조회와 삭제만 할 수 있다.
     - 위에 "승인이 취소되어 새 앱을 만들거나 배포할 수 없습니다. 서비스 중인 앱은 계속 응답합니다." 배너를 두고, 가져오기 버튼은 없다.
     - 승인 대기 사용자는 지금처럼 `Waiting`이다. `Waiting`의 승인 취소 안내는 쓰이지 않게 되므로 지운다. `AppFrame`의 탭 조건도 같이 바꾼다.
-  - 문구는 화면 문구 기준(한국 유명 서비스의 어투, 클라우드 한국어 콘솔의 용어)으로 정한다.
+  - 문구는 화면 문구 기준(한국 유명 서비스의 어투, 클라우드 한국어 콘솔의 용어)으로 정한다. 내리기·풀기는 화면에서 "일시 중지·재개"로 쓴다(사용자 결정, 2026-12-20. AWS App Runner 한국어 콘솔과 같은 표현).
   - 파일: `web/src/screens/AdminApps.tsx`, `web/src/screens/AdminApps.module.css`, `web/src/screens/adminAppsQueries.ts`, `web/src/screens/usePager.tsx`, `web/src/screens/Users.tsx`, `web/src/components/AppStatus.tsx`, `web/src/components/FormDialog.tsx`, `web/src/components/FormDialog.module.css`, `web/src/screens/DeleteAppDialog.tsx`, `web/vite.config.ts`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/screens/Root.tsx`, `web/src/screens/Waiting.tsx`, `web/src/components/AppFrame.tsx`, `web/src/App.tsx`, `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
   - 확인: `make web-check`, 1440px·390px·320px의 라이트·다크 캡처
     - 관리자 외 접근, 내리기 이유 필수, 409 안내
@@ -235,7 +235,7 @@ e2e
 - 복원 원본은 서비스 버전을 적는 경로에서 함께 맞춘다. 내린 동안 settle이나 Runner가 끝낸 배포가 원본이 되고, 내리지 않은 상태에서 다른 배포가 서비스되면 복원 정보를 지운다.
 - 배포 중인 앱은 허락받은 명령이 끝날 때까지 기다리므로 늦게 내려간다. 최대 지연은 그 명령의 한도(시작 2분, 전환 최대 5분)다.
 - 5번 구현에서 정한 것
-  - [Discord 감사 로그](https://docs.discord.com/developers/resources/audit-log)의 관리 작업 사유처럼 1~512자로 제한한다. 공백을 다듬고 PostgreSQL text에 넣을 수 없는 NUL도 거절한다.
+  - 내림 이유는 1~512자로 제한한다(사용자 결정, 2026-12-20). 확인한 사례는 Discord 감사 로그 512자와 Twitch 차단 사유 500자뿐이고, GitHub·GitLab·Mastodon은 상한을 문서에 두지 않는다. 공백을 다듬고 PostgreSQL text에 넣을 수 없는 NUL도 거절한다.
   - 네 운영자 요청은 이미 `actions.go`의 오류 처리를 함께 쓰므로 `apps.go` 변경은 없다. 변경 직후 삭제가 끝나도 같은 ID로 응답하도록 삭제 접수 뒤에도 `AdminAppByID`를 쓰고 주인에게는 사용자 표시 필드만 보낸다.
 - 1번 구현에서 정한 것
   - 이름 예약 검사가 앱을 만들 때마다 같은 이름의 삭제가 끝난 앱을 찾으므로 인덱스 `apps_deleted_name_idx (name) WHERE delete_finished_at IS NOT NULL`을 더했다.

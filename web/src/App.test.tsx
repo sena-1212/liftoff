@@ -2213,17 +2213,17 @@ describe('사용자 앱 관리', () => {
     expect(blog.getByText('main')).toBeTruthy();
     expect(blog.getByText('서비스 중')).toBeTruthy();
     const shop = await row('shop');
-    expect(shop.getByText('내림')).toBeTruthy();
+    expect(shop.getByText('일시 중지됨')).toBeTruthy();
     expect(shop.getByText('스팸 사이트로 신고됨')).toBeTruthy();
   });
 
-  test('전체 탭을 먼저 열고, 내린 앱 탭은 내린 앱만 조회한다', async () => {
+  test('전체 탭을 먼저 열고, 일시 중지된 앱 탭은 일시 중지된 앱만 조회한다', async () => {
     open('/admin/apps');
     await row('blog');
     expect(screen.getByRole('tab', { name: '전체', selected: true })).toBe(
       screen.getAllByRole('tab')[0],
     );
-    fireEvent.click(screen.getByRole('tab', { name: '내린 앱' }));
+    fireEvent.click(screen.getByRole('tab', { name: '일시 중지된 앱' }));
     await screen.findByText('shop');
     expect(screen.queryByText('blog')).toBeNull();
     expect(server.queries('GET /api/admin/apps')).toEqual([
@@ -2232,17 +2232,17 @@ describe('사용자 앱 관리', () => {
     ]);
   });
 
-  test('내린 앱이 없으면 없다고 알린다', async () => {
+  test('일시 중지된 앱이 없으면 없다고 알린다', async () => {
     server.adminApps = [adminApp('blog', 'minji-kim')];
     open('/admin/apps?filter=taken_down');
-    await screen.findByText('내린 앱이 없습니다');
+    await screen.findByText('일시 중지된 앱이 없습니다');
   });
 
-  test('내리기는 이유를 적어야 보낼 수 있고, 이유와 목록의 버전을 함께 보낸다', async () => {
+  test('일시 중지는 이유를 적어야 보낼 수 있고, 이유와 목록의 버전을 함께 보낸다', async () => {
     open('/admin/apps');
-    fireEvent.click(await button('blog 내리기'));
-    const dialog = await screen.findByRole('dialog', { name: '앱을 내리시겠습니까?' });
-    const submit = within(dialog).getByRole('button', { name: '내리기' });
+    fireEvent.click(await button('blog 일시 중지'));
+    const dialog = await screen.findByRole('dialog', { name: '앱을 일시 중지하시겠습니까?' });
+    const submit = within(dialog).getByRole('button', { name: '일시 중지' });
     expect(isOff(submit)).toBe(true);
     const reason = within(dialog).getByRole('textbox', { name: /이유/ });
     fireEvent.change(reason, { target: { value: '   ' } });
@@ -2252,70 +2252,70 @@ describe('사용자 앱 관리', () => {
     fireEvent.change(reason, { target: { value: ' 저작권 신고가 들어왔습니다 ' } });
     expect(isOff(submit)).toBe(false);
     fireEvent.click(submit);
-    await screen.findAllByText('blog 앱을 내렸습니다.');
+    await screen.findAllByText('blog 앱을 일시 중지했습니다.');
     expect(server.bodies.get(`POST /api/admin/apps/${server.adminApps[0]?.id}/takedown`)).toEqual({
       reason: '저작권 신고가 들어왔습니다',
       version: 1,
     });
     const blog = await row('blog');
-    expect(blog.getByText('내림')).toBeTruthy();
+    expect(blog.getByText('일시 중지됨')).toBeTruthy();
     expect(blog.getByText('저작권 신고가 들어왔습니다')).toBeTruthy();
-    expect(blog.getByRole('button', { name: 'blog 풀기' })).toBeTruthy();
+    expect(blog.getByRole('button', { name: 'blog 재개' })).toBeTruthy();
   });
 
   test('서버가 이유를 거절하면 입력칸에 알리고 대화상자를 닫지 않는다', async () => {
     server.fail(`POST /api/admin/apps/${server.adminApps[0]?.id}/takedown`, 400, 'invalid_reason');
     open('/admin/apps');
-    fireEvent.click(await button('blog 내리기'));
+    fireEvent.click(await button('blog 일시 중지'));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByRole('textbox', { name: /이유/ }), {
       target: { value: '너무 긴 이유' },
     });
-    fireEvent.click(within(dialog).getByRole('button', { name: '내리기' }));
-    await within(dialog).findByText('이유를 확인해 주세요.');
+    fireEvent.click(within(dialog).getByRole('button', { name: '일시 중지' }));
+    await within(dialog).findByText('이유를 512자 이내로 적어 주세요.');
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
   test('닫고 다시 열면 적던 이유는 지워져 있다', async () => {
     open('/admin/apps');
-    fireEvent.click(await button('blog 내리기'));
+    fireEvent.click(await button('blog 일시 중지'));
     let dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByRole('textbox', { name: /이유/ }), {
       target: { value: '적다 만 이유' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: '취소' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    fireEvent.click(await button('blog 내리기'));
+    fireEvent.click(await button('blog 일시 중지'));
     dialog = await screen.findByRole('dialog');
     expect(
       (within(dialog).getByRole('textbox', { name: /이유/ }) as HTMLTextAreaElement).value,
     ).toBe('');
   });
 
-  test('풀기는 한 번 더 확인한 뒤에 보낸다', async () => {
+  test('재개는 한 번 더 확인한 뒤에 보낸다', async () => {
     open('/admin/apps');
-    fireEvent.click(await button('shop 풀기'));
+    fireEvent.click(await button('shop 재개'));
     let dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '닫기' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(server.adminApps[1]?.state).toBe('down');
 
-    fireEvent.click(await button('shop 풀기'));
+    fireEvent.click(await button('shop 재개'));
     dialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: '풀기' }));
-    await screen.findAllByText('shop 앱을 풀었습니다.');
+    fireEvent.click(within(dialog).getByRole('button', { name: '재개' }));
+    await screen.findAllByText('shop 앱을 재개했습니다.');
     expect(server.bodies.get(`POST /api/admin/apps/${server.adminApps[1]?.id}/restore`)).toEqual({
       version: 4,
     });
     expect((await row('shop')).getByText('서비스 중')).toBeTruthy();
   });
 
-  test('풀기 창을 연 사이 목록이 바뀌면 연 순간의 버전으로 보내 다른 관리자의 변경을 덮지 않는다', async () => {
+  test('재개 창을 연 사이 목록이 바뀌면 연 순간의 버전으로 보내 다른 관리자의 변경을 덮지 않는다', async () => {
     refetchOnWindowReturn();
     const blog = adminApp('blog', 'minji-kim', { state: 'down', version: 3 });
     server.adminApps = [blog];
     open('/admin/apps');
-    fireEvent.click(await button('blog 풀기'));
+    fireEvent.click(await button('blog 재개'));
     const dialog = await screen.findByRole('alertdialog');
     // 그사이 다른 관리자가 풀었다가 새 이유로 다시 내렸다.
     blog.version = 5;
@@ -2325,7 +2325,7 @@ describe('사용자 앱 관리', () => {
         2,
       ),
     );
-    fireEvent.click(within(dialog).getByRole('button', { name: '풀기' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '재개' }));
     await waitFor(() =>
       expect(server.bodies.get(`POST /api/admin/apps/${blog.id}/restore`)).toEqual({ version: 3 }),
     );
@@ -2336,16 +2336,16 @@ describe('사용자 앱 관리', () => {
     [409, 'app_deleting'],
     [404, 'app_not_found'],
   ])(
-    '내리기가 %i %s로 거절되면 이미 바뀌었다고 알리고 목록을 다시 읽는다',
+    '일시 중지가 %i %s로 거절되면 이미 바뀌었다고 알리고 목록을 다시 읽는다',
     async (status, code) => {
       server.fail(`POST /api/admin/apps/${server.adminApps[0]?.id}/takedown`, status, code);
       open('/admin/apps');
-      fireEvent.click(await button('blog 내리기'));
+      fireEvent.click(await button('blog 일시 중지'));
       const dialog = await screen.findByRole('dialog');
       fireEvent.change(within(dialog).getByRole('textbox', { name: /이유/ }), {
         target: { value: '사유' },
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: '내리기' }));
+      fireEvent.click(within(dialog).getByRole('button', { name: '일시 중지' }));
       expect(
         (await screen.findAllByText('blog 앱이 이미 변경되어 목록을 새로고침했습니다.')).length,
       ).toBeGreaterThan(0);
@@ -2359,16 +2359,16 @@ describe('사용자 앱 관리', () => {
   test('그 밖의 오류는 다시 시도하라고 알린다', async () => {
     server.fail(`POST /api/admin/apps/${server.adminApps[1]?.id}/restore`, 500);
     open('/admin/apps');
-    fireEvent.click(await button('shop 풀기'));
+    fireEvent.click(await button('shop 재개'));
     fireEvent.click(
-      within(await screen.findByRole('alertdialog')).getByRole('button', { name: '풀기' }),
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: '재개' }),
     );
     expect(
-      (await screen.findAllByText('shop 앱을 풀지 못했습니다. 다시 시도해 주세요.')).length,
+      (await screen.findAllByText('shop 앱을 재개하지 못했습니다. 다시 시도해 주세요.')).length,
     ).toBeGreaterThan(0);
   });
 
-  test('내리는 앱은 풀 수 있고, 삭제 중인 앱에는 누를 버튼이 없다', async () => {
+  test('중지하는 앱은 재개할 수 있고, 삭제 중인 앱에는 누를 버튼이 없다', async () => {
     server.adminApps = [
       adminApp('blog', 'minji-kim', { state: 'taking_down' }),
       adminApp('shop', 'jun-park', { state: 'deleting' }),
@@ -2376,14 +2376,14 @@ describe('사용자 앱 관리', () => {
     ];
     open('/admin/apps');
     const blog = await row('blog');
-    expect(blog.getByText('내리는 중')).toBeTruthy();
-    expect(blog.getByRole('button', { name: 'blog 풀기' })).toBeTruthy();
+    expect(blog.getByText('중지하는 중')).toBeTruthy();
+    expect(blog.getByRole('button', { name: 'blog 재개' })).toBeTruthy();
     const shop = await row('shop');
     expect(shop.getByText('삭제 중')).toBeTruthy();
     expect(shop.queryByRole('button')).toBeNull();
     const cafe = await row('cafe');
-    expect(cafe.getByText('되돌리는 중')).toBeTruthy();
-    expect(cafe.getByRole('button', { name: 'cafe 내리기' })).toBeTruthy();
+    expect(cafe.getByText('재개하는 중')).toBeTruthy();
+    expect(cafe.getByRole('button', { name: 'cafe 일시 중지' })).toBeTruthy();
   });
 
   test('처리 중인 앱이 있는 동안만 5초마다 다시 읽는다', async () => {
@@ -2397,7 +2397,7 @@ describe('사용자 앱 관리', () => {
     expect(reads()).toBe(1);
     blog.state = 'down';
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    expect((await row('blog')).getByText('내림')).toBeTruthy();
+    expect((await row('blog')).getByText('일시 중지됨')).toBeTruthy();
     expect(reads()).toBe(2);
     await act(() => vi.advanceTimersByTimeAsync(20_000));
     expect(reads()).toBe(2);
@@ -2436,7 +2436,7 @@ describe('내 앱의 내림과 삭제', () => {
     server.apps = [app('my-app', 'haneul-dev/my-app'), app('blog', 'haneul-dev/blog')];
   });
 
-  test('내린 앱은 서비스 중으로 보이지 않고, 이유와 삭제 안내를 보이며, 삭제 메뉴가 없다', async () => {
+  test('일시 중지된 앱은 서비스 중으로 보이지 않고, 이유와 삭제 안내를 보이며, 삭제 메뉴가 없다', async () => {
     server.apps[0] = app('my-app', 'haneul-dev/my-app', 'main', {
       state: 'down',
       serving: false,
@@ -2444,21 +2444,21 @@ describe('내 앱의 내림과 삭제', () => {
     });
     open();
     const down = await card('my-app');
-    expect(down.getByText('내림')).toBeTruthy();
+    expect(down.getByText('일시 중지됨')).toBeTruthy();
     expect(down.queryByText('서비스 중')).toBeNull();
-    expect(down.getByText('관리자가 이 앱을 내렸습니다')).toBeTruthy();
+    expect(down.getByText('관리자가 이 앱을 일시 중지했습니다')).toBeTruthy();
     expect(down.getByText(/약관 위반/).textContent).toBe('약관 위반\n신고 3건');
-    expect(down.getByText('관리자가 풀어야 삭제할 수 있습니다.')).toBeTruthy();
+    expect(down.getByText('관리자가 재개해야 삭제할 수 있습니다.')).toBeTruthy();
     expect(down.queryByRole('button', { name: 'my-app 메뉴' })).toBeNull();
 
     const other = await card('blog');
-    expect(other.queryByText('관리자가 풀어야 삭제할 수 있습니다.')).toBeNull();
+    expect(other.queryByText('관리자가 재개해야 삭제할 수 있습니다.')).toBeNull();
     expect(other.getByRole('button', { name: 'blog 메뉴' })).toBeTruthy();
   });
 
   test.each([
-    ['taking_down', '내리는 중', false],
-    ['restoring', '되돌리는 중', true],
+    ['taking_down', '중지하는 중', false],
+    ['restoring', '재개하는 중', true],
     ['deleting', '삭제 중', false],
   ] as const)('%s 상태를 %s로 보이고, 삭제 메뉴는 있는지: %s', async (state, label, hasMenu) => {
     server.apps[0] = app('my-app', 'haneul-dev/my-app', 'main', {
@@ -2532,7 +2532,11 @@ describe('내 앱의 내림과 삭제', () => {
   });
 
   test.each([
-    [409, 'app_taken_down', '관리자가 앱을 내려 삭제할 수 없습니다. 목록을 새로고침했습니다.'],
+    [
+      409,
+      'app_taken_down',
+      '관리자가 앱을 일시 중지해 삭제할 수 없습니다. 목록을 새로고침했습니다.',
+    ],
     [404, 'app_not_found', '앱을 찾을 수 없어 목록을 새로고침했습니다.'],
     [500, 'test', 'my-app 앱을 삭제하지 못했습니다. 다시 시도해 주세요.'],
   ])('삭제가 %i %s로 실패하면 알리고 목록을 다시 읽는다', async (status, code, message) => {
@@ -2604,7 +2608,7 @@ describe('승인이 취소된 사용자의 앱', () => {
     expect(tabs()).toEqual([['Apps', '/']]);
   });
 
-  test('내리지 않은 앱은 삭제할 수 있고, 내린 앱은 삭제할 수 없다', async () => {
+  test('일시 중지하지 않은 앱은 삭제할 수 있고, 일시 중지된 앱은 삭제할 수 없다', async () => {
     open();
     fireEvent.click(await button('my-app 메뉴'));
     fireEvent.click(await screen.findByRole('menuitem', { name: '앱 삭제' }));
@@ -2615,7 +2619,7 @@ describe('승인이 취소된 사용자의 앱', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '삭제' }));
     await (await card('my-app')).findByText('삭제 중');
     const blog = await card('blog');
-    expect(blog.getByText('관리자가 풀어야 삭제할 수 있습니다.')).toBeTruthy();
+    expect(blog.getByText('관리자가 재개해야 삭제할 수 있습니다.')).toBeTruthy();
     expect(blog.queryByRole('button', { name: 'blog 메뉴' })).toBeNull();
   });
 

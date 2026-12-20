@@ -21,10 +21,10 @@ import css from './AdminApps.module.css';
 import { adminAppsQuery, useChangeApp } from './adminAppsQueries';
 import { Pager, usePage, usePager } from './usePager';
 
-const FILTER: Record<AdminAppFilter, string> = { all: '전체', taken_down: '내린 앱' };
+const FILTER: Record<AdminAppFilter, string> = { all: '전체', taken_down: '일시 중지된 앱' };
 const EMPTY: Record<AdminAppFilter, string> = {
   all: '앱이 없습니다',
-  taken_down: '내린 앱이 없습니다',
+  taken_down: '일시 중지된 앱이 없습니다',
 };
 const ORDER: AdminAppFilter[] = ['all', 'taken_down'];
 
@@ -181,7 +181,9 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
       setHandled(true);
       await closeDialog((dialog === 'takedown' ? takedownRef : restoreRef).current, close);
       onMoved();
-      toast({ body: isDown ? `${app.name} 앱을 풀었습니다.` : `${app.name} 앱을 내렸습니다.` });
+      toast({
+        body: isDown ? `${app.name} 앱을 재개했습니다.` : `${app.name} 앱을 일시 중지했습니다.`,
+      });
     },
     onError: (error) => {
       if (error instanceof ApiError && error.code === 'invalid_reason') {
@@ -195,14 +197,14 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
         isAutoHide: true,
         body: alreadyChanged
           ? `${app.name} 앱이 이미 변경되어 목록을 새로고침했습니다.`
-          : `${app.name} 앱을 ${isDown ? '풀지' : '내리지'} 못했습니다. 다시 시도해 주세요.`,
+          : `${app.name} 앱을 ${isDown ? '재개하지' : '일시 중지하지'} 못했습니다. 다시 시도해 주세요.`,
       });
     },
   });
 
   const isEmpty = reason.trim() === '';
   const host = app.url.replace(/^https?:\/\//, '');
-  const action = isDown ? '풀기' : '내리기';
+  const action = isDown ? '재개' : '일시 중지';
   return (
     <tr>
       <td>
@@ -251,10 +253,10 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
         )}
         <FormDialog
           dialogRef={takedownRef}
-          title="앱을 내리시겠습니까?"
+          title="앱을 일시 중지하시겠습니까?"
           isOpen={dialog === 'takedown'}
           onOpenChange={(isOpen) => (isOpen ? open('takedown') : close())}
-          submitLabel="내리기"
+          submitLabel="일시 중지"
           submitVariant="destructive"
           isSubmitDisabled={isEmpty}
           isSubmitting={change.isPending}
@@ -265,7 +267,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
           <p>{app.name} 앱의 주소가 응답하지 않고 컨테이너가 멈춥니다.</p>
           <TextArea
             label="이유"
-            description="앱 주인에게 그대로 보입니다."
+            description="앱 주인에게 그대로 보입니다. 512자까지 쓸 수 있습니다."
             width="100%"
             rows={3}
             value={reason}
@@ -273,7 +275,11 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
               setReason(next);
               setInvalidReason(false);
             }}
-            status={invalidReason ? { type: 'error', message: '이유를 확인해 주세요.' } : undefined}
+            status={
+              invalidReason
+                ? { type: 'error', message: '이유를 512자 이내로 적어 주세요.' }
+                : undefined
+            }
             statusVariant="detached"
           />
         </FormDialog>
@@ -281,10 +287,10 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
           ref={restoreRef}
           isOpen={dialog === 'restore'}
           onOpenChange={(isOpen) => (isOpen ? open('restore') : close())}
-          title="앱을 다시 올리시겠습니까?"
-          description={`${app.name} 앱이 내리기 전에 서비스하던 버전으로 다시 응답합니다.`}
+          title="앱을 재개하시겠습니까?"
+          description={`${app.name} 앱이 일시 중지 전에 서비스하던 버전으로 다시 응답합니다.`}
           cancelLabel="닫기"
-          actionLabel="풀기"
+          actionLabel="재개"
           actionVariant="primary"
           isActionLoading={change.isPending}
           onAction={() => change.mutate({ target: opened.current, type: 'restore' })}
