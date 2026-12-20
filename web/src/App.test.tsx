@@ -2027,7 +2027,7 @@ describe('앱 목록', () => {
     open();
     const lost = await card('blog');
     expect(lost.getByText('저장소에 접근할 수 없어 배포가 중지되었습니다')).toBeTruthy();
-    expect(lost.getByText(/GitHub에서 Liftoff가 일시 중지되었습니다/)).toBeTruthy();
+    expect(lost.getByText(/GitHub에서 Liftoff 앱 설치가 정지되었습니다/)).toBeTruthy();
     expect(lost.getByRole('link', { name: '다시 연결' }).getAttribute('href')).toBe(reconnect);
     expect((await card('my-app')).queryByRole('link', { name: '다시 연결' })).toBeNull();
   });
@@ -2319,12 +2319,10 @@ describe('사용자 앱 관리', () => {
     const dialog = await screen.findByRole('alertdialog');
     // 그사이 다른 관리자가 풀었다가 새 이유로 다시 내렸다.
     blog.version = 5;
+    blog.takedown = { reason: '다른 신고', at: '2026-12-20T02:00:00Z', by_login: 'other-admin' };
     comeBack();
-    await waitFor(() =>
-      expect(server.requests.filter((each) => each.startsWith('GET /api/admin/apps')).length).toBe(
-        2,
-      ),
-    );
+    // 새 목록이 화면에 반영된 뒤에 누른다.
+    await screen.findByText('다른 신고');
     fireEvent.click(within(dialog).getByRole('button', { name: '재개' }));
     await waitFor(() =>
       expect(server.bodies.get(`POST /api/admin/apps/${blog.id}/restore`)).toEqual({ version: 3 }),
@@ -2368,7 +2366,7 @@ describe('사용자 앱 관리', () => {
     ).toBeGreaterThan(0);
   });
 
-  test('중지하는 앱은 재개할 수 있고, 삭제 중인 앱에는 누를 버튼이 없다', async () => {
+  test('일시 중지하는 앱은 재개할 수 있고, 삭제 중인 앱에는 누를 버튼이 없다', async () => {
     server.adminApps = [
       adminApp('blog', 'minji-kim', { state: 'taking_down' }),
       adminApp('shop', 'jun-park', { state: 'deleting' }),
@@ -2376,7 +2374,7 @@ describe('사용자 앱 관리', () => {
     ];
     open('/admin/apps');
     const blog = await row('blog');
-    expect(blog.getByText('중지하는 중')).toBeTruthy();
+    expect(blog.getByText('일시 중지하는 중')).toBeTruthy();
     expect(blog.getByRole('button', { name: 'blog 재개' })).toBeTruthy();
     const shop = await row('shop');
     expect(shop.getByText('삭제 중')).toBeTruthy();
@@ -2457,7 +2455,7 @@ describe('내 앱의 내림과 삭제', () => {
   });
 
   test.each([
-    ['taking_down', '중지하는 중', false],
+    ['taking_down', '일시 중지하는 중', false],
     ['restoring', '재개하는 중', true],
     ['deleting', '삭제 중', false],
   ] as const)('%s 상태를 %s로 보이고, 삭제 메뉴는 있는지: %s', async (state, label, hasMenu) => {

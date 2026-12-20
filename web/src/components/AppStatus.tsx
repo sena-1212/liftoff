@@ -2,7 +2,7 @@ import type { App } from '../api';
 import { StatusText } from './StatusText';
 
 const STATE = {
-  taking_down: { label: '중지하는 중', tone: 'waiting' },
+  taking_down: { label: '일시 중지하는 중', tone: 'waiting' },
   down: { label: '일시 중지됨', tone: 'off' },
   restoring: { label: '재개하는 중', tone: 'waiting' },
   deleting: { label: '삭제 중', tone: 'waiting' },
