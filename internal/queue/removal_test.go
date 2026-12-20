@@ -898,21 +898,29 @@ func TestOfflineTurnFractionalDelay(t *testing.T) {
 	}
 }
 
-// 정리를 미룬 간격은 연달아 미룬 횟수마다 두 배가 되고 상한에서 멈춘다. 정리를 마치고 놓거나 새 요청을 받으면 처음부터다.
+// 정리를 미룬 간격은 연달아 미룬 횟수마다 두 배가 되고 상한에서 멈춘다. offline 차례를 미루지 않고 놓거나 새 요청을
+// 받으면 처음부터다. 확정 차례가 놓을 때는 그대로다(허락 뒤 실패한 retire를 닫는 차례).
 func TestDeferRemovalBackoff(t *testing.T) {
 	// 얼린 시계에서는 에이전트 연결 기록이 갱신되지 않으므로 간격을 짧게 둔다.
 	const ms = time.Millisecond
 	f := newTimedFixture(t)
 	admin, owner := f.people()
 	app, _ := f.servingUserApp("site", owner)
+	attempts := func() (n int) {
+		t.Helper()
+		if err := f.st.Pool().QueryRow(t.Context(), `SELECT removal_attempts FROM apps WHERE id = $1`, app.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 	f.takeDown(app, admin)
 	turn := f.offlineTurn(app)
 	for i, want := range []time.Duration{100 * ms, 200 * ms, 300 * ms, 300 * ms} {
-		if turn.RemovalAttempts != i {
-			t.Fatalf("attempts = %d, want %d", turn.RemovalAttempts, i)
-		}
 		if err := f.q.DeferRemoval(t.Context(), turn, 100*ms, 300*ms, "waiting"); err != nil {
 			t.Fatal(err)
+		}
+		if got := attempts(); got != i+1 {
+			t.Fatalf("attempts = %d, want %d", got, i+1)
 		}
 		f.clock.Advance(want - time.Microsecond)
 		if got := f.turn(); got != nil {
@@ -921,17 +929,25 @@ func TestDeferRemovalBackoff(t *testing.T) {
 		f.clock.Advance(time.Microsecond)
 		turn = f.offlineTurn(app)
 	}
-	f.releaseTurn(turn, 0)
-	if turn = f.offlineTurn(app); turn.RemovalAttempts != 0 {
-		t.Fatalf("attempts after a clean release = %d", turn.RemovalAttempts)
+	settle := turn
+	settle.Purpose = queue.PurposeSettle
+	f.releaseTurn(settle, 0)
+	if got := attempts(); got != 4 {
+		t.Fatalf("attempts after a settle release = %d, want 4", got)
 	}
+	turn = f.offlineTurn(app)
+	f.releaseTurn(turn, 0)
+	if got := attempts(); got != 0 {
+		t.Fatalf("attempts after a clean offline release = %d", got)
+	}
+	turn = f.offlineTurn(app)
 	if err := f.q.DeferRemoval(t.Context(), turn, 100*ms, 300*ms, "waiting"); err != nil {
 		t.Fatal(err)
 	}
 	f.restore(app)
 	f.takeDown(app, admin)
-	if turn = f.offlineTurn(app); turn.RemovalAttempts != 0 {
-		t.Fatalf("attempts after a new request = %d", turn.RemovalAttempts)
+	if got := attempts(); got != 0 {
+		t.Fatalf("attempts after a new request = %d", got)
 	}
 }
 

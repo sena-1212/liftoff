@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -347,5 +348,35 @@ func TestTakedownDoesNotWaitForDrainOrBuild(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// 허락 뒤 실패한 retire는 확정 차례가 닫는다. 그 차례가 놓아도 연속 실패 횟수가 이어져 간격이 늘어야 한다.
+func TestRunnerRemovalBackoffSurvivesSettle(t *testing.T) {
+	ctx := t.Context()
+	f := startTimedRunner(t, func(*Runner) {})
+	app, owner, first := f.ownerApp()
+	f.eventually("serving", func() bool { return f.servingID(app) == first })
+	f.waitReleased(app)
+	f.agent.set(func(a *fakeAgent) { a.retireFails = true })
+	if err := queue.New(f.st, "server-2").TakeDown(ctx, app.ID, "reason", owner, 0); err != nil {
+		t.Fatal(err)
+	}
+	// 이 앱의 연속 실패 횟수와 다음 시도까지 남은 시간(가짜 시계 기준)
+	deferred := func() (int, time.Duration) {
+		var n int
+		var secs float64
+		if err := f.st.Pool().QueryRow(ctx, `SELECT removal_attempts, COALESCE(extract(epoch FROM retry_after - $2::timestamptz), 0)::float8
+			FROM apps WHERE id = $1`, app.ID, f.clock.Now()).Scan(&n, &secs); err != nil {
+			t.Fatal(err)
+		}
+		return n, time.Duration(secs * float64(time.Second))
+	}
+	for attempt, wait := range []time.Duration{retryDelay, 2 * retryDelay, 4 * retryDelay} {
+		f.eventually(fmt.Sprintf("cleanup deferred %d times", attempt+1), func() bool {
+			n, left := deferred()
+			return n == attempt+1 && left == wait
+		})
+		f.clock.Advance(wait)
 	}
 }

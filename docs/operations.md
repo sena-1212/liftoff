@@ -101,11 +101,15 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 
 되돌리기: 스위치를 켜기 전에는 서버를 이전 이미지로 되돌려도 된다(마이그레이션은 열·인덱스 추가와 이름 유일 조건 교체다). 켠 뒤에는 이전 서버가 중지한 앱을 다시 살릴 수 있으므로 스위치를 끈 채 앞으로 고쳐 배포한다. 삭제를 마친 이름을 다시 쓴 뒤에는 `0017`의 Down이 실패한다.
 
-오래 끝나지 않는 삭제는 아래로 찾는다. 서버 로그의 `app cleanup deferred`에 남은 경로·컨테이너·이미지·네트워크가 적힌다. 운영자가 앱 이미지에 직접 태그를 붙였거나 그 이미지로 라벨 없는 컨테이너를 띄워 두면 지우지 않고 남으므로, 그 VM에서 태그나 컨테이너를 지우면 다음 시도(최대 5분 뒤)에 끝난다. `waiting for earlier agent commands`는 같은 에이전트가 허락받은 명령의 결과를 아직 보내지 않은 것이다. 에이전트를 재시작하면 다음 차례에 이어 간다.
+오래 끝나지 않는 정리(일시 중지 중인데 계속 응답하는 앱, 끝나지 않는 삭제)는 아래로 찾는다. 서버 로그의 `app cleanup deferred`에 까닭이 적힌다. 간격은 연달아 실패할수록 늘어 최대 5분이다.
+- `app resources remain: ...`: 지운 뒤에도 남은 경로·컨테이너·이미지·네트워크다. 운영자가 앱 이미지에 직접 태그를 붙였거나 그 이미지로 라벨 없는 컨테이너를 띄워 두면 지우지 않고 남는다. 그 VM에서 태그나 컨테이너를 지운다.
+- `retire command ...: outcome unknown: ...`: 에이전트가 지우다 실패한 것이다. 예를 들어 `remove the app network`는 라벨 없는 조사용 컨테이너가 앱 네트워크에 붙어 있을 때 난다. 그 컨테이너를 네트워크에서 떼거나 지운다.
+- `waiting for earlier agent commands`: 같은 에이전트가 허락받은 명령의 결과를 아직 보내지 않은 것이다. 에이전트를 재시작하면 다음 차례에 이어 간다.
 
 ```sql
-SELECT id, name, deleted_at, offline_at, wait_reason, retry_after, removal_attempts FROM apps
-WHERE deleted_at IS NOT NULL AND delete_finished_at IS NULL AND deleted_at < now() - interval '30 minutes';
+SELECT id, name, taken_down_at, deleted_at, offline_at, wait_reason, retry_after, removal_attempts FROM apps
+WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < now() - interval '30 minutes')
+   OR (taken_down_at IS NOT NULL AND offline_at IS NULL AND taken_down_at < now() - interval '30 minutes'));
 ```
 
 ## 다시 배포

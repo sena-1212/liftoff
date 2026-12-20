@@ -109,9 +109,12 @@ func (r *Runner) offline(ctx context.Context, log *slog.Logger, turn queue.Turn,
 	}
 	r.pruneCheckCommands(ctx, log, turn)
 	if err != nil {
-		if ctx.Err() == nil {
-			log.Warn("app cleanup deferred", "error", err)
+		if ctx.Err() != nil {
+			// 종료 신호로 끊긴 것은 실패로 세지 않는다. 서버를 차례로 바꾸는 동안 간격이 늘지 않게 한다.
+			r.release(log, turn, -1, retryDelay, "waiting for app cleanup")
+			return
 		}
+		log.Warn("app cleanup deferred", "error", err)
 		// 연달아 미룬 횟수로 간격을 늘린다. 상한은 접근 확인과 같다.
 		if err := r.Queue.DeferRemoval(context.Background(), turn, retryDelay, 5*time.Minute, "waiting for app cleanup"); err != nil {
 			log.Error("could not release the app turn", "error", err)

@@ -95,8 +95,6 @@ const (
 
 // Turn은 잡은 작업 차례다. 차례를 잡은 동안 그 앱의 배포, 롤백, 확정, 프록시 점검은 이 서버만 한다.
 type Turn struct {
-	// RemovalAttempts는 내림·삭제 정리가 연달아 미뤄진 횟수다(DeferRemoval). 재시도 간격을 정할 때 쓴다.
-	RemovalAttempts int
 	Restoring  bool
 	OwnerID    int64
 	AppID      int64
@@ -142,10 +140,9 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 		UPDATE apps
 		SET generation = generation + 1, turn_holder = $2, turn_expires_at = coalesce($4::timestamptz, now()) + make_interval(secs => $3)
 		WHERE id = $1
-		RETURNING generation, machine_id, name, health_path, port, serving_deployment_id, COALESCE(owner_id,0), restore_wanted,
-		       removal_attempts`,
+		RETURNING generation, machine_id, name, health_path, port, serving_deployment_id, COALESCE(owner_id,0), restore_wanted`,
 		appID, q.owner, q.Lease.Seconds(), q.st.Now()).Scan(&turn.Generation, &turn.MachineID, &turn.AppName,
-		&turn.HealthPath, &turn.Port, &servingID, &turn.OwnerID, &turn.Restoring, &turn.RemovalAttempts); err != nil {
+		&turn.HealthPath, &turn.Port, &servingID, &turn.OwnerID, &turn.Restoring); err != nil {
 		return Turn{}, err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -385,29 +382,29 @@ func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfte
 		SET turn_holder = NULL, turn_expires_at = NULL,
 		    next_check_at = CASE WHEN $4::float8 >= 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $4) ELSE next_check_at END,
 		    retry_after = CASE WHEN $5::float8 > 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $5) ELSE NULL END,
-		    removal_attempts = CASE WHEN $5::float8 > 0 THEN removal_attempts ELSE 0 END,
+		    removal_attempts = CASE WHEN $8 AND $5::float8 <= 0 THEN 0 ELSE removal_attempts END,
 		    wait_reason = NULLIF($6, '')
 		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
-		turn.AppID, turn.Generation, q.owner, nextCheck.Seconds(), retryAfter.Seconds(), waitReason, q.st.Now())
+		turn.AppID, turn.Generation, q.owner, nextCheck.Seconds(), retryAfter.Seconds(), waitReason, q.st.Now(),
+		turn.Purpose == PurposeOffline)
 	return err
 }
 
-// DeferRemoval은 내림·삭제 정리를 마치지 못한 차례를 놓고 다시 시도할 때를 정한다. 간격은 연달아 미룬 횟수마다
-// first에서 두 배씩 늘어 most에서 멈춘다. 정리를 마치고 ReleaseTurn으로 놓거나 새 요청을 받으면 횟수는 0이 된다.
+// DeferRemoval은 내림·삭제 정리를 마치지 못한 offline 차례를 놓고 다시 시도할 때를 정한다. 간격은 연달아 미룬 횟수마다
+// first에서 두 배씩 늘어 most에서 멈춘다. 횟수는 offline 차례를 미루지 않고 놓거나(정리를 마침) 새 요청을 받을 때만
+// 0이 된다. 그 사이의 확정 차례(허락 뒤 실패한 retire를 닫는 것)는 횟수를 그대로 둔다. 간격은 갱신하는 문장에서
+// 지금 횟수로 계산해, 차례 도중에 들어온 새 요청이 되돌린 횟수를 옛 값으로 덮지 않는다.
 func (q *Queue) DeferRemoval(ctx context.Context, turn Turn, first, most time.Duration, waitReason string) error {
-	delay := most
-	if turn.RemovalAttempts < 30 {
-		delay = min(first<<turn.RemovalAttempts, most)
-	}
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	_, err := q.pool.Exec(ctx, `
 		UPDATE apps
 		SET turn_holder = NULL, turn_expires_at = NULL,
-		    retry_after = coalesce($5::timestamptz, now()) + make_interval(secs => $4::float8),
-		    removal_attempts = removal_attempts + 1, wait_reason = NULLIF($6, '')
+		    retry_after = coalesce($5::timestamptz, now())
+		                  + make_interval(secs => LEAST($4::float8 * power(2, LEAST(removal_attempts, 30)), $6::float8)),
+		    removal_attempts = removal_attempts + 1, wait_reason = NULLIF($7, '')
 		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
-		turn.AppID, turn.Generation, q.owner, delay.Seconds(), q.st.Now(), waitReason)
+		turn.AppID, turn.Generation, q.owner, first.Seconds(), q.st.Now(), most.Seconds(), waitReason)
 	return err
 }
 
