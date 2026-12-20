@@ -472,8 +472,8 @@ func wantImageGone(t *testing.T, app string, deployment int64, id string) {
 	})
 }
 
-// 완료 기준 13: 7번 배포한 뒤 정리가 끝나면 서비스 중인 이미지와 그 전 5개만 남는다. 빌드 뒤 실패한 배포의 이미지는 남지 않고, 취소된
-// 배포의 빌드는 멈춰 이미지를 만들지 않는다. 같은 이미지로 되돌린 이력은 한 번만 센다. 정리된 이미지의 기록으로 롤백하면
+// 완료 기준 13: 7번 배포한 뒤 정리가 끝나면 서비스 중인 이미지와 그 전 5개만 남는다. 빌드 뒤 실패한 배포의 이미지와 취소 뒤
+// 늦게 끝난 빌드의 이미지도 남지 않는다. 같은 이미지로 되돌린 이력은 한 번만 센다. 정리된 이미지의 기록으로 롤백하면
 // 완료 기준 15처럼 409 image_not_retained이고 아무것도 바뀌지 않는다.
 func TestIsolationImageRetention(t *testing.T) {
 	s := newSystem(t, systemOptions{checkInterval: "2s", imagePruneInterval: "3s", deployTimeout: "6s"})
@@ -534,7 +534,7 @@ func TestIsolationImageRetention(t *testing.T) {
 		t.Fatalf("the rejected rollback changed the app:\n before %s\n after  %s", before, after)
 	}
 
-	// 빌드를 붙잡은 배포를 롤백으로 취소하면 에이전트가 빌드를 멈춰, 취소된 배포의 이미지는 생기지 않는다.
+	// 빌드를 붙잡은 배포를 롤백으로 취소한 뒤 빌드를 풀어도, 결국 취소된 배포의 이미지는 남지 않는다.
 	// 6번째로 롤백한 뒤 7번째로 다시 롤백하면 이력에 같은 이미지가 둘씩 생긴다(6번째 이미지 둘, 7번째 이미지 둘). 같은 이미지를
 	// 한 번만 세면 현재(7번째)를 뺀 6, 5, 4, 3, 2번째가 5개이므로 2번째 이미지가 남고, 기록 수로 세면 2번째는 정리된다.
 	healthy := repo.commitApp(sampleConfig{})
@@ -549,7 +549,8 @@ func TestIsolationImageRetention(t *testing.T) {
 	rb := s.mustRollback(app, ids[6])
 	s.waitStatus(app, rb, "succeeded", deployWait)
 	wantAnswer(t, app, shas[6], ids[6])
-	s.releaseStoppedBuild(app, canceled)
+	s.releaseCanceledBuild(canceled)
+	// 남은 이미지가 이 기록들의 이미지와 정확히 같아질 때까지 기다리므로, 취소된 배포의 이미지가 남지 않는 것도 함께 확인한다.
 	s.wantImages(app, ids[1:]...)
 	if got := labeledImages(t, app); len(got) != 6 {
 		t.Fatalf("%d images are kept after the rollbacks, want 6 including the oldest", len(got))

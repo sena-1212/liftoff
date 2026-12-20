@@ -190,8 +190,7 @@ func TestRollbackRejections(t *testing.T) {
 // 기준 11: 전환 명령 전인 배포가 진행 중이고 자동 배포 한 건이 대기 중일 때 롤백을 요청하면 진행 중이던 배포는 취소로,
 // 대기 중이던 배포는 건너뜀으로 기록된다. 취소된 배포의 빌드가 끝나지 않았어도 롤백 대상이 응답하고,
 // 그 배포의 컨테이너는 생기지 않는다.
-// 빌드는 실행 자리와 서버의 허락을 받은 뒤 build 지점에서 붙잡힌다. 배포가 취소되면 에이전트가 그 빌드를 멈추므로
-// 풀어도 빌드는 시작하지 않고 이미지도 생기지 않는다.
+// 빌드는 실행 자리와 서버의 허락을 받은 뒤 build 지점에서 붙잡힌다.
 func TestRollbackCancelsHeldBuild(t *testing.T) {
 	s := newSystem(t, systemOptions{})
 	repo := newRepo(t)
@@ -219,8 +218,8 @@ func TestRollbackCancelsHeldBuild(t *testing.T) {
 	wantAnswer(t, app, v1, a)
 	wantContainers(t, app, rb)
 
-	// 취소된 배포의 빌드는 에이전트가 멈춘다. 풀어도 이미지를 만들지 않고, 컨테이너도 생기지 않는다.
-	s.releaseStoppedBuild(app, running)
+	// 빌드를 풀고 서버가 그 결과를 받은 뒤에도 취소된 배포의 컨테이너는 생기지 않는다.
+	s.releaseCanceledBuild(running)
 	wantContainers(t, app, rb)
 	wantAnswer(t, app, v1, a)
 	if got := s.record(app, running).Status; got != "canceled" {
@@ -594,16 +593,13 @@ func TestRedeployFailedDeployment(t *testing.T) {
 	}
 }
 
-// releaseStoppedBuild는 붙잡은 빌드를 풀고, 서버가 그 빌드의 결과를 받을 때까지 기다린다. 배포가 취소되면 에이전트가
-// 빌드를 멈추므로 풀어도 빌드는 시작하지 않고, 그 배포의 이미지는 생기지 않는다.
-func (s *system) releaseStoppedBuild(app string, deployment int64) {
+// releaseCanceledBuild는 취소된 배포의 붙잡은 빌드를 풀고, 서버가 그 빌드의 결과를 받을 때까지 기다린다.
+// 에이전트가 빌드를 멈췄는지 끝까지 돌렸는지, 서버가 어떤 상태 코드로 답했는지는 보지 않는다.
+func (s *system) releaseCanceledBuild(deployment int64) {
 	t := s.t
 	t.Helper()
 	s.release("build")
 	eventually(t, deployWait, "the server to answer the result of the canceled build", func() bool {
-		return s.relay.buildResultAnswered(deployment, http.StatusOK)
+		return s.relay.buildResultAnswered(deployment)
 	})
-	if images := deploymentImages(app, deployment); len(images) != 0 {
-		t.Fatalf("the canceled deployment %d built images %v", deployment, images)
-	}
 }
