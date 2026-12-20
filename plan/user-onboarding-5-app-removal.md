@@ -15,7 +15,7 @@
 - `internal/store/migrations/0017_app_removal.sql`(새 파일)
 - `internal/store/apps.go`, `internal/store/deployments.go`, `internal/store/*_test.go`
 - `internal/queue/requests.go`, `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go`
-- `internal/protocol/protocol.go`, `internal/agent/agent_test.go`, `internal/agent/client_test.go`, `internal/api/agent.go`, `internal/api/buildcancel_test.go`, `internal/store/migrations/0019_started_commands.sql`
+- `internal/protocol/protocol.go`, `internal/agent/agent_test.go`, `internal/agent/client_test.go`, `internal/agent/grant_test.go`, `internal/api/agent.go`, `internal/api/buildcancel_test.go`, `internal/store/migrations/0019_started_commands.sql`
 - `internal/store/migrations/0018_external_build_start.sql`, `internal/queue/offline.go`, `internal/queue/queue.go`, `internal/queue/turn.go`, `internal/remote/offline.go`, `internal/agent/agent.go`, `internal/protocol/protocol.go`, `internal/dockerrt/pull.go`, `internal/dockerrt/runtime.go`(4번)
 - `internal/remote/remote.go`, `internal/remote/runner.go`, `internal/remote/queue.go`, `internal/remote/*_test.go`, `internal/remote/*_db_test.go`
 - `internal/agent/agent.go`, `internal/agent/retire.go`(새 파일), `internal/agent/retire_test.go`(새 파일), `cmd/liftoff-agent/main.go`
@@ -222,7 +222,7 @@ e2e
 ## 결정·메모
 - 경로 삭제도 전환처럼 실행 전에 Docker exec 핸들을 허락과 함께 기록한다. 결과가 불명확하거나 에이전트가 바뀌면 기존 settle이 핸들로 종료를 확인한 뒤에만 복원·재정리·이름 해제를 진행한다. 같은 에이전트가 실행 중이면 컨테이너 정리까지 기다린다.
 - 운영자 API는 이름으로 앱을 가리키며, 같은 이름 재생성 직후의 재전송은 막지 않는다. 화면의 변경 요청은 불변 ID로 구분한다.
-- 내림·삭제의 취소 경계는 전환 실행 허락이다. 폴링에서 실행 중인 취소 대상 빌드를 반복해서 알린다. 같은 인스턴스의 started 명령은 종료 결과를 기다리며, 에이전트는 서버가 일시 오류에서 회복할 때까지 결과를 다시 보낸다. 수신은 명령 ID별로 멱등이고 에이전트 종료 때만 전송 유예를 제한한다.
+- 내림·삭제의 취소 경계는 전환 실행 허락이다. 폴링에서 실행 중인 취소 대상 빌드를 반복해서 알린다. 같은 인스턴스의 started 명령은 종료 결과를 기다리며, 에이전트는 서버가 일시 오류에서 회복할 때까지 결과를 다시 보낸다. 수신은 명령 ID별로 멱등이고 에이전트 종료 때만 전송 유예를 제한한다. 첫 허락 응답을 잃은 뒤 거절되면 실행하지 않았다고 보고한다.
 - 내림·삭제는 상태를 DB에 적고, 그 앱의 차례를 잡은 Runner가 실제 상태를 맞춘다(Kubernetes 컨트롤러처럼 바라는 상태를 맞추는 방식). 요청 핸들러는 에이전트를 부르지 않으므로, 서버가 멈춰도 다른 서버가 이어 한다.
 - 앱 행은 지우지 않는다. 배포·명령 기록이 앱을 참조하고, 감사 기록도 남는다. 대신 이름 유일성을 삭제가 끝나지 않은 앱의 부분 인덱스로 바꾸고, 예약 검사와 삭제 완료는 이름 단위 잠금으로 순서를 맞춘다.
 - 삭제한 이름은 삭제가 끝난 뒤 7일 동안 같은 주인만 쓴다(사용자 결정, 2026-12-20). 다른 주인이 삭제한 주소를 가져가지 못하게 막는 방법은 서비스마다 다르다(Azure는 이름 예약, Heroku·GitLab Pages는 고유 주소, S3는 경고만). 기간은 일반 관례가 없어 제품 결정으로 정했다. 30일은 길다고 봤고, 주말이나 휴가 중에 실수로 지운 주인이 되찾을 시간을 주려고 1일 대신 7일로 했다.

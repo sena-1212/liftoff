@@ -284,3 +284,28 @@ func TestSweepStopsWaitingForRereadAtGrantWindow(t *testing.T) {
 		}
 	})
 }
+
+// 첫 허락 응답이 유실된 사이 세대가 바뀌면 두 번째 요청은 거절된다.
+// 서버가 첫 허락을 기록했을 수 있으므로 실행하지 않았다는 결과를 보낸다.
+type revokedGrantServer struct{ *fakeServer }
+
+func (s *revokedGrantServer) Grant(ctx context.Context, id string, req protocol.GrantRequest) (protocol.GrantResponse, error) {
+	resp, err := s.fakeServer.Grant(ctx, id, req)
+	if resp.Granted {
+		s.granted = false
+		return protocol.GrantResponse{}, io.ErrUnexpectedEOF
+	}
+	return resp, err
+}
+
+func TestLostGrantThenDeniedReportsNotStarted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &revokedGrantServer{newFakeServer(true)}
+		runtime, proxy := retireMachine()
+		a := retireAgent(s, runtime, proxy)
+		a.execute(t.Context(), command(t, "retire", protocol.KindRetire, protocol.RetirePayload{AppName: "blog", AppID: 7}))
+		if got := s.results["retire"]; got.Outcome != protocol.OutcomeFailed || len(proxy.removed) > 0 {
+			t.Fatalf("result = %+v, removed = %v", got, proxy.removed)
+		}
+	})
+}

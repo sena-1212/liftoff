@@ -795,6 +795,10 @@ func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.R
 		case <-time.After(grantRetryDelay):
 		}
 		resp, err = ask()
+		// 앞선 허락이 서버에 남아 있을 수 있다. 실행하지 않았다고 알려 그 명령을 닫는다.
+		if err == nil && !resp.Granted {
+			return false, deploy.Failf("not started: permission denied after a lost response")
+		}
 	}
 	if err != nil {
 		return false, deploy.Failf("not started: could not ask the server for permission: %v", err)
