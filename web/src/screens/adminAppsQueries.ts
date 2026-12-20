@@ -39,8 +39,10 @@ export function useChangeApp(callbacks: {
       action.type === 'takedown'
         ? takeDownApp(action.target, action.reason)
         : restoreApp(action.target),
-    onSuccess: (changed: AdminApp) => {
+    onSuccess: async (changed: AdminApp) => {
       // 목록을 다시 읽다 실패해도 바뀐 상태가 보이고, 처리 중이면 계속 다시 읽는다.
+      // 요청 전에 출발한 조회가 늦게 도착해 이 상태를 덮지 않게 먼저 멈춘다.
+      await client.cancelQueries({ queryKey: ['admin', 'apps'] });
       client.setQueriesData<AdminAppPage>({ queryKey: ['admin', 'apps'] }, (page) =>
         replaceApp(page, changed),
       );

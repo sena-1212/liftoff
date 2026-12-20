@@ -28,7 +28,11 @@ export function DeleteAppDialog({ app, isOpen, onOpenChange, onDeleted }: Delete
     mutationFn: () => deleteApp(app),
     onSuccess: async (deleted) => {
       // 뒤이은 목록 조회가 실패해도 삭제 중으로 보이고, 삭제 중인 앱이므로 계속 다시 읽는다.
+      // 삭제 전에 출발한 조회가 늦게 도착해 이 상태를 덮지 않게 먼저 멈춘다.
+      await client.cancelQueries({ queryKey: appsQuery.queryKey });
       client.setQueryData(appsQuery.queryKey, (apps) => replaceApp(apps, deleted));
+      // 초점은 화면 제목으로 옮기므로, 접수된 것은 알림으로 따로 알린다.
+      toast({ body: `${app.name} 앱을 삭제하고 있습니다.` });
       await closeDialog(dialog.current, close);
       onDeleted();
     },

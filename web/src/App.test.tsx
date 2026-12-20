@@ -2637,6 +2637,7 @@ describe('내 앱의 내림과 삭제', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     const title = await heading('앱');
     await waitFor(() => expect(document.activeElement).toBe(title));
+    await screen.findAllByText('my-app 앱을 삭제하고 있습니다.');
   });
 
   test('닫고 다시 열면 입력했던 이름은 지워져 있다', async () => {
