@@ -20,10 +20,10 @@ type DeploymentRequests interface {
 	TakeDown(ctx context.Context, appID int64, reason string, by, version int64) error
 	Restore(ctx context.Context, appID, version int64) (*int64, error)
 	Delete(ctx context.Context, appID, ownerID int64) error
-	RequestRollback(ctx context.Context, appID, targetID int64) (int64, error)
-	ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool) (*int64, error)
-	RequestDeployLatest(ctx context.Context, appID int64) (int64, bool, error)
-	RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, bool, error)
+	RequestRollback(ctx context.Context, appID, targetID int64, conditions ...queue.AppCondition) (int64, error)
+	ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool, conditions ...queue.AppCondition) (*int64, error)
+	RequestDeployLatest(ctx context.Context, appID int64, conditions ...queue.AppCondition) (int64, bool, error)
+	RequestRedeploy(ctx context.Context, appID, sourceID int64, conditions ...queue.AppCondition) (int64, bool, error)
 }
 
 type rollbackRequest struct {
@@ -112,11 +112,11 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "deployment_id is required")
 		return
 	}
-	app, ok := s.loadApp(w, r)
+	app, ok := s.actionApp(w, r)
 	if !ok {
 		return
 	}
-	id, err := s.requests.RequestRollback(r.Context(), app.ID, req.DeploymentID)
+	id, err := s.requests.RequestRollback(r.Context(), app.ID, req.DeploymentID, queue.AppCondition{Name: app.Name})
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
@@ -131,11 +131,11 @@ func (s *Server) handleResumeAutoDeploy(w http.ResponseWriter, r *http.Request) 
 	if !decodeOptionalBody(w, r, &req) {
 		return
 	}
-	app, ok := s.loadApp(w, r)
+	app, ok := s.actionApp(w, r)
 	if !ok {
 		return
 	}
-	id, err := s.requests.ResumeAutoDeploy(r.Context(), app.ID, req.DeployLatest)
+	id, err := s.requests.ResumeAutoDeploy(r.Context(), app.ID, req.DeployLatest, queue.AppCondition{Name: app.Name})
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
@@ -153,11 +153,11 @@ func (s *Server) handleDeployLatest(w http.ResponseWriter, r *http.Request) {
 	if !decodeOptionalBody(w, r, &struct{}{}) {
 		return
 	}
-	app, ok := s.loadApp(w, r)
+	app, ok := s.actionApp(w, r)
 	if !ok {
 		return
 	}
-	id, paused, err := s.requests.RequestDeployLatest(r.Context(), app.ID)
+	id, paused, err := s.requests.RequestDeployLatest(r.Context(), app.ID, queue.AppCondition{Name: app.Name})
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
@@ -173,11 +173,11 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "deployment_not_found", "the app has no such deployment")
 		return
 	}
-	app, ok := s.loadApp(w, r)
+	app, ok := s.actionApp(w, r)
 	if !ok {
 		return
 	}
-	id, paused, err := s.requests.RequestRedeploy(r.Context(), app.ID, sourceID)
+	id, paused, err := s.requests.RequestRedeploy(r.Context(), app.ID, sourceID, queue.AppCondition{Name: app.Name})
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return

@@ -24,7 +24,7 @@
 - `internal/deploy/deploy.go`, `internal/deploy/deploytest/fake.go`
 - `internal/awsbuild/awsbuild.go`, `internal/awsbuild/builder.go`, `internal/awsbuild/ecr.go`, `internal/awsbuild/*_test.go`
 - `internal/api/adminapps.go`, `internal/api/adminapps_test.go`(새 파일)
-- `internal/api/userapps.go`, `internal/api/userapps_test.go`, `internal/api/session.go`, `internal/api/api.go`, `internal/api/actions.go`
+- `internal/api/userapps.go`, `internal/api/userapps_test.go`, `internal/api/session.go`, `internal/api/api.go`, `internal/api/actions.go`, `internal/api/apps.go`, `internal/api/apps_test.go`, `internal/api/api_test.go`
 - `cmd/liftoff-server/main.go`
 
 e2e
@@ -150,10 +150,10 @@ e2e
   - 사용자 API
     - `DELETE /api/apps/{name}?id={id}`는 202와 바뀐 `App`을 돌려준다. 이름과 ID가 같은 앱을 가리키지 않으면 404다.
     - 새 `requireOwner`는 승인됐거나 승인이 취소된 사용자를 통과시킨다(관리자 규칙은 `EffectiveStatus` 그대로). `GET /api/apps`, `GET /api/apps/{name}`, `DELETE`가 이것을 쓴다. `POST /api/apps`는 `requireApproved` 그대로다.
-  - 운영자 API는 차단 오류를 409 `app_taken_down`·`app_deleting`으로 답한다. 삭제가 끝난 앱은 404다.
+  - 운영자 API는 차단 오류를 409 `app_taken_down`·`app_deleting`으로 답한다. 삭제가 끝난 앱은 404다. `GET /apps/{name}`은 앱 ID를 돌려주며, PATCH와 네 배포 요청에 선택으로 보낸 `?id=`가 다른 앱을 가리키면 404 `app_not_found`다.
   - 기능 스위치 `LIFTOFF_APP_REMOVAL_ENABLED`(기본 꺼짐): 꺼져 있으면 세 변경 API는 404다. 모든 서버·에이전트를 바꾼 뒤 켠다(8번).
   - 내림 이유는 앞뒤 공백을 지운다. 비었거나 길이 상한을 넘으면 400 `invalid_reason`이다. 상한은 유니코드 문자 512개다.
-  - 파일: `internal/api/adminapps.go`, `internal/api/adminapps_test.go`, `internal/api/userapps.go`, `internal/api/userapps_test.go`, `internal/api/session.go`, `internal/api/api.go`, `internal/api/actions.go`, `cmd/liftoff-server/main.go`
+  - 파일: `internal/api/adminapps.go`, `internal/api/adminapps_test.go`, `internal/api/userapps.go`, `internal/api/userapps_test.go`, `internal/api/session.go`, `internal/api/api.go`, `internal/api/actions.go`, `internal/api/apps.go`, `internal/api/apps_test.go`, `internal/api/api_test.go`, `internal/store/apps.go`, `internal/queue/requests.go`, `docs/operations.md`, `cmd/liftoff-server/main.go`
   - 확인: `make test PKG=./internal/api/`
     - 아래 `API 계약`의 상태별 시험
     - 같은 DB를 쓰는 서버 두 개로 기준 7·8·12~15·18·20·22·24
@@ -221,7 +221,7 @@ e2e
 
 ## 결정·메모
 - 경로 삭제도 전환처럼 실행 전에 Docker exec 핸들을 허락과 함께 기록한다. 결과가 불명확하거나 에이전트가 바뀌면 기존 settle이 핸들로 종료를 확인한 뒤에만 복원·재정리·이름 해제를 진행한다. 같은 에이전트가 실행 중이면 컨테이너 정리까지 기다린다.
-- 운영자 API는 이름으로 앱을 가리키며, 같은 이름 재생성 직후의 재전송은 막지 않는다. 화면의 변경 요청은 불변 ID로 구분한다.
+- 운영자 API의 설정 변경과 네 배포 요청은 이름에 선택적으로 `?id=`를 붙인다(사용자 결정, 2026-12-20). 조회에서 받은 앱 ID를 보내면 변경 트랜잭션에서 이름과 ID가 모두 일치해야 한다. 생략하면 기존처럼 이름으로 가리킨다. 사용자 삭제는 계속 ID가 필수다.
 - 내림·삭제의 취소 경계는 전환 실행 허락이다. 폴링에서 실행 중인 취소 대상 빌드를 반복해서 알린다. 같은 인스턴스의 started 명령은 종료 결과를 기다리며, 에이전트는 서버가 일시 오류에서 회복할 때까지 결과를 다시 보낸다. 수신은 명령 ID별로 멱등이고 에이전트 종료 때만 전송 유예를 제한한다. 첫 허락 응답을 잃은 뒤 거절되면 실행하지 않았다고 보고한다.
 - 내림·삭제는 상태를 DB에 적고, 그 앱의 차례를 잡은 Runner가 실제 상태를 맞춘다(Kubernetes 컨트롤러처럼 바라는 상태를 맞추는 방식). 요청 핸들러는 에이전트를 부르지 않으므로, 서버가 멈춰도 다른 서버가 이어 한다.
 - 앱 행은 지우지 않는다. 배포·명령 기록이 앱을 참조하고, 감사 기록도 남는다. 대신 이름 유일성을 삭제가 끝나지 않은 앱의 부분 인덱스로 바꾸고, 예약 검사와 삭제 완료는 이름 단위 잠금으로 순서를 맞춘다.
@@ -238,7 +238,7 @@ e2e
 - 배포 중인 앱은 허락받은 명령이 끝날 때까지 기다리므로 늦게 내려간다. 명령의 실행 시간 외에도 에이전트 재연결과 결과 재전송, 프록시 호출 확정이 필요해 최대 지연을 보장하지 않는다. 정리 실패는 접수 후 경과 시간에 기본 재시도 간격을 더해 최대 5분까지 미룬다. 삭제 완료 시 해당 앱의 종료된 유지보수 명령도 지운다.
 - 5번 구현에서 정한 것
   - 내림 이유는 1~512자로 제한한다(사용자 결정, 2026-12-20). 확인한 사례는 Discord 감사 로그 512자와 Twitch 차단 사유 500자뿐이고, GitHub·GitLab·Mastodon은 상한을 문서에 두지 않는다. 공백을 다듬고 PostgreSQL text에 넣을 수 없는 NUL도 거절한다.
-  - 네 운영자 요청은 이미 `actions.go`의 오류 처리를 함께 쓰므로 `apps.go` 변경은 없다. 변경 직후 삭제가 끝나도 같은 ID로 응답하도록 삭제 접수 뒤에도 `AdminAppByID`를 쓰고 주인에게는 사용자 표시 필드만 보낸다.
+  - 운영자 변경 요청의 ID 불일치는 사용자 삭제와 같은 오류 응답을 쓴다. 변경 직후 삭제가 끝나도 같은 ID로 응답하도록 삭제 접수 뒤에도 `AdminAppByID`를 쓰고 주인에게는 사용자 표시 필드만 보낸다.
 - 1번 구현에서 정한 것
   - 이름 예약 검사가 앱을 만들 때마다 같은 이름의 삭제가 끝난 앱을 찾으므로 인덱스 `apps_deleted_name_idx (name) WHERE delete_finished_at IS NOT NULL`을 더했다.
   - 상한에 드는 앱 수는 `UserApp.CountsTowardLimit`로 앱마다 돌려준다. `ListUserApps`의 모양을 바꾸지 않고, API(5번)가 이 값을 세어 `count`로 답한다.

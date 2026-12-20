@@ -35,6 +35,7 @@ var (
 
 // lockedApp은 lockAppRow가 잠그면서 읽은 앱 행이다.
 type lockedApp struct {
+	name           string
 	servingID      *int64
 	proxyMismatch  bool
 	ownerID        *int64 // 운영자 앱이면 nil
@@ -62,23 +63,34 @@ func (a lockedApp) blocked() error {
 func lockAppRow(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) {
 	var a lockedApp
 	err := tx.QueryRow(ctx, `
-		SELECT a.serving_deployment_id, a.proxy_mismatch, a.owner_id, a.taken_down_at IS NOT NULL, a.deleted_at IS NOT NULL,
+		SELECT a.name, a.serving_deployment_id, a.proxy_mismatch, a.owner_id, a.taken_down_at IS NOT NULL, a.deleted_at IS NOT NULL,
 		       a.removal_version, a.restore_deployment_id, `+store.SQLAppDeployable+`
 		FROM apps a WHERE a.id = $1 AND a.delete_finished_at IS NULL FOR NO KEY UPDATE`,
-		appID).Scan(&a.servingID, &a.proxyMismatch, &a.ownerID, &a.takenDown, &a.deleting, &a.removalVersion, &a.restoreID, &a.deployable)
+		appID).Scan(&a.name, &a.servingID, &a.proxyMismatch, &a.ownerID, &a.takenDown, &a.deleting, &a.removalVersion, &a.restoreID, &a.deployable)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return lockedApp{}, store.ErrNotFound
 	}
 	return a, err
 }
 
+// AppCondition은 배포를 접수할 때 잠근 앱이 만족해야 하는 조건이다.
+// 이름으로 받은 요청은 그 이름이 여전히 같은 앱 ID를 가리켜야 한다.
+type AppCondition struct {
+	Name string
+}
+
 // lockDeployable은 앱 행을 잠그고 배포를 받을 수 있는 앱인지 본다. 내린 앱이면 ErrTakenDown, 삭제 중이면 ErrDeleting이다.
 // 배포를 만드는 네 접수(최신 배포, 롤백, 재개, 다시 배포)가 모두 이것으로 시작한다. push 접수와 시작(startNext)도 같은
 // 조건(store.SQLAppDeployable)을 본다.
-func lockDeployable(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) {
+func lockDeployable(ctx context.Context, tx pgx.Tx, appID int64, conditions []AppCondition) (lockedApp, error) {
 	app, err := lockAppRow(ctx, tx, appID)
 	if err != nil {
 		return lockedApp{}, err
+	}
+	for _, condition := range conditions {
+		if app.name != condition.Name {
+			return lockedApp{}, store.ErrNotFound
+		}
 	}
 	return app, app.blocked()
 }
@@ -93,13 +105,13 @@ func hasUnfinishedRollback(ctx context.Context, tx pgx.Tx, appID int64) (bool, e
 }
 
 // RequestDeployLatest는 등록한 브랜치의 최신 커밋을 배포하도록 접수한다. 커밋은 빌드에서 정한다.
-func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64) (int64, bool, error) {
+func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64, conditions ...AppCondition) (int64, bool, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := lockDeployable(ctx, tx, appID); err != nil {
+	if _, err := lockDeployable(ctx, tx, appID, conditions); err != nil {
 		return 0, false, err
 	}
 	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
@@ -130,13 +142,13 @@ func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64) (int64, bo
 // 아직 전환 명령을 만들지 않은 진행 중 기록은 취소로 바꾼다. 취소할 때 세대를 올리므로 취소된 실행은
 // 더는 명령을 만들거나 기록을 바꿀 수 없다. 전환 명령 생성도 같은 앱 행 잠금 안에서 세대를 확인하므로,
 // 취소와 전환 명령 가운데 먼저 잠근 쪽만 이긴다.
-func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64) (int64, error) {
+func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, conditions ...AppCondition) (int64, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	app, err := lockDeployable(ctx, tx, appID)
+	app, err := lockDeployable(ctx, tx, appID, conditions)
 	if err != nil {
 		return 0, err
 	}
@@ -265,13 +277,13 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64) (int
 // 가장 나중에 받은 push의 커밋으로 새 자동 배포를 만든다. 더 나중에 접수된 최신 배포가 대기·진행·확인 중이거나
 // 성공했다면 새 배포 없이 재개한다. 새 배포를 만들었으면 그 기록의 ID를 돌려준다.
 // push 접수와 같은 앱 행 잠금을 쓰므로, 동시에 도착한 push는 건너뜀과 배포 중 하나로만 기록된다.
-func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool) (*int64, error) {
+func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool, conditions ...AppCondition) (*int64, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := lockDeployable(ctx, tx, appID); err != nil {
+	if _, err := lockDeployable(ctx, tx, appID, conditions); err != nil {
 		return nil, err
 	}
 	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
@@ -335,13 +347,13 @@ func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest 
 // 앞선 작업이 있어도 받아 대기시키며, push·최신 배포와 같은 앱 행 잠금 안에서 이전 대기 기록을 건너뜀으로 바꿔
 // 앱마다 가장 나중 요청 하나만 대기한다. 끝나지 않은 롤백이 있으면 최신 배포와 같이 거절한다.
 // 자동 배포가 멈춰 있어도 만들며, 멈춤은 그대로다. 접수와 같은 앱 행 잠금 안에서 읽은 멈춤 여부를 함께 돌려준다.
-func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, bool, error) {
+func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, conditions ...AppCondition) (int64, bool, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := lockDeployable(ctx, tx, appID); err != nil {
+	if _, err := lockDeployable(ctx, tx, appID, conditions); err != nil {
 		return 0, false, err
 	}
 	var (

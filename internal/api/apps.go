@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,6 +66,7 @@ type updateAppRequest struct {
 }
 
 type appResponse struct {
+	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	RepoURL    string `json:"repo_url"`
 	Branch     string `json:"branch"`
@@ -98,6 +101,7 @@ func (s *Server) toAppResponse(a store.App) appResponse {
 		container = &containerResponse{Name: c.Name, State: c.State, CheckedAt: c.CheckedAt, RestartAttemptedAt: c.RestartAt}
 	}
 	return appResponse{
+		ID:               a.ID,
 		Name:             a.Name,
 		RepoURL:          a.RepoURL,
 		Branch:           a.Branch,
@@ -243,16 +247,48 @@ func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	expected, ok := operatorAppID(w, r)
+	if !ok {
+		return
+	}
+	in.ExpectedID = expected
 	app, err := s.store.UpdateApp(r.Context(), r.PathValue("name"), in)
-	if errors.Is(err, store.ErrNotFound) {
+	if expected == nil && errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "app_not_found", fmt.Sprintf("no app named %q", r.PathValue("name")))
 		return
 	}
 	if err != nil {
-		s.internalError(w, r, err)
+		s.writeActionError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.toAppResponse(app))
+}
+
+// operatorAppID는 id가 생략됐을 때만 이름으로 변경하도록 한다.
+// 잘못된 이스케이프가 있는 id도 생략으로 처리하지 않도록 쿼리 파싱 오류를 확인한다.
+func operatorAppID(w http.ResponseWriter, r *http.Request) (*int64, bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err == nil && !query.Has("id") {
+		return nil, true
+	}
+	id, parseErr := strconv.ParseInt(query.Get("id"), 10, 64)
+	if err != nil || len(query["id"]) != 1 || parseErr != nil || id <= 0 {
+		writeError(w, 404, "app_not_found", "no such app")
+		return nil, false
+	}
+	return &id, true
+}
+
+// actionApp은 요청이 가리키는 ID와 이름을 접수에 넘긴다. 둘의 일치 여부는 앱 행을 잠근 큐에서 확인한다.
+func (s *Server) actionApp(w http.ResponseWriter, r *http.Request) (store.App, bool) {
+	id, ok := operatorAppID(w, r)
+	if !ok {
+		return store.App{}, false
+	}
+	if id == nil {
+		return s.loadApp(w, r)
+	}
+	return store.App{ID: *id, Name: r.PathValue("name")}, true
 }
 
 // loadApp은 경로의 이름으로 앱을 찾는다. 없으면 404를 쓰고 false를 돌려준다.

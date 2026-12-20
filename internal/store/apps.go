@@ -57,6 +57,8 @@ type NewApp struct {
 
 // AppUpdate는 앱 수정 요청이다. nil인 값은 바꾸지 않고, 0은 정하지 않은 상태로 되돌린다.
 type AppUpdate struct {
+	// ExpectedID가 있으면 같은 이름으로 다시 만든 앱에는 적용하지 않는다.
+	ExpectedID           *int64
 	DeployTimeoutSeconds *int
 	StopTimeoutSeconds   *int
 }
@@ -169,9 +171,9 @@ func (s *Store) UpdateApp(ctx context.Context, name string, in AppUpdate) (App, 
 		UPDATE apps SET
 			deploy_timeout_seconds = CASE WHEN $2::integer IS NULL THEN deploy_timeout_seconds ELSE NULLIF($2::integer, 0) END,
 			stop_timeout_seconds   = CASE WHEN $3::integer IS NULL THEN stop_timeout_seconds ELSE NULLIF($3::integer, 0) END
-		WHERE name = $1 AND delete_finished_at IS NULL
+		WHERE name = $1 AND delete_finished_at IS NULL AND ($4::bigint IS NULL OR id = $4)
 		RETURNING `+appColumns,
-		name, in.DeployTimeoutSeconds, in.StopTimeoutSeconds))
+		name, in.DeployTimeoutSeconds, in.StopTimeoutSeconds, in.ExpectedID))
 }
 
 var ErrAppLimit = errors.New("store: app limit reached")

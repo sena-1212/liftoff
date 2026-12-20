@@ -16,6 +16,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/api"
 	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
@@ -196,5 +197,101 @@ func TestCreateAppRejectsTrailingData(t *testing.T) {
 	// 뒤에 공백만 있는 본문은 받는다.
 	if status, resp := postJSON(t, srv.URL+"/apps", app+"\n  "); status != http.StatusCreated {
 		t.Fatalf("trailing whitespace: status = %d, body = %v, want 201", status, resp)
+	}
+}
+
+// 운영자 요청을 재전송해도 삭제하기 전에 읽은 ID로는 새 앱의 설정과 배포를 바꾸지 못한다.
+func TestOperatorAppID(t *testing.T) {
+	ctx := t.Context()
+	st, _ := storetest.New(t)
+	srv := newEnabledDeployLatestServer(st, slog.New(slog.DiscardHandler))
+	defer srv.Close()
+	owner, err := st.SignInUser(ctx, 1, "owner", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(name string) store.UserApp {
+		t.Helper()
+		app, err := st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: name, Branch: "main", Port: 8080}, OwnerID: owner.ID, RepoID: 1, InstallationID: 2, FullName: "o/r"}, sha1, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
+	url := srv.URL + "/apps/blog"
+	old := create("blog")
+	if status, body := get(t, url); status != 200 || body["id"] != float64(old.ID) {
+		t.Errorf("read app: %d %v", status, body)
+	}
+	q := queue.New(st, "other")
+	if err := q.Delete(ctx, old.ID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, "UPDATE apps SET offline_at=now(), delete_finished_at=now() WHERE id=$1", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	next := create("blog")
+	other := create("shop")
+	if _, err := st.Pool().Exec(ctx, "UPDATE apps SET auto_deploy_paused=true WHERE id=$1", next.ID); err != nil {
+		t.Fatal(err)
+	}
+	const patch = `{"stop_timeout_seconds":42}`
+	for _, change := range []struct{ path, body string }{
+		{"", patch}, {"/deployments", ""}, {"/rollbacks", fmt.Sprintf(`{"deployment_id":%d}`, next.Last.ID)},
+		{"/auto-deploy/resume", ""}, {fmt.Sprintf("/deployments/%d/redeploy", next.Last.ID), ""},
+	} {
+		for _, id := range []string{fmt.Sprint(old.ID), fmt.Sprint(other.ID), "", "bad", "0", "-1", "1&id=2"} {
+			send := postJSON
+			if change.path == "" {
+				send = patchJSON
+			}
+			status, body := send(t, url+change.path+"?id="+id, change.body)
+			if status != 404 || errorCode(body) != "app_not_found" {
+				t.Errorf("%s?id=%s: %d %v", change.path, id, status, body)
+			}
+		}
+	}
+	for _, app := range []store.UserApp{next, other} {
+		got, err := st.AppByName(ctx, app.Name)
+		if err != nil || got.StopTimeoutSeconds != 0 || got.AutoDeployPaused != (app.ID == next.ID) {
+			t.Fatalf("settings changed: %+v %v", got, err)
+		}
+		records, err := st.ListDeployments(ctx, app.ID, 0, 10)
+		if err != nil || len(records) != 1 || records[0].ID != app.Last.ID || records[0].Status != store.StatusQueued {
+			t.Fatalf("deployments changed: %+v %v", records, err)
+		}
+	}
+	for _, query := range []string{fmt.Sprintf("?id=%d", next.ID), ""} {
+		if status, body := patchJSON(t, url+query, patch); status != 200 || body["id"] != float64(next.ID) || body["stop_timeout_seconds"] != float64(42) {
+			t.Fatalf("patch: %d %v", status, body)
+		}
+		if status, body := postJSON(t, url+"/auto-deploy/resume"+query, ""); status != 200 {
+			t.Fatalf("resume: %d %v", status, body)
+		}
+		if status, body := postJSON(t, url+"/deployments"+query, ""); status != 202 {
+			t.Fatalf("deploy: %d %v", status, body)
+		}
+		if status, body := postJSON(t, fmt.Sprintf("%s/deployments/%d/redeploy%s", url, next.Last.ID, query), ""); status != 202 {
+			t.Fatalf("redeploy: %d %v", status, body)
+		}
+		if status, body := postJSON(t, url+"/rollbacks"+query, fmt.Sprintf(`{"deployment_id":%d}`, next.Last.ID)); status != 409 || errorCode(body) != "never_served" {
+			t.Fatalf("rollback: %d %v", status, body)
+		}
+	}
+}
+
+func TestOperatorRollbackWithAppID(t *testing.T) {
+	srv, st := newStoreServer(t)
+	registerBlog(t, srv)
+	pushBlog(t, srv, sha1)
+	q := agentQueue(t, st)
+	releaseTurn(t, q, serveTwo(t, srv, q))
+	url := srv.URL + "/apps/blog"
+	status, app := get(t, url)
+	if status != 200 || app["id"] == nil {
+		t.Fatal(status, app)
+	}
+	if status, body := postJSON(t, fmt.Sprintf("%s/rollbacks?id=%v", url, app["id"]), `{"deployment_id":1}`); status != http.StatusAccepted || body["auto_deploy_paused"] != true {
+		t.Fatal(status, body)
 	}
 }
