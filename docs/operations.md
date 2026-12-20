@@ -109,7 +109,8 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 ```sql
 SELECT id, name, taken_down_at, deleted_at, offline_at, wait_reason, retry_after, removal_attempts FROM apps
 WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < now() - interval '30 minutes')
-   OR (taken_down_at IS NOT NULL AND offline_at IS NULL AND taken_down_at < now() - interval '30 minutes'));
+   OR (taken_down_at IS NOT NULL AND offline_at IS NULL AND taken_down_at < now() - interval '30 minutes')
+   OR removal_attempts >= 10);  -- 내린 뒤 되살아난 경로를 다시 지우다 계속 실패하는 앱
 ```
 
 ## 다시 배포
