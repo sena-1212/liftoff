@@ -60,6 +60,21 @@
   margin-bottom: var(--spacing-4);
 }
 
+/* 제목 바로 아래에 붙지 않게 띄운다. */
+.revoked {
+  margin-block: var(--spacing-4);
+}
+
+/* 관리자가 적은 이유. 줄바꿈을 그대로 보인다. */
+.reason {
+  white-space: pre-wrap;
+}
+
+.cannotDelete {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -101,6 +116,7 @@
 
 .head {
   display: flex;
+  min-height: 32px;
   align-items: center;
   gap: var(--spacing-2);
   min-width: 0;
@@ -129,7 +145,8 @@
   white-space: nowrap;
 }
 
-.head > span:last-child {
+.head > span:not(.mark) {
+  flex: none;
   font-size: 13px;
 }
 

@@ -83,7 +83,12 @@ func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (deploy.B
 
 // Start는 에이전트에게 컨테이너를 띄우게 한다.
 func (e *Executor) Start(ctx context.Context, spec deploy.ContainerSpec) error {
-	_, err := e.run(ctx, queue.CommandStart, spec)
+	cmd, err := e.run(ctx, queue.CommandStart, spec)
+	var failure *deploy.Failure
+	var result protocol.StartResult
+	if errors.As(err, &failure) && json.Unmarshal(cmd.Result, &result) == nil {
+		failure.Permanent = result.ImageMissing
+	}
 	return err
 }
 

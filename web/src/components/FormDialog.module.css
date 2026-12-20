@@ -1,0 +1,18 @@
+/* 머리글은 여백이 없는 대화상자 안에서 제 여백을 따로 가진다. */
+.header {
+  padding: var(--spacing-6) var(--spacing-6) 0;
+}
+
+.form {
+  display: grid;
+  gap: var(--spacing-4);
+  padding: var(--spacing-3) var(--spacing-6) var(--spacing-6);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--spacing-2);
+  margin-top: var(--spacing-2);
+}

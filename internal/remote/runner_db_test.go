@@ -23,8 +23,11 @@ import (
 // fakeAgent는 시험용 에이전트다. 명령을 Poll로 가져가 허락이 필요하면 Grant를 받고 바로 성공으로 답한다.
 // 프록시의 대상은 앱마다 기억해 전환과 조회에 쓴다. hold가 닫히지 않은 앱의 빌드는 끝내지 않고 실행 중으로 알린다.
 type fakeAgent struct {
-	q       *queue.Queue
-	machine int64
+	removeCall                            deploy.CallState
+	retireFails, startFails, imageMissing bool
+	afterGrant                            func(queue.Command)
+	q                                     *queue.Queue
+	machine                               int64
 
 	mu       sync.Mutex
 	running  map[string]bool
@@ -237,7 +240,18 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 	}()
 	if cmd.Kind.NeedsGrant() {
 		info, _ := json.Marshal(protocol.SwitchGrantInfo{ProxyInstance: fakeProxy, DrainTimeout: drainTimeout})
-		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", "", info)
+		handle := ""
+		a.mu.Lock()
+		if cmd.Kind == queue.CommandRetire {
+			// 실제 에이전트처럼 지우는 retire는 늘 경로 삭제 exec의 핸들과 함께 허락받는다.
+			var p protocol.RetirePayload
+			json.Unmarshal(cmd.Payload, &p)
+			if !p.DryRun {
+				handle = "remove-handle"
+			}
+		}
+		a.mu.Unlock()
+		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", handle, info)
 		if err != nil || !granted {
 			a.mu.Lock()
 			a.refused = append(a.refused, cmd)
@@ -245,9 +259,40 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 			return
 		}
 	}
+	a.mu.Lock()
+	hook := a.afterGrant
+	a.mu.Unlock()
+	if hook != nil {
+		hook(cmd)
+	}
 	var result any = struct{}{}
 	outcome, reason := queue.OutcomeOK, ""
 	switch cmd.Kind {
+	case queue.CommandStart:
+		a.mu.Lock()
+		if a.startFails || a.imageMissing {
+			outcome, reason = queue.OutcomeFailed, "start failed"
+			result = protocol.StartResult{ImageMissing: a.imageMissing}
+		}
+		a.mu.Unlock()
+	case queue.CommandRetire:
+		var p protocol.RetirePayload
+		json.Unmarshal(cmd.Payload, &p)
+		a.mu.Lock()
+		if a.retireFails {
+			outcome, reason = queue.OutcomeUnknown, "proxy unavailable"
+		} else if !p.DryRun {
+			delete(a.targets, p.AppName)
+			if p.RemoveImages {
+				delete(a.images, p.AppID)
+			}
+		}
+		remaining := protocol.RetireResult{Images: a.images[p.AppID]}
+		if target := a.targets[p.AppName]; target != "" {
+			remaining.Targets = []string{target}
+		}
+		result = remaining
+		a.mu.Unlock()
 	case queue.CommandBuild:
 		var req deploy.BuildRequest
 		json.Unmarshal(cmd.Payload, &req)
@@ -316,11 +361,16 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		target := a.targets[req.AppName]
 		state, known := a.containers[req.InspectContainer]
 		targetKnown := !a.targetUnknown
+		call := a.removeCall
 		a.mu.Unlock()
 		if !targetKnown {
 			target = ""
 		}
 		res := protocol.ObserveResult{SwitchResult: protocol.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
+		if req.Handle == "remove-handle" {
+			// 정하지 않았으면 경로 삭제 exec가 결과 없이 끝난 것으로 답한다.
+			res.Call = cmp.Or(call, deploy.CallLost)
+		}
 		if req.InspectContainer != "" && known {
 			res.Container = &protocol.ContainerStatus{State: state}
 		}

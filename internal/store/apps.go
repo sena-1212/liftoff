@@ -57,6 +57,8 @@ type NewApp struct {
 
 // AppUpdate는 앱 수정 요청이다. nil인 값은 바꾸지 않고, 0은 정하지 않은 상태로 되돌린다.
 type AppUpdate struct {
+	// ExpectedID가 있으면 같은 이름으로 다시 만든 앱에는 적용하지 않는다.
+	ExpectedID           *int64
 	DeployTimeoutSeconds *int
 	StopTimeoutSeconds   *int
 }
@@ -86,59 +88,202 @@ func scanApp(row pgx.Row) (App, error) {
 	return a, err
 }
 
-// CreateApp은 앱을 등록해 기본 머신에 배치한다. 같은 이름이 있으면 ErrAppNameTaken을 돌려준다.
+// AppNameReservation은 삭제가 끝난 앱의 이름을 같은 주인만 다시 쓸 수 있는 기간이다(spec의 제품 결정).
+const AppNameReservation = 7 * 24 * time.Hour
+
+// SQLAppDeployable은 앱 a가 배포를 받을 수 있는지다: 관리자가 내리지 않았고 주인이 삭제를 요청하지 않았다.
+// push 접수(CreateAutoDeployments)와 queue의 접수·시작이 같은 조건을 쓴다.
+const SQLAppDeployable = `(a.taken_down_at IS NULL AND a.deleted_at IS NULL)`
+
+// appNameLockClass는 앱 이름 잠금이 쓰는 advisory lock의 첫 번째 키다. 두 번째 키는 이름의 해시다.
+const appNameLockClass = 0x6c66746f
+
+// LockAppName은 tx가 끝날 때까지 그 이름의 생성과 삭제 완료를 한 번에 하나씩만 하게 한다. 앱을 만드는 두 경로와
+// 삭제 완료가 트랜잭션의 첫 문장으로 부른다. 잠근 뒤의 문장부터 앞선 쪽이 커밋한 결과를 본다.
+// 해시가 겹친 다른 이름은 함께 기다릴 뿐이다.
+func LockAppName(ctx context.Context, tx pgx.Tx, name string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1::integer, hashtext($2))`, appNameLockClass, name)
+	return err
+}
+
+// reserveAppName은 이름을 잠그고, 삭제가 끝난 지 AppNameReservation이 지나지 않은 같은 이름의 앱 가운데 주인이
+// 다른 것이 있으면 ErrAppNameTaken을 돌려준다. owner가 nil이면 운영자 앱이다(사용자 앱과는 언제나 주인이 다르다).
+// 삭제가 끝나지 않은 같은 이름의 앱은 이름 인덱스(apps_name_key)가 막는다.
+func (s *Store) reserveAppName(ctx context.Context, tx pgx.Tx, name string, owner *int64) error {
+	if err := LockAppName(ctx, tx, name); err != nil {
+		return err
+	}
+	var reserved bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM apps
+		               WHERE name = $1 AND delete_finished_at > coalesce($3::timestamptz, now()) - make_interval(secs => $4)
+		                 AND owner_id IS DISTINCT FROM $2::bigint)`,
+		name, owner, s.Now(), AppNameReservation.Seconds()).Scan(&reserved)
+	if err != nil {
+		return err
+	}
+	if reserved {
+		return ErrAppNameTaken
+	}
+	return nil
+}
+
+// nameTaken은 err가 삭제가 끝나지 않은 같은 이름의 앱이 있어서 난 유일성 위반인지다.
+func nameTaken(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "apps_name_key"
+}
+
+// CreateApp은 앱을 등록해 기본 머신에 배치한다. 같은 이름의 앱이 있거나 그 이름이 삭제한 주인에게 예약돼 있으면
+// ErrAppNameTaken을 돌려준다.
 func (s *Store) CreateApp(ctx context.Context, in NewApp) (App, error) {
-	row := s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return App{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.reserveAppName(ctx, tx, in.Name, nil); err != nil {
+		return App{}, err
+	}
+	app, err := scanApp(tx.QueryRow(ctx, `
 		INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, deploy_timeout_seconds, stop_timeout_seconds, machine_id)
 		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, 0), NULLIF($8, 0), (SELECT id FROM machines WHERE name = 'default'))
 		RETURNING `+appColumns,
-		in.Name, in.RepoURL, in.RepoKey, in.Branch, in.HealthPath, in.Port, in.DeployTimeoutSeconds, in.StopTimeoutSeconds)
-	app, err := scanApp(row)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "apps_name_key" {
+		in.Name, in.RepoURL, in.RepoKey, in.Branch, in.HealthPath, in.Port, in.DeployTimeoutSeconds, in.StopTimeoutSeconds))
+	if nameTaken(err) {
 		return App{}, ErrAppNameTaken
 	}
-	return app, err
+	if err != nil {
+		return App{}, err
+	}
+	return app, tx.Commit(ctx)
 }
 
-// AppByName은 이름으로 앱을 찾는다. 없으면 ErrNotFound를 돌려준다.
+// AppByName은 이름으로 앱을 찾는다. 없거나 삭제가 끝났으면 ErrNotFound를 돌려준다.
 func (s *Store) AppByName(ctx context.Context, name string) (App, error) {
-	return scanApp(s.pool.QueryRow(ctx, `SELECT `+appColumns+` FROM apps WHERE name = $1`, name))
+	return scanApp(s.pool.QueryRow(ctx, `SELECT `+appColumns+` FROM apps WHERE name = $1 AND delete_finished_at IS NULL`, name))
 }
 
-// UpdateApp은 앱의 설정을 바꾸고 바뀐 앱을 돌려준다. 없으면 ErrNotFound를 돌려준다.
+// UpdateApp은 앱의 설정을 바꾸고 바뀐 앱을 돌려준다. 없거나 삭제가 끝났으면 ErrNotFound를 돌려준다.
 // 진행 중인 배포는 작업 차례를 잡을 때 읽은 값으로 끝까지 가고, 바뀐 값은 다음 작업 차례부터 쓴다.
 func (s *Store) UpdateApp(ctx context.Context, name string, in AppUpdate) (App, error) {
 	return scanApp(s.pool.QueryRow(ctx, `
 		UPDATE apps SET
 			deploy_timeout_seconds = CASE WHEN $2::integer IS NULL THEN deploy_timeout_seconds ELSE NULLIF($2::integer, 0) END,
 			stop_timeout_seconds   = CASE WHEN $3::integer IS NULL THEN stop_timeout_seconds ELSE NULLIF($3::integer, 0) END
-		WHERE name = $1
+		WHERE name = $1 AND delete_finished_at IS NULL AND ($4::bigint IS NULL OR id = $4)
 		RETURNING `+appColumns,
-		name, in.DeployTimeoutSeconds, in.StopTimeoutSeconds))
+		name, in.DeployTimeoutSeconds, in.StopTimeoutSeconds, in.ExpectedID))
 }
 
 var ErrAppLimit = errors.New("store: app limit reached")
+
+// AppState는 앱의 내림·삭제가 어디까지 갔는지다. 화면과 API에 그대로 나간다.
+type AppState string
+
+const (
+	AppActive     AppState = "active"
+	AppTakingDown AppState = "taking_down" // 관리자가 내렸고 아직 주소나 컨테이너가 남아 있을 수 있다
+	AppDown       AppState = "down"        // 내린 앱의 경로와 컨테이너를 지운 것을 확인했다
+	AppRestoring  AppState = "restoring"   // 풀었고 내리기 전 버전을 다시 띄우는 중이다
+	AppDeleting   AppState = "deleting"    // 주인이 삭제를 요청했고 정리가 끝나지 않았다
+)
+
+// Takedown은 관리자가 앱을 내린 기록이다.
+type Takedown struct {
+	Reason string
+	At     time.Time
+	// ByLogin은 내린 관리자의 GitHub 계정이다.
+	ByLogin string
+}
 
 type UserApp struct {
 	NewApp
 	ID, OwnerID, RepoID, InstallationID int64
 	FullName, AccessLostReason          string
-	Serving                             bool
-	Last                                *Deployment
+	// Serving은 서비스 중으로 보일지다. 내린 앱은 경로를 지우기 전에도 서비스 중이 아니다.
+	Serving bool
+	Last    *Deployment
+	State   AppState
+	// Takedown은 내린 앱에만 있다.
+	Takedown *Takedown
+	// CountsTowardLimit은 주인의 앱 수 상한에 드는지다. 삭제를 요청했어도 주소가 응답하지 않게 된 것을 확인하기 전에는 든다.
+	CountsTowardLimit bool
 }
 
+// AdminApp은 관리자가 보는 사용자 앱이다.
+type AdminApp struct {
+	UserApp
+	OwnerLogin string
+	// Version은 내리기·풀기마다 오르는 값이다. 요청이 이 값을 함께 보내, 화면이 본 뒤에 바뀐 앱을 다시 바꾸지 않게 한다.
+	Version int64
+}
+
+const (
+	// sqlCountsTowardLimit은 앱 a가 주인의 상한에 드는지다.
+	sqlCountsTowardLimit = `NOT (a.deleted_at IS NOT NULL AND a.offline_at IS NOT NULL)`
+	sqlAppState          = `CASE WHEN a.deleted_at IS NOT NULL THEN 'deleting'
+	     WHEN a.taken_down_at IS NOT NULL AND a.offline_at IS NULL THEN 'taking_down'
+	     WHEN a.taken_down_at IS NOT NULL THEN 'down'
+	     WHEN a.restore_wanted THEN 'restoring'
+	     ELSE 'active' END`
+	// userAppSelect는 scanUserApp이 읽는 사용자 앱이다. 앱마다 마지막 배포를 함께 읽는다.
+	userAppSelect = `SELECT a.id,a.owner_id,a.name,a.repo_url,a.repo_key,a.branch,a.health_path,a.port,
+ a.github_repo_id,a.github_installation_id,a.repo_full_name,COALESCE(a.access_lost_reason,''),
+ a.serving_deployment_id IS NOT NULL AND NOT a.proxy_mismatch AND a.taken_down_at IS NULL,
+ ` + sqlAppState + `,` + sqlCountsTowardLimit + `,
+ a.taken_down_at,COALESCE(a.takedown_reason,''),COALESCE(tb.github_login,''),o.github_login,a.removal_version,
+ d.id,d.status,d.commit_sha,d.created_at,d.failure_reason
+ FROM apps a JOIN users o ON o.id=a.owner_id LEFT JOIN users tb ON tb.id=a.taken_down_by
+ LEFT JOIN LATERAL (SELECT * FROM deployments WHERE app_id=a.id ORDER BY id DESC LIMIT 1) d ON true`
+)
+
+func scanUserApp(row pgx.Row) (AdminApp, error) {
+	var (
+		a          AdminApp
+		downAt     *time.Time
+		downReason string
+		downBy     string
+		id         *int64
+		status     *Status
+		sha        *string
+		at         *time.Time
+		reason     *string
+	)
+	err := row.Scan(&a.ID, &a.OwnerID, &a.Name, &a.RepoURL, &a.RepoKey, &a.Branch, &a.HealthPath, &a.Port,
+		&a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &a.State, &a.CountsTowardLimit,
+		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AdminApp{}, ErrNotFound
+	}
+	if err != nil {
+		return AdminApp{}, err
+	}
+	if downAt != nil {
+		a.Takedown = &Takedown{Reason: downReason, At: *downAt, ByLogin: downBy}
+	}
+	if id != nil {
+		a.Last = &Deployment{ID: *id, AppID: a.ID, Status: *status, CommitSHA: *sha, CreatedAt: *at, FailureReason: reason}
+	}
+	return a, nil
+}
+
+// CreateUserApp은 사용자 앱과 첫 배포를 만든다. 같은 이름의 앱이 있거나 그 이름이 다른 주인에게 예약돼 있으면
+// ErrAppNameTaken, 주인의 앱이 limit개 이상이면 ErrAppLimit이다. 같은 주인의 요청은 주인 행을 잠가 차례로 처리한다.
 func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit int) (UserApp, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return UserApp{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err = s.reserveAppName(ctx, tx, a.Name, &a.OwnerID); err != nil {
+		return UserApp{}, err
+	}
 	if err = tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, a.OwnerID).Scan(&a.OwnerID); err != nil {
 		return UserApp{}, err
 	}
 	var count int
-	if err = tx.QueryRow(ctx, `SELECT count(*) FROM apps WHERE owner_id=$1`, a.OwnerID).Scan(&count); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM apps a WHERE a.owner_id=$1 AND `+sqlCountsTowardLimit, a.OwnerID).Scan(&count); err != nil {
 		return UserApp{}, err
 	}
 	if count >= limit {
@@ -148,8 +293,7 @@ func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit 
  owner_id,github_repo_id,github_installation_id,repo_full_name)
  VALUES ($1,$2,$3,$4,$5,$6,(SELECT id FROM machines WHERE name='default'),$7,$8,$9,$10) RETURNING id`,
 		a.Name, a.RepoURL, a.RepoKey, a.Branch, a.HealthPath, a.Port, a.OwnerID, a.RepoID, a.InstallationID, a.FullName).Scan(&a.ID)
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.ConstraintName == "apps_name_key" {
+	if nameTaken(err) {
 		return UserApp{}, ErrAppNameTaken
 	}
 	if err != nil {
@@ -161,44 +305,62 @@ func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit 
 		return UserApp{}, err
 	}
 	a.Last = &d
+	a.State, a.CountsTowardLimit = AppActive, true
 	return a, tx.Commit(ctx)
 }
 
+// ListUserApps는 주인의 앱 가운데 삭제가 끝나지 않은 것을 최근에 만든 순서로 돌려준다.
 func (s *Store) ListUserApps(ctx context.Context, owner int64) ([]UserApp, error) {
-	rows, err := s.pool.Query(ctx, `SELECT a.id,a.name,a.repo_url,a.repo_key,a.branch,a.health_path,a.port,
- a.github_repo_id,a.github_installation_id,a.repo_full_name,COALESCE(a.access_lost_reason,''),
- a.serving_deployment_id IS NOT NULL AND NOT a.proxy_mismatch,d.id,d.status,d.commit_sha,d.created_at,d.failure_reason
- FROM apps a LEFT JOIN LATERAL (SELECT * FROM deployments WHERE app_id=a.id ORDER BY id DESC LIMIT 1) d ON true
- WHERE a.owner_id=$1 ORDER BY a.id DESC`, owner)
+	rows, err := s.pool.Query(ctx, userAppSelect+` WHERE a.owner_id=$1 AND a.delete_finished_at IS NULL ORDER BY a.id DESC`, owner)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (UserApp, error) {
-		a := UserApp{OwnerID: owner}
-		var id *int64
-		var status *Status
-		var sha *string
-		var at *time.Time
-		var reason *string
-		err := row.Scan(&a.ID, &a.Name, &a.RepoURL, &a.RepoKey, &a.Branch, &a.HealthPath, &a.Port, &a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &id, &status, &sha, &at, &reason)
-		if err == nil && id != nil {
-			a.Last = &Deployment{ID: *id, AppID: a.ID, Status: *status, CommitSHA: *sha, CreatedAt: *at, FailureReason: reason}
-		}
-		return a, err
+		a, err := scanUserApp(row)
+		return a.UserApp, err
 	})
 }
 
+// UserAppByName은 주인의 앱 가운데 삭제가 끝나지 않은 것을 이름으로 찾는다. 없으면 ErrNotFound다.
 func (s *Store) UserAppByName(ctx context.Context, owner int64, name string) (UserApp, error) {
-	apps, err := s.ListUserApps(ctx, owner)
+	a, err := scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.owner_id=$1 AND a.name=$2 AND a.delete_finished_at IS NULL`, owner, name))
+	return a.UserApp, err
+}
+
+// AdminAppByID는 사용자 앱을 ID로 찾는다. 요청을 처리한 뒤의 모습을 답하는 데 쓰므로 그 사이 삭제가 끝난 앱도 돌려준다.
+// 운영자 앱이거나 없으면 ErrNotFound다.
+func (s *Store) AdminAppByID(ctx context.Context, id int64) (AdminApp, error) {
+	return scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.id=$1`, id))
+}
+
+// AdminAppFilter는 관리자 앱 목록의 조건이다.
+type AdminAppFilter struct {
+	// TakenDown이 true면 내린 앱만 고른다.
+	TakenDown bool
+	Offset    int64
+	Limit     int
+}
+
+// ListAllUserApps는 모든 사용자의 앱 가운데 삭제가 끝나지 않은 것을 최근에 만든 순서로 Offset부터 Limit개, 조건에 맞는
+// 전체 수와 함께 돌려준다. 운영자 앱은 없다. 둘을 같은 스냅숏에서 읽어 목록과 수가 어긋나지 않는다(ListUsers와 같다).
+func (s *Store) ListAllUserApps(ctx context.Context, f AdminAppFilter) ([]AdminApp, int, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return UserApp{}, err
+		return nil, 0, err
 	}
-	for _, a := range apps {
-		if a.Name == name {
-			return a, nil
-		}
+	defer tx.Rollback(ctx)
+
+	const matching = ` WHERE a.owner_id IS NOT NULL AND a.delete_finished_at IS NULL AND (NOT $1 OR a.taken_down_at IS NOT NULL)`
+	var total int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM apps a`+matching, f.TakenDown).Scan(&total); err != nil {
+		return nil, 0, err
 	}
-	return UserApp{}, ErrNotFound
+	rows, err := tx.Query(ctx, userAppSelect+matching+` ORDER BY a.id DESC OFFSET $2 LIMIT $3`, f.TakenDown, f.Offset, f.Limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	apps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (AdminApp, error) { return scanUserApp(row) })
+	return apps, total, err
 }
 
 type AccessCheck struct {
@@ -209,17 +371,18 @@ type AccessCheck struct {
 	Attempts                      int
 }
 
+// RequestAccessCheck는 설치나 저장소에 맞는 사용자 앱에 접근 확인을 요청한다. 삭제를 요청한 앱은 확인하지 않는다.
 func (s *Store) RequestAccessCheck(ctx context.Context, installation int64, repos []int64) error {
 	_, err := s.pool.Exec(ctx, `UPDATE apps SET access_check_requested_at=coalesce($3::timestamptz, clock_timestamp()),
  access_check_after=NULL,access_check_attempts=0
- WHERE owner_id IS NOT NULL AND (github_installation_id=$1 OR github_repo_id=ANY($2::bigint[]))`, installation, repos, s.Now())
+ WHERE owner_id IS NOT NULL AND deleted_at IS NULL AND (github_installation_id=$1 OR github_repo_id=ANY($2::bigint[]))`, installation, repos, s.Now())
 	return err
 }
 
 func (s *Store) ClaimAccessCheck(ctx context.Context) (AccessCheck, error) {
 	var c AccessCheck
 	err := s.pool.QueryRow(ctx, `UPDATE apps SET access_check_lease_until=coalesce($1::timestamptz, now())+interval '30 seconds'
- WHERE id=(SELECT id FROM apps WHERE access_check_requested_at IS NOT NULL
+ WHERE id=(SELECT id FROM apps WHERE access_check_requested_at IS NOT NULL AND deleted_at IS NULL
  AND (access_check_after IS NULL OR access_check_after<=coalesce($1::timestamptz, now()))
  AND (access_check_lease_until IS NULL OR access_check_lease_until<=coalesce($1::timestamptz, now()))
  ORDER BY access_check_requested_at LIMIT 1 FOR UPDATE SKIP LOCKED)

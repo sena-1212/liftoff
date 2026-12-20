@@ -53,6 +53,10 @@ export const routes: RouteObject[] = [
         // 관리자만 쓰므로 따로 받는다.
         lazy: async () => ({ Component: (await import('./screens/Users')).Users }),
       },
+      {
+        path: '/admin/apps',
+        lazy: async () => ({ Component: (await import('./screens/AdminApps')).AdminApps }),
+      },
       { path: '*', element: <Navigate to="/" replace /> },
     ],
   },

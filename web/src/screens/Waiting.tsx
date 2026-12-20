@@ -8,16 +8,8 @@ import { USER_STATUS, UserStatus } from '../components/StatusText';
 import { meQuery } from '../queries';
 import css from './Waiting.module.css';
 
-const TEXT = {
-  pending: {
-    body: '관리자 승인 후 이용할 수 있습니다.',
-    unchanged: '아직 승인되지 않았습니다.',
-  },
-  revoked: {
-    body: '승인이 취소되어 이용할 수 없습니다. 관리자에게 문의해 주세요.',
-    unchanged: '승인이 취소된 상태입니다.',
-  },
-};
+const BODY = '관리자 승인 후 이용할 수 있습니다.';
+const UNCHANGED = '아직 승인되지 않았습니다.';
 
 const clock = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'medium' });
 
@@ -27,7 +19,6 @@ interface WaitingProps {
 }
 
 export function Waiting({ me, titleRef }: WaitingProps) {
-  const status = me.status === 'revoked' ? 'revoked' : 'pending';
   const { refetch, dataUpdatedAt } = useQuery(meQuery);
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState('');
@@ -37,17 +28,16 @@ export function Waiting({ me, titleRef }: WaitingProps) {
     setResult('');
     const { isError } = await refetch();
     setChecking(false);
-    setResult(isError ? '상태를 확인하지 못했습니다. 다시 시도해 주세요.' : TEXT[status].unchanged);
+    setResult(isError ? '상태를 확인하지 못했습니다. 다시 시도해 주세요.' : UNCHANGED);
   };
 
   return (
     <AppFrame me={me} title="가입 상태" titleRef={titleRef} titleDescribedBy="signup-status">
-      <title>{`${USER_STATUS[status]} | Liftoff`}</title>
+      <title>{`${USER_STATUS.pending} | Liftoff`}</title>
       <section className={css.panel} aria-label="가입 상태">
         <div className={css.status} id="signup-status">
-          <UserStatus status={status} />
-          <p>{TEXT[status].body}</p>
-          {status === 'revoked' && <p>새 배포는 중지되고, 서비스 중인 앱은 계속 응답합니다.</p>}
+          <UserStatus status="pending" />
+          <p>{BODY}</p>
         </div>
         <ol className={css.steps} aria-label="진행 단계">
           <li data-done>

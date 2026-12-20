@@ -14,6 +14,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
 )
 
 const (
@@ -98,6 +99,7 @@ type Runner struct {
 
 // ImageStore는 앱 이미지를 보관하는 레지스트리다.
 type ImageStore interface {
+	RemoveRepository(context.Context, int64, string) error
 	// Prune은 그 앱의 쓰지 않는 이미지를 지우고 지운 것을 돌려준다. keep은 지우지 않는다. retired는 롤백할 수 없게 정한
 	// 이미지 전부라, 이미 지웠거나 레지스트리에 올린 적이 없는 이미지도 들어 있다.
 	Prune(ctx context.Context, appID int64, appName string, keep, retired []string) (removed []string, err error)
@@ -331,6 +333,23 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		return
 	}
 
+	if turn.Purpose == queue.PurposeOffline {
+		r.offline(quick, log, turn, exec)
+		return
+	}
+	// 이전 서버에서 시작한 retire가 새 컨테이너를 지우지 못하게 한다.
+	if turn.OwnerID != 0 {
+		if open, err := r.Queue.CommandsOpen(quick, turn); err != nil || open {
+			if err != nil {
+				log.Error("could not check earlier agent commands", "error", err)
+			} else {
+				log.Warn("waiting for earlier agent commands before deployment")
+			}
+			r.release(log, turn, -1, retryDelay, "waiting for earlier agent commands")
+			return
+		}
+	}
+
 	// 대기 중인 기록을 실행하기 전에, 그리고 할 일이 없는 앱은 주기적으로, 프록시가 기록대로인지 본다.
 	state := r.checkProxy(quick, log, turn, exec)
 	switch {
@@ -460,7 +479,9 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 
 	exec := For(r.Queue, job)
 	var builder deploy.Builder = exec
-	if r.Builder != nil {
+	if external, ok := r.Builder.(deploy.ExternalBuilder); ok {
+		builder = trackedBuild{external, r.Queue, job}
+	} else if r.Builder != nil {
 		builder = r.Builder
 	}
 	res := deploy.Flow{Builder: builder, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
@@ -856,6 +877,17 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			}
 			return result{}, false
 		}
+		if call.Kind == queue.CommandRetire {
+			// 경로는 이름으로 지운다. 옛 호출이 늦게 시작하거나 계속 실행되는 동안 복원하거나 이름을 풀지 않는다.
+			switch obs.Call {
+			case deploy.CallSucceeded, deploy.CallRejected, deploy.CallLost, deploy.CallMissing:
+				return result{raw: obsCmd}, true
+			case deploy.CallNotStarted:
+				return result{raw: obsCmd}, call.GrantedAt != nil && !obsCmd.CreatedAt.Before(call.GrantedAt.Add(deploy.GrantTimeout))
+			default:
+				return result{}, false
+			}
+		}
 		judgement, err := JudgeObserved(call, obs, obsCmd.CreatedAt)
 		if err != nil {
 			log.Error("settle: cannot judge the proxy call", "command", call.ID, "error", err)
@@ -1103,13 +1135,17 @@ type Gate interface {
 }
 
 func (r *Runner) startNext(ctx context.Context, turn queue.Turn) (*queue.Job, bool, error) {
-	if r.Gate == nil || turn.OwnerID == 0 {
+	if turn.OwnerID == 0 || (r.Gate == nil && !turn.Restoring) {
 		job, err := r.Queue.StartNext(ctx, turn)
 		return job, false, err
 	}
 	p, err := r.Queue.Pending(ctx, turn)
 	if err != nil || p == nil {
 		return nil, false, err
+	}
+	if p.Kind == store.KindRestore || r.Gate == nil {
+		job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, "")
+		return job, false, err
 	}
 	d, err := r.Gate.BeforeBuild(ctx, *p)
 	if err != nil {

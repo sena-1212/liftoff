@@ -104,6 +104,7 @@ func run(logger *slog.Logger) error {
 		Proxy:          proxy,
 		ProxyNetworks:  runtime,
 		ImagePruner:    runtime,
+		Resources:      runtime,
 		ImagePuller:    runtime,
 		CommandSilence: silence,
 		MaxCommands:    maxCommands,

@@ -170,7 +170,9 @@ func imagePullError(action string, err error) error {
 		pullUnauthorized.MatchString(message), pullDenied.MatchString(message),
 		mentions("authentication required", "no basic auth credentials", "access denied"):
 		return fmt.Errorf("%s: registry authentication or access denied", action)
-	case errdefs.IsNotFound(err), mentions("manifest unknown", "not found"):
+	case errdefs.IsNotFound(err), mentions("manifest unknown"):
+		return fmt.Errorf("%s: %w", action, agent.ErrImageMissing)
+	case mentions("manifest for ") && mentions("not found"):
 		return fmt.Errorf("%s: image not found", action)
 	case errdefs.IsUnavailable(err), mentions("connection refused"):
 		return fmt.Errorf("%s: connection unavailable", action)

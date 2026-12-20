@@ -3,13 +3,11 @@ import { Avatar } from '@astryxdesign/core/Avatar';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
-import { useAnnounce, useMediaQuery } from '@astryxdesign/core/hooks';
-import { Pagination } from '@astryxdesign/core/Pagination';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { Tab, TabList } from '@astryxdesign/core/TabList';
 import { useToast } from '@astryxdesign/core/Toast';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
 import { ApiError, PAGE_SIZE, type Status, type User } from '../api';
 import { AppFrame } from '../components/AppFrame';
@@ -18,6 +16,7 @@ import { Loading } from '../components/Loading';
 import { USER_STATUS, UserStatus } from '../components/StatusText';
 import { meQuery } from '../queries';
 import css from './Users.module.css';
+import { Pager, usePage, usePager } from './usePager';
 import { useChangeStatus, usersQuery } from './usersQueries';
 
 const EMPTY: Record<Status, string> = {
@@ -26,12 +25,6 @@ const EMPTY: Record<Status, string> = {
   revoked: '승인이 취소된 사용자가 없습니다',
 };
 const ORDER: Status[] = ['pending', 'approved', 'revoked'];
-
-// 서버가 받는 가장 큰 페이지. 이보다 커도 마지막 페이지로 가게 한다.
-const MAX_PAGE = 2 ** 31 - 1;
-
-const pageParam = (value: string | null) =>
-  value && /^[1-9]\d*$/.test(value) ? Math.min(Number(value), MAX_PAGE) : 1;
 
 /** `/admin/users`. 로그인하지 않았으면 `/login`으로, 관리자가 아니면 `/`로 보낸다. */
 export function Users() {
@@ -64,50 +57,12 @@ export function Users() {
 }
 
 function UserList({ status }: { status: Status }) {
-  const [params, setParams] = useSearchParams();
-  const announce = useAnnounce();
-  // 이보다 좁으면 현재 페이지의 앞뒤 번호까지 한 줄에 들어가지 않는다.
-  const isNarrow = useMediaQuery('(max-width: 479px)');
-  const page = pageParam(params.get('page'));
+  const page = usePage();
   const list = useQuery(usersQuery(status, page));
-  const panel = useRef<HTMLDivElement>(null);
-  // 다시 읽다가 실패해 마지막으로 읽은 내용만 남은 상태.
-  const isStale = list.isRefetchError;
-
-  // 캐시에 남은 예전 응답이 아니라 이 페이지를 지금 읽은 결과인지. 예전 인원으로 페이지를 판단하지 않는다.
-  const isCurrent = list.isSuccess && !list.isPlaceholderData && !list.isFetching;
-
-  // 새 페이지를 읽는 중이거나 읽지 못해도 다른 페이지로 갈 수 있게, 마지막으로 안 인원을 남긴다.
-  const [total, setTotal] = useState(list.data?.total ?? 0);
-  if (isCurrent && list.data.total !== total) setTotal(list.data.total);
+  const { total, panel, isStale, onPageChange } = usePager(page, list);
 
   // 인원이 있는데 비어 있으면 마지막 페이지를 넘은 것이다. 빈 화면 대신 마지막 페이지로 간다.
   const users = list.data?.users.length === 0 && list.data.total > 0 ? undefined : list.data?.users;
-
-  const goTo = (next: number, options?: { replace: boolean }) =>
-    setParams((now) => {
-      if (next === 1) now.delete('page');
-      else now.set('page', String(next));
-      return now;
-    }, options);
-
-  const last = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const isPastEnd = isCurrent && page > last;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 넘어간 순간에 한 번만 옮긴다.
-  useLayoutEffect(() => {
-    if (!isPastEnd) return;
-    goTo(last, { replace: true });
-    announce(`${last} 페이지`);
-  }, [isPastEnd]);
-
-  // 번호를 눌러 옮기면 새 페이지가 보일 때 맨 위로 올리고, 초점도 목록으로 옮긴다.
-  const chosen = useRef<number>(undefined);
-  useEffect(() => {
-    if (chosen.current !== page || list.isPlaceholderData || list.isPending) return;
-    chosen.current = undefined;
-    panel.current?.focus({ preventScroll: true });
-    window.scrollTo(0, 0);
-  }, [page, list.isPlaceholderData, list.isPending]);
 
   return (
     <div
@@ -189,19 +144,7 @@ function UserList({ status }: { status: Status }) {
       )}
       {total > PAGE_SIZE && (
         <div className={css.pages}>
-          <Pagination
-            size="sm"
-            variant="pages"
-            siblingCount={isNarrow ? 0 : 1}
-            page={page}
-            totalItems={total}
-            pageSize={PAGE_SIZE}
-            onChange={(next) => {
-              if (next === page) return;
-              chosen.current = next;
-              goTo(next);
-            }}
-          />
+          <Pager page={page} total={total} onChange={onPageChange} />
         </div>
       )}
     </div>

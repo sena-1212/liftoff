@@ -16,6 +16,7 @@ import (
 
 // AgentCommands는 머신 인증 뒤 에이전트가 쓰는 명령 API다.
 type AgentCommands interface {
+	CanceledBuilds(context.Context, int64, string, []string) ([]string, error)
 	Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *protocol.Capacity) ([]queue.Command, error)
 	Grant(ctx context.Context, machineID int64, commandID, instanceID, handle string, info json.RawMessage) (bool, error)
 	FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error)
@@ -71,6 +72,12 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := protocol.PollResponse{Commands: make([]protocol.CommandMessage, 0, len(commands))}
+	if len(req.Running) > 0 {
+		// Poll이 이미 명령을 delivered로 바꿨으므로 실패해도 받은 명령은 돌려준다. 취소는 다음 폴링에서 다시 알린다.
+		if resp.Cancel, err = s.commands.CanceledBuilds(r.Context(), machine, req.InstanceID, req.Running); err != nil {
+			s.log.WarnContext(r.Context(), "canceled builds lookup failed", "machine", machine, "error", err)
+		}
+	}
 	for _, c := range commands {
 		resp.Commands = append(resp.Commands, protocol.CommandMessage{ID: c.ID, Kind: string(c.Kind), Payload: c.Payload})
 	}

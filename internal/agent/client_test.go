@@ -106,7 +106,7 @@ func TestAgentResultRetries(t *testing.T) {
 	}{
 		{"bad request", []int{400}, false, 1},
 		{"payload too large", []int{413}, false, 1},
-		{"persistent server error", []int{500}, false, 0},
+		{"outage beyond 30s", []int{stalledRequest, stalledRequest, stalledRequest, 200}, false, 4},
 		{"first request stalls", []int{stalledRequest, 200}, false, 2},
 		{"transient failures", []int{0, 408, 429, 503, 200}, false, 5},
 		{"shutdown recovers", []int{503, 200}, true, 2},
@@ -155,7 +155,7 @@ func TestAgentResultRetries(t *testing.T) {
 					if tc.want != 1 && !slices.Equal(req.Running, []string{cmd.ID}) {
 						t.Fatalf("missing ACK while retrying: %v", req.Running)
 					}
-					for len(req.Running) > 0 && time.Since(started) < 31*time.Second {
+					for len(req.Running) > 0 && time.Since(started) < time.Minute {
 						req = poll()
 					}
 					if len(req.Running) != 0 {

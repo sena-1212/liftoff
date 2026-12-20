@@ -157,6 +157,7 @@ func run(logger *slog.Logger) error {
 	q.PruneInterval = limits.pruneInterval
 	apiLog := logger.With("component", "api")
 	apiServer := api.New(st, q, []byte(webhookSecret), opToken, apiLog)
+	apiServer.AppRemovalEnabled = os.Getenv("LIFTOFF_APP_REMOVAL_ENABLED") == "true"
 	apiServer.DeployLatestEnabled = os.Getenv("LIFTOFF_DEPLOY_LATEST_ENABLED") == "true"
 	apiServer.ClientIPHeader = ipHeader
 	apiServer.AppDomain = domain

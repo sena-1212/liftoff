@@ -669,9 +669,9 @@ type resumeFirst struct {
 	resumedErr error
 }
 
-func (r *resumeFirst) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, bool, error) {
+func (r *resumeFirst) RequestRedeploy(ctx context.Context, appID, sourceID int64, conditions ...queue.AppCondition) (int64, bool, error) {
 	r.resumed, r.resumedErr = r.ResumeAutoDeploy(ctx, appID, true)
-	return r.Queue.RequestRedeploy(ctx, appID, sourceID)
+	return r.Queue.RequestRedeploy(ctx, appID, sourceID, conditions...)
 }
 
 // 다시 배포 요구 6: 다시 배포의 202 응답은 접수할 때 본 멈춤 여부를 준다. 다시 배포 요청이 앱을 읽은 뒤 다른 요청의

@@ -1,0 +1,201 @@
+package remote
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
+	"github.com/sena-1212/liftoff/internal/queue"
+)
+
+type trackedBuild struct {
+	builder deploy.ExternalBuilder
+	q       RunnerQueue
+	job     queue.Job
+}
+
+func (b trackedBuild) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
+	return b.builder.BuildTracked(ctx, req, b)
+}
+
+func (b trackedBuild) Reserve(ctx context.Context, within time.Duration) error {
+	return b.q.ReserveBuild(ctx, b.job, within)
+}
+
+func (b trackedBuild) Record(ctx context.Context, id string) error {
+	return b.q.RecordBuild(context.WithoutCancel(ctx), b.job.DeploymentID, id)
+}
+
+// 외부 서비스 오류 원문에는 자격 증명이 들어갈 수 있다. 작업과 오류 코드만 남긴다.
+func cleanupError(operation string, err error) error {
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) {
+		return fmt.Errorf("%s: %s", operation, coded.ErrorCode())
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%s: %w", operation, err)
+	}
+	return fmt.Errorf("%s: %T", operation, err)
+}
+
+// stopBuilds는 중지 요청이 성공해도 다음 조회에서 종료를 확인하기 전까지 기다린다.
+func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
+	ids, starting, err := r.Queue.ExternalBuilds(ctx, turn)
+	if err != nil {
+		return err
+	}
+	builder, ok := r.Builder.(deploy.ExternalBuilder)
+	call, cancel := context.WithTimeout(ctx, r.pruneImagesWithin)
+	defer cancel()
+	waiting := starting
+	for dep, id := range ids {
+		if !ok {
+			return errors.New("external builder unavailable")
+		}
+		done, err := builder.BuildFinished(call, id)
+		if err != nil {
+			return cleanupError("check external build", err)
+		}
+		if !done {
+			if err := builder.StopBuild(call, id); err != nil {
+				return cleanupError("stop external build", err)
+			}
+			waiting = true
+		} else if err := r.Queue.RecordBuild(ctx, dep, ""); err != nil {
+			return err
+		}
+	}
+	if waiting {
+		return errors.New("waiting for external builds")
+	}
+	return nil
+}
+
+// 내린 앱은 다음 점검에서도 중지를 요청한다. 빌드 조회 실패가 복원이나 점검을 미루지 않게 한다.
+func (r *Runner) stopAfterRetire(ctx context.Context, turn queue.Turn, state queue.Removal) error {
+	err := r.stopBuilds(ctx, turn)
+	if err != nil && !state.Deleting {
+		r.Log.WarnContext(ctx, "external build cleanup deferred until next check", "app", turn.AppName, "error", err)
+		return nil
+	}
+	return err
+}
+
+func (e *Executor) retire(ctx context.Context, p protocol.RetirePayload) (protocol.RetireResult, error) {
+	cmd, err := e.run(ctx, queue.CommandRetire, p)
+	var result *protocol.RetireResult
+	if err != nil {
+		return protocol.RetireResult{}, fmt.Errorf("retire app: %w", err)
+	}
+	if json.Unmarshal(cmd.Result, &result) != nil || result == nil {
+		return protocol.RetireResult{}, errors.New("could not confirm agent retirement")
+	}
+	return *result, nil
+}
+
+func (r *Runner) offline(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) {
+	finished, err := r.retireApp(ctx, turn, exec)
+	if finished {
+		return // FinishDelete가 차례도 놓았다.
+	}
+	if exec.Undelivered() {
+		r.releaseUndelivered(ctx, log, turn)
+		return
+	}
+	r.pruneCheckCommands(ctx, log, turn)
+	if err != nil {
+		if ctx.Err() != nil {
+			// 종료 신호로 끊긴 것은 실패로 세지 않는다. 서버를 차례로 바꾸는 동안 간격이 늘지 않게 한다.
+			r.release(log, turn, -1, retryDelay, "waiting for app cleanup")
+			return
+		}
+		log.Warn("app cleanup deferred", "error", err)
+		// 연달아 미룬 횟수로 간격을 늘린다. 상한은 접근 확인과 같다.
+		if err := r.Queue.DeferRemoval(context.Background(), turn, retryDelay, 5*time.Minute, "waiting for app cleanup"); err != nil {
+			log.Error("could not release the app turn", "error", err)
+		}
+		return
+	}
+	r.release(log, turn, r.CheckInterval, 0, "")
+}
+
+func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor) (bool, error) {
+	state, err := r.Queue.Removal(ctx, turn)
+	if err != nil || !state.Wanted() {
+		return false, err
+	}
+	open, err := r.Queue.CommandsOpen(ctx, turn)
+	if err != nil {
+		return false, err
+	}
+	if open {
+		return false, errors.New("waiting for earlier agent commands")
+	}
+	p := protocol.RetirePayload{AppID: turn.AppID, AppName: turn.AppName}
+	if state.Offline && !state.Deleting {
+		p.DryRun = true
+		result, err := exec.retire(ctx, p)
+		if err != nil {
+			return false, err
+		}
+		if result.Offline() {
+			return false, r.stopAfterRetire(ctx, turn, state)
+		}
+		p.DryRun = false
+	}
+	state, err = r.Queue.BeginOffline(ctx, turn)
+	if err != nil || !state.Wanted() {
+		return false, err
+	}
+	plan, err := r.Queue.SweepPlan(ctx, turn)
+	if err != nil {
+		return false, err
+	}
+	p.StopTimeouts = plan.StopTimeouts
+	p.RemoveImages = state.Deleting
+	result, err := exec.retire(ctx, p)
+	if err != nil {
+		return false, err
+	}
+	if !result.Offline() {
+		return false, remainError(result)
+	}
+	state, err = r.Queue.MarkOffline(ctx, turn)
+	if err != nil || !state.Wanted() {
+		return false, err
+	}
+	// 외부 빌드는 VM의 경로와 컨테이너를 건드리지 않는다. 트래픽을 끊은 뒤 저장소를 지우기 전에만 기다린다.
+	if err := r.stopAfterRetire(ctx, turn, state); err != nil || !state.Deleting {
+		return false, err
+	}
+	// 내리기를 보낸 사이 풀고 삭제했으면 삭제용 명령을 다시 보낸다.
+	if !p.RemoveImages {
+		return false, errors.New("delete requested during takedown retire; retrying with image removal")
+	}
+	if !result.Clean() {
+		// 외부 태그가 붙었거나 다른 컨테이너가 쓰는 이미지는 지우지 않고 남는다. 운영자가 찾을 수 있게 남은 것을 적는다.
+		return false, remainError(result)
+	}
+	if r.Images != nil {
+		call, cancel := context.WithTimeout(ctx, r.pruneImagesWithin)
+		defer cancel()
+		if err := r.Images.RemoveRepository(call, turn.AppID, turn.AppName); err != nil {
+			return false, cleanupError("remove image repository", err)
+		}
+	} else if r.Builder != nil {
+		return false, errors.New("image registry unavailable")
+	}
+	err = r.Queue.FinishDelete(ctx, turn)
+	return err == nil, err
+}
+
+// remainError는 retire 뒤 머신에 남은 그 앱의 것을 적은 오류다. 이름과 ID뿐이라 비밀값이 없다.
+func remainError(r protocol.RetireResult) error {
+	return fmt.Errorf("app resources remain: targets=%v containers=%v images=%v networks=%v",
+		r.Targets, r.Containers, r.Images, r.Networks)
+}

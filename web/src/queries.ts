@@ -11,7 +11,7 @@ import {
 } from '@tanstack/react-query';
 import {
   ApiError,
-  type Apps,
+  type App,
   getMe,
   listApps,
   listInstallations,
@@ -25,10 +25,24 @@ export const meQuery = queryOptions({
   queryFn: ({ signal }) => getMe(signal),
 });
 
-/** 배포가 끝나지 않은 앱이 있으면 결과가 나올 때까지 다시 읽는다. */
+/** 배포가 끝나지 않았거나 내리기·되돌리기·삭제가 처리 중인 앱이 있으면 결과가 나올 때까지 다시 읽는다. */
 const IN_PROGRESS = new Set(['queued', 'running', 'verifying']);
-export const isDeploying = (apps: Apps | undefined) =>
-  apps?.apps.some(({ last_deployment: last }) => last && IN_PROGRESS.has(last.status)) ?? false;
+const SETTLING = new Set(['taking_down', 'restoring', 'deleting']);
+export const isChanging = (apps: Pick<App, 'state' | 'last_deployment'>[] | undefined) =>
+  apps?.some(
+    ({ state, last_deployment: last }) =>
+      SETTLING.has(state) || (last && IN_PROGRESS.has(last.status)),
+  ) ?? false;
+
+/** 앱 목록에서 같은 ID의 앱을 서버가 돌려준 바뀐 앱으로 바꾼다. 목록을 아직 읽지 않았으면 그대로 둔다. */
+export function replaceApp<L extends { apps: { id: number }[] }>(
+  list: L | undefined,
+  changed: L['apps'][number],
+): L | undefined {
+  return (
+    list && { ...list, apps: list.apps.map((each) => (each.id === changed.id ? changed : each)) }
+  );
+}
 
 /** 같은 조회가 이어서 실패한 횟수. 성공하면 지운다. */
 const failures = new WeakMap<object, number>();
@@ -42,16 +56,18 @@ const retryWait = ({ state }: Pick<Query, 'state'>): number =>
     ? Math.max(0, state.error.retryAt.getTime() - Date.now())
     : 0;
 
-const isNotWaiting = (query: Pick<Query, 'state'>) => retryWait(query) === 0;
+export const isNotWaiting = (query: Pick<Query, 'state'>) => retryWait(query) === 0;
+
+/** 다시 읽을 간격. 실패가 이어지면 두 배씩 늘리고, 서버가 기다리라고 한 동안(429 등)은 부르지 않는다. */
+export const pollInterval = (query: Pick<Query, 'state'>, changing: boolean): number | false =>
+  changing
+    ? Math.max(Math.min(POLL_MS * 2 ** (failures.get(query) ?? 0), POLL_MAX_MS), retryWait(query))
+    : false;
 
 export const appsQuery = queryOptions({
   queryKey: ['apps'],
   queryFn: ({ signal }) => listApps(signal),
-  // 실패가 이어지면 간격을 두 배씩 늘리고, 서버가 기다리라고 한 동안(429 등)은 부르지 않는다.
-  refetchInterval: (query) =>
-    isDeploying(query.state.data)
-      ? Math.max(Math.min(POLL_MS * 2 ** (failures.get(query) ?? 0), POLL_MAX_MS), retryWait(query))
-      : false,
+  refetchInterval: (query) => pollInterval(query, isChanging(query.state.data?.apps)),
   refetchOnWindowFocus: isNotWaiting,
   refetchOnReconnect: isNotWaiting,
 });

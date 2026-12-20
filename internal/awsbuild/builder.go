@@ -40,6 +40,10 @@ const (
 var _ deploy.Builder = (*Builder)(nil)
 
 func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (result deploy.BuildResult, err error) {
+	return b.BuildTracked(ctx, req, nil)
+}
+
+func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tracker deploy.BuildTracker) (result deploy.BuildResult, err error) {
 	defer func() {
 		if ctx.Err() != nil {
 			result.Image = ""
@@ -58,7 +62,17 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (result de
 	if req.CommitSHA != "" && !gitref.IsCommitSHA(req.CommitSHA) {
 		return result, deploy.Failf("invalid commit SHA")
 	}
-	if err := b.ensureRepository(ctx, repo); err != nil {
+	// 예약에 걸린 시간도 저장소 준비 한도에 넣어 예약이 먼저 끝나지 않게 한다.
+	prepare, cancel := context.WithTimeout(ctx, callTimeout)
+	if tracker != nil {
+		if err := tracker.Reserve(prepare, callTimeout); err != nil {
+			cancel()
+			return result, err
+		}
+	}
+	err = b.ensureRepository(prepare, repo)
+	cancel()
+	if err != nil {
 		return result, b.failure(ctx, req, "could not prepare ECR repository", err)
 	}
 	image := b.registry.host + "/" + repo
@@ -67,14 +81,25 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (result de
 		if err != nil {
 			return result, b.failure(ctx, req, "could not prepare CodeBuild request", err)
 		}
-		id, err := b.start(ctx, input, req.DeploymentID)
+		id, err := b.start(ctx, input, req.DeploymentID, tracker)
 		if err != nil {
 			return result, b.failure(ctx, req, "could not start CodeBuild", err)
+		}
+		if tracker != nil {
+			if err := tracker.Record(ctx, id); err != nil {
+				b.stop(ctx, id)
+				return result, errors.New("could not record external build")
+			}
 		}
 		b.log.Info("CodeBuild started", "deployment_id", req.DeploymentID, "build_id", id)
 		build, err := b.wait(ctx, id)
 		if err != nil {
 			return result, b.failure(ctx, req, "could not read CodeBuild status for 10 minutes", err)
+		}
+		if tracker != nil {
+			if err := tracker.Record(ctx, ""); err != nil {
+				return result, errors.New("could not record build completion")
+			}
 		}
 		if queueExpired(build) {
 			b.log.Info("CodeBuild queue timed out; starting again", "deployment_id", req.DeploymentID, "build_id", id)
@@ -142,13 +167,26 @@ func plainEnv(name, value string) cb.EnvironmentVariable {
 	return cb.EnvironmentVariable{Name: aws.String(name), Value: aws.String(value), Type: cb.EnvironmentVariableTypePlaintext}
 }
 
-func (b *Builder) start(ctx context.Context, input *codebuild.StartBuildInput, deploymentID int64) (string, error) {
+func (b *Builder) start(ctx context.Context, input *codebuild.StartBuildInput, deploymentID int64, tracker deploy.BuildTracker) (string, error) {
 	delay := time.Second
 	var warned time.Time
 	for ctx.Err() == nil {
-		id, limited, err := b.startAttempt(ctx, input, deploymentID)
+		if tracker != nil {
+			// AWS StartBuild의 대기·실행 한도와 응답 유실 재시도 시간을 합친다.
+			// https://docs.aws.amazon.com/codebuild/latest/APIReference/API_StartBuild.html
+			within := startDeadline + (time.Duration(aws.ToInt32(input.QueuedTimeoutInMinutesOverride))+time.Duration(aws.ToInt32(input.TimeoutInMinutesOverride)))*time.Minute
+			if err := tracker.Reserve(ctx, within); err != nil {
+				return "", err
+			}
+		}
+		id, limited, err := b.startAttempt(ctx, input, deploymentID, tracker)
 		if !limited {
 			return id, err
+		}
+		if tracker != nil {
+			if err := tracker.Record(ctx, ""); err != nil {
+				return "", err
+			}
 		}
 		// 한도가 풀리지 않으면 배포가 끝없이 기다리므로 이유를 로그에 남긴다.
 		if time.Since(warned) >= limitWarnInterval {
@@ -163,7 +201,7 @@ func (b *Builder) start(ctx context.Context, input *codebuild.StartBuildInput, d
 	return "", ctx.Err()
 }
 
-func (b *Builder) startAttempt(ctx context.Context, input *codebuild.StartBuildInput, deploymentID int64) (string, bool, error) {
+func (b *Builder) startAttempt(ctx context.Context, input *codebuild.StartBuildInput, deploymentID int64, tracker deploy.BuildTracker) (string, bool, error) {
 	resolve, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDeadline)
 	defer cancel()
 	var ambiguous bool
@@ -192,6 +230,11 @@ func (b *Builder) startAttempt(ctx context.Context, input *codebuild.StartBuildI
 					return "", true, err
 				}
 				if apiErr.ErrorFault() == smithy.FaultClient && code != "RequestTimeout" && code != "RequestTimeoutException" {
+					if tracker != nil {
+						if recordErr := tracker.Record(ctx, ""); recordErr != nil {
+							return "", false, recordErr
+						}
+					}
 					return "", false, err
 				}
 			}
@@ -321,4 +364,23 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 		status = "UNKNOWN"
 	}
 	return result, deploy.Failf("CodeBuild %s: %s", phase, status)
+}
+
+func (b *Builder) StopBuild(ctx context.Context, id string) error {
+	_, err := b.builds.StopBuild(ctx, &codebuild.StopBuildInput{Id: aws.String(id)})
+	return err
+}
+
+func (b *Builder) BuildFinished(ctx context.Context, id string) (bool, error) {
+	out, err := b.builds.BatchGetBuilds(ctx, &codebuild.BatchGetBuildsInput{Ids: []string{id}})
+	if err != nil {
+		return false, err
+	}
+	if out != nil && slices.Contains(out.BuildsNotFound, id) {
+		return true, nil
+	}
+	if out == nil || len(out.Builds) != 1 || aws.ToString(out.Builds[0].Id) != id {
+		return false, errors.New("BatchGetBuilds returned no matching build")
+	}
+	return out.Builds[0].BuildComplete, nil
 }

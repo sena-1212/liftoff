@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
 )
 
 // 사용자가 앱의 서비스 버전을 바꾸는 요청: 롤백, 자동 배포 재개, 다시 배포, 최신 배포.
@@ -16,10 +17,13 @@ import (
 
 // DeploymentRequests는 사용자가 접수할 수 있는 배포 요청이다.
 type DeploymentRequests interface {
-	RequestRollback(ctx context.Context, appID, targetID int64) (int64, error)
-	ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool) (*int64, error)
-	RequestDeployLatest(ctx context.Context, appID int64) (int64, bool, error)
-	RequestRedeploy(ctx context.Context, appID, sourceID int64) (int64, bool, error)
+	TakeDown(ctx context.Context, appID int64, reason string, by, version int64) error
+	Restore(ctx context.Context, appID, version int64) (*int64, error)
+	Delete(ctx context.Context, appID, ownerID int64) error
+	RequestRollback(ctx context.Context, appID, targetID int64, conditions ...queue.AppCondition) (int64, error)
+	ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool, conditions ...queue.AppCondition) (*int64, error)
+	RequestDeployLatest(ctx context.Context, appID int64, conditions ...queue.AppCondition) (int64, bool, error)
+	RequestRedeploy(ctx context.Context, appID, sourceID int64, conditions ...queue.AppCondition) (int64, bool, error)
 }
 
 type rollbackRequest struct {
@@ -66,6 +70,14 @@ func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
 // writeActionError는 요청을 거절한 까닭을 오류 응답으로 쓴다. 거절한 요청은 아무것도 바꾸지 않았다.
 func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, 404, "app_not_found", "no such app")
+	case errors.Is(err, queue.ErrTakenDown):
+		writeError(w, 409, "app_taken_down", "an administrator took the app down")
+	case errors.Is(err, queue.ErrDeleting):
+		writeError(w, 409, "app_deleting", "the app is being deleted")
+	case errors.Is(err, queue.ErrStale):
+		writeError(w, 409, "app_changed", "the app has changed")
 	case errors.Is(err, queue.ErrDeploymentNotFound):
 		writeError(w, http.StatusNotFound, "deployment_not_found", "the app has no such deployment")
 	case errors.Is(err, queue.ErrNeverServed):
@@ -100,11 +112,11 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "deployment_id is required")
 		return
 	}
-	app, ok := s.loadApp(w, r)
+	app, ok := s.actionApp(w, r)
 	if !ok {
 		return
 	}
-	id, err := s.requests.RequestRollback(r.Context(), app.ID, req.DeploymentID)
+	id, err := s.requests.RequestRollback(r.Context(), app.ID, req.DeploymentID, queue.AppCondition{Name: app.Name})
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
@@ -119,11 +131,11 @@ func (s *Server) handleResumeAutoDeploy(w http.ResponseWriter, r *http.Request) 
 	if !decodeOptionalBody(w, r, &req) {
 		return
 	}
-	app, ok := s.loadApp(w, r)
+	app, ok := s.actionApp(w, r)
 	if !ok {
 		return
 	}
-	id, err := s.requests.ResumeAutoDeploy(r.Context(), app.ID, req.DeployLatest)
+	id, err := s.requests.ResumeAutoDeploy(r.Context(), app.ID, req.DeployLatest, queue.AppCondition{Name: app.Name})
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
@@ -141,11 +153,11 @@ func (s *Server) handleDeployLatest(w http.ResponseWriter, r *http.Request) {
 	if !decodeOptionalBody(w, r, &struct{}{}) {
 		return
 	}
-	app, ok := s.loadApp(w, r)
+	app, ok := s.actionApp(w, r)
 	if !ok {
 		return
 	}
-	id, paused, err := s.requests.RequestDeployLatest(r.Context(), app.ID)
+	id, paused, err := s.requests.RequestDeployLatest(r.Context(), app.ID, queue.AppCondition{Name: app.Name})
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return
@@ -161,11 +173,11 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "deployment_not_found", "the app has no such deployment")
 		return
 	}
-	app, ok := s.loadApp(w, r)
+	app, ok := s.actionApp(w, r)
 	if !ok {
 		return
 	}
-	id, paused, err := s.requests.RequestRedeploy(r.Context(), app.ID, sourceID)
+	id, paused, err := s.requests.RequestRedeploy(r.Context(), app.ID, sourceID, queue.AppCondition{Name: app.Name})
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return

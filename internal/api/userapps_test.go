@@ -11,13 +11,7 @@ import (
 )
 
 func (b *browser) postApp(s *webServer, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest("POST", "/api/apps", strings.NewReader(body))
-	for k, v := range b.cookies {
-		req.AddCookie(&http.Cookie{Name: k, Value: v})
-	}
-	w := httptest.NewRecorder()
-	s.Config.Handler.ServeHTTP(w, req)
-	return w
+	return b.appRequest(s, "POST", "/api/apps", body)
 }
 
 func TestUserApps(t *testing.T) {

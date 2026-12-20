@@ -19,12 +19,22 @@ type ExecutionQueue interface {
 
 // RunnerQueue는 Runner가 작업 차례를 관리하고 그 차례에 사용하는 작업들이다.
 type RunnerQueue interface {
+	Removal(context.Context, queue.Turn) (queue.Removal, error)
+	BeginOffline(context.Context, queue.Turn) (queue.Removal, error)
+	MarkOffline(context.Context, queue.Turn) (queue.Removal, error)
+	FinishDelete(context.Context, queue.Turn) error
+	CommandsOpen(context.Context, queue.Turn) (bool, error)
+	ReserveBuild(context.Context, queue.Job, time.Duration) error
+	RecordBuild(context.Context, int64, string) error
+	ExternalBuilds(context.Context, queue.Turn) (map[int64]string, bool, error)
+
 	SetExternalBuilds(enabled bool)
 	ExecutionQueue
 	ClaimTurn(context.Context, queue.ClaimFilter) (*queue.Turn, error)
 	LeaseDuration() time.Duration
 	Renew(context.Context, queue.Job) error
 	ReleaseTurn(ctx context.Context, turn queue.Turn, nextCheck, retryAfter time.Duration, waitReason string) error
+	DeferRemoval(ctx context.Context, turn queue.Turn, first, most time.Duration, waitReason string) error
 	TakeOverExpired(context.Context) (bool, error)
 	UpdateWaitingReasons(context.Context) error
 	HasFreeCommands(context.Context, int64) (bool, error)

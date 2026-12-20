@@ -185,3 +185,17 @@ func (b *Builder) deleteImages(ctx context.Context, repo, prefix string, batch [
 	}
 	return removed, deleteErr
 }
+
+// RemoveRepository는 앱 ID가 들어간 저장소만 지운다. 응답을 잃고 다시 지워도 성공이다.
+func (b *Builder) RemoveRepository(ctx context.Context, appID int64, appName string) error {
+	repo, err := b.registry.repository(appID, appName)
+	if err != nil {
+		return err
+	}
+	_, err = b.images.DeleteRepository(ctx, &ecr.DeleteRepositoryInput{RegistryId: aws.String(b.registry.account), RepositoryName: aws.String(repo), Force: true})
+	var missing *types.RepositoryNotFoundException
+	if errors.As(err, &missing) {
+		return nil
+	}
+	return err
+}

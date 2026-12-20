@@ -114,6 +114,44 @@ func (d *Driver) Targets(ctx context.Context, appName string) ([]string, error) 
 	return containers, nil
 }
 
+// Remove는 앱의 서비스를 프록시에서 지운다. 그 뒤로 프록시는 그 앱의 주소를 어느 컨테이너로도 보내지 않는다.
+// 서비스가 이미 없으면 성공이다. kamal-proxy는 없는 서비스를 지우라고 하면 오류로 끝나므로("Error: service not found"),
+// 오류 문구 대신 그 뒤에 읽은 목록으로 판단한다.
+func (d *Driver) Remove(ctx context.Context, appName string) error {
+	_, run, err := d.PrepareRemove(ctx, appName)
+	if err != nil {
+		return err
+	}
+	return run(ctx)
+}
+
+// PrepareRemove는 에이전트가 재시작해도 서버가 Observe로 실행 종료를 확인할 수 있게 exec ID를 먼저 돌려준다.
+func (d *Driver) PrepareRemove(ctx context.Context, appName string) (string, func(context.Context) error, error) {
+	id, err := d.prepare(ctx, []string{"kamal-proxy", "remove", appName})
+	if err != nil {
+		return "", nil, err
+	}
+	return id, func(ctx context.Context) error { return d.remove(ctx, id, appName) }, nil
+}
+
+func (d *Driver) remove(ctx context.Context, id, appName string) error {
+	out, code, err := d.runPrepared(ctx, id)
+	if err != nil {
+		return err
+	}
+	if code == 0 {
+		return nil
+	}
+	services, listErr := d.List(ctx)
+	if listErr != nil {
+		return fmt.Errorf("kamal-proxy remove exited with %d: %s (and the services could not be listed: %v)", code, strings.TrimSpace(out), listErr)
+	}
+	if _, registered := services[appName]; registered {
+		return fmt.Errorf("kamal-proxy remove exited with %d: %s", code, strings.TrimSpace(out))
+	}
+	return nil
+}
+
 // Instance는 프록시 프로세스를 구별하는 값을 돌려준다. 프록시 컨테이너가 재시작하거나 새로 만들어지면 바뀐다.
 // 전환 호출이 남기는 값과 같은 방법으로 컨테이너 안에서 읽는다.
 func (d *Driver) Instance(ctx context.Context) (string, error) {
@@ -259,13 +297,25 @@ func (d *Driver) Forget(ctx context.Context, callID string) error {
 
 // run은 프록시 컨테이너 안에서 명령을 끝까지 실행하고 출력과 종료 코드를 돌려준다.
 func (d *Driver) run(ctx context.Context, cmd ...string) (output string, exitCode int, err error) {
+	id, err := d.prepare(ctx, cmd)
+	if err != nil {
+		return "", 0, err
+	}
+	return d.runPrepared(ctx, id)
+}
+
+func (d *Driver) prepare(ctx context.Context, cmd []string) (string, error) {
 	created, err := d.cli.ExecCreate(ctx, d.container, client.ExecCreateOptions{
 		Cmd: cmd, AttachStdout: true, AttachStderr: true, TTY: true,
 	})
 	if err != nil {
-		return "", 0, fmt.Errorf("exec in proxy container: %w", err)
+		return "", fmt.Errorf("exec in proxy container: %w", err)
 	}
-	attached, err := d.cli.ExecAttach(ctx, created.ID, client.ExecAttachOptions{TTY: true})
+	return created.ID, nil
+}
+
+func (d *Driver) runPrepared(ctx context.Context, id string) (string, int, error) {
+	attached, err := d.cli.ExecAttach(ctx, id, client.ExecAttachOptions{TTY: true})
 	if err != nil {
 		return "", 0, fmt.Errorf("exec in proxy container: %w", err)
 	}
@@ -279,7 +329,7 @@ func (d *Driver) run(ctx context.Context, cmd ...string) (output string, exitCod
 	if ctx.Err() != nil {
 		return "", 0, ctx.Err()
 	}
-	res, err := d.cli.ExecInspect(ctx, created.ID, client.ExecInspectOptions{})
+	res, err := d.cli.ExecInspect(ctx, id, client.ExecInspectOptions{})
 	if err != nil {
 		return "", 0, fmt.Errorf("inspect exec: %w", err)
 	}
