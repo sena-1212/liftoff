@@ -300,8 +300,7 @@ func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName strin
 	}, nil
 }
 
-// AppImages는 그 앱의 이미지 가운데 Liftoff가 지우는 것의 ID를 돌려준다. Liftoff가 붙이지 않은 태그가 있는 이미지는
-// 정리(prune)와 같이 지우지 않으므로 남은 것으로 세지 않는다.
+// AppImages는 앱 라벨이 맞으면 외부 태그나 사용 중인 컨테이너 때문에 지우지 못한 이미지도 알린다.
 func (r *Runtime) AppImages(ctx context.Context, appID int64, appName string) ([]string, error) {
 	images, err := r.appImages(ctx, appID, appName)
 	if err != nil {
@@ -309,9 +308,7 @@ func (r *Runtime) AppImages(ctx context.Context, appID int64, appName string) ([
 	}
 	ids := make([]string, 0, len(images))
 	for _, img := range images {
-		if !hasForeignTag(appName, img) {
-			ids = append(ids, img.ID)
-		}
+		ids = append(ids, img.ID)
 	}
 	return ids, nil
 }

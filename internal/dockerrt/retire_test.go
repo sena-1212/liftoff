@@ -130,7 +130,7 @@ func TestAppNetworksAndRemovalOfAVanishedNetwork(t *testing.T) {
 }
 
 // RemoveAppImages는 그 앱의 이미지를 남길 것 없이 지운다. 정리(prune)와 같이 컨테이너가 쓰는 이미지와 Liftoff가 붙이지
-// 않은 태그가 있는 이미지는 지우지 않는다. AppImages는 Liftoff가 지울 이미지만 남은 것으로 센다.
+// 않은 태그가 있는 이미지는 지우지 않는다. AppImages는 지우지 못한 이미지도 모두 센다.
 func TestAppImages(t *testing.T) {
 	const labels = `"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}`
 	removed := map[string]bool{}
@@ -147,7 +147,7 @@ func TestAppImages(t *testing.T) {
 				{"sha256:serving", `{"Id":"sha256:serving","RepoTags":["liftoff-blog:7-aaaa0001"],"RepoDigests":["reg/blog@sha256:serving"],` + labels + `}`},
 				{"sha256:old", `{"Id":"sha256:old",` + labels + `}`},
 				{"sha256:in-use", `{"Id":"sha256:in-use",` + labels + `}`},
-				{"sha256:operator", `{"Id":"sha256:operator","RepoTags":["blog:debug"],` + labels + `}`},
+				{"sha256:operator", `{"Id":"sha256:operator","RepoTags":["liftoff-blog:7-aaaa0002","blog:debug"],` + labels + `}`},
 				// 같은 이름으로 다시 만든 앱(ID 43)의 이미지와 라벨이 없는 이미지는 필터가 무시돼 함께 오더라도 건드리지 않는다.
 				{"sha256:recreated", `{"Id":"sha256:recreated","Labels":{"dev.liftoff.app-id":"43","dev.liftoff.app":"blog"}}`},
 				{"sha256:unlabelled", `{"Id":"sha256:unlabelled"}`},
@@ -180,7 +180,7 @@ func TestAppImages(t *testing.T) {
 		}
 	})
 	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.DiscardHandler))
-	if got, err := r.AppImages(t.Context(), 42, "blog"); err != nil || !slices.Equal(got, []string{"sha256:serving", "sha256:old", "sha256:in-use"}) {
+	if got, err := r.AppImages(t.Context(), 42, "blog"); err != nil || !slices.Equal(got, []string{"sha256:serving", "sha256:old", "sha256:in-use", "sha256:operator"}) {
 		t.Fatalf("AppImages() = %v, %v", got, err)
 	}
 	if err := r.RemoveAppImages(t.Context(), 42, "blog"); err != nil {
@@ -190,7 +190,7 @@ func TestAppImages(t *testing.T) {
 		t.Fatalf("deletions = %v, want %v", deletes, want)
 	}
 	// 컨테이너가 아직 쓰는 이미지는 남은 것으로 알린다. 서버는 컨테이너가 지워진 뒤 다시 보낸다.
-	if got, err := r.AppImages(t.Context(), 42, "blog"); err != nil || !slices.Equal(got, []string{"sha256:in-use"}) {
+	if got, err := r.AppImages(t.Context(), 42, "blog"); err != nil || !slices.Equal(got, []string{"sha256:in-use", "sha256:operator"}) {
 		t.Fatalf("AppImages() after removal = %v, %v", got, err)
 	}
 	// 다시 지워도 성공이다.

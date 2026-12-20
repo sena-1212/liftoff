@@ -14,6 +14,7 @@ import (
 
 	"github.com/moby/moby/api/pkg/authconfig"
 	"github.com/moby/moby/api/types/registry"
+	"github.com/sena-1212/liftoff/internal/agent"
 )
 
 const pullTestRef = "registry.example:5000/blog@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -184,6 +185,17 @@ func TestImagePullErrorNamesTheCauseWithoutTheOriginal(t *testing.T) {
 	} {
 		if got := imagePullError("pull", errors.New(original)).Error(); got != "pull: "+want {
 			t.Errorf("imagePullError(%q) = %q, want %q", original, got, want)
+		}
+	}
+}
+
+func TestImageMissingRequiresRegistryEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		missing bool
+	}{{"upstream host not found", false}, {"manifest unknown", true}} {
+		if err := imagePullError("pull", errors.New(tc.message)); errors.Is(err, agent.ErrImageMissing) != tc.missing {
+			t.Errorf("%s: %v", tc.message, err)
 		}
 	}
 }

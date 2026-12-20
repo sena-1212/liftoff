@@ -219,7 +219,7 @@ func (a *Agent) retireRemaining(ctx context.Context, payload protocol.RetirePayl
 	}); err != nil {
 		return res, err
 	}
-	if a.Resources == nil {
+	if !payload.RemoveImages {
 		return res, nil
 	}
 	if err := read("images", &res.Images, func(ctx context.Context) ([]string, error) {

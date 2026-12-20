@@ -104,7 +104,7 @@ func TestRetireRemovesTheAppByLabels(t *testing.T) {
 		a.execute(t.Context(), command(t, "retire", protocol.KindRetire, payload))
 
 		res := retireResult(t, server, "retire")
-		if !res.Offline() || res.Clean() != removeImages {
+		if !res.Offline() || (removeImages && !res.Clean()) {
 			t.Fatalf("remove images %t: result = %+v", removeImages, res)
 		}
 		if got := slices.Sorted(maps.Keys(runtime.Containers())); !slices.Equal(got, []string{"liftoff-blog-9", "liftoff-shop-3"}) {
@@ -122,8 +122,8 @@ func TestRetireRemovesTheAppByLabels(t *testing.T) {
 		if (len(images) == 0) != removeImages || (len(networks) == 0) != removeImages {
 			t.Fatalf("remove images %t: images %v, networks %v", removeImages, images, networks)
 		}
-		if !removeImages && (!slices.Equal(res.Images, []string{"sha256:old"}) || !slices.Equal(res.Networks, []string{"liftoff-app-7-blog"})) {
-			t.Fatalf("result of a taken-down app = %+v, want the kept image and network listed", res)
+		if !removeImages && (len(res.Images) != 0 || len(res.Networks) != 0) {
+			t.Fatalf("result of a taken-down app = %+v, unexpected inventory for takedown", res)
 		}
 		otherImages, _ := runtime.AppImages(t.Context(), 8, "blog")
 		otherNetworks, _ := runtime.AppNetworks(t.Context(), 8, "blog")
