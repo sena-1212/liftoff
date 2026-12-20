@@ -67,7 +67,7 @@ export function DeleteAppDialog({ app, isOpen, onOpenChange, onDeleted }: Delete
       onSubmit={() => remove.mutate()}
     >
       <p>
-        삭제하면 앱 주소가 더 이상 응답하지 않고, 컨테이너와 이미지가 지워집니다. 되돌릴 수
+        삭제하면 앱 주소가 더 이상 응답하지 않고, 컨테이너와 이미지가 삭제됩니다. 되돌릴 수
         없습니다.
       </p>
       <TextInput
