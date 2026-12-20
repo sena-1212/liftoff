@@ -148,7 +148,8 @@ set_tag() { # <태그> <다이제스트>
 # https://cloud.google.com/artifact-registry/docs/reference/rest/v1/projects.locations.repositories.packages.tags/patch
 server_set_tag() { # <태그> <다이제스트>
   local current host path project repo package name
-  current=$(tag_digest "$1")
+  # retry가 && 안에서 부르므로 set -e가 꺼져 있다. 조회 실패는 직접 돌려줘 retry가 조회부터 다시 하게 한다.
+  current=$(tag_digest "$1") || return 1
   if [ -z "$current" ]; then
     gcloud artifacts docker tags add "$REPOSITORY@$2" "$REPOSITORY:$1" --quiet
     return
