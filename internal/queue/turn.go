@@ -19,14 +19,18 @@ const (
 	sqlHasRunning   = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'running')`
 	sqlHasVerifying = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'verifying')`
 	sqlHasActive    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status IN ('running', 'verifying'))`
-	// 기록 d가 빌드해야 하는지. 이미지가 있는 롤백만 빌드하지 않는다. 시작(startNext), 빌드 자리 예약(StartNext),
+	// 기록 d가 빌드해야 하는지. 이미지가 있는 롤백과 복원만 빌드하지 않는다. 시작(startNext), 빌드 자리 예약(StartNext),
 	// 차례 후보(readyWork), 폴링의 빌드 자리 계산(Poll)이 같은 기준을 쓰도록 이 조각을 함께 쓴다.
-	sqlNeedsBuild = `NOT (d.kind = 'rollback' AND COALESCE(d.image, '') <> '')`
+	sqlNeedsBuild = `NOT (d.kind IN ('rollback', 'restore') AND COALESCE(d.image, '') <> '')`
+	// 내렸거나 삭제를 요청한 앱이다. 배포를 시작하지 않고, 일반 점검(재등록·재시작·정리)도 하지 않는다.
+	sqlRemoved = `NOT ` + store.SQLAppDeployable
+	// 시작할 기록이 있는 앱. 내리거나 삭제한 앱에서는 아무것도 시작하지 않는다(startNext와 같은 조건).
+	sqlReadyWork = `(` + store.SQLAppDeployable + ` AND ` + sqlHasQueued + `)`
 	// startNext와 같은 순서로 첫 기록만 본다. 빌드하지 않는 기록은 빌드 자리가 없어도 시작할 수 있다.
-	sqlReadyAgentWork = `COALESCE((
+	sqlReadyAgentWork = `(` + store.SQLAppDeployable + ` AND COALESCE((
 		SELECT m.free_builds IS NULL OR m.free_builds > 0 OR NOT ` + sqlNeedsBuild + `
 		FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' ORDER BY d.id LIMIT 1
-	), false)`
+	), false))`
 	// 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록). 작업 차례가 비었는데 남아 있으면 그 호출을 시킨 실행이 멈춘 것이다.
 	sqlHasOpenCall = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind IN ('switch', 'register') AND c.status = 'started')`
 	// 허락받고 결과가 아직 없는 restart. 허락된 Docker 시작은 서버가 차례를 잃은 뒤에도 계속될 수 있으므로, 확실한 결과가
@@ -39,15 +43,19 @@ const (
 	sqlUnsettled = `(` + sqlHasVerifying + ` OR ` + sqlHasOpenCall + ` OR ` + sqlHasOpenRestart + `)`
 	// 점검 기한이 됐다.
 	sqlNextCheckDue = `(a.next_check_at IS NULL OR a.next_check_at <= coalesce($3::timestamptz, now()))`
+	// 내림·삭제를 실제 상태에 맞출 때가 된 앱: 경로와 컨테이너를 지운 것을 아직 확인하지 못했거나, 삭제의 정리가 남았거나,
+	// 내린 앱을 다시 맞출 점검 기한이 됐다. 내린 앱은 지운 것을 확인한 뒤에도 점검 주기마다 다시 본다.
+	sqlOfflineDue = `(` + sqlRemoved + ` AND (a.offline_at IS NULL OR a.deleted_at IS NOT NULL OR ` + sqlNextCheckDue + `))`
 	// 점검할 것이 있는 앱: 서비스 중인 버전이 있거나, 서비스한 적이 없어도 컨테이너를 만든 기록이 있다(남은 컨테이너 정리).
 	// 점검 기한을 먼저 본다. 기한이 안 된 앱에서 배포 이력을 읽지 않게 한다(sqlPruneDue도 같다).
-	sqlCheckDue = `(` + sqlNextCheckDue + `
+	// 내리거나 삭제한 앱은 빼서, 점검이 그 앱을 다시 등록하거나 다시 시작하지 않게 한다(sqlPruneDue도 같다).
+	sqlCheckDue = `(` + store.SQLAppDeployable + ` AND ` + sqlNextCheckDue + `
 	                AND (a.serving_deployment_id IS NOT NULL
 	                     OR EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.container IS NOT NULL)))`
 	// 이미지를 정리할 때가 된 앱: 끝난 기록이 있고, 마지막 정리 뒤에 끝난 기록이 있거나 정리한 지 정리 주기($2초)가 지났다.
 	// 컨테이너를 만들기 전에 실패한 첫 배포처럼 점검할 것이 없는 앱도 빌드한 이미지는 남으므로 고른다.
 	// 점검 기한도 함께 보므로, 정리를 끝내지 못하고 차례를 놓은 앱은 다음 점검 때까지 다시 고르지 않는다.
-	sqlPruneDue = `(` + sqlNextCheckDue + `
+	sqlPruneDue = `(` + store.SQLAppDeployable + ` AND ` + sqlNextCheckDue + `
 	                AND EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.finished_at IS NOT NULL
 	                            AND (a.pruned_at IS NULL OR d.finished_at > a.pruned_at
 	                                 OR a.pruned_at < coalesce($3::timestamptz, now()) - make_interval(secs => $2))))`
@@ -56,7 +64,7 @@ const (
 // readyWork는 앱 a(머신 m)에 지금 시작할 수 있는 기록이 있는지 묻는 조건이다. 외부에서 빌드하면 빌드 자리와 상관없다.
 func (q *Queue) readyWork() string {
 	if q.externalBuilds {
-		return sqlHasQueued
+		return sqlReadyWork
 	}
 	return sqlReadyAgentWork
 }
@@ -70,6 +78,9 @@ type Purpose string
 const (
 	// PurposeSettle: 중단된 작업의 결과를 확정한다. 다른 일보다 먼저 한다.
 	PurposeSettle Purpose = "settle"
+	// PurposeOffline: 내렸거나 삭제를 요청한 앱의 경로와 컨테이너를 지우고, 삭제면 남은 정리를 마친다. 내린 앱은 지운 뒤에도
+	// 점검 주기마다 다시 맞춘다. 끝나면 일반 점검으로 넘어가지 않고 차례를 놓는다.
+	PurposeOffline Purpose = "offline"
 	// PurposeWork: 대기 중인 기록을 실행한다. 실행 전에 프록시를 점검한다.
 	PurposeWork Purpose = "work"
 	// PurposeCheck: 할 일이 없는 앱의 프록시를 점검한다.
@@ -101,7 +112,7 @@ type Turn struct {
 type ClaimFilter struct {
 	// Work는 배포 자리가 있는지다. 없으면 대기 중인 기록을 까닭으로 차례를 잡지 않고, 잡더라도 목적은 work가 아니다.
 	Work bool
-	// Maintenance는 확정·점검·정리 자리가 있는지다. 없으면 확정할 것이 남은 앱은 고르지 않는다(확정 전에는 배포를 시작하지 않는다).
+	// Maintenance는 확정·내림·점검·정리 자리가 있는지다. 없으면 확정할 것이 남은 앱은 고르지 않는다(확정 전에는 배포를 시작하지 않는다).
 	Maintenance bool
 }
 
@@ -149,14 +160,15 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 }
 
 // startNext는 차례를 잡은 앱에서 가장 오래 기다린 기록을 진행 중으로 바꾼다. 대기 중인 기록이 없으면 nil이다.
+// 내리거나 삭제한 앱에서는 복원 기록을 포함해 아무것도 시작하지 않는다.
 func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha string) (*Job, error) {
 	job := turn.Job()
-	// 롤백은 대상 기록이 서비스했던 이미지를 갖고 있다. 다른 종류는 대기 중일 때 이미지가 없다.
+	// 롤백과 복원은 대상 기록이 서비스했던 이미지를 갖고 있다. 다른 종류는 대기 중일 때 이미지가 없다.
 	err := tx.QueryRow(ctx, `
 		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+sqlNeedsBuild+` THEN '' ELSE d.image END,
 		       a.repo_url, a.branch
 		FROM deployments d JOIN apps a ON a.id = d.app_id
-		WHERE d.app_id = $1 AND d.status = 'queued'
+		WHERE d.app_id = $1 AND d.status = 'queued' AND `+store.SQLAppDeployable+`
 		ORDER BY d.id LIMIT 1`, turn.AppID).Scan(&job.DeploymentID, &job.CommitSHA, &job.Kind, &job.Image,
 		&job.RepoURL, &job.Branch)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -196,14 +208,15 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 }
 
 // ClaimTurn은 손볼 것이 있는 앱 하나의 작업 차례를 filter의 자리 안에서 잡는다. 없으면 nil을 돌려준다.
-// 확정할 것이 있는 앱을 가장 먼저, 다음으로 대기 중인 기록이 있는 앱, 마지막으로 점검이나 이미지 정리 때가 된 앱을
-// 고른다. 점검과 정리는 둘 다 점검 기한(next_check_at)에 묶여 있으므로 한 종류의 후보로 보고 기한이 오래 지난 앱부터
+// 확정할 것이 있는 앱을 가장 먼저, 다음으로 내리거나 삭제할 앱, 대기 중인 기록이 있는 앱, 마지막으로 점검이나 이미지 정리
+// 때가 된 앱을 고른다. 내리거나 삭제한 앱도 확정이 먼저다. 전환을 보낸 배포의 실제 결과를 알아야 무엇을 지울지 정해진다.
+// 삭제가 끝난 앱은 고르지 않는다. 점검과 정리는 둘 다 점검 기한(next_check_at)에 묶여 있으므로 한 종류의 후보로 보고 기한이 오래 지난 앱부터
 // 고른다. 점검을 먼저 고르면 점검할 앱이 늘 있을 때 정리만 필요한 앱이 차례를 얻지 못한다.
 // 확정할 것이 남은 앱에서는 다른 일을 시작하지 않는다.
 // 에이전트가 연결되지 않은 머신의 앱과, 에이전트가 마지막 폴링에서 남은 자리가 없다고 알린 머신의 앱은 고르지 않는다.
 // 명령을 보내도 가져가지 않으므로 차례가 이 서버의 자리만 쥐게 된다. 자리를 알리지 않는 옛 에이전트의 머신은 지금처럼 고른다.
 // 빌드 자리가 없으면 첫 대기 기록을 에이전트가 빌드하는 앱은 work로 잡지 않는다. 점검과 기존 이미지로의 롤백은 할 수 있다.
-// 목적이 work면 배포 자리를, settle·check면 확정·점검·정리 자리를 쓴다.
+// 목적이 work면 배포 자리를, settle·offline·check면 확정·점검·정리 자리를 쓴다.
 func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error) {
 	if !filter.Work && !filter.Maintenance {
 		return nil, nil
@@ -224,14 +237,14 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		SELECT a.id
 		FROM apps a
 		JOIN machines m ON m.id = a.machine_id
-		WHERE a.turn_holder IS NULL
+		WHERE a.turn_holder IS NULL AND a.delete_finished_at IS NULL
 		  AND m.agent_seen_at > coalesce($3::timestamptz, now()) - make_interval(secs => $1)
 		  AND (m.free_commands IS NULL OR m.free_commands > 0)
 		  AND NOT `+sqlHasRunning+`
 		  AND (a.retry_after IS NULL OR a.retry_after <= coalesce($3::timestamptz, now()))
 		  AND ($4 OR NOT `+sqlUnsettled+`)
-		  AND (($4 AND (`+sqlUnsettled+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($5 AND `+readyWork+`))
-		ORDER BY `+sqlUnsettled+` DESC, ($5 AND `+readyWork+`) DESC, a.next_check_at NULLS FIRST, a.id
+		  AND (($4 AND (`+sqlUnsettled+` OR `+sqlOfflineDue+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($5 AND `+readyWork+`))
+		ORDER BY `+sqlUnsettled+` DESC, `+sqlOfflineDue+` DESC, ($5 AND `+readyWork+`) DESC, a.next_check_at NULLS FIRST, a.id
 		LIMIT 1
 		FOR NO KEY UPDATE OF a SKIP LOCKED`,
 		AgentTimeout.Seconds(), q.PruneInterval.Seconds(), q.st.Now(), filter.Maintenance, filter.Work).Scan(&appID)
@@ -245,13 +258,13 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	// 앱 행을 잠근 뒤 새 문장으로 다시 본다. 위의 조건은 잠금을 얻기 전의 모습일 수 있다.
 	// free_commands와 agent_seen_at은 후보를 좁히는 참고값이다. 사이에 전체 자리가 차면 유지보수 명령은 전달 기한으로 차례를 놓지만,
 	// work 차례의 배포 명령은 전달 기한이 없어 배포처럼 에이전트 자리가 날 때까지 기다린다.
-	var free, unsettled, ready, checkDue, pruneDue bool
+	var free, unsettled, offlineDue, ready, checkDue, pruneDue bool
 	if err := tx.QueryRow(ctx, `
-		SELECT a.turn_holder IS NULL AND NOT `+sqlHasRunning+`
+		SELECT a.turn_holder IS NULL AND a.delete_finished_at IS NULL AND NOT `+sqlHasRunning+`
 		       AND (a.retry_after IS NULL OR a.retry_after <= coalesce($3::timestamptz, now())),
-		       `+sqlUnsettled+`, `+readyWork+`, `+sqlCheckDue+`, `+sqlPruneDue+`
+		       `+sqlUnsettled+`, `+sqlOfflineDue+`, `+readyWork+`, `+sqlCheckDue+`, `+sqlPruneDue+`
 		FROM apps a JOIN machines m ON m.id = a.machine_id
-		WHERE a.id = $1`, appID, q.PruneInterval.Seconds(), q.st.Now()).Scan(&free, &unsettled, &ready, &checkDue, &pruneDue); err != nil {
+		WHERE a.id = $1`, appID, q.PruneInterval.Seconds(), q.st.Now()).Scan(&free, &unsettled, &offlineDue, &ready, &checkDue, &pruneDue); err != nil {
 		return nil, err
 	}
 	var purpose Purpose
@@ -262,6 +275,8 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		purpose = PurposeSettle
 	case unsettled:
 		return nil, nil
+	case offlineDue && filter.Maintenance:
+		purpose = PurposeOffline
 	case ready && filter.Work:
 		purpose = PurposeWork
 	case (checkDue || pruneDue) && filter.Maintenance:
@@ -576,21 +591,111 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 		return ErrLost
 	}
 	if res.Outcome == deploy.Succeeded {
-		// 잠금을 기다린 시간만큼 유예가 짧아지지 않게 트랜잭션 시작 시각(now()) 대신 지금 시각으로 센다.
-		// GREATEST는 NULL을 무시하므로 이미 더 늦은 값이 있으면 그대로 남는다.
-		if _, err := tx.Exec(ctx, `
-			UPDATE apps
-			SET serving_deployment_id = $2, proxy_mismatch = false,
-			    sweep_after = CASE WHEN $3::float8 > 0
-			                       THEN GREATEST(sweep_after, coalesce($4::timestamptz, clock_timestamp()) + make_interval(secs => $3::float8))
-			                       ELSE sweep_after END
-			WHERE id = $1`,
-			turn.AppID, deploymentID, drainGrace.Seconds(), q.st.Now()); err != nil {
+		if err := q.serve(ctx, tx, turn.AppID, deploymentID, drainGrace); err != nil {
 			return err
 		}
-		if err := unretireServingImage(ctx, tx, turn.AppID, deploymentID); err != nil {
-			return err
-		}
+	}
+	return tx.Commit(ctx)
+}
+
+// Removal은 앱의 내림·삭제 상태다.
+type Removal struct {
+	TakenDown bool // 관리자가 내렸다
+	Deleting  bool // 주인이 삭제를 요청했다
+	Offline   bool // 경로와 컨테이너를 지운 것을 확인했다(offline_at)
+}
+
+// Wanted는 그 앱을 내려 두어야 하는지다.
+func (r Removal) Wanted() bool { return r.TakenDown || r.Deleting }
+
+const removalColumns = `taken_down_at IS NOT NULL, deleted_at IS NOT NULL, offline_at IS NOT NULL`
+
+// Removal은 차례를 잡은 앱의 내림·삭제 상태를 읽는다. 차례를 잡은 동안에도 풀기와 삭제 요청은 들어오므로, 지우기 전과
+// 지운 뒤에 다시 읽는다. 차례를 잃었으면 ErrLost다.
+func (q *Queue) Removal(ctx context.Context, turn Turn) (Removal, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	var r Removal
+	err := q.pool.QueryRow(ctx, `
+		SELECT `+removalColumns+` FROM apps WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
+		turn.AppID, turn.Generation, q.owner).Scan(&r.TakenDown, &r.Deleting, &r.Offline)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Removal{}, ErrLost
+	}
+	return r, err
+}
+
+// BeginOffline은 내리거나 삭제할 앱의 경로와 컨테이너를 지우기 직전에 부른다. 서비스 중인 기록 표시를 먼저 비워,
+// 지우는 명령의 결과를 받지 못하고 이 서버가 멈춰도 기록이 지워진 컨테이너를 서비스 중이라고 하지 않게 한다.
+// 풀 때 다시 띄울 기록은 내리기를 접수할 때 따로 적어 두었다(restore_deployment_id). 그 사이 풀려서 내려 둘 앱이
+// 아니면 아무것도 바꾸지 않는다. 돌려준 상태가 Wanted일 때만 지운다. 차례를 잃었으면 ErrLost다.
+func (q *Queue) BeginOffline(ctx context.Context, turn Turn) (Removal, error) {
+	return q.recordOffline(ctx, turn, `
+		UPDATE apps a SET serving_deployment_id = NULL, proxy_mismatch = false WHERE a.id = $1 AND `+sqlRemoved, turn.AppID)
+}
+
+// MarkOffline은 경로와 컨테이너가 남아 있지 않은 것을 확인한 뒤에 부른다. 내려 둘 앱이면 확인한 시각을 적는다.
+// 처음 확인한 시각을 남기므로 다시 맞출 때 불러도 바뀌지 않는다. 지우는 동안 풀렸으면 적지 않는다. 그 앱은 대기 중인
+// 복원 기록이 다시 띄운다. 차례를 잃었으면 ErrLost다.
+func (q *Queue) MarkOffline(ctx context.Context, turn Turn) (Removal, error) {
+	return q.recordOffline(ctx, turn, `
+		UPDATE apps a SET offline_at = COALESCE(a.offline_at, coalesce($2::timestamptz, now()))
+		WHERE a.id = $1 AND `+sqlRemoved, turn.AppID, q.st.Now())
+}
+
+// recordOffline은 차례를 확인한 트랜잭션에서 update(내려 둘 앱일 때만 바꾸는 문장)를 실행하고, 그 뒤의 내림·삭제 상태를 돌려준다.
+func (q *Queue) recordOffline(ctx context.Context, turn Turn, update string, args ...any) (Removal, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return Removal{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := q.lockTurn(ctx, tx, turn); err != nil {
+		return Removal{}, err
+	}
+	if _, err := tx.Exec(ctx, update, args...); err != nil {
+		return Removal{}, err
+	}
+	var r Removal
+	if err := tx.QueryRow(ctx, `SELECT `+removalColumns+` FROM apps WHERE id = $1`, turn.AppID).Scan(
+		&r.TakenDown, &r.Deleting, &r.Offline); err != nil {
+		return Removal{}, err
+	}
+	return r, tx.Commit(ctx)
+}
+
+// ErrNotOffline은 경로와 컨테이너를 지운 것을 확인하지 않은 앱의 삭제를 끝내려 할 때 돌려준다.
+var ErrNotOffline = errors.New("queue: the app is not confirmed offline yet")
+
+// FinishDelete는 삭제를 요청한 앱의 정리가 모두 끝났다고 적고 차례를 놓는다. 이때부터 그 앱은 목록과 차례에서 빠지고
+// 이름의 예약 기간(store.AppNameReservation)이 시작된다. 앱 만들기와 같은 이름 단위 잠금을 먼저 잡으므로, 같은 이름의
+// 생성은 이 완료의 앞이나 뒤 가운데 한쪽으로만 판정된다. 잠그는 순서는 이름, 앱 행이다(만들기는 앱 행을 잠그지 않는다).
+// 차례를 함께 놓으므로 그 앱의 남은 명령은 더는 허락되지 않는다. 차례를 잃었으면 ErrLost다.
+func (q *Queue) FinishDelete(ctx context.Context, turn Turn) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockAppName(ctx, tx, turn.AppName); err != nil {
+		return err
+	}
+	if err := q.lockTurn(ctx, tx, turn); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE apps
+		SET delete_finished_at = coalesce($2::timestamptz, now()), turn_holder = NULL, turn_expires_at = NULL, retry_after = NULL
+		WHERE id = $1 AND deleted_at IS NOT NULL AND offline_at IS NOT NULL`, turn.AppID, q.st.Now())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrNotOffline
 	}
 	return tx.Commit(ctx)
 }
@@ -762,8 +867,9 @@ func (q *Queue) MarkContainersRemoved(ctx context.Context, turn Turn, plan Sweep
 	return err
 }
 
-// PrunePlan은 차례를 잡은 앱의 이미지 가운데 남길 것(keep)을 정해 돌려준다: 지금 서비스 중인 이미지, 그 전에 서비스한
-// 서로 다른 이미지 가운데 최근 것 retain개(그 이미지를 쓴 기록이 마지막으로 끝난 때 기준), 대기·진행·확인 중인 기록이 쓰는 이미지.
+// PrunePlan은 차례를 잡은 앱의 이미지 가운데 남길 것(keep)을 정해 돌려준다: 지금 서비스 중인 이미지와 풀 때 다시 띄울
+// 기록(restore_deployment_id)의 이미지, 그 전에 서비스한 서로 다른 이미지 가운데 최근 것 retain개(그 이미지를 쓴 기록이
+// 마지막으로 끝난 때 기준), 대기·진행·확인 중인 기록이 쓰는 이미지.
 // 서비스한 적이 있는데 남기지 않는 이미지는 같은 트랜잭션에서 롤백할 수 없는 이미지(retired_images)로 적는다.
 // 롤백 접수(RequestRollback)와 같은 앱 행 잠금을 쓰므로, 먼저 접수된 롤백의 이미지는 대기 중인 기록의 이미지로 남고,
 // 여기서 적은 이미지로의 롤백은 그 뒤에 거절된다. 다시 서비스한 이미지만 정리 대상 기록을 푼다.
@@ -783,7 +889,8 @@ func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) (keep, ret
 	}
 	rows, err := tx.Query(ctx, `
 		WITH serving AS (
-			SELECT d.image FROM apps a JOIN deployments d ON d.id = a.serving_deployment_id
+			SELECT d.image FROM apps a
+			JOIN deployments d ON d.id IN (a.serving_deployment_id, a.restore_deployment_id)
 			WHERE a.id = $1 AND d.image IS NOT NULL
 		), previous AS (
 			SELECT d.image FROM deployments d

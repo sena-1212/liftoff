@@ -63,7 +63,7 @@ e2e
     - 같은 이름의 동시 생성은 하나만 된다. 삭제 완료와 다른 주인의 생성이 동시에 일어나도 7일 예약이 지켜진다. 7일 뒤(시계 진행)에는 누구나 쓴다.
     - 상한은 주소가 응답하는 동안 빠지지 않는다.
     - 마이그레이션 위·아래, 이전 단계 데이터의 업그레이드(`migrate_upgrade_test.go`)
-- [ ] 2. **접수와 배포 차단(큐).**
+- [x] 2. **접수와 배포 차단(큐).**
   - 세 요청은 앱 ID로 받아 `lockAppRow`로 잠근 뒤 한 트랜잭션에서 처리한다. 잠근 뒤 사용자 앱인지, 삭제가 끝나지 않았는지를 확인한다. 그래서 같은 이름으로 다시 만든 앱에 옛 요청이 닿지 않고, 서버가 몇 대여도 앱별 순서가 하나다.
     - 내리기 `TakeDown(appID, reason, by, version)`
       - 삭제 중이면 `ErrDeleting`, `version`이 다르면 `ErrStale`이다.
@@ -239,6 +239,13 @@ e2e
   - 상한에 드는 앱 수는 `UserApp.CountsTowardLimit`로 앱마다 돌려준다. `ListUserApps`의 모양을 바꾸지 않고, API(5번)가 이 값을 세어 `count`로 답한다.
   - 내린 앱의 push를 건너뜀으로 남기는 것은 `CreateAutoDeployments`(store)에 있어서 1번에서 함께 했다. 이유는 `failure_reason`에 `the app is taken down`으로 적는다.
   - Down은 대기 중인 `restore` 기록을 건너뜀으로, 나머지 `restore` 기록의 종류를 `redeploy`로 바꾼 뒤 제약을 되돌린다(이전 코드는 `restore`를 모른다).
+- 2번 구현에서 정한 것
+  - 이미 내린 앱을 지금 `version`으로 또 내리면 `ErrTakenDown`, 내리지 않은 앱을 풀면 `ErrStale`이다. 둘 다 요청이 본 상태와 지금 상태가 다른 경우다.
+  - `serving_deployment_id`는 retire가 성공한 뒤가 아니라 retire를 보내기 직전에 비운다(`BeginOffline`). 결과를 받기 전에 서버가 멈추면 지워진 컨테이너가 서비스 중으로 남고, 그 상태에서 풀면 복원 재시도 조건(서비스 버전 없음)이 맞지 않기 때문이다. 풀 때 다시 띄울 기록은 내리기 접수 때 `restore_deployment_id`에 따로 적어 둔다. 지운 것을 확인하면 `MarkOffline`이 `offline_at`만 적는다.
+  - 서비스 버전을 적는 경로(`serve`)는 내리지 않은 앱이면 대기 중인 `restore` 기록도 건너뜀으로 바꾼다. 전환을 보낸 채 내렸다 푼 배포가 성공한 뒤 복원이 그 버전을 덮지 않게 하려는 것이다. 내린 앱이면 `offline_at`을 비워 다시 내리게 한다.
+  - 내리기·삭제로 건너뛰거나 취소한 기록에는 이유(`the app is taken down`, `the app is being deleted`)를 `failure_reason`에 적는다. 세 접수는 `retry_after`를 비워 바로 차례를 잡게 한다.
+  - offline 차례에서 Runner가 쓰는 기록 메서드(`Removal`, `BeginOffline`, `MarkOffline`, `FinishDelete`)도 큐에 있어 2번에서 함께 만들었다. 삭제 완료는 이름 잠금, 앱 행 잠금 순서로 잡는다.
+  - 복원이 실패했을 때 다시 대기시키는 것은 4번에서 한다.
 - `kamal-proxy remove`는 없는 서비스에 오류를 낸다고 알려져 있으나, 공식 문서로는 확인하지 못했다. 운영 버전에서 e2e로 확인한다.
 - 6번(화면) 구현 메모
   - 관리자 메뉴는 `User apps`(제목 "사용자 앱")다. 기존 `Apps`·`Users`처럼 영어 메뉴와 한글 제목을 짝지었다.

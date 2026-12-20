@@ -352,15 +352,42 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 	}
 	if res.Outcome == deploy.Succeeded {
 		// 방금 전환했으므로 프록시의 대상은 이 기록의 컨테이너다.
-		if _, err := tx.Exec(ctx, `UPDATE apps SET serving_deployment_id = $2, proxy_mismatch = false WHERE id = $1`,
-			job.AppID, job.DeploymentID); err != nil {
-			return err
-		}
-		if err := unretireServingImage(ctx, tx, job.AppID, job.DeploymentID); err != nil {
+		if err := q.serve(ctx, tx, job.AppID, job.DeploymentID, 0); err != nil {
 			return err
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// serve는 잠근 앱의 서비스 중인 기록을 deploymentID로 적는다. 서비스 버전을 적는 경로(Finish, FinishVerifying)가 모두
+// 이것을 써서 복원 정보를 함께 맞춘다.
+//   - 내린 앱이면(전환을 보낸 뒤에 내려서 그 배포가 끝까지 간 경우) 풀 때 다시 띄울 기록을 이 기록으로 고치고, 지운 것을
+//     확인한 시각을 비워 다시 내리게 한다.
+//   - 내리지 않은 앱이면 복원할 것이 없다. 복원보다 다른 배포가 먼저 서비스됐으면 남은 복원 기록은 건너뜀으로 바꿔,
+//     나중에 시작한 복원이 그 버전을 덮지 않게 한다.
+//
+// drainGrace가 0보다 크면 그동안 그 앱의 남은 컨테이너 정리를 미룬다(FinishVerifying 참고).
+func (q *Queue) serve(ctx context.Context, tx pgx.Tx, appID, deploymentID int64, drainGrace time.Duration) error {
+	// 잠금을 기다린 시간만큼 유예가 짧아지지 않게 트랜잭션 시작 시각(now()) 대신 지금 시각으로 센다.
+	// GREATEST는 NULL을 무시하므로 이미 더 늦은 값이 있으면 그대로 남는다.
+	if _, err := tx.Exec(ctx, `
+		UPDATE apps
+		SET serving_deployment_id = $2, proxy_mismatch = false, offline_at = NULL, restore_wanted = false,
+		    restore_deployment_id = CASE WHEN taken_down_at IS NOT NULL THEN $2::bigint END,
+		    sweep_after = CASE WHEN $3::float8 > 0
+		                       THEN GREATEST(sweep_after, coalesce($4::timestamptz, clock_timestamp()) + make_interval(secs => $3::float8))
+		                       ELSE sweep_after END
+		WHERE id = $1`,
+		appID, deploymentID, drainGrace.Seconds(), q.st.Now()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE deployments
+		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL
+		WHERE app_id = $1 AND kind = 'restore' AND status = 'queued' AND id <> $2`, appID, deploymentID, q.st.Now()); err != nil {
+		return err
+	}
+	return unretireServingImage(ctx, tx, appID, deploymentID)
 }
 
 // stripNUL은 실패 이유에서 NUL을 지운다. 빌드 출력에는 NUL이 섞일 수 있는데 PostgreSQL text는 NUL을 거절한다.

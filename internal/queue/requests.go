@@ -21,21 +21,66 @@ var (
 	ErrVerifying          = errors.New("queue: the outcome of a deployment is being verified")
 	ErrImageNotRetained   = errors.New("queue: the image of the deployment is no longer kept for rollbacks")
 
+	// 내림·삭제와 겹쳐 거절하는 까닭. 배포·롤백 요청(운영자 API 포함)과 내리기·풀기·삭제가 함께 쓴다.
+	ErrTakenDown = errors.New("queue: an administrator took the app down")
+	ErrDeleting  = errors.New("queue: the app is being deleted")
+	// ErrStale은 내리기·풀기 요청이 본 앱의 상태(removal_version)가 지금과 다르다는 뜻이다. 그 사이에 다른 내리기·풀기가 처리됐다.
+	ErrStale = errors.New("queue: the app changed after the request read it")
+
 	// ErrNotRedeployable은 다시 배포할 원본이 맞지 않다는 뜻이다. 까닭은 아래 둘 가운데 하나이고 errors.Is로 함께 걸린다.
 	ErrNotRedeployable  = errors.New("queue: the deployment cannot be redeployed")
 	ErrSourceUnfinished = fmt.Errorf("%w: it has not finished", ErrNotRedeployable)
 	ErrCommitUnresolved = fmt.Errorf("%w: its commit was never resolved", ErrNotRedeployable)
 )
 
-// lockAppRow는 앱 행을 잠근다. 앱이 없으면 store.ErrNotFound를 돌려준다.
-func lockAppRow(ctx context.Context, tx pgx.Tx, appID int64) (servingID *int64, proxyMismatch bool, err error) {
-	err = tx.QueryRow(ctx, `
-		SELECT serving_deployment_id, proxy_mismatch FROM apps WHERE id = $1 FOR NO KEY UPDATE`,
-		appID).Scan(&servingID, &proxyMismatch)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, store.ErrNotFound
+// lockedApp은 lockAppRow가 잠그면서 읽은 앱 행이다.
+type lockedApp struct {
+	servingID      *int64
+	proxyMismatch  bool
+	ownerID        *int64 // 운영자 앱이면 nil
+	takenDown      bool
+	deleting       bool
+	removalVersion int64
+	restoreID      *int64
+	deployable     bool // store.SQLAppDeployable
+}
+
+// blocked는 배포를 받을 수 없는 앱이면 그 까닭을 돌려준다.
+func (a lockedApp) blocked() error {
+	switch {
+	case a.deployable:
+		return nil
+	case a.deleting:
+		return ErrDeleting
+	default:
+		return ErrTakenDown
 	}
-	return servingID, proxyMismatch, err
+}
+
+// lockAppRow는 앱 행을 잠근다. 앱이 없거나 삭제가 끝났으면 store.ErrNotFound를 돌려준다.
+// 삭제 완료도 같은 행을 잠그고 적으므로, 잠금을 기다리는 사이 삭제가 끝난 앱은 여기서 걸러진다.
+func lockAppRow(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) {
+	var a lockedApp
+	err := tx.QueryRow(ctx, `
+		SELECT a.serving_deployment_id, a.proxy_mismatch, a.owner_id, a.taken_down_at IS NOT NULL, a.deleted_at IS NOT NULL,
+		       a.removal_version, a.restore_deployment_id, `+store.SQLAppDeployable+`
+		FROM apps a WHERE a.id = $1 AND a.delete_finished_at IS NULL FOR NO KEY UPDATE`,
+		appID).Scan(&a.servingID, &a.proxyMismatch, &a.ownerID, &a.takenDown, &a.deleting, &a.removalVersion, &a.restoreID, &a.deployable)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lockedApp{}, store.ErrNotFound
+	}
+	return a, err
+}
+
+// lockDeployable은 앱 행을 잠그고 배포를 받을 수 있는 앱인지 본다. 내린 앱이면 ErrTakenDown, 삭제 중이면 ErrDeleting이다.
+// 배포를 만드는 네 접수(최신 배포, 롤백, 재개, 다시 배포)가 모두 이것으로 시작한다. push 접수와 시작(startNext)도 같은
+// 조건(store.SQLAppDeployable)을 본다.
+func lockDeployable(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) {
+	app, err := lockAppRow(ctx, tx, appID)
+	if err != nil {
+		return lockedApp{}, err
+	}
+	return app, app.blocked()
 }
 
 func hasUnfinishedRollback(ctx context.Context, tx pgx.Tx, appID int64) (bool, error) {
@@ -54,7 +99,7 @@ func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64) (int64, bo
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := lockAppRow(ctx, tx, appID); err != nil {
+	if _, err := lockDeployable(ctx, tx, appID); err != nil {
 		return 0, false, err
 	}
 	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
@@ -91,10 +136,11 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64) (int
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	servingID, proxyMismatch, err := lockAppRow(ctx, tx, appID)
+	app, err := lockDeployable(ctx, tx, appID)
 	if err != nil {
 		return 0, err
 	}
+	servingID, proxyMismatch := app.servingID, app.proxyMismatch
 
 	var (
 		status    store.Status
@@ -215,7 +261,7 @@ func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest 
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := lockAppRow(ctx, tx, appID); err != nil {
+	if _, err := lockDeployable(ctx, tx, appID); err != nil {
 		return nil, err
 	}
 	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
@@ -285,7 +331,7 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := lockAppRow(ctx, tx, appID); err != nil {
+	if _, err := lockDeployable(ctx, tx, appID); err != nil {
 		return 0, false, err
 	}
 	var (
@@ -328,6 +374,169 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64) (int
 		return 0, false, err
 	}
 	return id, paused, nil
+}
+
+// DeletedSkipReason은 삭제를 요청해 시작하지 않았거나 멈춘 배포 기록에 적는 까닭이다. 내린 앱은 store.TakenDownSkipReason이다.
+const DeletedSkipReason = "the app is being deleted"
+
+// lockUserApp은 내리기·풀기·삭제가 다루는 앱을 잠근다. 앱 ID로 받아 잠근 뒤에 확인하므로, 같은 이름으로 다시 만든 앱에
+// 옛 앱의 요청이 닿지 않는다. 운영자 앱과 삭제가 끝난 앱은 store.ErrNotFound다.
+func lockUserApp(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) {
+	app, err := lockAppRow(ctx, tx, appID)
+	if err != nil {
+		return lockedApp{}, err
+	}
+	if app.ownerID == nil {
+		return lockedApp{}, store.ErrNotFound
+	}
+	return app, nil
+}
+
+// stopDeployments는 잠근 앱의 끝나지 않은 배포를 내림·삭제에 맞게 끝낸다. 대기 중인 기록은 건너뜀으로 바꾸고,
+// 전환 명령을 아직 만들지 않은 진행 중 기록은 취소로 바꾼 뒤 세대를 올린다(RequestRollback과 같은 규칙). 재개 후보로는
+// 표시하지 않는다. 전환 명령을 만들었거나 확인 중인 기록은 그대로 둔다. 결과를 모른 채 취소하면 서비스 버전을 잃으므로
+// 그 실행이나 확정(settle)이 실제 결과로 끝내고, 그 뒤에 내린다.
+func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, reason string) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE deployments
+		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, failure_reason = $2
+		WHERE app_id = $1 AND status = 'queued'`, appID, reason, q.st.Now()); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE deployments d
+		SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), failure_reason = $2
+		WHERE d.app_id = $1 AND d.status = 'running'
+		  AND NOT EXISTS (SELECT 1 FROM commands c WHERE c.deployment_id = d.id AND c.kind = 'switch')`,
+		appID, reason, q.st.Now())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	return q.bumpGeneration(ctx, tx, appID)
+}
+
+// TakeDown은 관리자(by)가 사용자 앱을 서비스에서 내리도록 접수한다. 여기서는 바라는 상태만 적고, 경로와 컨테이너는
+// 그 앱의 차례를 잡은 서버가 지운다(PurposeOffline). version은 요청이 본 removal_version이다.
+// 삭제 중이면 ErrDeleting, version이 지금과 다르면 ErrStale, 이미 내린 앱이면 ErrTakenDown이다. 거절한 요청은 아무것도 바꾸지 않는다.
+//
+// 풀 때 다시 띄울 기록(restore_deployment_id)은 지금 서비스 중인 기록이다. 서비스 중인 기록이 없으면(앞선 풀기의 복원이
+// 끝나기 전에 다시 내림) 있던 값을 둔다.
+func (q *Queue) TakeDown(ctx context.Context, appID int64, reason string, by, version int64) error {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	app, err := lockUserApp(ctx, tx, appID)
+	switch {
+	case err != nil:
+		return err
+	case app.deleting:
+		return ErrDeleting
+	case app.removalVersion != version:
+		return ErrStale
+	case app.takenDown:
+		return ErrTakenDown
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE apps
+		SET taken_down_at = coalesce($4::timestamptz, now()), takedown_reason = $2, taken_down_by = $3,
+		    removal_version = removal_version + 1, offline_at = NULL, restore_wanted = false,
+		    restore_deployment_id = COALESCE(serving_deployment_id, restore_deployment_id), retry_after = NULL
+		WHERE id = $1`, appID, reason, by, q.st.Now()); err != nil {
+		return err
+	}
+	if err := q.stopDeployments(ctx, tx, appID, store.TakenDownSkipReason); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Restore는 내린 앱을 푼다. 내리기 전에 서비스하던 기록(restore_deployment_id)이 있으면 그 이미지로 빌드 없이 다시 띄우는
+// 복원 기록을 대기시키고 그 ID를 돌려준다. 없으면 배포 없이 풀고 nil을 돌려준다. 내린 동안의 push는 재개 후보가 아니므로
+// 배포되지 않는다. 삭제 중이면 ErrDeleting, version이 지금과 다르거나 내린 앱이 아니면 ErrStale이다.
+//
+// 경로와 컨테이너를 지우는 중에 풀어도 복원 기록은 대기시킨다. 그 차례가 끝난 뒤에 시작하므로 마지막 요청대로 끝난다.
+func (q *Queue) Restore(ctx context.Context, appID, version int64) (*int64, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	app, err := lockUserApp(ctx, tx, appID)
+	switch {
+	case err != nil:
+		return nil, err
+	case app.deleting:
+		return nil, ErrDeleting
+	case app.removalVersion != version, !app.takenDown:
+		return nil, ErrStale
+	}
+	var restoreID *int64
+	if app.restoreID != nil {
+		var id int64
+		err := tx.QueryRow(ctx, `
+			INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id, image)
+			SELECT app_id, commit_sha, 'restore', 'queued', id, image FROM deployments
+			WHERE id = $1 AND app_id = $2 AND COALESCE(image, '') <> ''
+			RETURNING id`, *app.restoreID, appID).Scan(&id)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return nil, err
+		default:
+			restoreID = &id
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE apps
+		SET taken_down_at = NULL, takedown_reason = NULL, taken_down_by = NULL, offline_at = NULL,
+		    removal_version = removal_version + 1, restore_wanted = $2, retry_after = NULL
+		WHERE id = $1`, appID, restoreID != nil); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return restoreID, nil
+}
+
+// Delete는 주인(ownerID)이 자기 앱을 삭제하도록 접수한다. 여기서는 바라는 상태만 적고, 정리는 그 앱의 차례를 잡은 서버가
+// 한다(PurposeOffline). 정리가 끝나야 삭제가 끝난다(FinishDelete). 주인이 아니면 store.ErrNotFound, 내린 앱이면 ErrTakenDown이다.
+// 이미 삭제 중이면 바꾸는 것 없이 성공한다.
+func (q *Queue) Delete(ctx context.Context, appID, ownerID int64) error {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	app, err := lockUserApp(ctx, tx, appID)
+	switch {
+	case err != nil:
+		return err
+	case *app.ownerID != ownerID:
+		return store.ErrNotFound
+	case app.takenDown:
+		return ErrTakenDown
+	case app.deleting:
+		return nil
+	}
+	// 접근 확인 요청도 지운다. 지우는 앱의 저장소를 더 확인할 까닭이 없다.
+	if _, err := tx.Exec(ctx, `
+		UPDATE apps
+		SET deleted_at = coalesce($3::timestamptz, now()), deleted_by = $2, offline_at = NULL,
+		    restore_wanted = false, restore_deployment_id = NULL, retry_after = NULL,
+		    access_check_requested_at = NULL, access_check_after = NULL, access_check_lease_until = NULL
+		WHERE id = $1`, appID, ownerID, q.st.Now()); err != nil {
+		return err
+	}
+	if err := q.stopDeployments(ctx, tx, appID, DeletedSkipReason); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // CanceledDeployment는 롤백이 접수될 때 취소한 기록이다.
