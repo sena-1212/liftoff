@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,8 +12,6 @@ import (
 	"strconv"
 	"testing"
 	"time"
-
-	"github.com/moby/moby/client"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
@@ -217,18 +214,13 @@ func TestRollbackCancelsHeldBuild(t *testing.T) {
 	if got := s.record(app, waiting).Status; got != "skipped" {
 		t.Fatalf("queued deployment is %s right after the rollback was accepted, want skipped", got)
 	}
-	// 빌드는 허락을 받은 채 아직 붙잡혀 있다. 그래도 롤백은 끝난다.
+	// 빌드가 끝나지 않아도 롤백은 끝난다.
 	s.waitStatus(app, rb, "succeeded", deployWait)
 	wantAnswer(t, app, v1, a)
 	wantContainers(t, app, rb)
 
-	// 빌드를 풀면 이미 허락받은 빌드가 끝까지 돌아 이미지를 만든다. 그 결과는 버려지고 컨테이너는 생기지 않는다.
-	// 취소된 배포의 이미지는 정리가 바로 지울 수 있으므로 지금 남은 이미지가 아니라 Docker가 이미지를 만든 이벤트를 본다.
-	s.releaseCanceledBuild(app, running)
-	// 서버가 그 빌드의 결과를 받아 처리한 뒤에 컨테이너와 기록을 본다.
-	eventually(t, deployWait, "the server to answer the result of the canceled build", func() bool {
-		return s.relay.buildResultAnswered(running, http.StatusOK)
-	})
+	// 취소된 배포의 빌드는 에이전트가 멈춘다. 풀어도 이미지를 만들지 않고, 컨테이너도 생기지 않는다.
+	s.releaseStoppedBuild(app, running)
 	wantContainers(t, app, rb)
 	wantAnswer(t, app, v1, a)
 	if got := s.record(app, running).Status; got != "canceled" {
@@ -602,29 +594,16 @@ func TestRedeployFailedDeployment(t *testing.T) {
 	}
 }
 
-// releaseCanceledBuild는 붙잡은 빌드를 풀고 Docker의 태그 이벤트에서 이미지 ID를 읽는다.
-// 정리가 이미지를 바로 지워도 이벤트는 남는다. 구독이 늦게 연결될 수 있어 1분 전부터 이 배포의 이벤트만 받는다.
-func (s *system) releaseCanceledBuild(app string, deployment int64) string {
+// releaseStoppedBuild는 붙잡은 빌드를 풀고, 서버가 그 빌드의 결과를 받을 때까지 기다린다. 배포가 취소되면 에이전트가
+// 빌드를 멈추므로 풀어도 빌드는 시작하지 않고, 그 배포의 이미지는 생기지 않는다.
+func (s *system) releaseStoppedBuild(app string, deployment int64) {
 	t := s.t
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	res := dockerClient(t).Events(ctx, client.EventsListOptions{
-		Since: strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10),
-		Filters: make(client.Filters).Add("type", "image").Add("event", "tag").
-			Add("label", "dev.liftoff.app="+app, fmt.Sprintf("dev.liftoff.deployment-id=%d", deployment)),
-	})
 	s.release("build")
-	select {
-	case event := <-res.Messages:
-		if event.Actor.ID == "" {
-			t.Fatal("missing image ID in tag event")
-		}
-		return event.Actor.ID
-	case err := <-res.Err:
-		t.Fatalf("docker events: %v", err)
-	case <-time.After(deployWait):
-		t.Fatalf("the canceled build did not create an image within %s", deployWait)
+	eventually(t, deployWait, "the server to answer the result of the canceled build", func() bool {
+		return s.relay.buildResultAnswered(deployment, http.StatusOK)
+	})
+	if images := deploymentImages(app, deployment); len(images) != 0 {
+		t.Fatalf("the canceled deployment %d built images %v", deployment, images)
 	}
-	return ""
 }
