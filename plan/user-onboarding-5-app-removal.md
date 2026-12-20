@@ -18,7 +18,7 @@
 - `internal/protocol/protocol.go`, `internal/agent/agent_test.go`, `internal/agent/client_test.go`, `internal/agent/grant_test.go`, `internal/api/agent.go`, `internal/api/buildcancel_test.go`, `internal/store/migrations/0019_started_commands.sql`, `internal/store/migrations/0020_removal_attempts.sql`(새 파일)
 - `internal/store/migrations/0018_external_build_start.sql`, `internal/queue/offline.go`, `internal/queue/queue.go`, `internal/queue/turn.go`, `internal/remote/offline.go`, `internal/agent/agent.go`, `internal/protocol/protocol.go`, `internal/dockerrt/pull.go`, `internal/dockerrt/runtime.go`(4번)
 - `internal/remote/remote.go`, `internal/remote/runner.go`, `internal/remote/queue.go`, `internal/remote/*_test.go`, `internal/remote/*_db_test.go`
-- `internal/agent/agent.go`, `internal/agent/retire.go`(새 파일), `internal/agent/retire_test.go`(새 파일), `cmd/liftoff-agent/main.go`
+- `internal/agent/agent.go`, `internal/agent/retire.go`(새 파일), `internal/agent/retire_test.go`(새 파일), `internal/agent/retire_hold_test.go`(새 파일), `cmd/liftoff-agent/main.go`
 - `internal/kamalproxy/kamalproxy.go`, `internal/kamalproxy/*_test.go`
 - `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go`
 - `internal/deploy/deploy.go`, `internal/deploy/deploytest/fake.go`

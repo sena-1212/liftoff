@@ -185,15 +185,18 @@ func TestRetireIsRepeatableAndDryRunOnlyReads(t *testing.T) {
 
 // 허락받지 못한 retire와 허락 기한이 지난 retire는 아무것도 지우지 않는다. 이미지를 지울 수 없는 에이전트는 삭제하는 앱의
 // retire를 허락을 묻기 전에 실패로 답한다.
+// retireUntouched는 retireMachine의 blog 앱이 하나도 지워지지 않았는지 본다.
+func retireUntouched(t *testing.T, runtime *deploytest.FakeRuntime, proxy *routeProxy) {
+	t.Helper()
+	images, _ := runtime.AppImages(t.Context(), 7, "blog")
+	if len(proxy.removed) != 0 || len(runtime.Containers()) != 4 || len(images) != 1 {
+		t.Fatalf("removed routes %v, containers %v, images %v; want nothing removed", proxy.removed, runtime.Containers(), images)
+	}
+}
+
 func TestRetireDoesNothingWithoutAValidGrant(t *testing.T) {
 	payload := protocol.RetirePayload{AppID: 7, AppName: "blog", RemoveImages: true}
-	untouched := func(t *testing.T, runtime *deploytest.FakeRuntime, proxy *routeProxy) {
-		t.Helper()
-		images, _ := runtime.AppImages(t.Context(), 7, "blog")
-		if len(proxy.removed) != 0 || len(runtime.Containers()) != 4 || len(images) != 1 {
-			t.Fatalf("removed routes %v, containers %v, images %v; want nothing removed", proxy.removed, runtime.Containers(), images)
-		}
-	}
+	untouched := retireUntouched
 	t.Run("not granted", func(t *testing.T) {
 		runtime, proxy := retireMachine()
 		server := newFakeServer(false)
@@ -202,23 +205,6 @@ func TestRetireDoesNothingWithoutAValidGrant(t *testing.T) {
 			t.Fatalf("grants = %d, results = %v; want one refused grant and no result", len(server.grants), server.results)
 		}
 		untouched(t, runtime, proxy)
-	})
-	t.Run("grant window passed", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			runtime, proxy := retireMachine()
-			server := newFakeServer(true)
-			a := retireAgent(server, runtime, proxy)
-			a.Hold = func(ctx context.Context, point string) {
-				if point == "granted" {
-					time.Sleep(grantWindow + time.Second)
-				}
-			}
-			a.execute(t.Context(), command(t, "retire", protocol.KindRetire, payload))
-			if got := server.results["retire"]; got.Outcome != protocol.OutcomeFailed {
-				t.Fatalf("late retire = %+v, want a definite failure", got)
-			}
-			untouched(t, runtime, proxy)
-		})
 	})
 	t.Run("agent cannot remove images", func(t *testing.T) {
 		runtime, proxy := retireMachine()
