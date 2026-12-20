@@ -40,6 +40,21 @@ work=$(mktemp -d)
 
 log() { echo "== $*"; }
 
+# 일시 오류를 세 번까지 다시 시도한다.
+retry() {
+  local n
+  for n in 1 2 3; do
+    "$@" && return 0
+    [ "$n" -eq 3 ] || sleep $((n * 3))
+  done
+  return 1
+}
+
+# <새 목록(줄 단위)> <기존 목록(줄 단위)>에 없는 줄만 낸다.
+added_lines() {
+  comm -13 <(sort <<<"$2" | sed '/^$/d') <(sort <<<"$1" | sed '/^$/d')
+}
+
 # --- GitHub Deployment ---------------------------------------------------------------------------
 
 set_status() { # <state> <설명>
@@ -78,8 +93,9 @@ create_deployment() {
   fi
   deployment_id=$(jq -n --arg ref "$COMMIT" --arg env "$environment" --arg desc "승인: $approvers" \
     --arg digest "$digest" --arg component "$COMPONENT" \
+    --arg old_production "$old_production" --arg old_previous "$old_previous" \
     '{ref: $ref, environment: $env, description: $desc[:140], auto_merge: false, required_contexts: [], production_environment: true,
-      payload: {component: $component, digest: $digest}}' |
+      payload: {component: $component, digest: $digest, tags_before: {production: $old_production, previous: $old_previous}}}' |
     gh api -X POST "repos/$GH_REPO/deployments" --input - --jq .id)
   set_status in_progress "승인: $approvers"
 }
@@ -116,33 +132,16 @@ set_tag() { # <태그> <다이제스트>
   if [ "$COMPONENT" = server ]; then
     gcloud artifacts docker tags add "$REPOSITORY@$2" "$REPOSITORY:$1" --quiet
   else
-    local repo=${REPOSITORY#*/} manifest
+    local repo=${REPOSITORY#*/} manifest media
     manifest=$(aws ecr batch-get-image --repository-name "$repo" --image-ids "imageDigest=$2" \
       --query 'images[0].imageManifest' --output text)
+    media=$(jq -er .mediaType <<<"$manifest")
     # 같은 태그가 이미 같은 manifest를 가리키면(다시 출시) 성공이다.
     if ! aws ecr put-image --repository-name "$repo" --image-tag "$1" --image-manifest "$manifest" \
-      --image-manifest-media-type "$(jq -er .mediaType <<<"$manifest")" >/dev/null 2>"$work/err"; then
+      --image-manifest-media-type "$media" >/dev/null 2>"$work/err"; then
       grep -q ImageAlreadyExistsException "$work/err" || { cat "$work/err" >&2; return 1; }
     fi
   fi
-}
-
-# 이 출시 전 마지막으로 성공한 Deployment의 다이제스트를 낸다. 없으면 빈 값.
-# 새 다이제스트와 같은 기록은 건너뛴다(같은 버전을 다시 실행해도 previous가 같은 값이 되게).
-# auto_inactive로 앞 성공 기록은 inactive가 되므로 success와 inactive를 성공으로 본다.
-previous_from_record() {
-  local id d state
-  while IFS=$'\t' read -r id d; do
-    [ -n "$d" ] && [ "$d" != "$digest" ] || continue
-    state=$(gh api "repos/$GH_REPO/deployments/$id/statuses?per_page=1" --jq '.[0].state // ""')
-    case $state in
-      success | inactive)
-        echo "$d"
-        return 0
-        ;;
-    esac
-  done < <(gh api "repos/$GH_REPO/deployments?environment=$environment&per_page=30" \
-    --jq ".[] | select(.id != $deployment_id) | [.id, (.payload.digest // \"\")] | @tsv")
 }
 
 # --- 서버 ---------------------------------------------------------------------------------------
@@ -285,23 +284,24 @@ log "다이제스트: $digest"
   echo "- 다이제스트: \`$digest\`"
 } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-# 2. Deployment를 만들고 진행 중으로 둔다.
-create_deployment
-
-# 직전 production 태그를 먼저 읽어 둔다. 이 값이 성공했을 때 previous가 된다.
+# 2. 태그의 지금 값을 읽어 Deployment 기록에 남기고, 진행 중으로 둔다.
+# 일부만 옮겨진 채 실패해도 운영자가 원래 값으로 되돌릴 수 있다.
 old_production=$(tag_digest production)
+old_previous=$(tag_digest previous)
+log "태그 지금 값: production=${old_production:-없음} previous=${old_previous:-없음}"
+echo "- 옮기기 전 태그: production \`${old_production:-없음}\`, previous \`${old_previous:-없음}\`" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+create_deployment
 
 # 3. 켜진 VM을 찾고 모두에서 이미지를 먼저 받는다. 하나라도 실패하면 아무것도 바꾸지 않는다.
 # 대상이 0대여도 실패가 아니다. 저장소 값만 바꾸면 꺼진 VM은 켜질 때 새 버전으로 뜬다.
 if [ "$COMPONENT" = server ]; then
   server_find_vms
-  [ ${#server_vms[@]} -gt 0 ] && server_pull
+  if [ ${#server_vms[@]} -gt 0 ]; then server_pull; fi
 else
   agent_find_vms
-  [ ${#agent_ids[@]} -gt 0 ] && agent_run "받기" "$(agent_pull_script)"
+  if [ ${#agent_ids[@]} -gt 0 ]; then agent_run "받기" "$(agent_pull_script)"; fi
 fi
-targets=$((${#server_vms[@]} + ${#agent_ids[@]}))
-log "대상 VM $targets대"
+log "대상 VM $((${#server_vms[@]} + ${#agent_ids[@]}))대"
 
 # 4. 저장소 값을 바꾼다.
 log "저장소 값 변경"
@@ -312,36 +312,45 @@ else
   aws ssm put-parameter --name "$AGENT_PARAMETER" --type String --overwrite --value "$digest" >/dev/null
 fi
 
-# 5. 재시작과 확인.
-if [ "$targets" -eq 0 ]; then
-  log "대상 VM이 0대라 재시작하지 않는다. 켜지는 VM은 새 값으로 뜬다."
-elif [ "$COMPONENT" = server ]; then
-  server_restart
+# 5. 값을 바꾼 뒤 한 번 더 조회해, 처음 조회 뒤 새로 켜진 VM도 받기·재시작·확인 대상에 넣는다.
+if [ "$COMPONENT" = server ]; then
+  before=$(printf '%s\n' "${server_vms[@]}")
+  server_find_vms
+  mapfile -t added < <(added_lines "$(printf '%s\n' "${server_vms[@]}")" "$before")
+  if [ ${#added[@]} -gt 0 ]; then
+    all=("${server_vms[@]}")
+    server_vms=("${added[@]}")
+    server_pull
+    server_vms=("${all[@]}")
+  fi
+  if [ ${#server_vms[@]} -gt 0 ]; then server_restart; fi
 else
-  agent_run "재시작" "$(agent_restart_script)"
+  before=$(printf '%s\n' "${agent_ids[@]}")
+  agent_find_vms
+  mapfile -t added < <(added_lines "$(printf '%s\n' "${agent_ids[@]}")" "$before")
+  if [ ${#added[@]} -gt 0 ]; then
+    all=("${agent_ids[@]}")
+    agent_ids=("${added[@]}")
+    agent_run "받기(새 VM)" "$(agent_pull_script)"
+    agent_ids=("${all[@]}")
+  fi
+  if [ ${#agent_ids[@]} -gt 0 ]; then agent_run "재시작" "$(agent_restart_script)"; fi
 fi
 
-# 6. 성공했을 때만 태그를 옮긴다. 값은 현재 태그가 아니라 기록에서 정해, 중간에 실패해도 다시 실행하면 같은 결과가 된다.
-# previous = 이 출시 전 마지막 성공 Deployment의 다이제스트(기록이 없으면 지금 production 태그), production = 새 다이제스트.
-# 일부만 옮겨지면 Deployment 설명에 그 사실을 남긴다.
-previous=$(previous_from_record)
-if [ -z "$previous" ] && [ "$old_production" != "$digest" ]; then
-  previous=$old_production
+# 6. 성공했을 때만 태그를 옮긴다. previous = 지금 production이 가리키는 이미지(새 다이제스트와 다를 때만), production = 새 다이제스트.
+# 일부만 옮겨지면 Deployment 설명에 그 사실과 원래 값을 남긴다.
+if [ -n "$old_production" ] && [ "$old_production" != "$digest" ]; then
+  retry set_tag previous "$old_production"
+  fail_note="previous 태그만 옮겨짐(원래 ${old_previous:-없음}). production은 그대로. 같은 커밋으로 다시 실행하면 맞춰진다."
 fi
-log "previous: ${previous:-없음}"
-if [ -n "$previous" ]; then
-  set_tag previous "$previous"
-  fail_note="previous 태그만 옮겨지고 production 태그는 그대로. 저장소 값은 새 다이제스트. 같은 커밋으로 다시 실행하면 맞춰진다."
+retry set_tag production "$digest"
+
+# 7. 성공을 기록한다. 기록만 실패하면 실행을 실패로 끝내고 반영은 끝났음을 남긴다.
+fail_note="반영 완료·기록 미확정. VM·저장소 값·태그는 새 다이제스트. 같은 커밋으로 새로 승인받아 실행하면 기록이 맞춰진다."
+if retry set_status success "승인: $approvers"; then
+  finished=true
+  log "출시 완료"
+  exit 0
 fi
-set_tag production "$digest"
-# 여기부터는 실제 결과가 성공이므로 상태 기록이 실패해도 failure로 덮지 않는다.
-finished=true
-for attempt in 1 2 3; do
-  if set_status success "승인: $approvers"; then
-    log "출시 완료"
-    exit 0
-  fi
-  sleep $((attempt * 2))
-done
-echo "::error::출시는 성공했지만 Deployment를 성공으로 기록하지 못했다. 이미지·태그는 새 커밋 기준이다."
+echo "::error::$fail_note"
 exit 1
