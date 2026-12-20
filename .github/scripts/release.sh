@@ -93,9 +93,8 @@ create_deployment() {
   fi
   deployment_id=$(jq -n --arg ref "$COMMIT" --arg env "$environment" --arg desc "승인: $approvers" \
     --arg digest "$digest" --arg component "$COMPONENT" \
-    --arg old_production "$old_production" --arg old_previous "$old_previous" \
     '{ref: $ref, environment: $env, description: $desc[:140], auto_merge: false, required_contexts: [], production_environment: true,
-      payload: {component: $component, digest: $digest, tags_before: {production: $old_production, previous: $old_previous}}}' |
+      payload: {component: $component, digest: $digest}}' |
     gh api -X POST "repos/$GH_REPO/deployments" --input - --jq .id)
   set_status in_progress "승인: $approvers"
 }
@@ -284,13 +283,15 @@ log "다이제스트: $digest"
   echo "- 다이제스트: \`$digest\`"
 } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-# 2. 태그의 지금 값을 읽어 Deployment 기록에 남기고, 진행 중으로 둔다.
-# 일부만 옮겨진 채 실패해도 운영자가 원래 값으로 되돌릴 수 있다.
+# 2. Deployment를 만들고 진행 중으로 둔다. 이 뒤의 모든 실패는 Deployment에 실패로 남는다.
+create_deployment
+
+# 옮기기 전 태그 값을 상태 설명·로그·요약에 남긴다. 일부만 옮겨진 채 실패해도 운영자가 원래 값으로 되돌릴 수 있다.
 old_production=$(tag_digest production)
 old_previous=$(tag_digest previous)
 log "태그 지금 값: production=${old_production:-없음} previous=${old_previous:-없음}"
 echo "- 옮기기 전 태그: production \`${old_production:-없음}\`, previous \`${old_previous:-없음}\`" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
-create_deployment
+set_status in_progress "태그 전 production=${old_production:7:12} previous=${old_previous:7:12} | 승인: $approvers"
 
 # 3. 켜진 VM을 찾고 모두에서 이미지를 먼저 받는다. 하나라도 실패하면 아무것도 바꾸지 않는다.
 # 대상이 0대여도 실패가 아니다. 저장소 값만 바꾸면 꺼진 VM은 켜질 때 새 버전으로 뜬다.
@@ -303,7 +304,14 @@ else
 fi
 log "대상 VM $((${#server_vms[@]} + ${#agent_ids[@]}))대"
 
-# 4. 저장소 값을 바꾼다.
+# 4. 이 이미지에 바뀌지 않는 release 태그를 더한다. production·previous는 위치 표시라 옮겨지므로, 최근 N개 출시는
+# 이 태그로 보존한다(레지스트리 정리 규칙이 release- 접두어 최근 5개를 남긴다). 실패하면 운영을 바꾸기 전에 실패한다.
+release_tag=release-$(date -u +%Y%m%dT%H%M%SZ)
+log "보존 태그: $release_tag"
+retry set_tag "$release_tag" "$digest"
+echo "- 보존 태그: \`$release_tag\`" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+# 5. 저장소 값을 바꾼다.
 log "저장소 값 변경"
 fail_note="저장소 값은 새 다이제스트로 바뀜. 태그 그대로. 이전 커밋으로 다시 실행하면 되돌린다."
 if [ "$COMPONENT" = server ]; then
@@ -312,7 +320,7 @@ else
   aws ssm put-parameter --name "$AGENT_PARAMETER" --type String --overwrite --value "$digest" >/dev/null
 fi
 
-# 5. 값을 바꾼 뒤 한 번 더 조회해, 처음 조회 뒤 새로 켜진 VM도 받기·재시작·확인 대상에 넣는다.
+# 6. 값을 바꾼 뒤 한 번 더 조회해, 처음 조회 뒤 새로 켜진 VM도 받기·재시작·확인 대상에 넣는다.
 if [ "$COMPONENT" = server ]; then
   before=$(printf '%s\n' "${server_vms[@]}")
   server_find_vms
@@ -337,15 +345,15 @@ else
   if [ ${#agent_ids[@]} -gt 0 ]; then agent_run "재시작" "$(agent_restart_script)"; fi
 fi
 
-# 6. 성공했을 때만 태그를 옮긴다. previous = 지금 production이 가리키는 이미지(새 다이제스트와 다를 때만), production = 새 다이제스트.
+# 7. 성공했을 때만 태그를 옮긴다. previous = 지금 production이 가리키는 이미지(새 다이제스트와 다를 때만), production = 새 다이제스트.
 # 일부만 옮겨지면 Deployment 설명에 그 사실과 원래 값을 남긴다.
 if [ -n "$old_production" ] && [ "$old_production" != "$digest" ]; then
   retry set_tag previous "$old_production"
-  fail_note="previous 태그만 옮겨짐(원래 ${old_previous:-없음}). production은 그대로. 같은 커밋으로 다시 실행하면 맞춰진다."
+  fail_note="previous 태그만 옮겨짐(원래 ${old_previous:0:19}). production은 그대로. 같은 커밋으로 다시 실행하면 맞춰진다."
 fi
 retry set_tag production "$digest"
 
-# 7. 성공을 기록한다. 기록만 실패하면 실행을 실패로 끝내고 반영은 끝났음을 남긴다.
+# 8. 성공을 기록한다. 기록만 실패하면 실행을 실패로 끝내고 반영은 끝났음을 남긴다.
 fail_note="반영 완료·기록 미확정. VM·저장소 값·태그는 새 다이제스트. 같은 커밋으로 새로 승인받아 실행하면 기록이 맞춰진다."
 if retry set_status success "승인: $approvers"; then
   finished=true
