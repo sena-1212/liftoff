@@ -120,6 +120,8 @@ type AppResources interface {
 	AppNetworks(ctx context.Context, appID int64, appName string) ([]string, error)
 }
 
+var ErrImageMissing = errors.New("image not found")
+
 type ImagePuller interface {
 	// EnsureImage는 이미지가 없으면 한 번 받는다. 오류는 자격 증명 없이 보고할 수 있어야 한다.
 	EnsureImage(ctx context.Context, ref string) error
@@ -265,6 +267,10 @@ func (a *Agent) perform(ctx context.Context, cmd protocol.CommandMessage) (resul
 		result, skipped, err = a.build(ctx, cmd)
 	case protocol.KindStart:
 		skipped, err = a.start(ctx, cmd)
+		var failure *deploy.Failure
+		if errors.As(err, &failure) && failure.Permanent {
+			result = protocol.StartResult{ImageMissing: true}
+		}
 	case protocol.KindRemove:
 		skipped, err = a.remove(ctx, cmd)
 	case protocol.KindSwitch, protocol.KindRegister:
@@ -353,7 +359,9 @@ func (a *Agent) pullImage(ctx context.Context, ref string) error {
 		err = ctx.Err()
 	}
 	if err != nil {
-		return deploy.Failf("pull image %s: %v", ref, err)
+		failure := deploy.Failf("pull image %s: %v", ref, err)
+		failure.Permanent = errors.Is(err, ErrImageMissing)
+		return failure
 	}
 	return nil
 }

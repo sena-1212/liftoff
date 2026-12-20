@@ -16,6 +16,7 @@
 - `internal/store/apps.go`, `internal/store/deployments.go`, `internal/store/*_test.go`
 - `internal/queue/requests.go`, `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/queue/*_test.go`
 - `internal/protocol/protocol.go`
+- `internal/store/migrations/0018_external_build_start.sql`, `internal/queue/offline.go`, `internal/queue/queue.go`, `internal/queue/turn.go`, `internal/remote/offline.go`, `internal/agent/agent.go`, `internal/protocol/protocol.go`, `internal/dockerrt/pull.go`, `internal/dockerrt/runtime.go`(4번)
 - `internal/remote/remote.go`, `internal/remote/runner.go`, `internal/remote/queue.go`, `internal/remote/*_test.go`, `internal/remote/*_db_test.go`
 - `internal/agent/agent.go`, `internal/agent/retire.go`(새 파일), `internal/agent/retire_test.go`(새 파일), `cmd/liftoff-agent/main.go`
 - `internal/kamalproxy/kamalproxy.go`, `internal/kamalproxy/*_test.go`
@@ -114,15 +115,15 @@ e2e
     - 이름이 같고 ID가 다른 앱의 컨테이너·이미지·네트워크는 남는다.
     - 경로가 이미 없거나 일부만 지워진 상태에서 다시 실행해도 성공한다.
     - 같은 앱의 pull이 진행 중일 때 삭제 retire를 받으면, pull이 끝나거나 취소된 뒤에 정리하고 이미지가 남지 않는다.
-- [ ] 4. **Runner의 offline 처리, 복원, 삭제 마무리.**
+- [x] 4. **Runner의 offline 처리, 복원, 삭제 마무리.**
   - offline 차례에서는 다음 순서로 처리한다.
     1. 열린 switch·register·restart는 기존 settle이 먼저 확정한다. 서비스 버전이 바뀌었으면 `restore_deployment_id`를 그 배포로 고친다. 이 값은 내리기 요청 때 한 번 채우고, 이후에는 settle로 서비스 버전이 바뀐 경우에만 고친다.
     2. 그 앱의 명령 가운데 끝나지 않은 것을 처리한다.
        - `pending`·`delivered`는 void로 한다. 허락 전에 시작한 이미지 pull은 삭제 retire가 에이전트에서 먼저 끝낸다(3번).
        - `started`(허락받고 결과가 없는 것)는 기다린다. 결과가 오거나 그 명령을 받은 에이전트 인스턴스가 바뀌면(재시작해 실행하던 프로세스가 없어짐) 끝난 것으로 본다. 같은 인스턴스가 살아 있는데 기한이 지나도 결과가 없으면 계속 기다리고 경보 로그를 남긴다. 늦게 실행될 수 있는 동안에는 정리를 마치지 않는다.
        - 외부 빌드는 `external_build_id`로 중지를 요청한다. 끝난 것을 확인할 때까지 기다린다(서버가 바뀌어도 이어 한다).
-    3. `retire`를 보낸다. 내리기는 `RemoveImages=false`, 삭제는 `true`다.
-    4. 성공하면 세대 확인 아래에서 `serving_deployment_id := NULL`, `offline_at := now`를 적는다.
+    3. `BeginOffline`이 세대를 확인하고 아직 내리거나 삭제할 앱이면 `serving_deployment_id`를 비운다. 그때만 `retire`를 보낸다. 내리기는 `RemoveImages=false`, 삭제는 `true`다.
+    4. 경로와 컨테이너가 없으면 `MarkOffline`으로 처음 확인한 시각을 적는다. 삭제라면 이미지와 네트워크까지 없어야 다음으로 간다.
     5. 삭제면 이미지 저장소를 지운다(`ImageStore.RemoveRepository`, 비어 있지 않아도 지운다. 이미 없으면 성공으로 본다).
        - 레지스트리를 쓰지 않는 서버(에이전트 빌드)만 건너뛴다.
        - 그다음 이름 단위 잠금 아래에서 `delete_finished_at`을 적는다.
@@ -136,7 +137,7 @@ e2e
       - 성공하거나, 다른 배포가 먼저 서비스되거나, 다시 내리거나 삭제하면 끝난다(2번).
       - 원본 이미지가 레지스트리에서 사라진 경우처럼 다시 해도 안 되는 실패는 재시도하지 않고, `restore_wanted`를 끈 뒤 실패로 남긴다. 그 뒤에는 다음 push부터 배포된다.
   - 외부 빌드: `deploy`에 선택 인터페이스(빌드 ID 알림, 중지, 종료 확인)를 더하고 `awsbuild`가 구현한다. 시작한 빌드 ID는 그 배포의 `external_build_id`로 적는다. 배포 흐름은 그대로이고, 구현이 없는 빌더는 이 단계를 건너뛴다.
-  - 파일: `internal/remote/remote.go`, `internal/remote/runner.go`, `internal/remote/queue.go`, `internal/remote/*_test.go`, `internal/remote/*_db_test.go`, `internal/deploy/deploy.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/builder.go`, `internal/awsbuild/ecr.go`, `internal/awsbuild/*_test.go`, `cmd/liftoff-server/main.go`
+  - 파일: `internal/queue/requests.go`, `internal/queue/removal_test.go`, `internal/store/migrations/0018_external_build_start.sql`, `internal/queue/offline.go`, `internal/queue/queue.go`, `internal/queue/turn.go`, `internal/remote/offline.go`, `internal/agent/agent.go`, `internal/protocol/protocol.go`, `internal/dockerrt/pull.go`, `internal/dockerrt/runtime.go`, `internal/remote/remote.go`, `internal/remote/runner.go`, `internal/remote/queue.go`, `internal/remote/*_test.go`, `internal/remote/*_db_test.go`, `internal/deploy/deploy.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/builder.go`, `internal/awsbuild/ecr.go`, `internal/awsbuild/*_test.go`
   - 확인: `make test PKG='./internal/remote/ ./internal/awsbuild/'`(`fakeAgent`에 retire와 장애 플래그를 더한다)
     - 빌드·pull·전환 중 내리기와 삭제, 허락 뒤 정지한 에이전트, 에이전트 재시작, 서버 교대(`TakeOverExpired`), retire·레지스트리·빌드 중지 실패 뒤 복구
     - 내린 앱에 경로나 컨테이너가 되살아나면 다시 지우고, 복원 원본은 그대로다. 점검이 내린 앱을 재시작·재등록하지 않는다.
@@ -253,6 +254,10 @@ e2e
   - 같은 앱의 다른 명령을 멈추는 것은 내용에 앱 ID가 있는 명령(build, start, sweep, prune, retire)만 한다. 전환·등록·삭제·재시작·조회 명령은 앱 ID를 싣지 않고, 허락을 받은 뒤에만 무언가를 바꾸므로 서버의 무효 처리로 막힌다. 실행 자리를 기다리는 명령도 멈춘다.
   - 이미지는 기존 정리(prune)와 같은 규칙으로 지운다: 컨테이너가 쓰는 이미지와 Liftoff가 붙이지 않은 태그가 있는 이미지는 지우지 않는다. 결과의 남은 이미지에는 Liftoff가 붙이지 않은 태그가 있는 이미지를 넣지 않는다(삭제가 그 이미지 때문에 끝나지 않으면 안 된다).
   - 라벨 단위 정리는 새 경계 `agent.AppResources`(이미지·네트워크 지우기와 읽기)에 두고 `dockerrt.Runtime`이 구현한다. 이 경계가 없는 에이전트는 삭제 retire에 실패로 답한다.
+- 4번 구현에서 정한 것
+  - 외부 빌드 시작 전에 `0018`의 `external_build_until`에 기한을 적는다. 서버가 시작 응답을 받기 전에 죽으면 ID를 모르므로 시작 재시도·대기·실행 한도가 모두 지날 때까지 기다린다. ID를 받으면 `external_build_id`로 바꾸고 종료를 확인하면 비운다. 서버는 이미 같은 빌더를 Images에도 연결해 두어 main 수정이 필요 없었다.
+  - 복원 실패와 재접수는 Finish·FinishVerifying 트랜잭션에서 함께 한다. 복원은 Gate를 건너뛰므로 check_attempts로 재시도 횟수를 센다. 앱 전체를 미루면 다음 push도 밀리므로 `0018`의 `deployments.restore_after`로 복원만 미룬다. 롤백이 복원을 취소하면 롤백 뒤에 복원을 남겨 롤백에 실패해도 이어간다.
+  - 원본 이미지가 없으면 에이전트가 StartResult.image_missing으로 알린다. Runner는 오류 문자열을 해석하지 않는다. 정리 결과가 Clean이 아니면 경고를 남기고 이름을 계속 잡아 둔다.
 - 6번(화면) 구현 메모
   - 관리자 메뉴는 `User apps`(제목 "사용자 앱")다. 기존 `Apps`·`Users`처럼 영어 메뉴와 한글 제목을 짝지었다.
   - 행 단추는 내리는 중·내린 앱이면 `풀기`, 서비스 중·되돌리는 중이면 `내리기`, 삭제 중이면 없다(내리는 중에 풀거나 되돌리는 중에 내려도 마지막 요청대로 끝난다는 4번에 맞춤). 주인 화면의 삭제 메뉴는 서비스 중·되돌리는 중에만 있다(서버 `Delete`가 내린 앱만 거절).

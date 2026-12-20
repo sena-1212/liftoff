@@ -245,6 +245,16 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64) (int
 			return 0, err
 		}
 	}
+	// 롤백이 복원을 취소했어도 롤백 자체가 실패할 수 있다. 뒤에 복원을 남기고 성공하면 serve가 건너뛴다.
+	if app.restoreID != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO deployments(app_id,commit_sha,kind,status,source_deployment_id,image)
+			SELECT a.id,d.commit_sha,'restore','queued',d.id,d.image
+			FROM apps a JOIN deployments d ON d.id=a.restore_deployment_id
+			WHERE a.id=$1 AND a.restore_wanted`, appID); err != nil {
+			return 0, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}

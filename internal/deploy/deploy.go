@@ -41,7 +41,8 @@ const (
 // Failure는 그 단계가 확실히 실패했고 서비스에 영향을 남기지 않았다는 오류다.
 // 구현이 Failure가 아닌 오류를 돌려주면 흐름은 결과를 알 수 없다고 보고 멈춘다.
 type Failure struct {
-	Reason string
+	Permanent bool // 같은 이미지로 다시 시도해도 안 되는 실패다.
+	Reason    string
 	// KeepContainer가 true면 실패했더라도 새 컨테이너를 지우면 안 된다(JudgeSwitch 참고).
 	KeepContainer bool
 }
@@ -78,6 +79,20 @@ type BuildResult struct {
 // 요청에 CommitSHA가 있으면 흐름은 결과의 SHA를 사용하지 않는다.
 type Builder interface {
 	Build(ctx context.Context, req BuildRequest) (BuildResult, error)
+}
+
+// ExternalBuilder는 서버가 재시작한 뒤에도 중지하고 종료를 확인할 수 있는 빌더다.
+type ExternalBuilder interface {
+	Builder
+	BuildTracked(context.Context, BuildRequest, BuildTracker) (BuildResult, error)
+	StopBuild(context.Context, string) error
+	BuildFinished(context.Context, string) (bool, error)
+}
+
+// BuildTracker는 시작 전에 자리를 잡고, 시작한 ID와 종료를 알린다. 빈 ID는 종료를 뜻한다.
+type BuildTracker interface {
+	Reserve(context.Context, time.Duration) error
+	Record(context.Context, string) error
 }
 
 // ContainerSpec은 띄울 컨테이너다.
@@ -183,6 +198,7 @@ const (
 
 // Result는 흐름의 결과다.
 type Result struct {
+	Permanent bool
 	Outcome   Outcome
 	Stage     Stage  // 실패했거나 결과를 알 수 없는 단계
 	Reason    string // 실패 이유
@@ -325,6 +341,7 @@ func (f Flow) stop(ctx context.Context, rec Recorder, job Job, res Result, stage
 	case errors.As(err, &failure):
 		res.Outcome = Failed
 		res.Reason = failure.Reason
+		res.Permanent = failure.Permanent
 		res.KeepContainer = failure.KeepContainer
 	default:
 		// 결과를 알 수 없다. 전환이 진행 중일 수 있으므로 아무것도 지우지 않는다.

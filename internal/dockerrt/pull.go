@@ -171,7 +171,7 @@ func imagePullError(action string, err error) error {
 		mentions("authentication required", "no basic auth credentials", "access denied"):
 		return fmt.Errorf("%s: registry authentication or access denied", action)
 	case errdefs.IsNotFound(err), mentions("manifest unknown", "not found"):
-		return fmt.Errorf("%s: image not found", action)
+		return fmt.Errorf("%s: %w", action, agent.ErrImageMissing)
 	case errdefs.IsUnavailable(err), mentions("connection refused"):
 		return fmt.Errorf("%s: connection unavailable", action)
 	default:

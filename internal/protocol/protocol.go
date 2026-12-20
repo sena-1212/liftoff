@@ -303,6 +303,11 @@ type AbortResult struct {
 	Switched bool `json:"switched"`
 }
 
+// StartResult는 같은 이미지로 다시 실행할 수 없는 실패를 알린다.
+type StartResult struct {
+	ImageMissing bool `json:"image_missing,omitempty"`
+}
+
 // BuildResult는 build 명령의 결과다.
 type BuildResult = deploy.BuildResult
 

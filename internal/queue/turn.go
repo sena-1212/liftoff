@@ -15,6 +15,8 @@ import (
 
 // 앱 a의 상태를 묻는 조건. 가져가기 쿼리들이 함께 쓴다.
 const (
+	// 복원 재시도만 미룬다. 그동안 새 push가 성공하면 serve가 복원을 건너뛴다.
+	sqlDue          = `(d.status = 'queued' AND (d.restore_after IS NULL OR d.restore_after <= coalesce($3::timestamptz, now())))`
 	sqlHasQueued    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued')`
 	sqlHasRunning   = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'running')`
 	sqlHasVerifying = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'verifying')`
@@ -25,11 +27,11 @@ const (
 	// 내렸거나 삭제를 요청한 앱이다. 배포를 시작하지 않고, 일반 점검(재등록·재시작·정리)도 하지 않는다.
 	sqlRemoved = `NOT ` + store.SQLAppDeployable
 	// 시작할 기록이 있는 앱. 내리거나 삭제한 앱에서는 아무것도 시작하지 않는다(startNext와 같은 조건).
-	sqlReadyWork = `(` + store.SQLAppDeployable + ` AND ` + sqlHasQueued + `)`
+	sqlReadyWork = `(` + store.SQLAppDeployable + ` AND EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND ` + sqlDue + `))`
 	// startNext와 같은 순서로 첫 기록만 본다. 빌드하지 않는 기록은 빌드 자리가 없어도 시작할 수 있다.
 	sqlReadyAgentWork = `(` + store.SQLAppDeployable + ` AND COALESCE((
 		SELECT m.free_builds IS NULL OR m.free_builds > 0 OR NOT ` + sqlNeedsBuild + `
-		FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' ORDER BY d.id LIMIT 1
+		FROM deployments d WHERE d.app_id = a.id AND ` + sqlDue + ` ORDER BY d.id LIMIT 1
 	), false))`
 	// 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록). 작업 차례가 비었는데 남아 있으면 그 호출을 시킨 실행이 멈춘 것이다.
 	sqlHasOpenCall = `EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.kind IN ('switch', 'register') AND c.status = 'started')`
@@ -89,6 +91,7 @@ const (
 
 // Turn은 잡은 작업 차례다. 차례를 잡은 동안 그 앱의 배포, 롤백, 확정, 프록시 점검은 이 서버만 한다.
 type Turn struct {
+	Restoring  bool
 	OwnerID    int64
 	AppID      int64
 	MachineID  int64
@@ -133,9 +136,9 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 		UPDATE apps
 		SET generation = generation + 1, turn_holder = $2, turn_expires_at = coalesce($4::timestamptz, now()) + make_interval(secs => $3)
 		WHERE id = $1
-		RETURNING generation, machine_id, name, health_path, port, serving_deployment_id, COALESCE(owner_id,0)`,
+		RETURNING generation, machine_id, name, health_path, port, serving_deployment_id, COALESCE(owner_id,0), restore_wanted`,
 		appID, q.owner, q.Lease.Seconds(), q.st.Now()).Scan(&turn.Generation, &turn.MachineID, &turn.AppName,
-		&turn.HealthPath, &turn.Port, &servingID, &turn.OwnerID); err != nil {
+		&turn.HealthPath, &turn.Port, &servingID, &turn.OwnerID, &turn.Restoring); err != nil {
 		return Turn{}, err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -168,8 +171,8 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+sqlNeedsBuild+` THEN '' ELSE d.image END,
 		       a.repo_url, a.branch
 		FROM deployments d JOIN apps a ON a.id = d.app_id
-		WHERE d.app_id = $1 AND d.status = 'queued' AND `+store.SQLAppDeployable+`
-		ORDER BY d.id LIMIT 1`, turn.AppID).Scan(&job.DeploymentID, &job.CommitSHA, &job.Kind, &job.Image,
+		WHERE d.app_id = $1 AND a.generation=$2 AND `+sqlDue+` AND `+store.SQLAppDeployable+`
+		ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now()).Scan(&job.DeploymentID, &job.CommitSHA, &job.Kind, &job.Image,
 		&job.RepoURL, &job.Branch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -318,7 +321,7 @@ func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sh
 	var ready bool
 	if err := tx.QueryRow(ctx, `
 		SELECT NOT `+sqlUnsettled+` AND `+q.readyWork()+`
-		FROM apps a JOIN machines m ON m.id = a.machine_id WHERE a.id = $1`, turn.AppID).Scan(&ready); err != nil {
+		FROM apps a JOIN machines m ON m.id = a.machine_id WHERE a.id = $1 AND a.generation=$2`, turn.AppID, turn.Generation, q.st.Now()).Scan(&ready); err != nil {
 		return nil, err
 	}
 	if !ready {
@@ -592,6 +595,10 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 	}
 	if res.Outcome == deploy.Succeeded {
 		if err := q.serve(ctx, tx, turn.AppID, deploymentID, drainGrace); err != nil {
+			return err
+		}
+	} else if res.Outcome == deploy.Failed {
+		if err := q.retryRestore(ctx, tx, turn.AppID, deploymentID, res.Permanent); err != nil {
 			return err
 		}
 	}
@@ -967,11 +974,11 @@ func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
 	defer cancel()
 	p := Pending{OwnerID: turn.OwnerID}
 	err := q.pool.QueryRow(ctx, `SELECT a.id,a.github_repo_id,a.github_installation_id,a.repo_full_name,
- coalesce($4::timestamptz, clock_timestamp()),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,'')
+ coalesce($3::timestamptz, clock_timestamp()),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,'')
  FROM apps a JOIN deployments d ON d.app_id=a.id
  LEFT JOIN deployments serving ON serving.id=a.serving_deployment_id
- WHERE a.id=$1 AND a.generation=$2 AND a.turn_holder=$3 AND d.status='queued'
- ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.owner, q.st.Now()).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA)
+ WHERE a.id=$1 AND a.generation=$2 AND a.turn_holder=$4 AND `+sqlDue+`
+ ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now(), q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

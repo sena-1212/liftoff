@@ -355,6 +355,10 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 		if err := q.serve(ctx, tx, job.AppID, job.DeploymentID, 0); err != nil {
 			return err
 		}
+	} else if job.Kind == store.KindRestore {
+		if err := q.retryRestore(ctx, tx, job.AppID, job.DeploymentID, res.Permanent); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }

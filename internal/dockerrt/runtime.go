@@ -91,6 +91,12 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 		},
 	})
 	if err != nil {
+		// 네트워크가 사라져도 404가 온다. 로컬 이미지까지 없을 때만 복원을 끝낸다.
+		if errdefs.IsNotFound(err) && !strings.Contains(spec.Image, "@sha256:") {
+			if _, inspectErr := r.cli.ImageInspect(ctx, spec.Image); errdefs.IsNotFound(inspectErr) {
+				return &deploy.Failure{Reason: agent.ErrImageMissing.Error(), Permanent: true}
+			}
+		}
 		return definite(err, "create container %s", spec.Name)
 	}
 	for _, warning := range created.Warnings {

@@ -423,3 +423,5 @@ func TestRunnerSkipsRegistryPruneAfterLosingTheTurn(t *testing.T) {
 		t.Fatalf("registry prunes = %+v after the turn was lost, want none", got)
 	}
 }
+
+func (i *fakeImages) RemoveRepository(context.Context, int64, string) error { return nil }

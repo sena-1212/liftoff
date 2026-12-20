@@ -841,3 +841,25 @@ func TestRestoreDoesNotReplaceNewerDeployment(t *testing.T) {
 		}
 	})
 }
+
+func TestRestoreSurvivesFailedRollback(t *testing.T) {
+	f := newFixture(t)
+	admin, owner := f.people()
+	app, first := f.servingUserApp("site", owner)
+	f.takeDown(app, admin)
+	f.goOffline(app)
+	f.restore(app)
+	rollback, err := f.q.RequestRollback(t.Context(), app.ID, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := f.claim()
+	if job == nil || job.DeploymentID != rollback {
+		t.Fatalf("rollback = %+v", job)
+	}
+	f.finish(*job, deploy.Failed)
+	job = f.claim()
+	if job == nil || job.Kind != store.KindRestore || job.Image != image(first) {
+		t.Fatalf("restore = %+v", job)
+	}
+}
