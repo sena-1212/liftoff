@@ -24,7 +24,7 @@ interface AppFrameProps {
   children: ReactNode;
 }
 
-/** 로그인한 화면의 틀: 위 막대, 탭, 화면 제목. 승인 전에는 쓸 수 있는 탭이 없다. */
+/** 로그인한 화면의 틀: 위 막대, 탭, 화면 제목. 승인 대기 중에는 쓸 수 있는 탭이 없다. */
 export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: AppFrameProps) {
   const { pathname } = useLocation();
   return (
@@ -46,7 +46,7 @@ export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: Ap
             <AccountMenu me={me} />
           </div>
         </div>
-        {me.status === 'approved' && (
+        {(me.status === 'approved' || me.status === 'revoked') && (
           <nav className={css.tabs} aria-label="메뉴" lang="en">
             <Link
               to="/"
@@ -57,6 +57,7 @@ export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: Ap
               Apps
             </Link>
             {me.admin && <NavLink to="/admin/users">Users</NavLink>}
+            {me.admin && <NavLink to="/admin/apps">User apps</NavLink>}
           </nav>
         )}
       </header>

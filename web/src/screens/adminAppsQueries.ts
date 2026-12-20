@@ -1,0 +1,38 @@
+import { keepPreviousData, queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
+import { type AdminApp, type AdminAppFilter, listAdminApps, restoreApp, takeDownApp } from '../api';
+import { isChanging, isNotWaiting, pollInterval } from '../queries';
+
+// 관리 화면에서만 쓰는 요청이라, 첫 화면 묶음에 넣지 않고 이 화면 파일과 함께 받는다.
+
+export const adminAppsQuery = (filter: AdminAppFilter, page: number) =>
+  queryOptions({
+    queryKey: ['admin', 'apps', filter, page],
+    queryFn: ({ signal }) => listAdminApps(filter, page, signal),
+    placeholderData: keepPreviousData,
+    // 내리거나 되돌리는 중인 앱이 있으면 끝날 때까지 다시 읽는다.
+    refetchInterval: (query) => pollInterval(query, isChanging(query.state.data?.apps)),
+    refetchOnWindowFocus: isNotWaiting,
+    refetchOnReconnect: isNotWaiting,
+  });
+
+export type AppAction = { type: 'takedown'; reason: string } | { type: 'restore' };
+
+export function useChangeApp(
+  app: AdminApp,
+  callbacks: { onSuccess: (changed: AdminApp) => Promise<void>; onError: (error: Error) => void },
+) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (action: AppAction) =>
+      action.type === 'takedown' ? takeDownApp(app, action.reason) : restoreApp(app),
+    onSuccess: callbacks.onSuccess,
+    onError: callbacks.onError,
+    // 목록을 다시 읽을 때까지 진행 중으로 두어, 처리한 앱의 버튼을 다시 누르지 못하게 한다.
+    // 주인의 목록도 바뀌므로 함께 다시 읽는다.
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ['admin', 'apps'] }),
+        client.invalidateQueries({ queryKey: ['apps'] }),
+      ]),
+  });
+}

@@ -159,7 +159,15 @@ export async function listBranches(fullName: string, signal?: AbortSignal): Prom
 export type DeploymentStatus =
   'queued' | 'running' | 'verifying' | 'succeeded' | 'failed' | 'skipped' | 'canceled';
 
+/** 앱의 서비스 상태. 내리기·풀기·삭제는 서버가 비동기로 처리해 중간 상태가 있다. */
+export type AppState = 'active' | 'taking_down' | 'down' | 'restoring' | 'deleting';
+
 export interface App {
+  /** 불변 ID. 같은 이름으로 다시 만든 앱과 구분한다. */
+  id: number;
+  state: AppState;
+  /** 관리자가 내린 앱이면 이유와 시각. */
+  takedown: { reason: string; at: string } | null;
   name: string;
   url: string;
   repository: { full_name: string; html_url: string };
@@ -181,6 +189,7 @@ export interface Apps {
   apps: App[];
   /** 만들 수 있는 앱 수. */
   limit: number;
+  /** 상한에 드는 앱 수. 삭제 중이어도 주소가 응답하면 센다. */
   count: number;
 }
 
@@ -216,4 +225,47 @@ export async function getApp(name: string, signal?: AbortSignal): Promise<App | 
     }
     throw error;
   }
+}
+
+/** 앱을 삭제한다. 이름과 ID가 같은 앱을 가리키지 않으면 404다. */
+export async function deleteApp(app: Pick<App, 'name' | 'id'>): Promise<App> {
+  const path = `/api/apps/${encodeURIComponent(app.name)}?id=${app.id}`;
+  return (await request(path, { method: 'DELETE' })).json();
+}
+
+export interface AdminApp extends App {
+  owner: { id: number; login: string };
+  /** 내리기·풀기가 바뀔 때마다 늘어난다. 보낸 값이 다르면 409다. */
+  version: number;
+  takedown: { reason: string; at: string; by_login: string } | null;
+}
+
+export interface AdminAppPage {
+  apps: AdminApp[];
+  /** 같은 필터의 전체 앱 수. */
+  total: number;
+}
+
+export type AdminAppFilter = 'all' | 'taken_down';
+
+export async function listAdminApps(
+  filter: AdminAppFilter,
+  page: number,
+  signal?: AbortSignal,
+): Promise<AdminAppPage> {
+  const query = new URLSearchParams({ filter, page: String(page), limit: String(PAGE_SIZE) });
+  return (await request(`/api/admin/apps?${query}`, { signal })).json();
+}
+
+export async function takeDownApp(
+  app: Pick<AdminApp, 'id' | 'version'>,
+  reason: string,
+): Promise<AdminApp> {
+  const body = JSON.stringify({ reason, version: app.version });
+  return (await request(`/api/admin/apps/${app.id}/takedown`, { method: 'POST', body })).json();
+}
+
+export async function restoreApp(app: Pick<AdminApp, 'id' | 'version'>): Promise<AdminApp> {
+  const body = JSON.stringify({ version: app.version });
+  return (await request(`/api/admin/apps/${app.id}/restore`, { method: 'POST', body })).json();
 }

@@ -31,6 +31,7 @@ e2e
 
 화면
 - `web/src/screens/AdminApps.tsx`, `web/src/screens/AdminApps.module.css`, `web/src/screens/adminAppsQueries.ts`(새 파일)
+- `web/src/screens/usePager.tsx`, `web/src/components/AppStatus.tsx`, `web/src/components/FormDialog.tsx`, `web/src/components/FormDialog.module.css`, `web/src/screens/DeleteAppDialog.tsx`(새 파일), `web/src/screens/Users.tsx`(페이지 이동을 `usePager`로 뺌), `web/vite.config.ts`(첫 묶음 경고 한도)
 - `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/screens/Root.tsx`, `web/src/screens/Waiting.tsx`, `web/src/components/AppFrame.tsx`, `web/src/App.tsx`
 - `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
 
@@ -159,7 +160,7 @@ e2e
     - 사용자 두 명·관리자·승인 취소 사용자
     - 다시 만든 같은 이름 앱에 옛 요청을 재전송
     - 새 오류 경로의 응답·로그·배포 기록에 시험용 비밀값이 없는지 검사
-- [ ] 6. **화면.**
+- [x] 6. **화면.**
   - 관리 화면 `/admin/apps`(lazy)를 관리자 탭의 `Users` 옆에 더한다.
     - "전체"·"내린 앱" 탭, 표와 `Pagination`(`Users.tsx`와 같은 구성)
     - 열: 앱 이름과 주소, 주인 GitHub 계정, 저장소·브랜치, 서비스 여부, 상태(내림·삭제 중)
@@ -173,7 +174,7 @@ e2e
     - 위에 "승인이 취소되어 새 앱을 만들거나 배포할 수 없습니다. 서비스 중인 앱은 계속 응답합니다." 배너를 두고, 가져오기 버튼은 없다.
     - 승인 대기 사용자는 지금처럼 `Waiting`이다. `Waiting`의 승인 취소 안내는 쓰이지 않게 되므로 지운다. `AppFrame`의 탭 조건도 같이 바꾼다.
   - 문구는 화면 문구 기준(한국 유명 서비스의 어투, 클라우드 한국어 콘솔의 용어)으로 정한다.
-  - 파일: `web/src/screens/AdminApps.tsx`, `web/src/screens/AdminApps.module.css`, `web/src/screens/adminAppsQueries.ts`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/screens/Root.tsx`, `web/src/screens/Waiting.tsx`, `web/src/components/AppFrame.tsx`, `web/src/App.tsx`, `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
+  - 파일: `web/src/screens/AdminApps.tsx`, `web/src/screens/AdminApps.module.css`, `web/src/screens/adminAppsQueries.ts`, `web/src/screens/usePager.tsx`, `web/src/screens/Users.tsx`, `web/src/components/AppStatus.tsx`, `web/src/components/FormDialog.tsx`, `web/src/components/FormDialog.module.css`, `web/src/screens/DeleteAppDialog.tsx`, `web/vite.config.ts`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/screens/Root.tsx`, `web/src/screens/Waiting.tsx`, `web/src/components/AppFrame.tsx`, `web/src/App.tsx`, `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
   - 확인: `make web-check`, 1440px·390px·320px의 라이트·다크 캡처
     - 관리자 외 접근, 내리기 이유 필수, 409 안내
     - 이름을 입력하기 전에는 삭제 버튼이 꺼져 있음, 내린 앱의 삭제 안내
@@ -239,6 +240,12 @@ e2e
   - 내린 앱의 push를 건너뜀으로 남기는 것은 `CreateAutoDeployments`(store)에 있어서 1번에서 함께 했다. 이유는 `failure_reason`에 `the app is taken down`으로 적는다.
   - Down은 대기 중인 `restore` 기록을 건너뜀으로, 나머지 `restore` 기록의 종류를 `redeploy`로 바꾼 뒤 제약을 되돌린다(이전 코드는 `restore`를 모른다).
 - `kamal-proxy remove`는 없는 서비스에 오류를 낸다고 알려져 있으나, 공식 문서로는 확인하지 못했다. 운영 버전에서 e2e로 확인한다.
+- 6번(화면) 구현 메모
+  - 관리자 메뉴는 `User apps`(제목 "사용자 앱")다. 기존 `Apps`·`Users`처럼 영어 메뉴와 한글 제목을 짝지었다.
+  - 행 단추는 내리는 중·내린 앱이면 `풀기`, 서비스 중·되돌리는 중이면 `내리기`, 삭제 중이면 없다(내리는 중에 풀거나 되돌리는 중에 내려도 마지막 요청대로 끝난다는 4번에 맞춤). 주인 화면의 삭제 메뉴는 서비스 중·되돌리는 중에만 있다(서버 `Delete`가 내린 앱만 거절).
+  - 앱 `id`는 숫자(`apps.id`는 `int64`)로 보고 `?id=`·`/{id}/`에 그대로 쓴다. 계약의 `invalid_reason`은 길이 상한이 미결이라 화면은 상한을 두지 않고, 빈 이유만 막은 뒤 서버의 `invalid_reason`은 입력칸 오류("이유를 확인해 주세요.")로 보인다.
+  - 이유 입력·이름 입력 대화상자는 `FormDialog`(`Dialog` + 바깥 클릭으로 닫히지 않는 `purpose="form"`), 관리 목록의 페이지 이동은 `Users`와 같아서 `usePager`로 빼 두 화면이 쓴다.
+  - 삭제 대화상자(`DeleteAppDialog`)는 처음 열 때 받는다. 처음부터 담으면 첫 묶음이 89kB 늘어서다. 그래도 `MoreMenu` 등으로 첫 묶음이 3.5kB 늘어 경고 한도를 1100kB에서 1120kB로 올렸다(`vite.config.ts`).
 
 ### API 계약
 | 요청 | 성공 응답 |

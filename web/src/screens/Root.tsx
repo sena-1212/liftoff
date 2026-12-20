@@ -30,10 +30,11 @@ export function Root() {
 
   if (me.data) {
     // 다른 사람으로 바뀌면 앞사람이 보던 상태가 남지 않게 새로 시작한다.
-    if (me.data.status === 'approved') {
+    // 승인이 취소된 사람도 자기 앱을 보고 삭제할 수 있어 같은 화면을 본다.
+    if (me.data.status === 'approved' || me.data.status === 'revoked') {
       return <Home key={me.data.login} me={me.data} titleRef={title} />;
     }
-    return <Waiting key={`${me.data.login}/${me.data.status}`} me={me.data} titleRef={title} />;
+    return <Waiting key={me.data.login} me={me.data} titleRef={title} />;
   }
   if (isLoading) return <Loading />;
   return <Landing titleRef={title} isDisconnected={failed} />;
