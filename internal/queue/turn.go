@@ -593,11 +593,12 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 	if tag.RowsAffected() != 1 {
 		return ErrLost
 	}
-	if res.Outcome == deploy.Succeeded {
+	switch res.Outcome {
+	case deploy.Succeeded:
 		if err := q.serve(ctx, tx, turn.AppID, deploymentID, drainGrace); err != nil {
 			return err
 		}
-	} else if res.Outcome == deploy.Failed {
+	case deploy.Failed:
 		if err := q.retryRestore(ctx, tx, turn.AppID, deploymentID, res.Permanent); err != nil {
 			return err
 		}
