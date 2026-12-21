@@ -52,10 +52,11 @@ func (f *Failure) WithCode(code ReasonCode) *Failure {
 }
 
 // BuildError는 Docker 자체와 레지스트리 연결 실패를 사용자 코드 실패에서 제외한다.
+// 두 빌더가 이미 가린 출력을 넘기므로, 찾는 문구는 가린 뒤에도 남는 부분만 쓴다("token: "은 가려진다).
 func BuildError(output string) *Failure {
 	tail := Redact(output)
 	f := Failf("docker build failed: %s", tail)
-	for _, problem := range []string{"cannot connect to the docker daemon", "error during connect", "no space left on device", "failed to authorize", "failed to fetch oauth token", "toomanyrequests", "tls handshake timeout", "connection refused", "failed to dial"} {
+	for _, problem := range []string{"cannot connect to the docker daemon", "error during connect", "no space left on device", "failed to authorize", "failed to fetch oauth", "toomanyrequests", "tls handshake timeout", "connection refused", "failed to dial"} {
 		if strings.Contains(strings.ToLower(tail), problem) {
 			return f
 		}

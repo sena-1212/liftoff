@@ -1,0 +1,55 @@
+package deploy_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+)
+
+// 기준 14: 코드가 없는 실패는 Liftoff 쪽 문제다. 성공과 코드가 있는 실패는 그 값을 그대로 쓴다.
+func TestFailureCodeDefaultsToLiftoff(t *testing.T) {
+	for _, tc := range []struct {
+		res  deploy.Result
+		want deploy.ReasonCode
+	}{
+		{deploy.Result{Outcome: deploy.Failed}, deploy.Liftoff},
+		{deploy.Result{Outcome: deploy.Failed, Code: deploy.StartFailed}, deploy.StartFailed},
+		{deploy.Result{Outcome: deploy.Succeeded}, ""},
+		{deploy.Result{Outcome: deploy.Unknown}, ""},
+	} {
+		if got := tc.res.FailureCode(); got != tc.want {
+			t.Errorf("%+v.FailureCode() = %q, want %q", tc.res, got, tc.want)
+		}
+	}
+}
+
+// 기준 10·14·16: 사용자 코드의 빌드 실패는 가린 출력 끝과 함께 build_failed이고, Docker·레지스트리 쪽 실패는 코드 없이(Liftoff 쪽)
+// 빌드 출력도 사용자 세부값으로 내보내지 않는다. 어느 쪽이든 내부 문구의 자격 증명은 가린다.
+func TestBuildErrorSeparatesUserAndLiftoffFailures(t *testing.T) {
+	user := deploy.BuildError("RUN make\nerror: undefined: foo AKIAIOSFODNN7EXAMPLE")
+	if user.Code != deploy.BuildFailed || user.Detail == nil || user.Detail.Output != "RUN make\nerror: undefined: foo [redacted]" {
+		t.Fatalf("user failure = %+v %+v", user, user.Detail)
+	}
+	for _, output := range []string{
+		"Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+		"error during connect: Post http://docker/build",
+		"write /var/lib/docker/tmp: no space left on device",
+		"failed to authorize: 123456789012.dkr.ecr.ap-northeast-2.amazonaws.com denied",
+		"failed to fetch oauth token: unexpected status",
+		"toomanyrequests: You have reached your pull rate limit",
+		"net/http: TLS handshake timeout",
+		"dial tcp 10.0.3.7:443: connect: connection refused",
+		"failed to dial gRPC",
+	} {
+		f := deploy.BuildError(output)
+		if f.Code != "" || f.Detail != nil {
+			t.Errorf("BuildError(%q) = code %q detail %+v, want a Liftoff failure", output, f.Code, f.Detail)
+		}
+		for _, secret := range []string{"123456789012", "10.0.3.7"} {
+			if strings.Contains(f.Reason, secret) {
+				t.Errorf("BuildError(%q).Reason = %q leaks %s", output, f.Reason, secret)
+			}
+		}
+	}
+}
