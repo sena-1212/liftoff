@@ -17,9 +17,10 @@
 - [x] A 2차 리뷰. 결과 전송 첫 요청이 멈춰도 재시도로 성공하는지, 0016 재실행 뒤 인덱스의 컬럼 순서·부분 조건이 복구되는지 확인한다. `internal/agent/agent.go`, `internal/agent/client_test.go`, `internal/store/migrate_upgrade_test.go` — `TestAgentResultRetries`, `TestMigrateCommandIndexAfterInterruption`
 - [x] PR #52 임대 갱신. 큐의 임대 시간으로 기본 주기를 계산하고 잘못된 주기는 작업 시작 전에 거부한다. `internal/queue/queue.go`, `internal/remote/queue.go`, `internal/remote/runner.go`, `internal/remote/runner_test.go`, `internal/remote/runner_db_test.go`, `cmd/liftoff-server/main.go`, `test/e2e/userapps_test.go` — `TestRunnerLeaseValidation`
 - [x] PR #52 재전달. 선택한 행만 잠그는 구조는 받아들이지 않고 기존 쿼리를 유지한다(결정·메모). 코드 변경 없음 — `TestRedeliveryUsesCapacity`, `TestRedeliveryLeaseAcrossServers`, `TestExpiredDeliveryRespectsCapacityAndGeneration`
-- [ ] A-4. 전 서버와 에이전트를 A로 교체한 뒤 B 배포 직전에 기존 전달 건을 조회한다. 아래 점검 쿼리 결과가 0건인지 확인
+- [x] A-4. 전 서버와 에이전트를 A로 교체한 뒤 B 배포 직전에 기존 전달 건을 조회한다. 아래 점검 쿼리 결과가 0건인지 확인
   - 실행 기록을 찾지 못했다. B는 이미 운영 중이므로 user-onboarding 6단위 운영 시험에서 DB를 켤 때 같은 쿼리로 남은 건이 없는지 확인하고 체크한다(20초는 실제 `LIFTOFF_COMMAND_SILENCE`). 남아 있으면 그 명령은 침묵 한도 뒤 에이전트 유실로 판정돼 기존 복구 절차로 넘어갔어야 한다.
     `SELECT count(*) FROM commands WHERE status = 'delivered' AND ack_deadline IS NULL AND (reported_at IS NULL OR reported_at >= now() - interval '20 seconds');`
+  - 2026-12-21 user-onboarding 6단위 운영 확인 때 운영 DB에서 0건.
 - [x] B. 최초 전달을 기한 형식으로 전환하고 기존 시각 비교 경로와 시험의 1µs 보정을 지운다. 시험은 새 형식 행을 만드는 SQL과 `reported_at` 직접 수정 대신 `Poll`의 전달·보고로 행을 만든다. `internal/queue/queue.go`, `internal/queue/delivery.go`, `internal/queue/redeliver_test.go`, `internal/queue/limits_test.go`, `internal/store/migrate_upgrade_test.go`, `internal/api/limits_test.go`, `internal/remote/runner_db_test.go`, `internal/remote/commands_db_test.go`, `docs/operations.md` — `make test`, `TestPollRedeliversLostCommands`, `TestMigrateCommandAck`, `TestRunnerDeploysDespiteLostPollResponses`
 
 ## 테스트
