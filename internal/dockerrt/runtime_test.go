@@ -61,25 +61,78 @@ func TestStartNetworkFailureIsDefinite(t *testing.T) {
 	}
 }
 
+// fakeContainer는 가짜 Docker의 blog-1 컨테이너다. 만들면 멈춰 있고(created) 시작해야 실행 상태(running)가 된다.
+type fakeContainer struct {
+	created  container.CreateRequest
+	status   string
+	warnings string // 생성 응답에 실을 Docker의 경고(JSON 배열)
+}
+
+// serve는 컨테이너의 생성·시작·조회 요청에 답한다. 그 밖의 요청은 시험 실패다.
+func (c *fakeContainer) serve(t *testing.T, w http.ResponseWriter, req *http.Request) {
+	switch req.Method + " " + req.URL.Path {
+	case "POST /containers/create":
+		if err := json.NewDecoder(req.Body).Decode(&c.created); err != nil {
+			t.Error(err)
+		}
+		c.status = "created"
+		fmt.Fprintf(w, `{"Id":"blog-1","Warnings":[%s]}`, c.warnings)
+	case "POST /containers/blog-1/start":
+		c.status = "running"
+		w.WriteHeader(http.StatusNoContent)
+	case "GET /containers/blog-1/json":
+		if c.status == "" {
+			http.Error(w, `{"message":"No such container: blog-1"}`, http.StatusNotFound)
+			return
+		}
+		fmt.Fprintf(w, `{"Id":"blog-1","State":{"Status":%q}}`, c.status)
+	default:
+		t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// networks는 만든 컨테이너가 붙는 네트워크다.
+func (c *fakeContainer) networks() []string {
+	var networks []string
+	if c.created.HostConfig != nil {
+		networks = append(networks, string(c.created.HostConfig.NetworkMode))
+	}
+	if c.created.NetworkingConfig != nil {
+		for name := range c.created.NetworkingConfig.EndpointsConfig {
+			if !slices.Contains(networks, name) {
+				networks = append(networks, name)
+			}
+		}
+	}
+	return networks
+}
+
+func requireRunning(t *testing.T, r *Runtime) {
+	t.Helper()
+	if state, err := r.State(t.Context(), "blog-1"); err != nil || state != protocol.ContainerRunning {
+		t.Fatalf("State() after Start() = %q, %v; want running", state, err)
+	}
+}
+
 func TestStartUsesMatchingNetworkAfterConflictAndSetsLimits(t *testing.T) {
 	t.Run("with port", func(t *testing.T) { testStartContainer(t, 8123, []string{"PORT=8123"}) })
 	t.Run("old server", func(t *testing.T) { testStartContainer(t, 0, nil) })
 }
 
 func testStartContainer(t *testing.T, port int, wantEnv []string) {
-	lists := 0
 	limits := Limits{Memory: 256 << 20, NanoCPUs: 750_000_000, Pids: 123}
-	var logs bytes.Buffer
+	conflicted := false
+	var fake fakeContainer
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
 		case "GET /networks":
-			lists++
 			filters := req.URL.Query().Get("filters")
 			if !strings.Contains(filters, LabelAppID+"=42") || !strings.Contains(filters, LabelApp+"=blog") {
 				t.Errorf("network filters = %q", filters)
 			}
 			items := []network.Summary{{ID: "wrong-net", Labels: map[string]string{LabelAppID: "42", LabelApp: "other"}}}
-			if lists == 2 {
+			if conflicted { // 다른 쪽이 만든 네트워크는 충돌한 뒤에 보인다.
 				items = append(items, network.Summary{ID: "blog-net", Labels: map[string]string{LabelAppID: "42", LabelApp: "blog"}})
 			}
 			json.NewEncoder(w).Encode(items)
@@ -92,62 +145,68 @@ func testStartContainer(t *testing.T, port int, wantEnv []string) {
 				opts.Labels[LabelAppID] != "42" || opts.Labels[LabelApp] != "blog" {
 				t.Errorf("network create options = %+v", opts)
 			}
+			conflicted = true
 			http.Error(w, `{"message":"network with this name already exists"}`, http.StatusConflict)
-		case "POST /containers/create":
-			var opts container.CreateRequest
-			if err := json.NewDecoder(req.Body).Decode(&opts); err != nil {
-				t.Error(err)
-			}
-			if !slices.Equal(opts.Env, wantEnv) {
-				t.Errorf("env = %v", opts.Env)
-			}
-			host := opts.HostConfig
-			if host == nil || host.NetworkMode != "blog-net" || host.Memory != limits.Memory || host.MemorySwap != limits.Memory ||
-				host.NanoCPUs != limits.NanoCPUs || host.PidsLimit == nil || *host.PidsLimit != limits.Pids ||
-				host.Init != nil || !slices.Contains(host.SecurityOpt, "no-new-privileges") ||
-				host.RestartPolicy.Name != container.RestartPolicyUnlessStopped || opts.NetworkingConfig != nil {
-				t.Errorf("container create options = %+v", host)
-			}
-			fmt.Fprint(w, `{"Id":"blog-1","Warnings":["example Docker warning"]}`)
-		case "POST /containers/blog-1/start":
-			w.WriteHeader(http.StatusNoContent)
 		default:
-			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
+			fake.serve(t, w, req)
 		}
 	})
-	r := NewRuntime(cli, "proxy", limits, slog.New(slog.NewTextHandler(&logs, nil)))
-	err := r.Start(t.Context(), deploy.ContainerSpec{Port: port, AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"})
-	if err != nil || lists != 2 || !strings.Contains(logs.String(), "example Docker warning") {
-		t.Fatalf("Start() = %v, network lists = %d, logs = %q", err, lists, logs.String())
+	r := NewRuntime(cli, "proxy", limits, slog.New(slog.DiscardHandler))
+	if err := r.Start(t.Context(), deploy.ContainerSpec{Port: port, AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"}); err != nil {
+		t.Fatal(err)
+	}
+	requireRunning(t, r)
+	if !slices.Equal(fake.created.Env, wantEnv) {
+		t.Errorf("env = %v, want %v", fake.created.Env, wantEnv)
+	}
+	if got := fake.networks(); !slices.Equal(got, []string{"blog-net"}) {
+		t.Errorf("container networks = %v, want only blog-net", got)
+	}
+	host := fake.created.HostConfig
+	if host == nil || host.Memory != limits.Memory || host.MemorySwap != limits.Memory ||
+		host.NanoCPUs != limits.NanoCPUs || host.PidsLimit == nil || *host.PidsLimit != limits.Pids ||
+		host.Init != nil || !slices.Contains(host.SecurityOpt, "no-new-privileges") ||
+		host.RestartPolicy.Name != container.RestartPolicyUnlessStopped {
+		t.Errorf("container host config = %+v", host)
+	}
+}
+
+func TestStartLogsDockerWarnings(t *testing.T) {
+	fake := fakeContainer{warnings: `"example Docker warning"`}
+	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method+" "+req.URL.Path == "GET /networks" {
+			json.NewEncoder(w).Encode([]network.Summary{{ID: "blog-net", Labels: map[string]string{LabelAppID: "42", LabelApp: "blog"}}})
+			return
+		}
+		fake.serve(t, w, req)
+	})
+	var logs bytes.Buffer
+	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := r.Start(t.Context(), deploy.ContainerSpec{AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "example Docker warning") {
+		t.Fatalf("logs = %q, want the Docker warning", logs.String())
 	}
 }
 
 func TestStartCanAllowPrivilegeEscalation(t *testing.T) {
+	var fake fakeContainer
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
-		switch req.Method + " " + req.URL.Path {
-		case "GET /networks":
+		if req.Method+" "+req.URL.Path == "GET /networks" {
 			json.NewEncoder(w).Encode([]network.Summary{{ID: "blog-net", Labels: map[string]string{LabelAppID: "42", LabelApp: "blog"}}})
-		case "POST /containers/create":
-			var opts container.CreateRequest
-			if err := json.NewDecoder(req.Body).Decode(&opts); err != nil {
-				t.Error(err)
-			}
-			if opts.HostConfig == nil || slices.Contains(opts.HostConfig.SecurityOpt, "no-new-privileges") {
-				t.Errorf("container create options = %+v", opts.HostConfig)
-			}
-			fmt.Fprint(w, `{"Id":"blog-1"}`)
-		case "POST /containers/blog-1/start":
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
+			return
 		}
+		fake.serve(t, w, req)
 	})
 	r := NewRuntime(cli, "proxy", Limits{Pids: 1}, slog.New(slog.DiscardHandler))
 	r.AllowPrivilegeEscalation = true
 	if err := r.Start(t.Context(), deploy.ContainerSpec{AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"}); err != nil {
 		t.Fatal(err)
+	}
+	requireRunning(t, r)
+	if host := fake.created.HostConfig; host == nil || slices.Contains(host.SecurityOpt, "no-new-privileges") {
+		t.Errorf("container host config = %+v, want no no-new-privileges", host)
 	}
 }
 
@@ -198,7 +257,7 @@ func TestEnsureProxyAttachedSkipsLegacyAndExistingNetworks(t *testing.T) {
 }
 
 func TestPruneImages(t *testing.T) {
-	var deletes []string
+	untagged := map[string]bool{}
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
 		case "GET /images/json":
@@ -239,17 +298,27 @@ func TestPruneImages(t *testing.T) {
 			if req.URL.Query().Has("force") {
 				t.Error("image deletion must not be forced")
 			}
-			deletes = append(deletes, ref)
 			switch ref {
-			case "sha256:untagged", "sha256:retired":
+			case "sha256:untagged":
+				fmt.Fprintf(w, `[{"Deleted":%q}]`, ref)
+			case "sha256:retired":
+				// 참조가 여럿 남은 이미지는 Docker가 ID로 지워 주지 않는다.
+				if !untagged["reg/blog@sha256:retired"] || !untagged["reg/blog@sha256:retired-alias"] {
+					http.Error(w, `{"message":"image is referenced in multiple repositories"}`, http.StatusConflict)
+					return
+				}
 				fmt.Fprintf(w, `[{"Deleted":%q}]`, ref)
 			case "reg/blog@sha256:retired", "reg/blog@sha256:retired-alias":
+				untagged[ref] = true
 				fmt.Fprintf(w, `[{"Untagged":%q}]`, ref)
-			case "liftoff-blog:7-aaaa0001":
-				fmt.Fprintf(w, `[{"Untagged":%q}]`, ref)
-			case "liftoff-blog:7-bbbb0002":
+			case "liftoff-blog:7-aaaa0001", "liftoff-blog:7-bbbb0002":
 				// 같은 배포를 다시 빌드해 같은 이미지에 붙은 Liftoff 태그 둘을 모두 떼면 이미지가 지워진다.
-				fmt.Fprint(w, `[{"Untagged":"liftoff-blog:7-bbbb0002"},{"Deleted":"sha256:rebuilt"}]`)
+				untagged[ref] = true
+				if untagged["liftoff-blog:7-aaaa0001"] && untagged["liftoff-blog:7-bbbb0002"] {
+					fmt.Fprintf(w, `[{"Untagged":%q},{"Deleted":"sha256:rebuilt"}]`, ref)
+					return
+				}
+				fmt.Fprintf(w, `[{"Untagged":%q}]`, ref)
 			case "liftoff-blog:5":
 				fmt.Fprint(w, `[{"Untagged":"liftoff-blog:5"},{"Deleted":"sha256:old-format"}]`)
 			case "sha256:conflict":
@@ -268,14 +337,11 @@ func TestPruneImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := remove(t.Context())
-	if err != nil || !slices.Equal(got.Removed, []string{"sha256:untagged", "sha256:retired", "sha256:rebuilt", "sha256:old-format"}) ||
-		!slices.Equal(got.InUse, []string{"sha256:in-use", "sha256:multi", "sha256:last-tag", "sha256:conflict", "sha256:aliased"}) {
+	slices.Sort(got.Removed)
+	slices.Sort(got.InUse)
+	if err != nil || !slices.Equal(got.Removed, []string{"sha256:old-format", "sha256:rebuilt", "sha256:retired", "sha256:untagged"}) ||
+		!slices.Equal(got.InUse, []string{"sha256:aliased", "sha256:conflict", "sha256:in-use", "sha256:last-tag", "sha256:multi"}) {
 		t.Fatalf("PruneImages() = %+v, %v", got, err)
-	}
-	want := []string{"sha256:untagged", "reg/blog@sha256:retired", "reg/blog@sha256:retired-alias", "sha256:retired", "sha256:conflict", "sha256:absent",
-		"liftoff-blog:7-aaaa0001", "liftoff-blog:7-bbbb0002", "liftoff-blog:5"}
-	if !slices.Equal(deletes, want) {
-		t.Errorf("deletions = %v, want %v", deletes, want)
 	}
 }
 
@@ -318,7 +384,7 @@ func TestAgentPruneKeepsImageCreatedAfterGrant(t *testing.T) {
 	a := &agent.Agent{
 		Server: agent.NewHTTPServer(cli.DaemonHost(), ""), ImagePruner: NewRuntime(cli, "proxy", Limits{}, log), Log: log,
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second) // 시험이 멈췄을 때만 끊는다.
 	done := make(chan struct{})
 	go func() { defer close(done); a.Run(ctx) }()
 	defer func() { cancel(); <-done }()

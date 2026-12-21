@@ -244,7 +244,12 @@ func TestParseRepoAgreesWithGit(t *testing.T) {
 		if c.key == "" {
 			continue
 		}
-		agreesWithGit(t, dir, c.in)
+		repo, err := ParseRepo(c.in)
+		if err != nil {
+			t.Errorf("ParseRepo(%q): %v", c.in, err)
+			continue
+		}
+		agreesWithGit(t, dir, repo.URL)
 	}
 }
 

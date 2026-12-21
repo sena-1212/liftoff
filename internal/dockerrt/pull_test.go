@@ -14,6 +14,8 @@ import (
 
 	"github.com/moby/moby/api/pkg/authconfig"
 	"github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/client"
+
 	"github.com/sena-1212/liftoff/internal/agent"
 )
 
@@ -32,68 +34,102 @@ func TestEnsureImageUsesLocalDigest(t *testing.T) {
 	}
 }
 
-func TestEnsureImageReloadsAuthAndWaitsForPull(t *testing.T) {
-	const user = "test-user"
-	passwords := []string{"first:test-password", "second:test-password"}
-	var logs strings.Builder
-	var pulls atomic.Int32
-	config := filepath.Join(t.TempDir(), "config.json")
-	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+const pullTestUser = "test-user"
+
+// writeRegistryConfig는 호스트가 갱신할 때처럼 config.json을 새 파일로 바꿔 놓는다.
+func writeRegistryConfig(t *testing.T, path, password string) (auth string) {
+	t.Helper()
+	auth = base64.StdEncoding.EncodeToString([]byte(pullTestUser + ":" + password))
+	data := fmt.Sprintf(`{"auths":{"unrelated.example":{"auth":"wrong"},"registry.example:5000":{"auth":%q}}}`, auth)
+	if err := os.WriteFile(path+".new", []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	return auth
+}
+
+// pullAPI는 로컬에 없는 이미지를 pull로 받게 하는 가짜 Docker다.
+func pullAPI(t *testing.T, pull http.HandlerFunc) *client.Client {
+	t.Helper()
+	return dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
 		case "GET /images/" + pullTestRef + "/json":
 			http.Error(w, `{"message":"image not found"}`, http.StatusNotFound)
 		case "POST /images/create":
-			attempt := int(pulls.Add(1)) - 1
-			if attempt >= len(passwords) {
-				t.Error("unexpected extra pull")
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			query := req.URL.Query()
-			repo, digest, _ := strings.Cut(pullTestRef, "@")
-			if query.Get("fromImage") != repo || query.Get("tag") != digest {
-				t.Errorf("unexpected pull query: %v", query)
-			}
-			header := req.Header.Get(registry.AuthHeader)
-			auth, err := authconfig.Decode(header)
-			if err != nil || auth.Username != user || auth.Password != passwords[attempt] || auth.ServerAddress != "registry.example:5000" {
-				t.Error("Docker pull did not receive the expected registry credentials")
-			}
-			fmt.Fprintln(w, `{"status":"pull started"}`)
-			if attempt == 0 {
-				raw := base64.StdEncoding.EncodeToString([]byte(user + ":" + passwords[attempt]))
-				fmt.Fprintf(w, `{"errorDetail":{"message":%q}}`, "unauthorized: "+user+" "+passwords[attempt]+" "+raw+" "+header+" https://hidden:credential@registry.example/path?sig=private Bearer secret-token")
-			}
+			pull(w, req)
 		default:
 			t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
+}
+
+// 자격 증명 파일이 바뀌면 다음 pull은 새 값을 쓴다.
+func TestEnsureImageReloadsAuth(t *testing.T) {
+	var sent atomic.Value
+	config := filepath.Join(t.TempDir(), "config.json")
+	cli := pullAPI(t, func(w http.ResponseWriter, req *http.Request) {
+		query := req.URL.Query()
+		repo, digest, _ := strings.Cut(pullTestRef, "@")
+		if query.Get("fromImage") != repo || query.Get("tag") != digest {
+			t.Errorf("unexpected pull query: %v", query)
+		}
+		auth, err := authconfig.Decode(req.Header.Get(registry.AuthHeader))
+		if err != nil || auth.Username != pullTestUser || auth.ServerAddress != "registry.example:5000" {
+			t.Errorf("registry credentials: user or server address is wrong (decode error %v)", err)
+		} else {
+			sent.Store(auth.Password)
+		}
+		fmt.Fprintln(w, `{"status":"pull started"}`)
+	})
+	r := Runtime{cli: cli, RegistryConfig: config}
+	for attempt, password := range []string{"first:test-password", "second:test-password"} {
+		writeRegistryConfig(t, config, password)
+		if err := r.EnsureImage(t.Context(), pullTestRef); err != nil {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		if got, _ := sent.Load().(string); got != password {
+			t.Fatalf("attempt %d: Docker did not receive the password now in the config file", attempt)
+		}
+	}
+}
+
+// pull 응답의 끝에 실린 오류는 자격 증명 없는 실패가 되고, 에이전트 로그에는 비밀값 없는 진단이 남는다.
+func TestEnsureImageStreamErrorHidesCredentials(t *testing.T) {
+	const password = "first:test-password"
+	config := filepath.Join(t.TempDir(), "config.json")
+	auth := writeRegistryConfig(t, config, password)
+	var header atomic.Value
+	cli := pullAPI(t, func(w http.ResponseWriter, req *http.Request) {
+		sent := req.Header.Get(registry.AuthHeader)
+		header.Store(sent)
+		fmt.Fprintln(w, `{"status":"pull started"}`)
+		fmt.Fprintf(w, `{"errorDetail":{"message":%q}}`, "unauthorized: "+pullTestUser+" "+password+" "+auth+" "+sent+" https://hidden:credential@registry.example/path?sig=private Bearer secret-token")
+	})
+	var logs strings.Builder
 	r := Runtime{cli: cli, RegistryConfig: config, log: slog.New(slog.NewTextHandler(&logs, nil))}
-	for attempt, password := range passwords {
-		auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
-		data := fmt.Sprintf(`{"auths":{"unrelated.example":{"auth":"wrong"},"registry.example:5000":{"auth":%q}}}`, auth)
-		if err := os.WriteFile(config+".new", []byte(data), 0o600); err != nil {
-			t.Fatal(err)
+
+	err := r.EnsureImage(t.Context(), pullTestRef)
+	if err == nil || err.Error() != "wait for Docker pull: registry authentication or access denied" {
+		t.Errorf("EnsureImage() = %v, want the credential-free authentication failure", err)
+	}
+	for _, diagnostic := range []string{"unauthorized:", "registry.example/path"} {
+		if !strings.Contains(logs.String(), diagnostic) {
+			t.Errorf("agent log is missing the diagnostic %q", diagnostic)
 		}
-		if err := os.Rename(config+".new", config); err != nil {
-			t.Fatal(err)
-		}
-		err := r.EnsureImage(t.Context(), pullTestRef)
-		if attempt == 0 {
-			if !strings.Contains(logs.String(), "unauthorized:") || !strings.Contains(logs.String(), "registry.example/path") {
-				t.Fatal("missing Docker diagnostic")
-			}
-			for _, secret := range []string{user, password, auth, "hidden", "credential", "private", "secret-token", "eyJ"} {
-				if strings.Contains(logs.String(), secret) {
-					t.Fatal("credentials in agent log")
-				}
-			}
-			if err == nil || err.Error() != "wait for Docker pull: registry authentication or access denied" {
-				t.Error("pull stream error did not become the expected credential-free failure")
-			}
-		} else if err != nil {
-			t.Fatal(err)
+	}
+	sent, _ := header.Load().(string)
+	if sent == "" {
+		t.Fatal("Docker did not receive an authentication header")
+	}
+	for kind, secret := range map[string]string{
+		"user name": pullTestUser, "password": password, "config auth": auth, "authentication header": sent,
+		"URL user": "hidden", "URL password": "credential", "URL query": "private", "bearer token": "secret-token",
+	} {
+		if strings.Contains(logs.String(), secret) {
+			t.Errorf("agent log shows the %s", kind)
 		}
 	}
 }
@@ -151,6 +187,22 @@ func TestEnsureImageReportsWhyPullWasAnonymous(t *testing.T) {
 	}
 }
 
+// pullError는 Docker가 pull 응답에 original 오류를 실었을 때 EnsureImage가 돌려주는 오류다.
+func pullError(t *testing.T, original string) error {
+	t.Helper()
+	config := filepath.Join(t.TempDir(), "config.json")
+	writeRegistryConfig(t, config, "password")
+	cli := pullAPI(t, func(w http.ResponseWriter, req *http.Request) {
+		fmt.Fprintf(w, `{"errorDetail":{"message":%q}}`, original)
+	})
+	r := Runtime{cli: cli, RegistryConfig: config, log: slog.New(slog.DiscardHandler)}
+	err := r.EnsureImage(t.Context(), pullTestRef)
+	if err == nil {
+		t.Fatalf("EnsureImage() succeeded, want a failure for %q", original)
+	}
+	return err
+}
+
 func TestImagePullErrorNamesTheCauseWithoutTheOriginal(t *testing.T) {
 	for original, want := range map[string]string{
 		"write /var/lib/docker/tmp/secret: no space left on device":                                                   "no space left on device",
@@ -183,8 +235,8 @@ func TestImagePullErrorNamesTheCauseWithoutTheOriginal(t *testing.T) {
 		"open /var/lib/docker/secret: permission denied":                                           "Docker returned an error",
 		"something else with secret":                                                               "Docker returned an error",
 	} {
-		if got := imagePullError("pull", errors.New(original)).Error(); got != "pull: "+want {
-			t.Errorf("imagePullError(%q) = %q, want %q", original, got, want)
+		if got := pullError(t, original).Error(); got != "wait for Docker pull: "+want {
+			t.Errorf("pull error for %q = %q, want %q", original, got, want)
 		}
 	}
 }
@@ -194,7 +246,7 @@ func TestImageMissingRequiresRegistryEvidence(t *testing.T) {
 		message string
 		missing bool
 	}{{"upstream host not found", false}, {"manifest unknown", true}} {
-		if err := imagePullError("pull", errors.New(tc.message)); errors.Is(err, agent.ErrImageMissing) != tc.missing {
+		if err := pullError(t, tc.message); errors.Is(err, agent.ErrImageMissing) != tc.missing {
 			t.Errorf("%s: %v", tc.message, err)
 		}
 	}

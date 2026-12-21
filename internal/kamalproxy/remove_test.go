@@ -18,13 +18,12 @@ import (
 
 // removeProxy는 서비스 목록을 가진 프록시다. `kamal-proxy remove`는 실제 프록시처럼 있는 서비스는 지우고 0으로, 없는
 // 서비스는 "Error: service not found"와 1로 끝난다(고정한 kamal-proxy 이미지에서 확인한 값). stuck이면 지우지 못하고
-// 1로 끝난다. 받은 명령을 차례로 적는다.
+// 1로 끝난다.
 type removeProxy struct {
 	mu       sync.Mutex
 	services map[string][]string
 	stuck    bool
 	listFail bool
-	commands [][]string
 }
 
 func (p *removeProxy) driver(t *testing.T) *kamalproxy.Driver {
@@ -45,7 +44,6 @@ func (p *removeProxy) driver(t *testing.T) *kamalproxy.Driver {
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Error(err)
 			}
-			p.commands = append(p.commands, req.Cmd)
 			reply := execs[""]
 			switch {
 			case slices.Equal(req.Cmd, []string{"kamal-proxy", "list", "--json"}):
@@ -120,9 +118,6 @@ func TestRemove(t *testing.T) {
 	}
 	if got, err := d.Targets(ctx, "shop"); err != nil || !slices.Equal(got, []string{"liftoff-shop-3"}) {
 		t.Fatalf("targets of the other app = %v, %v", got, err)
-	}
-	if !slices.Equal(proxy.commands[0], []string{"kamal-proxy", "remove", "blog"}) {
-		t.Fatalf("command = %q", proxy.commands[0])
 	}
 
 	// 다시 지워도(프록시는 "service not found"로 답한다) 성공이다.

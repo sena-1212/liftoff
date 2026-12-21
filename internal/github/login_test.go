@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -168,40 +169,82 @@ func TestSignInErrors(t *testing.T) {
 	}
 }
 
-// 제한 시간은 코드 교환과 사용자 조회를 합쳐 하나다. 본문을 보내다 멈춘 응답도 끊는다.
+// stalledBody는 head까지만 보내고 요청이 끊길 때까지 멈춘 응답 본문이다.
+type stalledBody struct {
+	ctx  context.Context
+	head io.Reader
+}
+
+func (b stalledBody) Read(p []byte) (int, error) {
+	if n, _ := b.head.Read(p); n > 0 {
+		return n, nil
+	}
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func (stalledBody) Close() error { return nil }
+
+// 제한 시간은 코드 교환과 사용자 조회를 합쳐 하나이고 정하지 않으면 10초다. 본문을 보내다 멈춘 응답도 끊는다.
 func TestSignInTimeout(t *testing.T) {
-	hang := func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body) // 본문을 읽어야 클라이언트가 끊은 것을 안다
-		<-r.Context().Done()
+	type step func(*http.Request) (*http.Response, error)
+	after := func(delay time.Duration, handler http.HandlerFunc) step {
+		return func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-time.After(delay):
+				return answer(r, handler), nil
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
 	}
-	hangInBody := func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
-		io.WriteString(w, `{"id":`)
-		w.(http.Flusher).Flush()
+	hang := step(func(r *http.Request) (*http.Response, error) {
 		<-r.Context().Done()
-	}
+		return nil, r.Context().Err()
+	})
+	hangInBody := step(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {jsonType}},
+			Body: stalledBody{r.Context(), strings.NewReader(`{"id":`)}, Request: r}, nil
+	})
 	for _, c := range []struct {
-		name        string
-		token, user http.HandlerFunc
+		name          string
+		timeout, want time.Duration
+		token, user   step
+		userAsked     bool
 	}{
-		{"token", hang, goodUser},
-		{"token body", hangInBody, goodUser},
-		{"user", goodToken, hang},
-		{"user body", goodToken, hangInBody},
+		{"token", 0, 10 * time.Second, hang, after(0, goodUser), false},
+		{"token body", 0, 10 * time.Second, hangInBody, after(0, goodUser), false},
+		{"user", 0, 10 * time.Second, after(0, goodToken), hang, true},
+		{"user body", 0, 10 * time.Second, after(0, goodToken), hangInBody, true},
+		// 두 단계 모두 혼자서는 제한 시간 안이지만 합하면 넘는다.
+		{"both steps together", 0, 10 * time.Second, after(6*time.Second, goodToken), after(6*time.Second, goodUser), true},
+		{"configured timeout", 3 * time.Second, 3 * time.Second, hang, after(0, goodUser), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			start := time.Now()
-			_, _, err := signIn(t, 200*time.Millisecond, c.token, c.user)
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("error = %v, want a deadline error", err)
-			}
-			if elapsed := time.Since(start); elapsed > 5*time.Second {
-				t.Errorf("gave up after %s", elapsed)
+			var tokenAsked, userAsked bool
+			useTransport(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/user" {
+					userAsked = true
+					return c.user(r)
+				}
+				tokenAsked = true
+				return c.token(r)
+			})
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				login := Login{ClientID: testClientID, ClientSecret: testClientSecret, Timeout: c.timeout}
+				_, _, err := login.SignIn(t.Context(), testRedirect, testCode, testVerifier)
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("error = %v, want a deadline error", err)
+				}
+				if elapsed := time.Since(start); elapsed != c.want {
+					t.Errorf("gave up after %s, want %s", elapsed, c.want)
+				}
+			})
+			if !tokenAsked || userAsked != c.userAsked {
+				t.Errorf("token asked = %t, user asked = %t; want true, %t", tokenAsked, userAsked, c.userAsked)
 			}
 		})
-	}
-	if defaultTimeout != 10*time.Second {
-		t.Errorf("default timeout = %s, want 10s", defaultTimeout)
 	}
 }
 

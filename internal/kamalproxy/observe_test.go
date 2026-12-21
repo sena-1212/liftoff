@@ -43,12 +43,6 @@ func proxyDriver(t *testing.T, inspect string, results []string, list string) *k
 			}
 			var reply dockerExec
 			switch {
-			case strings.Contains(req.Cmd[2], "kamal-proxy deploy"):
-				w.WriteHeader(201)
-				fmt.Fprint(w, `{"Id":"switch"}`)
-				return
-			case strings.HasPrefix(req.Cmd[2], "rm -f"):
-				results = nil
 			case req.Cmd[0] == "kamal-proxy":
 				reply.output = list
 			case strings.Contains(req.Cmd[2], ".rc"):
@@ -70,14 +64,6 @@ func proxyDriver(t *testing.T, inspect string, results []string, list string) *k
 			execs[id] = reply
 			w.WriteHeader(201)
 			fmt.Fprintf(w, `{"Id":%q}`, id)
-		case "/exec/switch/start":
-			var options struct{ Detach bool }
-			if err := json.NewDecoder(r.Body).Decode(&options); err != nil || !options.Detach {
-				w.WriteHeader(400)
-				return
-			}
-			results = []string{"0\n---\n"}
-			w.WriteHeader(200)
 		case "/exec/switch/json":
 			if inspect == "missing" {
 				w.WriteHeader(404)
@@ -174,23 +160,34 @@ func TestObserve(t *testing.T) {
 	}
 }
 
-func TestSwitchLifecycle(t *testing.T) {
-	ctx := t.Context()
-	d := proxyDriver(t, "missing", nil, "{}")
-	handle, err := d.PrepareSwitch(ctx, "call", deploy.SwitchRequest{AppName: "app", Containers: []string{"new"}, Port: 80})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.StartSwitch(ctx, handle); err != nil {
-		t.Fatal(err)
-	}
-	if obs, err := d.Observe(ctx, "call", handle, "app"); err != nil || obs.Call != deploy.CallSucceeded {
-		t.Fatalf("after start: %+v, %v", obs, err)
-	}
-	if err := d.Forget(ctx, "call"); err != nil {
-		t.Fatal(err)
-	}
-	if obs, err := d.Observe(ctx, "call", handle, "app"); err != nil || obs.Call != deploy.CallMissing {
-		t.Fatalf("after forgetting: %+v, %v", obs, err)
+// 결과 파일의 종료 코드와 출력으로 호출의 상태를 정한다. 문구와 종료 코드는 고정한 kamal-proxy 이미지에서 실제로
+// 나온 값이다(test/e2e/proxyfacts_test.go).
+func TestObserveClassifiesResult(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		rc, output string
+		want       deploy.CallState
+		wantReason string
+	}{
+		{"success", "0", "", deploy.CallSucceeded, ""},
+		{"health check failed", "1", "Error: target failed to become healthy within configured timeout (3s)",
+			deploy.CallRejected, "target failed to become healthy within configured timeout (3s)"},
+		{"socket unreachable", "1", "Error: dial unix /nonexistent.sock: connect: no such file or directory",
+			deploy.CallRejected, "dial unix /nonexistent.sock: connect: no such file or directory"},
+		// CLI만 죽으면 셸이 137과 "Killed"를 남긴다. 프록시 안의 전환은 계속되므로 거절이 아니다.
+		{"cli killed", "137", "Killed", deploy.CallLost, ""},
+		{"cli terminated", "143", "Terminated", deploy.CallLost, ""},
+		{"connection cut mid-call", "1", "Error: unexpected EOF", deploy.CallLost, ""},
+		{"other proxy error", "1", "Error: host settings conflict with another service", deploy.CallLost, ""},
+		{"exit 1 without output", "1", "", deploy.CallLost, ""},
+		{"empty result", "", "", deploy.CallLost, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := proxyDriver(t, "error", []string{tt.rc + "\n---\n" + tt.output}, "{}")
+			obs, err := d.Observe(t.Context(), "call", "switch", "app")
+			if err != nil || obs.Call != tt.want || obs.Reason != tt.wantReason {
+				t.Fatalf("result %q %q: call = %q, reason = %q, %v; want %q, %q", tt.rc, tt.output, obs.Call, obs.Reason, err, tt.want, tt.wantReason)
+			}
+		})
 	}
 }

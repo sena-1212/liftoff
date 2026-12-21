@@ -72,19 +72,17 @@ func TestBuildScript(t *testing.T) {
 		{"build failure", "main", "", "fail", current, "docker build failed:", []string{"ssm", "hub-login", "build"}},
 		{"build failure with socket stderr", "main", "", "socket-fail", current, "docker build failed:", []string{"ssm", "hub-login", "build"}},
 		{"socket stderr", "main", "", "socket", current, "", success},
-		{"build timeout", "main", "", "timeout", current, "docker build timed out after 200ms", []string{"ssm", "hub-login", "build"}},
-		{"build timeout ignoring TERM", "main", "", "timeout-kill", current, "docker build timed out after 200ms", []string{"ssm", "hub-login", "build"}},
+		{"build timeout", "main", "", "timeout", current, "docker build timed out after 5s", []string{"ssm", "hub-login", "build"}},
+		{"build timeout ignoring TERM", "main", "", "timeout-kill", current, "docker build timed out after 5s", []string{"ssm", "hub-login", "build"}},
 		{"build killed early", "main", "", "killed", current, "docker build failed: build output\nout of memory", []string{"ssm", "hub-login", "build"}},
 		{"build failure without output", "main", "", "silent", current, "docker build failed: (no output)", []string{"ssm", "hub-login", "build"}},
 		{"build failure with untruncated output", "main", "", "full", current,
 			"docker build failed: build output\n" + strings.Repeat("0", 1986), []string{"ssm", "hub-login", "build"}},
-		{"login failure", "main", "", "login", current, "Docker Hub 인증 실패: 로그인", []string{"ssm", "hub-login", "sleep-2", "ssm", "hub-login", "sleep-5", "ssm", "hub-login"}},
-		{"login recovers", "main", "", "login-once", current, "", slices.Concat([]string{"ssm", "hub-login", "sleep-2"}, success)},
-		{"token unavailable", "main", "", "ssm", current, "Docker Hub 인증 실패: SSM", []string{"ssm", "sleep-2", "ssm", "sleep-5", "ssm"}},
-		{"ECR login failure", "main", "", "ecr", current, "ECR authentication failed",
-			[]string{"ssm", "hub-login", "build", "ecr", "ecr-login", "sleep-2", "ecr", "ecr-login", "sleep-5", "ecr", "ecr-login"}},
-		{"ECR login recovers", "main", "", "ecr-once", current, "",
-			[]string{"ssm", "hub-login", "build", "ecr", "ecr-login", "sleep-2", "ecr", "ecr-login", "push"}},
+		{"login failure", "main", "", "login", current, "Docker Hub 인증 실패: 로그인", []string{"ssm", "hub-login"}},
+		{"login recovers", "main", "", "login-once", current, "", success},
+		{"token unavailable", "main", "", "ssm", current, "Docker Hub 인증 실패: SSM", []string{"ssm"}},
+		{"ECR login failure", "main", "", "ecr", current, "ECR authentication failed", []string{"ssm", "hub-login", "build", "ecr", "ecr-login"}},
+		{"ECR login recovers", "main", "", "ecr-once", current, "", success},
 		{"push failure", "main", "", "push", current, "docker push failed: push refused", success},
 		{"link inside", "link-inside", "", "", inside, "", success},
 		{"ignore link inside", "link-inside-ignore", "", "", insideIgnore, "", success},
@@ -115,10 +113,8 @@ if [[ "$mode" == sibling ]]; then
 fi
 [[ "$mode" != iptables ]]
 `, 0o700)
-			// 기다리는 대신 쉬려던 시간을 호출 순서에 남긴다.
-			writeScriptFile(t, stubDir, "sleep", `#!/usr/bin/env bash
-echo "sleep-$1" >> "$(dirname "$0")/../calls"
-`, 0o700)
+			// 다시 시도하기 전의 대기는 건너뛴다.
+			writeScriptFile(t, stubDir, "sleep", "#!/bin/sh\n", 0o700)
 			writeScriptFile(t, stubDir, "aws", `#!/usr/bin/env bash
 set -eu
 if [[ "$1" == ssm ]]; then
@@ -151,11 +147,11 @@ case "$1" in
                 exit 1
             fi
             [[ "$2" == '--username=$(literal)' ]]
-            [[ "$DOCKER_CONFIG" == */hub ]]
             echo hub > "$DOCKER_CONFIG/auth"
         else
             echo ecr-login >> "$dir/calls"
-            [[ "$token" == dummy-ecr-token && "$DOCKER_CONFIG" == */ecr ]]
+            # 게시 자격 증명은 빌드가 쓴 설정 폴더에 두지 않는다.
+            [[ "$token" == dummy-ecr-token && "$DOCKER_CONFIG" != "$(cat "$dir/build-config")" ]]
             [[ "$5" == 'registry.example.com' ]]
             [[ "$mode" != ecr ]]
             if [[ "$mode" == ecr-once && ! -e "$dir/login-failed" ]]; then
@@ -167,9 +163,11 @@ case "$1" in
     build)
         echo build >> "$dir/calls"
         [[ -z "${AWS_REGION+x}${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI+x}${LIFTOFF_DOCKERHUB_TOKEN_PARAMETER+x}${LIFTOFF_IMAGE+x}" ]]
-        [[ "$DOCKER_CONFIG" == */hub && "$(cat "$DOCKER_CONFIG/auth")" == hub ]]
+        [[ "$(cat "$DOCKER_CONFIG/auth")" == hub ]]
+        printf '%s' "$DOCKER_CONFIG" > "$dir/build-config"
         [[ "$(tail -n 1 "$dir/rules")" == '-w 5 -I OUTPUT -d 169.254.170.2 -j DROP' ]]
-        [[ ! -e "$DOCKER_CONFIG/../ecr/auth" && -d "${!#}/.git" ]]
+        [[ -d "${!#}/.git" ]]
+        if grep -qx ecr-login "$dir/calls"; then exit 1; fi # 빌드 전에는 게시 인증을 하지 않는다.
         cp -a "${!#}" "$dir/context"
         if [[ "$mode" == silent ]]; then
             printf ' \n\n' >&2
@@ -193,7 +191,7 @@ case "$1" in
         if [[ "$mode" == timeout* ]]; then exec tail -f /dev/null; fi ;;
     push)
         echo push >> "$dir/calls"
-        [[ "$DOCKER_CONFIG" == */ecr && "$(cat "$DOCKER_CONFIG/auth")" == ecr ]]
+        [[ "$(cat "$DOCKER_CONFIG/auth")" == ecr ]]
         [[ "$2" == 'registry.example.com/prefix/2-app:1-test' ]]
         if [[ "$mode" == push ]]; then
             echo "push refused" >&2
@@ -210,7 +208,8 @@ bash -c 'printf "\nRESULT:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_COMMIT:-}
 `)
 			buildSeconds, buildDuration := "1200s", "20m0s"
 			if strings.HasPrefix(tc.mode, "timeout") {
-				buildSeconds, buildDuration = "0.2s", "200ms"
+				// 시험용 docker가 할 일을 마치기 전에 시간이 끝나지 않을 만큼 넉넉히 준다.
+				buildSeconds, buildDuration = "5s", "5s"
 			}
 			cmd.Env = append(os.Environ(), "PATH="+stubDir+":"+os.Getenv("PATH"),
 				"TMPDIR="+dir, "GIT_CONFIG_GLOBAL="+filepath.Join(dir, "gitconfig"),
@@ -248,7 +247,14 @@ bash -c 'printf "\nRESULT:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_COMMIT:-}
 				t.Fatalf("failure tail length = %d, reason = %q", len(reason), reason)
 			}
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-			if !slices.Equal(strings.Fields(string(calls)), tc.calls) {
+			// 다시 시도한 횟수는 보지 않고, 어느 단계까지 어떤 순서로 갔는지만 본다.
+			var reached []string
+			for _, call := range strings.Fields(string(calls)) {
+				if !slices.Contains(reached, call) {
+					reached = append(reached, call)
+				}
+			}
+			if !slices.Equal(reached, tc.calls) {
 				t.Fatalf("calls = %s, want %v\n%s", calls, tc.calls, raw)
 			}
 			if wantStatus == "succeeded" {

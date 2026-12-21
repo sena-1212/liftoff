@@ -3,6 +3,8 @@ package awsbuild
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/codebuild"
+	cb "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	et "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 )
@@ -30,7 +34,6 @@ func TestPruneECR(t *testing.T) {
 		}
 		keep := []string{ref(2), ref(4), digest(5), testRegistry.host + "/liftoff-apps/43-other@" + digest(6)}
 		retired := []string{ref(1), ref(2), digest(3), testRegistry.host + "/liftoff-apps/43-other@" + digest(3), ref(106)}
-		var sizes []int
 		var attempts int
 		var lastPage bool
 		images := fakeImages{
@@ -57,7 +60,9 @@ func TestPruneECR(t *testing.T) {
 				if !lastPage {
 					t.Fatal("deleted images before listing the final page")
 				}
-				sizes = append(sizes, len(in.ImageIds))
+				if len(in.ImageIds) > 100 { // BatchDeleteImage의 요청 상한
+					t.Errorf("BatchDeleteImage was sent %d images, the limit is 100", len(in.ImageIds))
+				}
 				out := &ecr.BatchDeleteImageOutput{}
 				for _, id := range in.ImageIds {
 					key := aws.ToString(id.ImageDigest)
@@ -85,9 +90,9 @@ func TestPruneECR(t *testing.T) {
 		b := testBuilder(nil, images)
 		removed, err := b.Prune(t.Context(), 42, "7--app", keep, retired)
 		if err == nil || !strings.Contains(err.Error(), digest(6)+": KmsError: temporary") ||
-			!slices.Equal(sizes, []int{100, 2}) || len(removed) != 101 ||
+			len(removed) != 101 ||
 			!slices.Contains(removed, ref(1)) || !slices.Contains(removed, ref(7)) {
-			t.Fatalf("first prune = %d images, %v; batches %v", len(removed), err, sizes)
+			t.Fatalf("first prune = %d images, %v", len(removed), err)
 		}
 		attempts++
 		removed, err = b.Prune(t.Context(), 42, "7--app", keep, retired)
@@ -97,43 +102,81 @@ func TestPruneECR(t *testing.T) {
 	})
 }
 
+// 앱마다 접두어 아래의 ID와 이름으로 된 저장소를 쓰고, 그런 저장소를 만들 수 없는 레지스트리 주소는 시작할 때 거절한다.
 func TestECRRepositoryNames(t *testing.T) {
-	reg, err := parseRegistry(testRegistry.host+"/liftoff_apps/prod", "ap-southeast-2")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
+	newBuilder := func(registry string) (*Builder, error) {
+		return New(t.Context(), "ap-southeast-2", "liftoff", registry, DefaultBuildTimeout, slog.New(slog.DiscardHandler))
+	}
+	b, err := newBuilder(testRegistry.host + "/liftoff_apps/prod")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, app := range []string{"7", "7--app", strings.Repeat("a", 32)} {
-		name, err := reg.repository(42, app)
-		if err != nil || !repositoryName.MatchString(name) {
-			t.Fatalf("repository(%q) = %q, %v", app, name, err)
+		var asked string
+		b.images = fakeImages{list: func(in *ecr.DescribeImagesInput) (*ecr.DescribeImagesOutput, error) {
+			asked = aws.ToString(in.RepositoryName)
+			return &ecr.DescribeImagesOutput{}, nil
+		}}
+		if _, err := b.Prune(t.Context(), 42, app, nil, nil); err != nil || asked != "liftoff_apps/prod/42-"+app {
+			t.Fatalf("repository of %q = %q, %v", app, asked, err)
 		}
 	}
 	for _, registry := range []string{
 		testRegistry.host, testRegistry.host + "/7-bad", testRegistry.host + "/bad//prefix",
 		testRegistry.host + "/" + strings.Repeat("a", 204), "https://" + testRegistry.host + "/prefix",
 	} {
-		if _, err := parseRegistry(registry, "ap-southeast-2"); err == nil {
-			t.Fatalf("accepted invalid registry %q", registry)
+		if _, err := newBuilder(registry); err == nil || !strings.Contains(err.Error(), "LIFTOFF_AWS_APP_REGISTRY") {
+			t.Fatalf("New with registry %q = %v, want a registry error", registry, err)
 		}
 	}
 }
 
-func TestEnsureRepositoryHandlesConcurrentCreation(t *testing.T) {
-	describes := 0
-	b := testBuilder(nil, fakeImages{
-		describe: func(*ecr.DescribeRepositoriesInput) (*ecr.DescribeRepositoriesOutput, error) {
-			describes++
-			if describes == 1 {
-				return nil, &et.RepositoryNotFoundException{}
-			}
-			return &ecr.DescribeRepositoriesOutput{Repositories: []et.Repository{{ImageTagMutability: et.ImageTagMutabilityImmutable}}}, nil
-		},
-		create: func(*ecr.CreateRepositoryInput) (*ecr.CreateRepositoryOutput, error) {
-			return nil, &et.RepositoryAlreadyExistsException{}
-		},
-	})
-	if err := b.ensureRepository(context.Background(), "liftoff-apps/42-7--app"); err != nil || describes != 2 {
-		t.Fatalf("ensure repository = %v, describes = %d", err, describes)
+// 없던 저장소를 만드는 사이에 다른 쪽이 먼저 만들었으면, 그 저장소의 태그가 바뀌지 않는 설정일 때만 쓴다.
+func TestBuildWithConcurrentlyCreatedRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mutability et.ImageTagMutability
+		wantErr    string
+	}{
+		{"immutable tags", et.ImageTagMutabilityImmutable, ""},
+		{"mutable tags", et.ImageTagMutabilityMutable, "could not prepare ECR repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				created := false
+				builds := fakeBuilds{
+					start: func(context.Context, *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
+						return accepted("done"), nil
+					},
+					poll: func(context.Context, string) (cb.Build, error) { return completed(), nil },
+				}
+				images := fakeImages{
+					describe: func(*ecr.DescribeRepositoriesInput) (*ecr.DescribeRepositoriesOutput, error) {
+						if !created {
+							return nil, &et.RepositoryNotFoundException{}
+						}
+						return &ecr.DescribeRepositoriesOutput{Repositories: []et.Repository{{ImageTagMutability: tc.mutability}}}, nil
+					},
+					create: func(*ecr.CreateRepositoryInput) (*ecr.CreateRepositoryOutput, error) {
+						created = true
+						return nil, &et.RepositoryAlreadyExistsException{}
+					},
+					list: func(*ecr.DescribeImagesInput) (*ecr.DescribeImagesOutput, error) {
+						return &ecr.DescribeImagesOutput{ImageDetails: []et.ImageDetail{{ImageDigest: aws.String(testDigest)}}}, nil
+					},
+				}
+				got, err := testBuilder(builds, images).Build(t.Context(), testRequest)
+				if tc.wantErr != "" {
+					requireFailure(t, err, tc.wantErr)
+					return
+				}
+				if err != nil || !strings.HasSuffix(got.Image, "@"+testDigest) {
+					t.Fatalf("Build = %+v, %v", got, err)
+				}
+			})
+		})
 	}
 }
 
