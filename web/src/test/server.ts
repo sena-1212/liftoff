@@ -72,7 +72,7 @@ export class FakeServer {
   /** 그 요청에 보낸 쿼리 매개변수들. 순서와 상관없이 비교할 수 있다. */
   queries(request: string): Record<string, string>[] {
     return this.requests
-      .filter((each) => each.startsWith(`${request}?`))
+      .filter((each) => each === request || each.startsWith(`${request}?`))
       .map((each) =>
         Object.fromEntries(new URL(each.slice(request.length), 'http://x').searchParams),
       );
@@ -141,7 +141,10 @@ export class FakeServer {
     const page = Number(url.searchParams.get('page') ?? 1);
     const limit = Number(url.searchParams.get('limit') ?? 10);
     const apps = this.adminApps.filter(
-      (each) => url.searchParams.get('filter') !== 'taken_down' || each.state === 'down',
+      (each) =>
+        url.searchParams.get('filter') !== 'taken_down' ||
+        each.state === 'taking_down' ||
+        each.state === 'down',
     );
     const start = (page - 1) * limit;
     return { status: 200, body: { apps: apps.slice(start, start + limit), total: apps.length } };
@@ -155,12 +158,14 @@ export class FakeServer {
     if (found.version !== version) return error(409, 'app_changed');
     if (takeDown) {
       if (!reason?.trim()) return error(400, 'invalid_reason');
-      found.state = 'down';
+      // 접수만 한다. 처리가 끝난 `down`은 시험이 바꿔 보인다.
+      found.state = 'taking_down';
       found.serving = false;
       found.takedown = { reason: reason.trim(), at: NOW, by_login: this.me?.login ?? '' };
     } else {
-      found.state = 'active';
-      found.serving = true;
+      // 다시 띄울 버전이 있으면 끝날 때까지 `restoring`이고, 없으면 서비스 없이 바로 풀린다.
+      found.state = found.last_deployment ? 'restoring' : 'active';
+      found.serving = false;
       found.takedown = null;
     }
     found.version += 1;
