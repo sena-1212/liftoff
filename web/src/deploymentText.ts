@@ -54,6 +54,28 @@ const resetTime = new Intl.DateTimeFormat('ko-KR', {
 
 export const formatResetTime = (iso: string): string => resetTime.format(new Date(iso));
 
+const day = new Intl.DateTimeFormat('ko-KR', { month: 'short', day: 'numeric' });
+
+export const formatDay = (iso: string): string => day.format(new Date(iso));
+
+const relative = new Intl.RelativeTimeFormat('ko', { numeric: 'auto' });
+const UNITS = [
+  ['year', 31_536_000],
+  ['month', 2_592_000],
+  ['day', 86_400],
+  ['hour', 3600],
+  ['minute', 60],
+] as const;
+
+/** `now`를 기준으로 "8분 전"처럼 보인다. 1분이 안 됐거나 기기의 시계가 늦으면 "방금"이다. */
+export function relativeTime(iso: string, now: number): string {
+  const seconds = (now - Date.parse(iso)) / 1000;
+  const found = UNITS.find(([, size]) => seconds >= size);
+  if (!found) return '방금';
+  const [unit, size] = found;
+  return relative.format(-Math.floor(seconds / size), unit);
+}
+
 const MESSAGE_LIMIT = 72;
 
 /** 커밋 메시지의 첫 줄. 길면 잘라 …를 붙인다. 이모지가 반으로 잘리지 않게 글자 단위로 센다. */

@@ -2810,6 +2810,9 @@ const shownTime = (iso: string) =>
     hour: 'numeric',
     minute: '2-digit',
   });
+/** 화면에 보이는 날짜 표기. */
+const shownDay = (iso: string) =>
+  new Date(iso).toLocaleString('ko-KR', { month: 'short', day: 'numeric' });
 /** 화면에 보이는 초기화 시각 표기. 24시간제다. */
 const shownResetTime = (iso: string) =>
   new Date(iso).toLocaleString('ko-KR', {
@@ -3065,14 +3068,15 @@ describe('앱 화면', () => {
     expect(screen.queryByRole('region', { name: '이번 달 빌드 시간' })).toBeNull();
   });
 
-  test('이번 달 사용한 빌드 시간과 상한, 초기화 시각이 앱 화면과 목록에 보인다', async () => {
+  test('이번 달 사용한 빌드 시간과 상한, 초기화 날짜가 앱 화면과 목록에 한 줄로 보인다', async () => {
     server.usage = { used_minutes: 37, limit_minutes: 300, reset_at: RESET_AT };
     server.apps = [app('my-app', 'haneul-dev/my-app')];
     const router = open();
     const usage = async () => {
-      const shown = await section('이번 달 빌드 시간');
-      expect(shown.getByText('37분 / 300분')).toBeTruthy();
-      expect(shown.getByText(`${shownResetTime(RESET_AT)}에 초기화됩니다.`)).toBeTruthy();
+      const shown = await screen.findByRole('region', { name: '이번 달 빌드 시간' });
+      expect(shown.textContent).toMatch(
+        new RegExp(`빌드 시간 37 / 300분.* · ${shownDay(RESET_AT)} 초기화`),
+      );
     };
     await usage();
     await act(() => router.navigate('/app/my-app'));
@@ -3517,7 +3521,9 @@ describe('화면 검토 뒤 고친 것', () => {
       }
     };
     await screen.findByRole('article', { name: 'my-app' });
-    await shown();
+    expect(screen.getByRole('region', { name: '이번 달 빌드 시간' }).textContent).not.toMatch(
+      /오전|오후/,
+    );
     await act(() => router.navigate('/app/my-app'));
     await lastSection();
     await shown();
