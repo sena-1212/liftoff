@@ -38,15 +38,10 @@ func (f *fixture) runningCommand() (queue.Job, string) {
 }
 
 // logLevels는 서버가 남긴 로그의 수준만 모은다. 문구가 아니라 실패와 복구를 몇 번 남겼는지를 본다.
-// warned는 첫 Warn(조회 실패를 다시 시도할 것으로 처리함)에서 닫힌다. 한 번 닫히면 그대로라 늦게 봐도 놓치지 않는다.
 type logLevels struct {
 	mu     sync.Mutex
 	levels []slog.Level
-	once   sync.Once
-	warned chan struct{}
 }
-
-func newLogLevels() *logLevels { return &logLevels{warned: make(chan struct{})} }
 
 func (l *logLevels) Enabled(context.Context, slog.Level) bool { return true }
 func (l *logLevels) WithAttrs([]slog.Attr) slog.Handler       { return l }
@@ -56,9 +51,6 @@ func (l *logLevels) Handle(_ context.Context, r slog.Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.levels = append(l.levels, r.Level)
-	if r.Level == slog.LevelWarn {
-		l.once.Do(func() { close(l.warned) })
-	}
 	return nil
 }
 
@@ -115,7 +107,7 @@ func receive(t *testing.T, ch <-chan waited) waited {
 // 명령을 기다리는 동안 DB 연결이 끊겼다 돌아오면 이어서 기다린다. 로그는 첫 실패와 복구만 남긴다.
 func TestWaitCommandSurvivesDBOutage(t *testing.T) {
 	f, proxy := newProxiedFixture(t)
-	logs := newLogLevels()
+	logs := new(logLevels)
 	f.q.Log = slog.New(logs)
 	_, id := f.runningCommand()
 	got := f.wait(id, 0)
@@ -156,17 +148,36 @@ func TestWaitCommandGivesUpAfterLease(t *testing.T) {
 	}
 }
 
+// 이 풀의 연결을 모두 빌려 두면 조회마다 연결을 기다리다 제한 시간이 끝난다.
+// 다른 사용자가 없는 풀이라 취소된 획득 횟수의 증가분이 곧 실패한 조회 시도 수다.
+func blockDatabase(t *testing.T, st *store.Store) (attempts func() int64) {
+	t.Helper()
+	pool := st.Pool()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for range pool.Stat().MaxConns() {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Release)
+	}
+	before := pool.Stat().CanceledAcquireCount()
+	return func() int64 { return pool.Stat().CanceledAcquireCount() - before }
+}
+
 // 없는 명령과 부른 쪽의 취소는 다시 조회하지 않고 바로 돌려준다. 임대를 길게 잡아 두었으므로 다시 조회하면
 // 돌아오지 않아 멈춤 방지 기한에 걸린다.
 func TestWaitCommandDoesNotRetryMissingCommandOrCancel(t *testing.T) {
-	f, proxy := newProxiedFixture(t)
+	f := newFixture(t)
 	_, id := f.runningCommand()
 	f.q.Lease = time.Hour
 	if w := receive(t, f.wait("00000000-0000-0000-0000-000000000000", 0)); w.err == nil {
 		t.Fatal("waiting for a missing command succeeded")
 	}
 
-	proxy.Cut()
+	f.q.SetCallTimeouts(5*time.Second, 100*time.Millisecond)
+	attempts := blockDatabase(t, f.st)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	got := make(chan error, 1)
@@ -174,13 +185,15 @@ func TestWaitCommandDoesNotRetryMissingCommandOrCancel(t *testing.T) {
 		_, err := f.q.WaitCommandWithin(ctx, id, 0)
 		got <- err
 	}()
-	// 거절이 두 번이면 첫 실패를 다시 시도할 것으로 처리한 것이다. 임대가 길어 취소 전에는 돌아오지 않는다.
-	deadline := time.Now().Add(10 * time.Second)
-	for proxy.Rejections() < 2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the server tried the database %d times during the outage, want a retry", proxy.Rejections())
+	deadline := time.After(10 * time.Second)
+	for attempts() < 2 {
+		select {
+		case err := <-got:
+			t.Fatalf("wait returned %v before retrying during the outage", err)
+		case <-deadline:
+			t.Fatalf("database attempts = %d, want a retry", attempts())
+		case <-time.After(10 * time.Millisecond):
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	select {
 	case err := <-got:
@@ -200,34 +213,62 @@ func TestWaitCommandDoesNotRetryMissingCommandOrCancel(t *testing.T) {
 	}
 }
 
+// failVoiding은 void 변경만 거절한다. nextval은 롤백해도 되돌아가지 않아 실패를 뒤늦게 확인할 수 있다.
+func failVoiding(t *testing.T, st *store.Store) (commitVoid func(string)) {
+	t.Helper()
+	pool := st.Pool()
+	if _, err := pool.Exec(t.Context(), `
+		CREATE SEQUENCE void_attempts;
+		CREATE FUNCTION reject_void() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM nextval('void_attempts');
+			RAISE EXCEPTION 'void rejected';
+		END $$;
+		CREATE TRIGGER reject_void AFTER UPDATE ON commands
+			FOR EACH ROW WHEN (NEW.status = 'void') EXECUTE FUNCTION reject_void()`); err != nil {
+		t.Fatal(err)
+	}
+	return func(id string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		for {
+			var attempted bool
+			if err := pool.QueryRow(ctx, "SELECT is_called FROM void_attempts").Scan(&attempted); err != nil {
+				t.Fatalf("waiting for a failed void update: %v", err)
+			}
+			if attempted {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// 트리거 제거는 실패한 UPDATE의 잠금이 풀릴 때까지 기다린다. 같은 트랜잭션에서
+		// 변경을 반영해 큐의 재시도가 직접 무효화에 성공할 틈을 주지 않는다.
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, "DROP TRIGGER reject_void ON commands"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "UPDATE commands SET status = 'void' WHERE id = $1", id); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // 전달 기한이 지난 명령을 무효로 바꾸는 요청의 응답만 잃어도, 전달되지 않은 것으로 알린다.
 func TestWaitCommandReportsNotDeliveredWhenVoidingWasUnclear(t *testing.T) {
-	f := newFixture(t)
-	f.q.SetCallTimeouts(5*time.Second, 300*time.Millisecond)
-	ctx := context.Background()
+	f := newTimedFixture(t)
 	_, id := f.runningCommand()
-	// 행을 잠가 두어 무효로 바꾸는 요청이 제한 시간을 넘기게 한다. 이 트랜잭션의 커밋이 잃어버린 응답의 변경이다.
-	tx, err := f.st.Pool().Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void' WHERE id = $1`, id); err != nil {
-		t.Fatal(err)
-	}
-	logs := newLogLevels()
-	f.q.Log = slog.New(logs)
+	f.clock.Advance(time.Second)
+	commitVoid := failVoiding(t, f.st)
 	got := f.wait(id, time.Millisecond)
-	// 조회는 잠금에 막히지 않으므로 첫 실패는 무효로 바꾸는 요청의 제한 시간이다. 큐가 그 실패를 처리한(다시 시도하겠다고
-	// 남긴) 뒤에 커밋한다.
-	select {
-	case <-logs.warned:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the voiding request did not fail behind the row lock")
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	commitVoid(id)
 	if w := receive(t, got); !errors.Is(w.err, queue.ErrNotDelivered) {
 		t.Fatalf("wait = %+v, %v, want ErrNotDelivered", w.cmd, w.err)
 	}
