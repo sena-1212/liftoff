@@ -8,7 +8,7 @@ Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·�
 3. 저장소마다 `app.json`의 `name`을 다르게 고쳐 어느 앱이 응답했는지 보이게 한다(`app-a`, `app-b`).
 4. Liftoff에 두 앱을 만든다. 포트는 `app.json`의 `port`(기본 8080)와 같게, 헬스체크 경로는 `/up`으로 한다.
    - 화면에서 만들면 헬스체크 경로의 기본값 `/`를 `/up`으로 바꾼다. `/`는 `health_delay_ms`와 상관없이 200이라 지연을 시험할 수 없다.
-   - 토큰 API `POST /apps`로 등록하면 `port`를 꼭 넣고(기본 80), 저장소에 `/webhooks/github` 웹훅을 건다.
+   - 토큰 API `POST /apps`로 등록하면 `port`를 꼭 넣고(기본 80), 저장소에 `/webhooks/github` 웹훅(Content type `application/json`, Secret은 서버의 `LIFTOFF_WEBHOOK_SECRET`, push 이벤트)을 건다.
 
 `app.json`은 `name`, `port`(기본 8080), `health_delay_ms`(기본 0)만 받는다. 모르는 필드(예: 예전의 `health_path`, `health_delay` 같은 오타)가 있으면 앱이 시작하지 않고 로그에 사유를 남긴다.
 

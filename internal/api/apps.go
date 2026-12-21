@@ -247,7 +247,7 @@ func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	expected, ok := operatorAppID(w, r)
+	expected, ok := tokenAppID(w, r)
 	if !ok {
 		return
 	}
@@ -264,9 +264,9 @@ func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.toAppResponse(app))
 }
 
-// operatorAppID는 id가 생략됐을 때만 이름으로 변경하도록 한다.
+// tokenAppID는 id가 생략됐을 때만 이름으로 변경하도록 한다.
 // 잘못된 이스케이프가 있는 id도 생략으로 처리하지 않도록 쿼리 파싱 오류를 확인한다.
-func operatorAppID(w http.ResponseWriter, r *http.Request) (*int64, bool) {
+func tokenAppID(w http.ResponseWriter, r *http.Request) (*int64, bool) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err == nil && !query.Has("id") {
 		return nil, true
@@ -281,7 +281,7 @@ func operatorAppID(w http.ResponseWriter, r *http.Request) (*int64, bool) {
 
 // actionApp은 요청이 가리키는 ID와 이름을 접수에 넘긴다. 둘의 일치 여부는 앱 행을 잠근 큐에서 확인한다.
 func (s *Server) actionApp(w http.ResponseWriter, r *http.Request) (store.App, bool) {
-	id, ok := operatorAppID(w, r)
+	id, ok := tokenAppID(w, r)
 	if !ok {
 		return store.App{}, false
 	}
