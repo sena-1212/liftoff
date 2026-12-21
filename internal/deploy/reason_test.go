@@ -31,7 +31,17 @@ func TestBuildErrorSeparatesUserAndLiftoffFailures(t *testing.T) {
 	if user.Code != deploy.BuildFailed || user.Detail == nil || user.Detail.Output != "RUN make\nerror: undefined: foo [redacted]" {
 		t.Fatalf("user failure = %+v %+v", user, user.Detail)
 	}
+	// Dockerfile 단계가 실패했으면 그 단계가 연결 오류를 출력했어도 사용자 코드 실패다.
 	for _, output := range []string{
+		"#9 [5/6] RUN go test ./...\ndial tcp [::1]:6379: connect: connection refused\nERROR: process \"/bin/sh -c go test ./...\" did not complete successfully: exit code: 1",
+		"Step 5/6 : RUN bundle exec rake assets:precompile\nPG::ConnectionBad: connection refused\nThe command '/bin/sh -c bundle exec rake assets:precompile' returned a non-zero code: 1",
+	} {
+		if f := deploy.BuildError(output); f.Code != deploy.BuildFailed || f.Detail == nil || f.Detail.Output == "" {
+			t.Errorf("BuildError(%q) = code %q detail %+v, want a user build failure with output", output, f.Code, f.Detail)
+		}
+	}
+	for _, output := range []string{
+		"#9 [5/6] RUN npm ci\nwrite /var/lib/docker/tmp: no space left on device\nERROR: process \"/bin/sh -c npm ci\" did not complete successfully: exit code: 1",
 		"Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
 		"error during connect: Post http://docker/build",
 		"write /var/lib/docker/tmp: no space left on device",

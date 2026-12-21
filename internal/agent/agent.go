@@ -321,7 +321,8 @@ func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result 
 		if req.CommitSHA != "" || failure == nil {
 			built.CommitSHA = ""
 		}
-		built.Timing.Waived = (built.Code == "" || built.Code == deploy.Liftoff) && !errors.Is(err, context.Canceled)
+		// 서버가 취소한 빌드(롤백·일시 중지·삭제)는 돈 만큼 세고, 에이전트가 멈춰서 끝난 빌드는 Liftoff 쪽이라 세지 않는다.
+		built.Timing.Waived = (built.Code == "" || built.Code == deploy.Liftoff) && !errors.Is(context.Cause(ctx), errCommandCanceled)
 	}
 	return built, false, err
 }

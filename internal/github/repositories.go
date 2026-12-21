@@ -285,8 +285,15 @@ func (l Login) BranchHead(ctx context.Context, token, fullName, branch string) (
 		err = errors.New("github: missing commit")
 	}
 	line, _, _ := strings.Cut(result.Commit.Commit.Message, "\n")
-	return result.Commit.SHA, strings.TrimRight(strings.ReplaceAll(line, "\x00", ""), "\r"), err
+	line = strings.TrimRight(strings.ReplaceAll(line, "\x00", ""), "\r")
+	if title := []rune(line); len(title) > maxCommitTitle {
+		line = string(title[:maxCommitTitle])
+	}
+	return result.Commit.SHA, line, err
 }
+
+// maxCommitTitle은 배포 기록에 남기는 커밋 메시지 첫 줄의 최대 글자 수다. 화면은 72자로 줄여 보여 준다.
+const maxCommitTitle = 200
 
 func (l Login) Dockerfile(ctx context.Context, token, fullName, sha string) error {
 	var result json.RawMessage

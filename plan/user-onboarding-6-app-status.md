@@ -7,7 +7,7 @@
 - `internal/store/migrations/0021_app_status.sql`(새 파일)
 - `internal/store/deployments.go`, `internal/store/apps.go`, `internal/store/limits.go`(새 파일), `internal/store/*_test.go`
 - `internal/deploy/deploy.go`, `internal/deploy/switch.go`, `internal/deploy/reason.go`(새 파일), `internal/deploy/redact.go`(새 파일), `internal/deploy/*_test.go`
-- `internal/protocol/protocol.go`, `internal/agent/agent.go`, `internal/agent/*_test.go`
+- `internal/protocol/protocol.go`, `internal/agent/agent.go`, `internal/agent/retire.go`, `internal/agent/*_test.go`
 - `internal/dockerrt/builder.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go`
 - `internal/awsbuild/build.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/testclients.go`(새 파일, 시험 빌드 전용), `internal/awsbuild/*_test.go`
 - `internal/kamalproxy/kamalproxy.go`, `internal/kamalproxy/*_test.go`
@@ -128,3 +128,4 @@ e2e
 - 6. `internal/store/apps.go`에서 서비스 중인 버전·마지막 기록·한도·사용량을 한 스냅숏으로 읽는다. `internal/store/limits.go`에 앱 생성 전 확인을 추가해 GitHub가 응답하지 않아도 소진을 알리고, 실제 생성 시 잠금 후 다시 확인한다.
 - 7. 기존 공용 부품(`AppStatus.tsx`·`AppFrame.tsx`)과 목록 스타일을 고쳐 썼다. 앱 생성의 빌드 시간 소진(429)도 앱 수 상한처럼 다시 읽게 `newAppQueries.ts`를 고쳤다. 새 조회는 `appDetailQueries.ts`에 두어 `queries.ts`는 바꾸지 않았다.
 - 시험 보강: CodeBuild 경로의 이유 시험을 `internal/remote`에서 로컬 Docker 경로와 같은 표로 돌리려고, SDK 가짜를 연결하는 `awsbuild.NewWithClients`를 `liftoff_test` 태그 파일에 둔다. 운영 빌드에는 없다. 가린 출력에서 `token: `이 가려져 레지스트리 인증 실패가 `build_failed`로 분류되던 것을 `deploy.BuildError`에서 고쳤다.
+- 로컬 리뷰 1라운드: Dockerfile 단계 실패 표시(`did not complete successfully: exit code`, `returned a non-zero code`)가 있으면 출력에 연결 오류 문구가 있어도 `build_failed`로 본다(디스크 부족만 Liftoff 쪽). 에이전트는 서버 취소·retire로 멈춘 빌드만 세고 자기가 멈춰 끝난 빌드는 세지 않도록 명령 취소에 원인을 붙였다(`internal/agent/retire.go`). 사설 주소는 네 마디일 때만 가리고, 커밋 제목은 200자까지 남긴다.

@@ -22,6 +22,7 @@ func TestRedactBoundaries(t *testing.T) {
 		{"credentials in a URL", "git clone https://x-access-token:ghs@github.com/o/r", "git clone [redacted]github.com/o/r"},
 		{"private addresses", "dial 10.0.3.7:5432 127.0.0.1 192.168.1.20 172.16.0.1 172.31.255.9", "dial [redacted]:5432 [redacted] [redacted] [redacted] [redacted]"},
 		{"public and non-private addresses stay", "8.8.8.8 172.15.0.1 172.32.0.1", "8.8.8.8 172.15.0.1 172.32.0.1"},
+		{"version numbers stay", "npm@10.8.2 node@10.24.1 python 3.10.12 v127.0.1", "npm@10.8.2 node@10.24.1 python 3.10.12 v127.0.1"},
 		{"container names", "container liftoff-site-12 exited", "container [redacted] exited"},
 		{"private key block", "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nb", "a\n[redacted]\nb"},
 		{"unterminated private key", "x -----BEGIN PRIVATE KEY-----\nMIIE", "x [redacted]"},

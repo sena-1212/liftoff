@@ -447,3 +447,58 @@ func TestAgentDeduplicatesWhileReportingAndAfterSuccess(t *testing.T) {
 		}
 	})
 }
+
+// blockingBuilder는 컨텍스트가 끝날 때까지 빌드한다.
+type blockingBuilder struct{ started chan struct{} }
+
+func (b *blockingBuilder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
+	close(b.started)
+	<-ctx.Done()
+	return deploy.BuildResult{}, ctx.Err()
+}
+
+func TestStoppedBuildTimeCountsOnlyWhenTheServerCancels(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		agentStops bool
+		waived     bool
+	}{
+		{"server cancels the build", false, false},
+		{"agent stops during the build", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builder := &blockingBuilder{started: make(chan struct{})}
+			a := &Agent{Server: newFakeServer(true), Builder: builder, InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			a.initCommands()
+			lifetime, stop := context.WithCancel(context.Background())
+			defer stop()
+			cmd := command(t, "c-build", protocol.KindBuild, deploy.BuildRequest{AppID: 1})
+			ctx := a.work.begin(lifetime, cmd)
+			done := make(chan any, 1)
+			go func() {
+				result, _, _ := a.perform(ctx, cmd)
+				done <- result
+			}()
+			select {
+			case <-builder.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("build did not start")
+			}
+			if tc.agentStops {
+				stop()
+			} else {
+				a.work.cancel(cmd.ID)
+			}
+			var result any
+			select {
+			case result = <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("build did not stop")
+			}
+			built, ok := result.(deploy.BuildResult)
+			if !ok || built.Timing == nil || built.Timing.Waived != tc.waived {
+				t.Fatalf("result = %+v, want timing with waived=%v", result, tc.waived)
+			}
+		})
+	}
+}

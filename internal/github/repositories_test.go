@@ -415,3 +415,15 @@ func TestReadAppSource(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBranchHeadKeepsTheFirstLineUpTo200Characters(t *testing.T) {
+	long := strings.Repeat("가", 300)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"name":"main","commit":{"sha":"abc","commit":{"message":"%s\nbody"}}}`, long)
+	}))
+	defer srv.Close()
+	_, message, err := Login{APIURL: srv.URL}.BranchHead(t.Context(), "user", "o/r", "main")
+	if err != nil || message != strings.Repeat("가", 200) {
+		t.Fatalf("message = %d characters, %v; want the first 200", len([]rune(message)), err)
+	}
+}
