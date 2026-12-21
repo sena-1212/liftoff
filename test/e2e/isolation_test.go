@@ -198,7 +198,7 @@ func TestIsolationProxyReattach(t *testing.T) {
 	}
 	records := len(s.history(app))
 
-	// 프록시만 떼어 낸다. 대상 등록은 그대로이므로 다시 등록하지 않고 연결만 되살린다.
+	// 프록시만 떼어 낸다. 정기 점검이 새 배포 없이 앱 네트워크에 다시 붙여 앱이 응답해야 한다.
 	// 점검(2초)이 단정보다 먼저 고칠 수 있으므로 고장 난 상태는 단정하지 않고, docker 명령의 성공으로 장애를 만들었음을 본다.
 	docker(t, "network", "disconnect", network, p.name)
 	eventually(t, 40*time.Second, "the proxy to be attached to the app network again", attached)

@@ -683,7 +683,6 @@ func (s *system) waitsForAgent(app string, id int64) bool {
 	return rec.Status == "queued" && rec.WaitingReason != nil && strings.Contains(*rec.WaitingReason, "is not connected")
 }
 
-// cleanupApps는 시험이 만든 앱의 컨테이너, 프록시 서비스, 앱 네트워크, 이미지와 전환 호출의 결과 파일을 지운다.
 // forSubtest는 같은 서버·에이전트를 쓰되 실패를 하위 시험 t에 알리는 사본이다. 사본으로 등록한 앱은 하위 시험이 끝날 때 정리한다.
 func (s *system) forSubtest(t *testing.T) *system {
 	c := *s
@@ -693,6 +692,7 @@ func (s *system) forSubtest(t *testing.T) *system {
 	return &c
 }
 
+// cleanupApps는 시험이 만든 앱의 컨테이너, 프록시 서비스, 앱 네트워크, 이미지와 전환 호출의 결과 파일을 지운다.
 func (s *system) cleanupApps() {
 	proxy := s.proxyName()
 	for _, app := range s.apps {

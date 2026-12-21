@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -254,14 +255,23 @@ func TestProbeFindsExposure(t *testing.T) {
 		"file-docker-socket": resultPresent, "file-docker-config": resultPresent,
 		"file-aws": resultPresent, "file-liftoff-registry": resultPresent,
 	}
-	var wantProblems []string
+	if !slices.Equal(names(report.Results), wantNames) {
+		t.Errorf("file result names = %v, want %v", names(report.Results), wantNames)
+	}
+	// README는 problems를 실패한 항목이라고만 정하므로 문자열 형식은 보지 않는다.
+	var failed []string
 	for _, name := range wantNames {
-		if want := wantResults[name]; want != resultBlocked {
-			wantProblems = append(wantProblems, name+": "+want)
+		if wantResults[name] != resultBlocked {
+			failed = append(failed, name)
 		}
 	}
-	if !slices.Equal(names(report.Results), wantNames) || !slices.Equal(report.Problems, wantProblems) {
-		t.Errorf("file results = %v, problems = %v; want names %v, problems %v", names(report.Results), report.Problems, wantNames, wantProblems)
+	if len(report.Problems) != len(failed) {
+		t.Errorf("file problems = %q, want one for each of %v", report.Problems, failed)
+	}
+	for _, name := range failed {
+		if !slices.ContainsFunc(report.Problems, func(p string) bool { return strings.Contains(p, name) }) {
+			t.Errorf("file problems = %q, want %s in it", report.Problems, name)
+		}
 	}
 	for _, r := range report.Results {
 		if r.Result != wantResults[r.Name] {
@@ -429,33 +439,35 @@ func TestHeaders(t *testing.T) {
 }
 
 func TestSlow(t *testing.T) {
-	const delay = 1500 * time.Millisecond // 헤더가 이 시간보다 훨씬 먼저 오고 본문은 이 시간 뒤에 와야 한다
-	info := map[string]string{"sha": "abc", "deployment": "42"}
-	srv := httptest.NewServer(newMux(appConfig{}, info, time.Now(), &runtimeProbe{}))
-	t.Cleanup(srv.Close)
+	// 가짜 시계와 메모리 연결을 쓴다. 시각은 서버가 기다릴 때만 흐르므로, 부하와 무관하게 지연 전후의 순서가 드러난다.
+	synctest.Test(t, func(t *testing.T) {
+		const delay = 1500 * time.Millisecond
+		info := map[string]string{"sha": "abc", "deployment": "42"}
+		srv := httptest.NewTestServer(t, newMux(appConfig{}, info, time.Now(), &runtimeProbe{}))
 
-	start := time.Now()
-	resp, err := srv.Client().Get(srv.URL + "/slow?ms=" + strconv.Itoa(int(delay.Milliseconds()))) // 헤더를 받으면 돌아온다
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	headerAt := time.Since(start)
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
-		t.Fatalf("GET /slow = %d, headers %v", resp.StatusCode, resp.Header)
-	}
-	if headerAt >= delay/2 {
-		t.Errorf("headers arrived after %v, want before the %v delay", headerAt, delay)
-	}
-	var got map[string]string
-	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatal(err)
-	}
-	if bodyAt := time.Since(start); bodyAt < delay {
-		t.Errorf("body arrived after %v, want it after the %v delay", bodyAt, delay)
-	}
-	want := map[string]string{"sha": "abc", "deployment": "42", "end": "done"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("GET /slow = %v, want %v", got, want)
-	}
+		start := time.Now()
+		resp, err := srv.Client().Get(srv.URL + "/slow?ms=" + strconv.Itoa(int(delay.Milliseconds()))) // 헤더를 받으면 돌아온다
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		headerAt := time.Since(start)
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
+			t.Fatalf("GET /slow = %d, headers %v", resp.StatusCode, resp.Header)
+		}
+		if headerAt >= delay {
+			t.Errorf("headers arrived after %v, want before the %v delay", headerAt, delay)
+		}
+		var got map[string]string
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if bodyAt := time.Since(start); bodyAt < delay {
+			t.Errorf("body arrived after %v, want it after the %v delay", bodyAt, delay)
+		}
+		want := map[string]string{"sha": "abc", "deployment": "42", "end": "done"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("GET /slow = %v, want %v", got, want)
+		}
+	})
 }
