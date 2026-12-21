@@ -38,6 +38,7 @@ const (
 
 // Deployment는 배포 기록 한 건이다.
 type Deployment struct {
+	CommitMessage string
 	ReasonCode    deploy.ReasonCode
 	ReasonDetail  *deploy.ReasonDetail
 	ID            int64
@@ -57,12 +58,12 @@ type Deployment struct {
 	FinishedAt         *time.Time
 }
 
-const deploymentColumns = `id, origin, app_id, commit_sha, kind, status, delivery_id, coalesce(reason_code,''),reason_detail,
+const deploymentColumns = `id, origin, app_id, commit_sha, coalesce(commit_message,''), kind, status, delivery_id, coalesce(reason_code,''),reason_detail,
 	failure_stage, failure_reason, waiting_reason, source_deployment_id, created_at, started_at, finished_at`
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
-	err := row.Scan(&d.ID, &d.Origin, &d.AppID, &d.CommitSHA, &d.Kind, &d.Status, &d.DeliveryID, &d.ReasonCode, &d.ReasonDetail,
+	err := row.Scan(&d.ID, &d.Origin, &d.AppID, &d.CommitSHA, &d.CommitMessage, &d.Kind, &d.Status, &d.DeliveryID, &d.ReasonCode, &d.ReasonDetail,
 		&d.FailureStage, &d.FailureReason, &d.WaitingReason, &d.SourceDeploymentID, &d.CreatedAt, &d.StartedAt, &d.FinishedAt)
 	return d, err
 }

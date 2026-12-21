@@ -105,9 +105,9 @@ func (q *Queue) retryRestore(ctx context.Context, tx pgx.Tx, appID, id int64, pe
 	// 접근 확인과 같은 간격으로 다시 시도한다.
 	delay := min(10*time.Second<<min(attempts, 5), 5*time.Minute)
 	_, err = tx.Exec(ctx, `
-		INSERT INTO deployments(origin, app_id, commit_sha, kind, status, source_deployment_id, image, check_attempts, restore_after)
+		INSERT INTO deployments(origin, app_id, commit_sha, kind, status, source_deployment_id, image, check_attempts, restore_after,commit_message)
 		SELECT 'system', app_id, commit_sha, $2, 'queued', source_deployment_id, image, check_attempts+1,
-		       coalesce($3::timestamptz,now())+make_interval(secs=>$4)
+		       coalesce($3::timestamptz,now())+make_interval(secs=>$4),commit_message
 		FROM deployments WHERE id=$1`, id, store.KindRestore, q.st.Now(), delay.Seconds())
 	return err
 }

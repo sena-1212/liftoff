@@ -269,19 +269,23 @@ func (l Login) Repository(ctx context.Context, token, owner, repo string) (Repos
 	return result, err
 }
 
-func (l Login) BranchHead(ctx context.Context, token, fullName, branch string) (string, error) {
+func (l Login) BranchHead(ctx context.Context, token, fullName, branch string) (string, string, error) {
 	var result struct {
 		Name   string
-		Commit struct{ SHA string }
+		Commit struct {
+			SHA    string
+			Commit struct{ Message string }
+		}
 	}
 	_, err := l.get(ctx, token, "read branch", "/repos/"+fullName+"/branches/"+url.PathEscape(branch), &result)
 	if err == nil && result.Name != "" && result.Name != branch {
-		return "", ErrNotFound
+		return "", "", ErrNotFound
 	}
 	if err == nil && result.Commit.SHA == "" {
 		err = errors.New("github: missing commit")
 	}
-	return result.Commit.SHA, err
+	line, _, _ := strings.Cut(result.Commit.Commit.Message, "\n")
+	return result.Commit.SHA, strings.TrimRight(strings.ReplaceAll(line, "\x00", ""), "\r"), err
 }
 
 func (l Login) Dockerfile(ctx context.Context, token, fullName, sha string) error {

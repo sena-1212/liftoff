@@ -128,9 +128,9 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 		if p.Kind != store.KindAuto && p.Kind != store.KindDeployLatest {
 			return queue.Decision{}, nil
 		}
-		sha, branchErr := w.App.BranchHead(read, token, name, p.Branch)
+		sha, message, branchErr := w.App.BranchHead(read, token, name, p.Branch)
 		if branchErr == nil {
-			return queue.Decision{SHA: sha, Skip: sha == p.ServingSHA}, nil
+			return queue.Decision{SHA: sha, Message: message, Skip: sha == p.ServingSHA}, nil
 		}
 		if errors.Is(branchErr, github.ErrNotFound) {
 			return queue.Decision{Code: deploy.BranchMissing, Failure: "branch not found"}, nil

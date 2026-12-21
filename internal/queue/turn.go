@@ -168,7 +168,7 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 
 // startNext는 차례를 잡은 앱에서 가장 오래 기다린 기록을 진행 중으로 바꾼다. 대기 중인 기록이 없으면 nil이다.
 // 일시 중지하거나 삭제한 앱에서는 복원 기록을 포함해 아무것도 시작하지 않는다.
-func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha string) (*Job, error) {
+func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha, message string) (*Job, error) {
 	job := turn.Job()
 	// 롤백과 복원은 대상 기록이 서비스했던 이미지를 갖고 있다. 다른 종류는 대기 중일 때 이미지가 없다.
 	err := tx.QueryRow(ctx, `
@@ -196,12 +196,12 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments d
 		SET status = 'running', reason_code = NULL, started_at = coalesce($5::timestamptz, now()), generation = $2, waiting_reason = NULL,
-		    agent_build = $3, commit_sha=$4,
+		    agent_build = $3, commit_sha=$4, commit_message=CASE WHEN $6 THEN nullif($7,'') ELSE d.commit_message END,
 		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
 		FROM apps a
 		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
 		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0)`,
-		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now()).Scan(&deploySeconds, &stopSeconds)
+		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now(), sha != "", message).Scan(&deploySeconds, &stopSeconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
 	}
@@ -306,11 +306,11 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 // StartNext는 잡고 있는 차례로 가장 오래 기다린 기록을 진행 중으로 바꿔 돌려준다. 대기 중인 기록이 없거나
 // 그 앱에 확정할 것이 남아 있거나 필요한 빌드 자리가 없으면 nil이다. 차례를 잃었으면 ErrLost를 돌려준다.
 func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
-	return q.StartChecked(ctx, turn, 0, "")
+	return q.StartChecked(ctx, turn, 0, "", "")
 }
 
 // StartChecked는 확인하는 동안 다음 배포가 바뀌었으면 아무것도 시작하지 않는다.
-func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sha string) (*Job, error) {
+func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sha, message string) (*Job, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	tx, err := q.pool.Begin(ctx)
@@ -331,7 +331,7 @@ func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sh
 	if !ready {
 		return nil, nil
 	}
-	job, err := q.startNext(ctx, tx, turn, checkedID, sha)
+	job, err := q.startNext(ctx, tx, turn, checkedID, sha, message)
 	if err != nil || job == nil {
 		return nil, err
 	}
@@ -1017,6 +1017,7 @@ func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
 }
 
 type Decision struct {
+	Message      string
 	Code         deploy.ReasonCode
 	SHA, Failure string
 	Skip         bool
@@ -1050,10 +1051,10 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 		}
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE deployments SET status=CASE WHEN $3 THEN 'skipped' ELSE 'failed' END,
- commit_sha=COALESCE(NULLIF($4,''),commit_sha),failure_stage=CASE WHEN NOT $3 THEN 'check' END,
+ commit_sha=COALESCE(NULLIF($4,''),commit_sha),commit_message=CASE WHEN $4<>'' THEN nullif($8,'') ELSE commit_message END,failure_stage=CASE WHEN NOT $3 THEN 'check' END,
  reason_code=CASE WHEN $3 THEN 'already_serving' ELSE coalesce(NULLIF($7,''),'liftoff') END,
  failure_reason=NULLIF($5,''),finished_at=coalesce($6::timestamptz, now()),waiting_reason=NULL
- WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID, d.Skip, d.SHA, d.Failure, q.st.Now(), d.Code)
+ WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID, d.Skip, d.SHA, d.Failure, q.st.Now(), d.Code, d.Message)
 		if err != nil {
 			return err
 		}

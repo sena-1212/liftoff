@@ -270,7 +270,7 @@ func scanUserApp(row pgx.Row) (AdminApp, error) {
 
 // CreateUserApp은 사용자 앱과 첫 배포를 만든다. 같은 이름의 앱이 있거나 그 이름이 다른 주인에게 예약돼 있으면
 // ErrAppNameTaken, 주인의 앱이 사용자별 상한(기본 limit) 이상이면 ErrAppLimit이다. 같은 주인의 요청은 주인 행을 잠가 차례로 처리한다.
-func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit int) (UserApp, error) {
+func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit int, messages ...string) (UserApp, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return UserApp{}, err
@@ -303,8 +303,12 @@ func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit 
 	if err != nil {
 		return UserApp{}, err
 	}
-	d, err := scanDeployment(tx.QueryRow(ctx, `INSERT INTO deployments(origin, app_id,commit_sha,kind,status)
- VALUES ('app_create', $1,$2,'deploy_latest','queued') RETURNING `+deploymentColumns, a.ID, sha))
+	var message string
+	if len(messages) > 0 {
+		message = messages[0]
+	}
+	d, err := scanDeployment(tx.QueryRow(ctx, `INSERT INTO deployments(origin, app_id,commit_sha,kind,status,commit_message)
+ VALUES ('app_create', $1,$2,'deploy_latest','queued',nullif($3,'')) RETURNING `+deploymentColumns, a.ID, sha, message))
 	if err != nil {
 		return UserApp{}, err
 	}

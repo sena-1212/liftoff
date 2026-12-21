@@ -42,7 +42,7 @@ type RunnerQueue interface {
 	StartNext(context.Context, queue.Turn) (*queue.Job, error)
 	Pending(context.Context, queue.Turn) (*queue.Pending, error)
 	DeferOrFinish(context.Context, queue.Turn, int64, queue.Decision) error
-	StartChecked(context.Context, queue.Turn, int64, string) (*queue.Job, error)
+	StartChecked(context.Context, queue.Turn, int64, string, string) (*queue.Job, error)
 	MarkVerifying(context.Context, queue.Job, string) error
 	StartSettled(context.Context, int64) (bool, error)
 	CanceledBy(context.Context, queue.Job) ([]queue.CanceledDeployment, error)

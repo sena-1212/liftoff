@@ -387,7 +387,7 @@ func TestReadAppSource(t *testing.T) {
 		case "/repos/o/r":
 			fmt.Fprint(w, `{"id":1,"full_name":"o/r"}`)
 		case "/repos/o/r/branches/feature/x":
-			fmt.Fprint(w, `{"commit":{"sha":"abc"}}`)
+			fmt.Fprint(w, `{"commit":{"sha":"abc","commit":{"message":"title\r\nbody"}}}`)
 		case "/repos/o/r/contents/Dockerfile":
 			if ref := r.URL.Query().Get("ref"); ref != "abc" {
 				t.Errorf("%s: ref = %q, want the branch head abc", r.URL.Path, ref)
@@ -404,9 +404,12 @@ func TestReadAppSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sha, err := l.BranchHead(t.Context(), "user", repo.FullName, "feature/x")
+	sha, message, err := l.BranchHead(t.Context(), "user", repo.FullName, "feature/x")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if message != "title" {
+		t.Fatalf("message = %q", message)
 	}
 	if err = l.Dockerfile(t.Context(), "user", repo.FullName, sha); err != nil {
 		t.Fatal(err)

@@ -1150,7 +1150,7 @@ func (r *Runner) startNext(ctx context.Context, turn queue.Turn) (*queue.Job, bo
 		return nil, false, err
 	}
 	if p.Kind == store.KindRestore || r.Gate == nil {
-		job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, "")
+		job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, "", "")
 		return job, false, err
 	}
 	d, err := r.Gate.BeforeBuild(ctx, *p)
@@ -1161,6 +1161,6 @@ func (r *Runner) startNext(ctx context.Context, turn queue.Turn) (*queue.Job, bo
 		err = r.Queue.DeferOrFinish(ctx, turn, p.DeploymentID, d)
 		return nil, err == nil, err
 	}
-	job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, d.SHA)
+	job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, d.SHA, d.Message)
 	return job, false, err
 }

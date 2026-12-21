@@ -49,7 +49,7 @@ e2e
   - 가리기는 `deploy.Redact` 하나로 두 빌더가 출력이 생기는 곳에서 쓴다. `build.sh`가 `tee`로 원문을 stderr에 내보내는 것을 없애고 가린 결과만 남긴다. 로그·명령 결과·기록 어디에도 가리기 전 출력이 남지 않는다.
   - 파일: `internal/deploy/deploy.go`, `internal/deploy/switch.go`, `internal/deploy/reason.go`, `internal/deploy/redact.go`, `internal/deploy/*_test.go`, `internal/deploy/deploytest/fake.go`, `internal/protocol/protocol.go`, `internal/agent/agent.go`, `internal/agent/*_test.go`, `internal/api/agent.go`, `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go`, `internal/awsbuild/build.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/*_test.go`, `internal/kamalproxy/kamalproxy.go`, `internal/kamalproxy/*_test.go`, `internal/appaccess/access.go`, `internal/appaccess/*_test.go`, `internal/remote/remote.go`, `internal/remote/runner.go`, `internal/queue/requests.go`, `internal/queue/turn.go`, `internal/queue/queue.go`, `internal/store/deployments.go`
   - 확인: `make test PKG='./internal/deploy/ ./internal/dockerrt/ ./internal/awsbuild/ ./internal/kamalproxy/ ./internal/appaccess/ ./internal/agent/ ./internal/remote/'` — 같은 실패를 두 빌더 경로로 만들면 같은 코드·같은 가린 출력, 준비 확인 실패와 프록시 오류가 다른 코드, settle 뒤에도 이유 유지
-- [ ] 3. **커밋 메시지.**
+- [x] 3. **커밋 메시지.**
   - `github.Login.BranchHead`가 커밋 메시지 첫 줄을 함께 돌려준다.
   - 커밋을 정하는 모든 곳(앱 생성, 빌드 전 확인의 시작과 "이미 서비스 중" 건너뜀)이 SHA와 메시지를 함께 적는다. 다시 배포·롤백·관리자 재개·복원 재시도는 원본 기록의 메시지를 이어받는다.
   - 파일: `internal/github/repositories.go`, `internal/github/*_test.go`, `internal/appaccess/access.go`, `internal/remote/queue.go`, `internal/api/userapps.go`, `internal/store/apps.go`, `internal/queue/requests.go`, `internal/queue/turn.go`, `internal/queue/offline.go`

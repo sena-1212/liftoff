@@ -137,7 +137,7 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		return
 	}
 	var repo github.Repository
-	var sha string
+	var sha, message string
 	var installation int64
 	missing := "repository_not_found"
 	err := s.readGitHub(r, u, func(ctx context.Context, token string) error {
@@ -148,7 +148,7 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 			return err
 		}
 		missing = "branch_not_found"
-		sha, err = s.GitHubLogin.BranchHead(ctx, token, repo.FullName, in.Branch)
+		sha, message, err = s.GitHubLogin.BranchHead(ctx, token, repo.FullName, in.Branch)
 		if err != nil {
 			return err
 		}
@@ -184,7 +184,7 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 	a, err := s.store.CreateUserApp(r.Context(), store.UserApp{
 		NewApp:  store.NewApp{Name: in.Name, RepoURL: addr, RepoKey: webhook.RepoKey(addr), Branch: in.Branch, HealthPath: in.HealthPath, Port: in.Port},
 		OwnerID: u.ID, RepoID: repo.ID, FullName: repo.FullName, InstallationID: installation,
-	}, sha, s.UserAppLimit)
+	}, sha, s.UserAppLimit, message)
 	switch {
 	case errors.Is(err, store.ErrAppNameTaken):
 		writeError(w, 409, "name_taken", "app name is already in use")

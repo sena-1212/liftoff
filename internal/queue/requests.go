@@ -228,8 +228,8 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 	// 여기부터는 접수다.
 	var rollbackID int64
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id, image)
-		VALUES ('token', $1, $2, 'rollback', 'queued', $3, $4)
+		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id, image,commit_message)
+		VALUES ('token', $1, $2, 'rollback', 'queued', $3, $4,(select commit_message from deployments where id=$3))
 		RETURNING id`, appID, commitSHA, targetID, *image).Scan(&rollbackID); err != nil {
 		return 0, err
 	}
@@ -260,8 +260,8 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 	// 롤백이 복원을 취소했어도 롤백 자체가 실패할 수 있다. 뒤에 복원을 남기고 성공하면 serve가 건너뛴다.
 	if app.restoreID != nil {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO deployments(origin, app_id,commit_sha,kind,status,source_deployment_id,image)
-			SELECT 'system', a.id,d.commit_sha,'restore','queued',d.id,d.image
+			INSERT INTO deployments(origin, app_id,commit_sha,kind,status,source_deployment_id,image,commit_message)
+			SELECT 'system', a.id,d.commit_sha,'restore','queued',d.id,d.image,d.commit_message
 			FROM apps a JOIN deployments d ON d.id=a.restore_deployment_id
 			WHERE a.id=$1 AND a.restore_wanted`, appID); err != nil {
 			return 0, err
@@ -387,8 +387,8 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 		paused bool
 	)
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id)
-		VALUES ('token', $1, $2, 'redeploy', 'queued', $3)
+		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id,commit_message)
+		VALUES ('token', $1, $2, 'redeploy', 'queued', $3,(select commit_message from deployments where id=$3))
 		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, commitSHA, sourceID).Scan(&id, &paused); err != nil {
 		return 0, false, err
 	}
@@ -501,8 +501,8 @@ func (q *Queue) Restore(ctx context.Context, appID, version int64) (*int64, erro
 	if app.restoreID != nil {
 		var id int64
 		err := tx.QueryRow(ctx, `
-			INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id, image)
-			SELECT 'admin', app_id, commit_sha, 'restore', 'queued', id, image FROM deployments
+			INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id, image,commit_message)
+			SELECT 'admin', app_id, commit_sha, 'restore', 'queued', id, image,commit_message FROM deployments
 			WHERE id = $1 AND app_id = $2 AND COALESCE(image, '') <> ''
 			RETURNING id`, *app.restoreID, appID).Scan(&id)
 		switch {
