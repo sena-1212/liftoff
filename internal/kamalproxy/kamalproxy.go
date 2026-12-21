@@ -205,6 +205,9 @@ func (d *Driver) Observe(ctx context.Context, callID, handle, appName string) (d
 	var obs deploy.SwitchObservation
 	var err error
 	obs.Call, obs.Reason, err = d.call(ctx, callID, handle)
+	if obs.Call == deploy.CallRejected && strings.HasPrefix("Error: "+obs.Reason, errUnhealthy) {
+		obs.Code = deploy.HealthFailed
+	}
 	if err != nil {
 		return obs, err
 	}

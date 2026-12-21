@@ -270,8 +270,8 @@ func (a *Agent) perform(ctx context.Context, cmd protocol.CommandMessage) (resul
 	case protocol.KindStart:
 		skipped, err = a.start(ctx, cmd)
 		var failure *deploy.Failure
-		if errors.As(err, &failure) && failure.Permanent {
-			result = protocol.StartResult{ImageMissing: true}
+		if errors.As(err, &failure) && (failure.Permanent || failure.Code != "") {
+			result = protocol.StartResult{ImageMissing: failure.Permanent, Code: failure.Code}
 		}
 	case protocol.KindRemove:
 		skipped, err = a.remove(ctx, cmd)
@@ -311,7 +311,10 @@ func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result 
 		return nil, false, deploy.Failf("not started: agent is stopping")
 	}
 	built, err := a.Builder.Build(ctx, req)
-	if err != nil && (req.CommitSHA != "" || built.CommitSHA == "") {
+	var failure *deploy.Failure
+	if errors.As(err, &failure) && failure.Code != "" {
+		built.Code, built.Detail = failure.Code, failure.Detail
+	} else if err != nil && (req.CommitSHA != "" || built.CommitSHA == "") {
 		return nil, false, err
 	}
 	return built, false, err

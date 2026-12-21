@@ -1,0 +1,65 @@
+package deploy
+
+import (
+	"strings"
+	"time"
+)
+
+type ReasonCode string
+
+const (
+	DockerfileMissing     ReasonCode = "dockerfile_missing"
+	BuildFailed           ReasonCode = "build_failed"
+	BuildTimeout          ReasonCode = "build_timeout"
+	StartFailed           ReasonCode = "start_failed"
+	HealthFailed          ReasonCode = "health_failed"
+	BranchMissing         ReasonCode = "branch_missing"
+	OwnerNotApproved      ReasonCode = "owner_not_approved"
+	AccessLost            ReasonCode = "access_lost"
+	RepoPrivate           ReasonCode = "repo_private"
+	GitHubUnavailable     ReasonCode = "github_unavailable"
+	BuildMinutesExhausted ReasonCode = "build_minutes_exhausted"
+	TakenDown             ReasonCode = "taken_down"
+	Deleting              ReasonCode = "deleting"
+	Superseded            ReasonCode = "superseded"
+	AlreadyServing        ReasonCode = "already_serving"
+	AutoDeployPaused      ReasonCode = "auto_deploy_paused"
+	RollbackSuperseded    ReasonCode = "rollback_superseded"
+	WaitGitHub            ReasonCode = "wait_github"
+	WaitBuildSlot         ReasonCode = "wait_build_slot"
+	WaitLiftoff           ReasonCode = "wait_liftoff"
+	Liftoff               ReasonCode = "liftoff"
+)
+
+type ReasonDetail struct {
+	Output         string     `json:"output,omitempty"`
+	TimeoutSeconds int        `json:"timeout_seconds,omitempty"`
+	Port           int        `json:"port,omitempty"`
+	Path           string     `json:"path,omitempty"`
+	ResetAt        *time.Time `json:"reset_at,omitempty"`
+}
+
+func (r Result) FailureCode() ReasonCode {
+	if r.Outcome == Failed && r.Code == "" {
+		return Liftoff
+	}
+	return r.Code
+}
+
+func (f *Failure) WithCode(code ReasonCode) *Failure {
+	f.Code = code
+	return f
+}
+
+// BuildError는 Docker 자체와 레지스트리 연결 실패를 사용자 코드 실패에서 제외한다.
+func BuildError(output string) *Failure {
+	tail := Redact(output)
+	f := Failf("docker build failed: %s", tail)
+	for _, problem := range []string{"cannot connect to the docker daemon", "error during connect", "no space left on device", "failed to authorize", "failed to fetch oauth token", "toomanyrequests", "tls handshake timeout", "connection refused", "failed to dial"} {
+		if strings.Contains(strings.ToLower(tail), problem) {
+			return f
+		}
+	}
+	f.Code, f.Detail = BuildFailed, &ReasonDetail{Output: tail}
+	return f
+}

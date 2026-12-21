@@ -97,12 +97,18 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 				return &deploy.Failure{Reason: agent.ErrImageMissing.Error(), Permanent: true}
 			}
 		}
+		if strings.Contains(err.Error(), "no command specified") {
+			return deploy.Failf("no start command specified").WithCode(deploy.StartFailed)
+		}
 		return definite(err, "create container %s", spec.Name)
 	}
 	for _, warning := range created.Warnings {
 		r.log.Warn("docker container create warning", "container", spec.Name, "warning", warning)
 	}
 	if _, err := r.cli.ContainerStart(ctx, spec.Name, client.ContainerStartOptions{}); err != nil {
+		if strings.Contains(err.Error(), "unable to start container process") || strings.Contains(err.Error(), "exec format error") {
+			return deploy.Failf("could not execute image command").WithCode(deploy.StartFailed)
+		}
 		return definite(err, "start container %s", spec.Name)
 	}
 	return nil

@@ -281,8 +281,8 @@ bash -c 'printf "\nRESULT:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_COMMIT:-}
 						t.Fatalf("iptables rules = %s, missing %s", rules, want)
 					}
 				}
-				if !strings.Contains(string(raw), "build output") {
-					t.Fatalf("build output is missing from the log:\n%s", raw)
+				if strings.Contains(string(raw), "build output") {
+					t.Fatalf("raw build output leaked to the log:\n%s", raw)
 				}
 				// 원래 폴더가 지워진 뒤 다른 경로의 사본에서도 버전을 계산할 수 있다.
 				got := gitScriptTest(t, filepath.Join(dir, "context"), "describe", "--tags")

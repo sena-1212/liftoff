@@ -53,6 +53,7 @@ type fakeAgent struct {
 	restartUnknown bool
 	// loseSwitch가 참이면 전환을 허락받은 뒤 대상을 바꾸지 않고 결과를 unknown으로 알린다(전환 호출을 잃은 것).
 	loseSwitch bool
+	unhealthy  bool
 	// loseSwitchResult는 대상을 바꾼 뒤 전환 응답만 잃는다.
 	loseSwitchResult bool
 	drainTimeout     time.Duration
@@ -326,7 +327,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		var req protocol.SwitchPayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
-		if a.loseSwitch {
+		if a.loseSwitch || a.unhealthy {
 			a.mu.Unlock()
 			outcome, reason = queue.OutcomeUnknown, "switch call was not seen to finish"
 			break
@@ -361,12 +362,17 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		target := a.targets[req.AppName]
 		state, known := a.containers[req.InspectContainer]
 		targetKnown := !a.targetUnknown
+		unhealthy := a.unhealthy
 		call := a.removeCall
 		a.mu.Unlock()
 		if !targetKnown {
 			target = ""
 		}
 		res := protocol.ObserveResult{SwitchResult: protocol.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
+		if unhealthy && req.CallID != "" {
+			res.Call = deploy.CallRejected
+			res.Code = deploy.HealthFailed
+		}
 		if req.Handle == "remove-handle" {
 			// 정하지 않았으면 경로 삭제 exec가 결과 없이 끝난 것으로 답한다.
 			res.Call = cmp.Or(call, deploy.CallLost)
@@ -1089,4 +1095,16 @@ func (f *runnerFixture) expireUndelivered(app store.App, within time.Duration) {
 		return pending
 	})
 	f.clock.Advance(within + time.Microsecond)
+}
+
+func TestSettleHealthFailure(t *testing.T) {
+	f := startRunner(t, func(*Runner) {})
+	app := f.app("health")
+	f.agent.set(func(a *fakeAgent) { a.unhealthy = true })
+	id := f.push(app)
+	f.eventually("health rejection settled", func() bool { return f.deployment(id).Status == store.StatusFailed })
+	d := f.deployment(id)
+	if d.ReasonCode != deploy.HealthFailed || d.ReasonDetail == nil || d.ReasonDetail.Port != app.Port || d.ReasonDetail.Path != app.HealthPath {
+		t.Fatalf("settled failure = %+v", d)
+	}
 }

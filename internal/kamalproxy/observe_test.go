@@ -132,6 +132,7 @@ func TestObserve(t *testing.T) {
 	}{
 		{"result survives exec removal", "error", []string{"0\r\n---\r\n"}, deploy.CallSucceeded},
 		{"health rejected", "error", []string{"1\n---\nError: target failed to become healthy"}, deploy.CallRejected},
+		{"socket unavailable", "error", []string{"1\n---\nError: dial unix /proxy: connection refused"}, deploy.CallRejected},
 		{"CLI killed", "error", []string{"137\n---\nKilled"}, deploy.CallLost},
 		{"running", `{"Running":true}`, nil, deploy.CallRunning},
 		{"prepared", `{"Pid":0}`, nil, deploy.CallNotStarted},
@@ -142,7 +143,7 @@ func TestObserve(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := proxyDriver(t, tc.inspect, tc.results, targets)
 			obs, err := d.Observe(t.Context(), "call", "switch", "app")
-			if err != nil || obs.Call != tc.want || obs.ProxyInstance != "now" || obs.CallProxy != "old" || !obs.TargetKnown || !slices.Equal(obs.Targets, []string{"a", "b"}) {
+			if err != nil || (obs.Code == deploy.HealthFailed) != (tc.name == "health rejected") || obs.Call != tc.want || obs.ProxyInstance != "now" || obs.CallProxy != "old" || !obs.TargetKnown || !slices.Equal(obs.Targets, []string{"a", "b"}) {
 				t.Fatalf("Observe = %+v, %v, want %s and both targets", obs, err, tc.want)
 			}
 		})

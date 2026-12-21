@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -132,7 +131,7 @@ func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.
 		"version": 0.2,
 		"env": map[string]any{
 			"shell":              "bash",
-			"exported-variables": []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_RESULT"},
+			"exported-variables": []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"},
 		},
 		"phases": map[string]any{"build": map[string]any{"commands": []string{buildScript}}},
 	})
@@ -318,9 +317,6 @@ func queueExpired(build cb.Build) bool {
 	})
 }
 
-// 사용자가 빌드 실패의 원인을 알 수 있게 레지스트리 호스트, 계정 번호, AWS 키 ID만 가린다.
-var awsKeyID = regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)
-
 func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	values := map[string]string{}
 	for _, v := range build.ExportedEnvironmentVariables {
@@ -338,14 +334,22 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 			}
 		case "failed":
 			if reason, err := base64.StdEncoding.DecodeString(values["LIFTOFF_FAILURE"]); err == nil && len(reason) > 0 && len(reason) <= 2200 {
-				b.log.Warn("CodeBuild script failed", "deployment_id", req.DeploymentID, "build_id", aws.ToString(build.Id), "reason", string(reason))
-				text := strings.ReplaceAll(strings.ToValidUTF8(string(reason), ""), b.registry.host, "[registry]")
-				text = strings.ReplaceAll(text, b.registry.account, "[redacted]")
-				return result, deploy.Failf("%s", awsKeyID.ReplaceAllString(text, "[redacted]"))
+				text := deploy.Redact(strings.ReplaceAll(string(reason), b.registry.host, "[registry]"))
+				b.log.Warn("CodeBuild script failed", "deployment_id", req.DeploymentID)
+				f := deploy.Failf("%s", text)
+				switch code := deploy.ReasonCode(values["LIFTOFF_FAILURE_CODE"]); code {
+				case deploy.BuildFailed:
+					return result, deploy.BuildError(strings.TrimPrefix(text, "docker build failed: "))
+				case deploy.BuildTimeout:
+					f.Code, f.Detail = code, &deploy.ReasonDetail{TimeoutSeconds: int(b.timeout.Seconds())}
+				case deploy.BranchMissing, deploy.DockerfileMissing:
+					f.Code = code
+				}
+				return result, f
 			}
 		}
 	}
-	b.log.Warn("CodeBuild did not return a build result", "deployment_id", req.DeploymentID, "build_id", aws.ToString(build.Id), "phases", build.Phases)
+	b.log.Warn("CodeBuild did not return a build result", "deployment_id", req.DeploymentID, "build_id", aws.ToString(build.Id))
 	phase, status := aws.ToString(build.CurrentPhase), build.BuildStatus
 	for i := len(build.Phases) - 1; i >= 0; i-- {
 		p := build.Phases[i]

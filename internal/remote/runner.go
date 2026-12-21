@@ -956,6 +956,12 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			outcome.Outcome = deploy.Failed
 			outcome.Stage = deploy.StageSwitch
 			outcome.Reason = res.judgement.Reason
+			outcome.Code, outcome.Detail = res.judgement.Code, res.judgement.Detail
+			if outcome.Code == "" {
+				if original, err := Judge(*sw); err == nil && original.Verdict == deploy.SwitchFailed {
+					outcome.Code, outcome.Detail = original.Code, original.Detail
+				}
+			}
 			outcome.KeepContainer = res.judgement.KeepContainer
 		}
 	} else {

@@ -238,14 +238,14 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, held_by_pause = (kind = 'auto')
+		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, reason_code = 'rollback_superseded', held_by_pause = (kind = 'auto')
 		WHERE app_id = $1 AND status = 'queued' AND id <> $2`, appID, rollbackID, q.st.Now()); err != nil {
 		return 0, err
 	}
 	if hasActive {
 		tag, err := tx.Exec(ctx, `
 			UPDATE deployments
-			SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), canceled_by_id = $2, held_by_pause = (kind = 'auto')
+			SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), canceled_by_id = $2, reason_code = 'rollback_superseded', held_by_pause = (kind = 'auto')
 			WHERE id = $1 AND status = 'running'`, activeID, rollbackID, q.st.Now())
 		if err != nil {
 			return 0, err
@@ -418,19 +418,19 @@ func lockUserApp(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error)
 // 전환을 아직 허락하지 않은 진행 중 기록은 취소로 바꾼 뒤 세대를 올린다. Grant도 같은 앱 행을 잠근다. 재개 후보로는
 // 표시하지 않는다. 전환을 허락했거나 확인 중인 기록은 그대로 둔다. 결과를 모른 채 취소하면 서비스 버전을 잃으므로
 // 그 실행이나 확정(settle)이 실제 결과로 끝내고, 그 뒤에 일시 중지한다.
-func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, reason string) error {
+func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, reason, code string) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, failure_reason = $2
-		WHERE app_id = $1 AND status = 'queued'`, appID, reason, q.st.Now()); err != nil {
+		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, failure_reason = $2, reason_code = $4
+		WHERE app_id = $1 AND status = 'queued'`, appID, reason, q.st.Now(), code); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE deployments d
-		SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), failure_reason = $2
+		SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), failure_reason = $2, reason_code = $4
 		WHERE d.app_id = $1 AND d.status = 'running'
 		  AND NOT EXISTS (SELECT 1 FROM commands c WHERE c.deployment_id = d.id AND c.kind = 'switch' AND c.granted_at IS NOT NULL)`,
-		appID, reason, q.st.Now())
+		appID, reason, q.st.Now(), code)
 	if err != nil {
 		return err
 	}
@@ -471,7 +471,7 @@ func (q *Queue) TakeDown(ctx context.Context, appID int64, reason string, by, ve
 		WHERE id = $1`, appID, reason, by, q.st.Now()); err != nil {
 		return err
 	}
-	if err := q.stopDeployments(ctx, tx, appID, store.TakenDownSkipReason); err != nil {
+	if err := q.stopDeployments(ctx, tx, appID, store.TakenDownSkipReason, "taken_down"); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -555,7 +555,7 @@ func (q *Queue) Delete(ctx context.Context, appID, ownerID int64) error {
 		WHERE id = $1`, appID, ownerID, q.st.Now()); err != nil {
 		return err
 	}
-	if err := q.stopDeployments(ctx, tx, appID, DeletedSkipReason); err != nil {
+	if err := q.stopDeployments(ctx, tx, appID, DeletedSkipReason, "deleting"); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

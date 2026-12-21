@@ -195,7 +195,7 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	var deploySeconds, stopSeconds int
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments d
-		SET status = 'running', started_at = coalesce($5::timestamptz, now()), generation = $2, waiting_reason = NULL,
+		SET status = 'running', reason_code = NULL, started_at = coalesce($5::timestamptz, now()), generation = $2, waiting_reason = NULL,
 		    agent_build = $3, commit_sha=$4,
 		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
 		FROM apps a
@@ -606,12 +606,12 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = $3, finished_at = coalesce($8::timestamptz, now()), failure_stage = $4, failure_reason = $5, waiting_reason = NULL,
+		SET status = $3, finished_at = coalesce($8::timestamptz, now()), failure_stage = $4, failure_reason = $5, reason_code = NULLIF($9,''), reason_detail = $10, waiting_reason = NULL,
 		    container = COALESCE(NULLIF($6, ''), container),
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
 		    keep_container = $7
 		WHERE id = $1 AND app_id = $2 AND status = 'verifying'`,
-		deploymentID, turn.AppID, string(status), stage, reason, containerColumn(res.Containers), res.KeepContainer, q.st.Now())
+		deploymentID, turn.AppID, string(status), stage, reason, containerColumn(res.Containers), res.KeepContainer, q.st.Now(), res.FailureCode(), res.Detail)
 	if err != nil {
 		return err
 	}
@@ -1017,6 +1017,7 @@ func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
 }
 
 type Decision struct {
+	Code         deploy.ReasonCode
 	SHA, Failure string
 	Skip         bool
 	RetryAfter   time.Duration
@@ -1038,7 +1039,7 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 	var delay time.Duration
 	var waiting string
 	if d.RetryAfter > 0 {
-		tag, err := tx.Exec(ctx, `UPDATE deployments SET check_attempts=check_attempts+1
+		tag, err := tx.Exec(ctx, `UPDATE deployments SET check_attempts=check_attempts+1,reason_code='wait_github'
  WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID)
 		if err != nil {
 			return err
@@ -1050,8 +1051,9 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE deployments SET status=CASE WHEN $3 THEN 'skipped' ELSE 'failed' END,
  commit_sha=COALESCE(NULLIF($4,''),commit_sha),failure_stage=CASE WHEN NOT $3 THEN 'check' END,
+ reason_code=CASE WHEN $3 THEN 'already_serving' ELSE coalesce(NULLIF($7,''),'liftoff') END,
  failure_reason=NULLIF($5,''),finished_at=coalesce($6::timestamptz, now()),waiting_reason=NULL
- WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID, d.Skip, d.SHA, d.Failure, q.st.Now())
+ WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID, d.Skip, d.SHA, d.Failure, q.st.Now(), d.Code)
 		if err != nil {
 			return err
 		}

@@ -41,6 +41,8 @@ const (
 // Failure는 그 단계가 확실히 실패했고 서비스에 영향을 남기지 않았다는 오류다.
 // 구현이 Failure가 아닌 오류를 돌려주면 흐름은 결과를 알 수 없다고 보고 멈춘다.
 type Failure struct {
+	Code      ReasonCode
+	Detail    *ReasonDetail
 	Permanent bool // 같은 이미지로 다시 시도해도 안 되는 실패다.
 	Reason    string
 	// KeepContainer가 true면 실패했더라도 새 컨테이너를 지우면 안 된다(JudgeSwitch 참고).
@@ -69,8 +71,10 @@ type BuildRequest struct {
 
 // BuildResult는 만든 이미지와 빌드에 쓴 커밋이다. 빌드가 실패해도 정해진 커밋은 돌려줄 수 있다.
 type BuildResult struct {
-	Image     string `json:"image"`
-	CommitSHA string `json:"commit_sha,omitempty"`
+	Code      ReasonCode    `json:"code,omitempty"`
+	Detail    *ReasonDetail `json:"detail,omitempty"`
+	Image     string        `json:"image"`
+	CommitSHA string        `json:"commit_sha,omitempty"`
 }
 
 // Builder는 저장소의 한 커밋으로 이미지를 만든다.
@@ -198,6 +202,8 @@ const (
 
 // Result는 흐름의 결과다.
 type Result struct {
+	Code      ReasonCode
+	Detail    *ReasonDetail
 	Permanent bool
 	Outcome   Outcome
 	Stage     Stage  // 실패했거나 결과를 알 수 없는 단계
@@ -341,6 +347,7 @@ func (f Flow) stop(ctx context.Context, rec Recorder, job Job, res Result, stage
 	case errors.As(err, &failure):
 		res.Outcome = Failed
 		res.Reason = failure.Reason
+		res.Code, res.Detail = failure.Code, failure.Detail
 		res.Permanent = failure.Permanent
 		res.KeepContainer = failure.KeepContainer
 	default:

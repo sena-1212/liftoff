@@ -41,7 +41,7 @@ e2e
   - `store.BuildUsage(tx, userID, now)`: 주인의 앱 기록 가운데 이번 달(Asia/Seoul 1일 0시부터) `charged` 분의 합과 초기화 시각.
   - 파일: `internal/store/migrations/0021_app_status.sql`, `internal/store/deployments.go`, `internal/store/apps.go`, `internal/store/users.go`, `internal/store/limits.go`, `internal/store/*_test.go`, `internal/queue/requests.go`, `internal/queue/offline.go`
   - 확인: `make test PKG=./internal/store/` — 한 사용자에게만 넣은 값이 그 사용자에게만 적용, 한국 시간 월 경계의 합, 마이그레이션 위·아래와 이전 단계 데이터 업그레이드
-- [ ] 2. **이유 코드와 가리기.**
+- [x] 2. **이유 코드와 가리기.**
   - `deploy.ReasonCode`와 `deploy.Failure{Code, Detail}`을 더한다. 사용자 쪽·진행 결과·대기 코드는 spec 완료 기준 10~15의 이유마다 하나씩 둔다. `Detail`에는 보여도 되는 값만 담는다(가린 빌드 출력 끝, 제한 시간, 포트·경로, 초기화 시각).
   - 코드가 없는 실패는 저장할 때 `liftoff`로 확정한다. 빌드 서비스·레지스트리·프록시·에이전트 실패는 코드를 붙이지 않는다. 그래서 새 실패도 내부 문구가 새지 않고, 빌드 시간 판단(5)과 화면이 같은 값을 본다.
   - 코드를 붙이는 곳: `appaccess` 빌드 전 확인, `dockerrt` 빌더·컨테이너 시작, `build.sh`의 `LIFTOFF_FAILURE`(코드 필드 추가)와 `awsbuild`, 큐의 건너뜀·취소·대기 경로, 머신 연결 대기(머신 이름을 코드로 바꿈).
@@ -121,3 +121,4 @@ e2e
 - 이 단위 전 기록은 `origin`·`reason_code`가 없어 kind로 시작 방식만 보이고, 건너뜀·취소는 결과만 보인다. 앱 생성 때의 첫 배포는 이 단위부터 `origin='app_create'`로 구분한다.
 - 앱 화면이 `/apps/:name`이 아닌 까닭: `/apps/new`는 GitHub App Setup URL이라 옮길 수 없고, 같은 접두어면 `new`라는 앱을 열 수 없다.
 - 앱 수 상한 1은 운영 설정(`LIFTOFF_USER_APP_LIMIT=1`, liftoff-infra)으로 하고, 사용자 진행 확인 뒤 넣는다.
+- 2. 에이전트 결과의 기존 `result` JSON 안에 코드와 세부값을 담아 `internal/api/agent.go`는 그대로 둔다. CodeBuild는 이전 실패 문구 인코딩을 유지하고 별도 `LIFTOFF_FAILURE_CODE`를 함께 내보낸다. 두 빌더 모두 출력 끝부분을 읽은 직후 가리고, 코드가 없는 이전 결과에는 사용자 세부값을 붙이지 않는다.

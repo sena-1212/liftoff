@@ -240,7 +240,7 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'verifying', waiting_reason = 'the server that ran this deployment stopped responding'
+		SET status = 'verifying', reason_code = 'wait_liftoff', waiting_reason = 'the server that ran this deployment stopped responding'
 		WHERE app_id = $1 AND status = 'running'`, appID); err != nil {
 		return false, err
 	}
@@ -256,11 +256,15 @@ func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
 	defer cancel()
 	_, err := q.pool.Exec(ctx, `
 		UPDATE deployments d
-		SET waiting_reason = COALESCE(w.agent_reason, w.wait_reason)
+		SET waiting_reason = COALESCE(w.agent_reason, w.wait_reason),
+ reason_code = CASE WHEN w.agent_reason IS NOT NULL THEN 'wait_liftoff'
+ WHEN w.wait_reason = 'GitHub 확인 대기' THEN 'wait_github'
+ WHEN w.wait_reason IS NOT NULL THEN 'wait_liftoff'
+ WHEN d.reason_code='wait_build_slot' THEN d.reason_code END
 		FROM (
 			SELECT d2.id,
 			       CASE WHEN m.agent_seen_at > coalesce($2::timestamptz, now()) - make_interval(secs => $1) THEN NULL
-			            ELSE 'the agent of machine ' || m.name || ' is not connected' END AS agent_reason,
+			            ELSE 'the agent is not connected' END AS agent_reason,
 			       CASE WHEN `+sqlHasOpenRestart+` THEN 'waiting for the container restart result'
 			            ELSE a.wait_reason END AS wait_reason
 			FROM deployments d2
@@ -336,14 +340,14 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = $3, finished_at = coalesce($10::timestamptz, now()), failure_stage = $4, failure_reason = $5,
+		SET status = $3, finished_at = coalesce($10::timestamptz, now()), failure_stage = $4, failure_reason = $5, reason_code = NULLIF($11,''), reason_detail = $12,
 		    image = COALESCE(NULLIF($6, ''), image),
 		    container = COALESCE(NULLIF($7, ''), container),
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
 		    keep_container = $8,
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $9)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA, q.st.Now())
+		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA, q.st.Now(), res.FailureCode(), res.Detail)
 	if err != nil {
 		return err
 	}
@@ -387,7 +391,7 @@ func (q *Queue) serve(ctx context.Context, tx pgx.Tx, appID, deploymentID int64,
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL
+		SET status = 'skipped', reason_code = 'superseded', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL
 		WHERE app_id = $1 AND kind = 'restore' AND status = 'queued' AND id <> $2`, appID, deploymentID, q.st.Now()); err != nil {
 		return err
 	}
@@ -423,7 +427,7 @@ func (q *Queue) MarkVerifying(ctx context.Context, job Job, reason string) error
 		return ErrLost
 	}
 	tag, err := tx.Exec(ctx, `
-		UPDATE deployments SET status = 'verifying', waiting_reason = $3
+		UPDATE deployments SET status = 'verifying', reason_code = 'wait_liftoff', waiting_reason = $3
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
 		job.DeploymentID, job.Generation, reason)
 	if err != nil {

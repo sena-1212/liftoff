@@ -54,7 +54,7 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	}
 	result := deploy.BuildResult{CommitSHA: commitSHA}
 	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); errors.Is(err, os.ErrNotExist) {
-		return result, deploy.Failf("Dockerfile not found at commit %s", commitSHA)
+		return result, deploy.Failf("Dockerfile not found at commit %s", commitSHA).WithCode(deploy.DockerfileMissing)
 	} else if err != nil {
 		return result, fmt.Errorf("stat Dockerfile: %w", err)
 	}
@@ -69,7 +69,7 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	}
 	tag := fmt.Sprintf("liftoff-%s:%d-%s", req.AppName, req.DeploymentID, hex.EncodeToString(suffix))
 	iidFile := filepath.Join(dir, "image-id")
-	args := []string{"build", "--quiet",
+	args := []string{"build", "--progress=plain",
 		"--tag", tag,
 		"--iidfile", iidFile,
 		"--build-arg", "LIFTOFF_COMMIT_SHA=" + commitSHA,
@@ -123,7 +123,7 @@ func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src 
 		if err != nil {
 			var exitErr *exec.ExitError
 			if errors.As(err, &exitErr) {
-				return "", deploy.Failf("branch %q not found on remote", req.Branch)
+				return "", deploy.Failf("branch %q not found on remote", req.Branch).WithCode(deploy.BranchMissing)
 			}
 			return "", fmt.Errorf("resolve HEAD of branch %s: %w", req.Branch, err)
 		}
@@ -190,11 +190,23 @@ func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, nam
 	case ctx.Err() != nil:
 		return fmt.Errorf("%s interrupted: %w", what, ctx.Err())
 	case runCtx.Err() != nil:
-		return deploy.Failf("%s timed out after %s", what, timeout)
+		f := deploy.Failf("%s timed out after %s", what, timeout)
+		if what == "docker build" {
+			f.Code, f.Detail = deploy.BuildTimeout, &deploy.ReasonDetail{TimeoutSeconds: int(timeout.Seconds())}
+		}
+		return f
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return deploy.Failf("%s failed: %s", what, output.String())
+		tail := deploy.Redact(output.String())
+		f := deploy.Failf("%s failed: %s", what, tail)
+		if what == "docker build" {
+			return deploy.BuildError(tail)
+		}
+		if what == "fetch repository" && strings.Contains(tail, "Remote branch ") && strings.Contains(tail, " not found") {
+			f.Code = deploy.BranchMissing
+		}
+		return f
 	}
 	return fmt.Errorf("%s: %w", what, err) // 명령을 시작하지 못했다(git이나 docker가 없음)
 }
