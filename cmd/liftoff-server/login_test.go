@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -8,12 +9,19 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"io"
+	"maps"
+	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/store/storetest"
+	"github.com/sena-1212/liftoff/internal/webhook"
 )
 
 const testClientSecret = "client-secret-5d1e8b"
@@ -104,23 +112,105 @@ func TestRunRejectsBadLoginConfig(t *testing.T) {
 	}
 }
 
-// 설정이 모두 맞으면 설정 검사를 지나 DB에 연결한다. 위의 시험이 다른 까닭으로 실패한 것이 아님을 보인다.
-// 이전 웹훅 비밀값 두 개는 비어 있어도, 맞는 값이 있어도 받아들인다.
+// 설정이 모두 맞으면 서버가 떠서 로그인 설정을 쓴다. 위의 시험이 다른 까닭으로 실패한 것이 아님을 보인다.
+// 로그인 시작은 설정한 클라이언트 ID와 웹 주소로 GitHub에 보내고, GitHub App 웹훅은 설정한 비밀값으로 서명한 요청을 받는다.
+// 이전 웹훅 비밀값 두 개는 비어 있어도, 맞는 값이 있어도 받아들이고, 값이 있으면 그 값으로 서명한 웹훅도 받는다.
 func TestRunAcceptsLoginConfig(t *testing.T) {
 	for _, previous := range []string{"", "old-secret"} {
 		t.Run("previous="+previous, func(t *testing.T) {
-			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
-			t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")
-			t.Setenv("LIFTOFF_OPERATOR_TOKEN", secretToken)
-			for key, value := range loginEnv {
+			_, dsn := storetest.New(t)
+			addrFile := filepath.Join(t.TempDir(), "addr")
+			env := map[string]string{
+				"LIFTOFF_DATABASE_URL": dsn, "LIFTOFF_WEBHOOK_SECRET": "webhook-secret", "LIFTOFF_OPERATOR_TOKEN": secretToken,
+				"LIFTOFF_LISTEN_ADDR": "127.0.0.1:0", "LIFTOFF_LISTEN_ADDR_FILE": addrFile,
+				"LIFTOFF_WEBHOOK_SECRET_PREVIOUS": previous, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS": previous,
+				// 시험을 돌리는 환경의 값이 끼어들지 않게, 이 시험이 보지 않는 선택 설정은 비워 기본값으로 둔다.
+				"LIFTOFF_BUILDER": "", "LIFTOFF_CLIENT_IP_HEADER": "", "LIFTOFF_APP_DOMAIN": "", "LIFTOFF_USER_APP_LIMIT": "",
+				"LIFTOFF_MAX_DEPLOYMENTS": "", "LIFTOFF_MAX_MAINTENANCE": "", "LIFTOFF_IMAGE_RETAIN": "", "LIFTOFF_IMAGE_PRUNE_INTERVAL": "",
+				"LIFTOFF_LEASE": "", "LIFTOFF_COMMAND_SILENCE": "", "LIFTOFF_PROXY_CHECK_INTERVAL": "", "LIFTOFF_SHUTDOWN_GRACE": "",
+				"LIFTOFF_SERVER_ID": "",
+			}
+			maps.Copy(env, loginEnv)
+			for key, value := range env {
 				t.Setenv(key, value)
 			}
-			t.Setenv("LIFTOFF_WEBHOOK_SECRET_PREVIOUS", previous)
-			t.Setenv("LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS", previous)
-			if err := run(discardLogger()); err == nil || !strings.Contains(err.Error(), "store: ping") {
-				t.Fatalf("run() = %v, want the database connection error", err)
+			base := "http://" + startServer(t, addrFile)
+			client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+			resp, err := client.Get(base + "/api/auth/github/login")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			to, err := url.Parse(resp.Header.Get("Location"))
+			if err != nil || resp.StatusCode != http.StatusSeeOther || to.Host != "github.com" {
+				t.Fatalf("login start = %d to %q (%v), want a redirect to GitHub", resp.StatusCode, resp.Header.Get("Location"), err)
+			}
+			if got, want := to.Query().Get("client_id"), loginEnv["LIFTOFF_GITHUB_CLIENT_ID"]; got != want {
+				t.Fatalf("login start sends client_id %q to GitHub, want %q", got, want)
+			}
+			if got, want := to.Query().Get("redirect_uri"), loginEnv["LIFTOFF_WEB_URL"]+"/"; !strings.HasPrefix(got, want) {
+				t.Fatalf("login start sends redirect_uri %q to GitHub, want one under %s", got, want)
+			}
+
+			for _, c := range []struct {
+				secret string
+				want   int
+			}{
+				{loginEnv["LIFTOFF_GITHUB_APP_WEBHOOK_SECRET"], http.StatusOK},
+				{"old-secret", map[bool]int{true: http.StatusOK, false: http.StatusUnauthorized}[previous != ""]},
+			} {
+				body := []byte(`{"zen":"ok"}`)
+				req, err := http.NewRequest(http.MethodPost, base+"/webhooks/github-app", bytes.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set(webhook.HeaderEvent, "ping")
+				req.Header.Set(webhook.HeaderSignature, webhook.Sign([]byte(c.secret), body))
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != c.want {
+					t.Fatalf("app webhook signed with the %s secret = %d, want %d", map[bool]string{true: "current", false: "previous"}[c.secret != "old-secret"], resp.StatusCode, c.want)
+				}
 			}
 		})
+	}
+}
+
+// startServer는 지금 환경 변수로 run을 띄우고 받는 주소를 돌려준다. 시험이 끝나면 run이 받는 종료 신호(SIGTERM)로 멈추고
+// 오류 없이 끝났는지 본다. 신호는 run이 주소 파일을 쓴 뒤(신호를 받기 시작한 뒤)에만 보낸다.
+func startServer(t *testing.T, addrFile string) string {
+	t.Helper()
+	errc := make(chan error, 1)
+	go func() { errc <- run(discardLogger()) }()
+	deadline := time.After(30 * time.Second)
+	for {
+		if data, err := os.ReadFile(addrFile); err == nil {
+			t.Cleanup(func() {
+				if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case err := <-errc:
+					if err != nil {
+						t.Fatalf("run() after SIGTERM = %v, want a clean shutdown", err)
+					}
+				case <-time.After(30 * time.Second):
+					t.Fatal("the server did not stop after SIGTERM")
+				}
+			})
+			return string(data)
+		}
+		select {
+		case err := <-errc:
+			t.Fatalf("run() = %v before listening, want the server to start", err)
+		case <-deadline:
+			t.Fatal("the server did not write its address")
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 }
 
