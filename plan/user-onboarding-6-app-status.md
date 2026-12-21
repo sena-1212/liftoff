@@ -92,7 +92,7 @@ e2e
   - 실제 Docker와 kamal-proxy로 빌드 실패·준비 확인 실패 뒤 이유와 응답 커밋, 다시 배포·최신 커밋 배포(건너뜀 포함), 사용자 요청 뒤 push 자동 배포를 확인한다.
   - 파일: `test/e2e/appstatus_test.go`, `test/e2e/userapps_test.go`
   - 확인: `make e2e RUN='TestAppStatus|TestUserApp|TestRemoval|TestRollback|TestRedeploy|TestTwoServers|TestStoppedServingContainer'`
-- [ ] 9. **문서와 전체 확인.**
+- [x] 9. **문서와 전체 확인.**
   - `docs/design.md`: 빌드 시간을 세는 기준. `docs/operations.md`: 사용자별 한도를 넣고 지우는 SQL, 출시 순서(마이그레이션 → 서버 전체 → 에이전트, 서버를 바꾸는 동안 옛 서버는 한도를 보지 않음)와 되돌리기(열은 두고 이전 이미지로, 그동안 쌓인 사용량은 유지).
   - 파일: `docs/design.md`, `docs/operations.md`
   - 확인: `make test`, `make lint`, `make web-check` 전체와 8의 `make e2e`, `check-spec`
