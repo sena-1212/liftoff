@@ -16,34 +16,33 @@ import (
 )
 
 // 웹훅을 받은 뒤 배포 브랜치가 강제 푸시되어, 배포할 커밋이 다른 브랜치에만 남은 경우.
-func TestFetchSourceGetsCommitNoLongerOnBranch(t *testing.T) {
+func TestBuildGetsCommitNoLongerOnBranch(t *testing.T) {
 	isolateGit(t)
 	dir := t.TempDir()
-	work := filepath.Join(dir, "work")
-	git(t, "", "init", "--quiet", "--initial-branch=main", work)
-	commit(t, work, "base")
+	work, _ := dockerfileRepo(t)
 	wanted := commit(t, work, "pushed first")
 	git(t, work, "branch", "keep")
 	git(t, work, "reset", "--quiet", "--hard", "HEAD~1")
 	commit(t, work, "force-pushed")
 	origin := filepath.Join(dir, "origin.git")
 	git(t, "", "clone", "--quiet", "--bare", work, origin)
+	builtFrom := stubDockerRecordingContext(t)
 
 	// 로컬 경로는 clone이 객체를 통째로 복사해 커밋이 이미 있고, file://은 전송을 거쳐 브랜치의 커밋만 받는다.
 	for name, repoURL := range map[string]string{"local path": origin, "file URL": "file://" + origin} {
 		t.Run(name, func(t *testing.T) {
-			src := filepath.Join(t.TempDir(), "src")
-			req := deploy.BuildRequest{RepoURL: repoURL, Branch: "main", CommitSHA: wanted}
-			if _, err := (&Builder{}).fetchSource(context.Background(), req, src); err != nil {
-				t.Fatalf("fetchSource: %v", err)
+			req := deploy.BuildRequest{RepoURL: repoURL, Branch: "main", CommitSHA: wanted, AppName: "blog", DeploymentID: 1}
+			got, err := (&Builder{WorkDir: t.TempDir()}).Build(t.Context(), req)
+			if err != nil || got.CommitSHA != wanted {
+				t.Fatalf("Build() = %+v, %v; want commit %s", got, err, wanted)
 			}
-			if head := git(t, src, "rev-parse", "HEAD"); head != wanted {
-				t.Fatalf("HEAD = %s, want %s", head, wanted)
+			if head := builtFrom(); head != wanted {
+				t.Fatalf("build context is at %s, want %s", head, wanted)
 			}
 
 			missing := strings.Repeat("0", 39) + "1"
 			req.CommitSHA = missing
-			_, err := (&Builder{}).fetchSource(context.Background(), req, filepath.Join(t.TempDir(), "src"))
+			_, err = (&Builder{WorkDir: t.TempDir()}).Build(t.Context(), req)
 			var failure *deploy.Failure
 			if !errors.As(err, &failure) || !strings.Contains(failure.Reason, "fetch commit "+missing) {
 				t.Fatalf("commit the remote does not have: err = %v, want a build failure from fetching the commit", err)
@@ -52,37 +51,65 @@ func TestFetchSourceGetsCommitNoLongerOnBranch(t *testing.T) {
 	}
 }
 
-func TestFetchSourceLatestRequiresBranch(t *testing.T) {
+// 커밋을 정하지 않으면 브랜치의 HEAD를 빌드한다. 같은 이름의 태그는 브랜치로 치지 않는다.
+func TestBuildLatestRequiresBranch(t *testing.T) {
 	isolateGit(t)
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "clone.defaultRemoteName")
 	t.Setenv("GIT_CONFIG_VALUE_0", "upstream")
-	dir := t.TempDir()
-	repo := filepath.Join(dir, "repo")
-	git(t, "", "init", "--quiet", "--initial-branch=main", repo)
-	sha := commit(t, repo, "main")
+	repo, sha := dockerfileRepo(t)
 	git(t, repo, "tag", "deleted-branch")
 	git(t, repo, "checkout", "--quiet", "-b", "other")
 	commit(t, repo, "other")
+	builtFrom := stubDockerRecordingContext(t)
 
-	builder := &Builder{}
-	req := deploy.BuildRequest{RepoURL: repo, Branch: "main"}
-	src := filepath.Join(dir, "src")
-	got, err := builder.fetchSource(t.Context(), req, src)
-	if err != nil || got != sha || git(t, src, "rev-parse", "HEAD") != sha {
-		t.Fatalf("fetch main = %q, %v; want %s checked out", got, err, sha)
+	builder := &Builder{WorkDir: t.TempDir()}
+	req := deploy.BuildRequest{RepoURL: repo, Branch: "main", AppName: "blog", DeploymentID: 1}
+	got, err := builder.Build(t.Context(), req)
+	if err != nil || got.CommitSHA != sha {
+		t.Fatalf("Build(main) = %+v, %v; want commit %s", got, err, sha)
 	}
-
-	var failure *deploy.Failure
-	built, err := builder.Build(t.Context(), req)
-	if !errors.As(err, &failure) || built.CommitSHA != sha || built.Image != "" {
-		t.Fatalf("build without Dockerfile = %+v, %v; want failure with commit %s", built, err, sha)
+	if head := builtFrom(); head != sha {
+		t.Fatalf("build context is at %s, want %s", head, sha)
 	}
 
 	req.Branch = "deleted-branch"
-	_, err = builder.fetchSource(t.Context(), req, filepath.Join(dir, "tag"))
+	_, err = builder.Build(t.Context(), req)
+	var failure *deploy.Failure
 	if !errors.As(err, &failure) || !strings.Contains(failure.Reason, `branch "deleted-branch" not found on remote`) {
-		t.Fatalf("fetch a tag without the branch = %v, want a build failure", err)
+		t.Fatalf("build a tag without the branch = %v, want a build failure", err)
+	}
+}
+
+// Dockerfile이 없으면 빌드 단계 실패이고, 실패 기록에 남길 커밋을 함께 돌려준다.
+func TestBuildWithoutDockerfileReportsCommit(t *testing.T) {
+	isolateGit(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	git(t, "", "init", "--quiet", "--initial-branch=main", repo)
+	sha := commit(t, repo, "empty")
+
+	got, err := (&Builder{WorkDir: t.TempDir()}).Build(t.Context(), deploy.BuildRequest{RepoURL: repo, Branch: "main", AppName: "blog", DeploymentID: 1})
+	var failure *deploy.Failure
+	if !errors.As(err, &failure) || got.CommitSHA != sha || got.Image != "" {
+		t.Fatalf("build without Dockerfile = %+v, %v; want failure with commit %s", got, err, sha)
+	}
+}
+
+// stubDockerRecordingContext는 build가 받은 문맥 폴더의 커밋을 적는 시험용 docker를 두고, 그 커밋을 읽는 함수를 돌려준다.
+func stubDockerRecordingContext(t *testing.T) (head func() string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "head")
+	stubCommands(t, map[string]string{"docker": `[ "$1" = build ] || exit 1
+for context; do :; done
+git -C "$context" rev-parse HEAD > '` + path + `' || exit 1
+while [ $# -gt 0 ]; do [ "$1" = --iidfile ] && printf '%s\n' 'sha256:test' > "$2"; shift; done`})
+	return func() string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(data))
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -38,8 +39,9 @@ func (l *flowLog) Remove(ctx context.Context, name string, opts ...deploy.Remove
 	return l.step("remove %s", name)
 }
 
+// Switch의 대상은 라우팅하는 집합이라 순서를 보지 않는다.
 func (l *flowLog) Switch(ctx context.Context, req deploy.SwitchRequest) error {
-	return l.step("switch to %v adding %v", req.Containers, req.Added)
+	return l.step("switch to %v adding %v", slices.Sorted(slices.Values(req.Containers)), req.Added)
 }
 
 func (l *flowLog) StageCompleted(ctx context.Context, stage deploy.Stage, result deploy.Result) error {
@@ -56,10 +58,17 @@ func (l *flowLog) run(containers, previous []string) deploy.Result {
 	return deploy.Flow{Builder: l, Runtime: l, Proxy: l}.Run(context.Background(), job, l)
 }
 
+// wantSteps는 일의 순서를 비교한다. 잇따라 지우는 컨테이너끼리는 서로 상관없으므로 순서를 보지 않는다.
 func wantSteps(t *testing.T, l *flowLog, want []string) {
 	t.Helper()
-	if !slices.Equal(l.steps, want) {
-		t.Fatalf("steps:\n%q\nwant:\n%q", l.steps, want)
+	got := slices.Clone(l.steps)
+	for start, end := 0, 0; start < len(got); start = end + 1 {
+		for end = start; end < len(got) && strings.HasPrefix(got[end], "remove "); end++ {
+		}
+		slices.Sort(got[start:end])
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("steps:\n%q\nwant:\n%q", got, want)
 	}
 }
 

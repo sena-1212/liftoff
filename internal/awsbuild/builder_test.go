@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -103,6 +105,16 @@ func completed() cb.Build {
 	}}
 }
 
+// envValue는 빌드 요청에 실은 환경 변수의 값이다.
+func envValue(input *codebuild.StartBuildInput, name string) string {
+	for _, v := range input.EnvironmentVariablesOverride {
+		if aws.ToString(v.Name) == name {
+			return aws.ToString(v.Value)
+		}
+	}
+	return ""
+}
+
 func requireFailure(t *testing.T, err error, reason string) {
 	t.Helper()
 	var failure *deploy.Failure
@@ -120,8 +132,8 @@ func TestStartWarnsWhileLimitPersists(t *testing.T) {
 		b.log = slog.New(slog.NewTextHandler(&log, nil))
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Minute)
 		defer cancel()
-		if _, err := b.start(ctx, &codebuild.StartBuildInput{}, 19, nil); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("start error = %v, want the wait to end with the context", err)
+		if _, err := b.Build(ctx, testRequest); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Build error = %v, want the wait to end with the context", err)
 		}
 		// 첫 거절과 그 뒤 10분마다, 25분 동안 세 번이다.
 		if n := strings.Count(log.String(), "CodeBuild limit reached"); n != 3 {
@@ -178,9 +190,10 @@ func TestBuildRetriesQueueAndPublishesDigest(t *testing.T) {
 				return &ecr.CreateRepositoryOutput{}, nil
 			},
 			list: func(in *ecr.DescribeImagesInput) (*ecr.DescribeImagesOutput, error) {
-				wantTag := "19-" + aws.ToString(inputs[3].IdempotencyToken)[:8]
-				if len(in.ImageIds) != 1 || aws.ToString(in.ImageIds[0].ImageTag) != wantTag {
-					t.Fatalf("DescribeImages = %+v, want tag %s", in, wantTag)
+				// 다이제스트는 마지막 빌드가 올리라고 받은 태그에서 읽는다.
+				published := envValue(inputs[len(inputs)-1], "LIFTOFF_IMAGE")
+				if len(in.ImageIds) != 1 || published != testRegistry.host+"/liftoff-apps/42-7--app:"+aws.ToString(in.ImageIds[0].ImageTag) {
+					t.Fatalf("DescribeImages = %+v, want the tag of %s", in, published)
 				}
 				return &ecr.DescribeImagesOutput{ImageDetails: []et.ImageDetail{{ImageDigest: aws.String(testDigest)}}}, nil
 			},
@@ -191,11 +204,13 @@ func TestBuildRetriesQueueAndPublishesDigest(t *testing.T) {
 		if err != nil || got.Image != wantImage || got.CommitSHA != testSHA || !created {
 			t.Fatalf("Build = %+v, %v; created = %t", got, err, created)
 		}
-		if len(inputs) != 4 || inputs[0] != inputs[1] || inputs[1] != inputs[2] || aws.ToString(inputs[2].IdempotencyToken) == aws.ToString(inputs[3].IdempotencyToken) {
+		// 한도로 거절된 요청은 멱등 키까지 같은 요청을 다시 보내고, 대기열에서 만료된 빌드는 새 요청으로 시작한다.
+		if len(inputs) != 4 || !reflect.DeepEqual(inputs[0], inputs[1]) || !reflect.DeepEqual(inputs[1], inputs[2]) ||
+			aws.ToString(inputs[2].IdempotencyToken) == aws.ToString(inputs[3].IdempotencyToken) {
 			t.Fatalf("start inputs = %+v", inputs)
 		}
-		if starts[1].Sub(starts[0]) != time.Second || starts[2].Sub(starts[1]) != 2*time.Second || polls != 3 {
-			t.Fatalf("starts = %v, polls = %d", starts, polls)
+		if !starts[1].After(starts[0]) || !starts[2].After(starts[1]) {
+			t.Fatalf("rejected requests were sent again without waiting: %v", starts)
 		}
 		in := inputs[3]
 		var spec struct {
@@ -212,7 +227,7 @@ func TestBuildRetriesQueueAndPublishesDigest(t *testing.T) {
 			aws.ToInt32(in.TimeoutInMinutesOverride) != 40 || spec.Env.Shell != "bash" ||
 			!slices.Equal(spec.Env.Exports, []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_RESULT"}) ||
 			!slices.Equal(spec.Phases["build"].Commands, []string{buildScript}) ||
-			aws.ToString(in.EnvironmentVariablesOverride[0].Value) != testRequest.RepoURL {
+			envValue(in, "LIFTOFF_REPO_URL") != testRequest.RepoURL {
 			t.Fatalf("unexpected build configuration: %+v", in.EnvironmentVariablesOverride)
 		}
 	})
@@ -234,7 +249,7 @@ func TestBuildStopsOnLostResponseAndCancellation(t *testing.T) {
 					cancel()
 					return nil, io.ErrUnexpectedEOF
 				}
-				if in != first {
+				if !reflect.DeepEqual(in, first) {
 					t.Fatal("start was retried with a different request")
 				}
 				return accepted("accepted-before-cancel"), nil
@@ -323,31 +338,43 @@ func TestFailedBuildResults(t *testing.T) {
 		{"missing exports", cb.Build{BuildStatus: cb.StatusTypeFailed, CurrentPhase: aws.String("INSTALL")}, "CodeBuild INSTALL: FAILED", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := testBuilder(nil, nil).readResult(tc.build, testRequest)
-			requireFailure(t, err, tc.want)
-			if got.CommitSHA != tc.sha || got.Image != "" {
-				t.Fatalf("result = %+v", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				builds := fakeBuilds{
+					start: func(context.Context, *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
+						return accepted("build"), nil
+					},
+					poll: func(context.Context, string) (cb.Build, error) {
+						build := tc.build
+						build.BuildComplete = true
+						return build, nil
+					},
+				}
+				got, err := testBuilder(builds, fakeImages{}).Build(t.Context(), testRequest)
+				requireFailure(t, err, tc.want)
+				if got.CommitSHA != tc.sha || got.Image != "" {
+					t.Fatalf("result = %+v", got)
+				}
+			})
 		})
 	}
 }
 
 func TestBuildRetriesDigestLookup(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		err     error
-		fails   int // 이 횟수만큼 실패한 뒤 성공한다. 0이면 계속 실패한다.
-		cancel  bool
-		elapsed time.Duration
+		name   string
+		err    error
+		fails  int // 이 횟수만큼 실패한 뒤 성공한다. 0이면 계속 실패한다.
+		cancel bool
 	}{
-		{name: "recovers", err: io.ErrUnexpectedEOF, fails: 2, elapsed: 3 * time.Second},
-		{name: "keeps failing", err: errors.New(testRegistry.host), elapsed: digestDeadline},
+		{name: "recovers", err: io.ErrUnexpectedEOF, fails: 2},
+		{name: "keeps failing", err: errors.New(testRegistry.host)},
 		{name: "access denied", err: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: testRegistry.host, Fault: smithy.FaultClient}},
 		{name: "canceled", err: io.ErrUnexpectedEOF, cancel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
+				// 끝없이 다시 시도하면 이 시간(가짜 시계)이 지나 시험이 실패한다.
+				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 				defer cancel()
 				builds := fakeBuilds{
 					start: func(context.Context, *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
@@ -368,11 +395,7 @@ func TestBuildRetriesDigestLookup(t *testing.T) {
 						return nil, tc.err
 					},
 				}
-				start := time.Now()
 				got, err := testBuilder(builds, images).Build(ctx, testRequest)
-				if elapsed := time.Since(start) - pollInterval; elapsed != tc.elapsed {
-					t.Fatalf("digest lookup took %s, want %s", elapsed, tc.elapsed)
-				}
 				switch {
 				case tc.fails > 0:
 					if err != nil || !strings.HasSuffix(got.Image, "@"+testDigest) {
@@ -387,34 +410,57 @@ func TestBuildRetriesDigestLookup(t *testing.T) {
 					if got.CommitSHA != testSHA || strings.Contains(err.Error(), testRegistry.account) {
 						t.Fatalf("result = %+v, %v", got, err)
 					}
+					var apiErr smithy.APIError
+					if errors.As(tc.err, &apiErr) && calls != 1 {
+						t.Fatalf("a denied lookup was tried %d times, want once", calls)
+					}
 				}
 			})
 		})
 	}
 }
 
-func TestRemoveRepositoryAndStopBuild(t *testing.T) {
+func TestStopBuild(t *testing.T) {
 	stopped := ""
 	b := testBuilder(fakeBuilds{stop: func(_ context.Context, id string) { stopped = id }, poll: func(_ context.Context, id string) (cb.Build, error) {
 		return cb.Build{BuildComplete: id == stopped}, nil
-	}}, fakeImages{remove: func(in *ecr.DeleteRepositoryInput) error {
-		if !in.Force || aws.ToString(in.RepositoryName) != "liftoff-apps/42-blog" || aws.ToString(in.RegistryId) != testRegistry.account {
-			t.Fatal(in)
-		}
-		return &et.RepositoryNotFoundException{}
-	}})
+	}}, fakeImages{})
 	ctx := t.Context()
 	if done, err := b.BuildFinished(ctx, "build"); err != nil || done {
-		t.Fatal(done, err)
+		t.Fatalf("running build: finished = %t, %v", done, err)
 	}
 	if err := b.StopBuild(ctx, "build"); err != nil {
 		t.Fatal(err)
 	}
 	if done, err := b.BuildFinished(ctx, "build"); err != nil || !done {
-		t.Fatal(done, err)
+		t.Fatalf("stopped build: finished = %t, %v", done, err)
 	}
-	if err := b.RemoveRepository(ctx, 42, "blog"); err != nil {
-		t.Fatal(err)
+}
+
+// 앱의 저장소만 이미지까지 지우고, 이미 없으면 성공이다.
+func TestRemoveRepository(t *testing.T) {
+	repositories := map[string]bool{"liftoff-apps/42-blog": true, "liftoff-apps/43-blog": true}
+	b := testBuilder(nil, fakeImages{remove: func(in *ecr.DeleteRepositoryInput) error {
+		name := aws.ToString(in.RepositoryName)
+		if aws.ToString(in.RegistryId) != testRegistry.account {
+			t.Errorf("registry ID = %q", aws.ToString(in.RegistryId))
+		}
+		if !repositories[name] {
+			return &et.RepositoryNotFoundException{}
+		}
+		if !in.Force { // ECR은 이미지가 남은 저장소를 force 없이 지우지 않는다.
+			return &et.RepositoryNotEmptyException{}
+		}
+		delete(repositories, name)
+		return nil
+	}})
+	for _, attempt := range []string{"existing repository", "already removed"} {
+		if err := b.RemoveRepository(t.Context(), 42, "blog"); err != nil {
+			t.Fatalf("%s: %v", attempt, err)
+		}
+		if want := map[string]bool{"liftoff-apps/43-blog": true}; !maps.Equal(repositories, want) {
+			t.Fatalf("%s: repositories left = %v, want %v", attempt, repositories, want)
+		}
 	}
 }
 

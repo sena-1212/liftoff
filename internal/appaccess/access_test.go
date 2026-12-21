@@ -49,7 +49,7 @@ func newAccessFixture(t *testing.T) *accessFixture {
 			switch mode {
 			case "renamed", "readded":
 				if r.URL.Path != "/repos/o/new/installation" {
-					t.Error("옛 이름을 다시 쓴 저장소의 설치를 조회함")
+					t.Errorf("%s: 옛 이름을 다시 쓴 저장소의 설치를 %s에서 조회함", mode, r.URL.Path)
 				}
 				fmt.Fprint(w, `{"id":3}`)
 			case "delete", "excluded", "public-removed":
@@ -81,7 +81,7 @@ func newAccessFixture(t *testing.T) *accessFixture {
 			fmt.Fprint(w, `{"id":3}`)
 		case "/app/installations/3/access_tokens", "/app/installations/4/access_tokens", "/app/installations/9/access_tokens":
 			if r.Method != "POST" {
-				t.Error("method")
+				t.Errorf("%s: method = %s, want POST", r.URL.Path, r.Method)
 			}
 			switch mode {
 			case "suspend":
@@ -90,11 +90,8 @@ func newAccessFixture(t *testing.T) *accessFixture {
 			case "error":
 				http.Error(w, "SECRET", http.StatusInternalServerError)
 				return
-			case "limit", "minute":
-				after := "61"
-				if mode == "minute" {
-					after = "60"
-				}
+			case "limit", "minute", "limit-zero":
+				after := map[string]string{"limit": "61", "minute": "60", "limit-zero": "0"}[mode]
 				w.Header().Set("Retry-After", after)
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
@@ -118,7 +115,7 @@ func newAccessFixture(t *testing.T) *accessFixture {
 				return
 			}
 			if r.Header.Get("Authorization") != "Bearer SECRET" {
-				t.Error("installation token")
+				t.Errorf("%s: Authorization is not the installation token", r.URL.Path)
 			}
 			if mode == "advanced" {
 				fmt.Fprint(w, `{"commit":{"sha":"newer"}}`)
@@ -126,7 +123,7 @@ func newAccessFixture(t *testing.T) *accessFixture {
 			}
 			fmt.Fprint(w, `{"commit":{"sha":"latest"}}`)
 		default:
-			t.Error(r.URL.Path)
+			t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -138,137 +135,204 @@ func newAccessFixture(t *testing.T) *accessFixture {
 	return &accessFixture{st: st, user: user, app: a, state: state, worker: worker}
 }
 
-func TestAccess(t *testing.T) {
+// pending은 fixture 앱의 kind 배포를 빌드하기 직전에 확인할 대상이다. 저장소의 옛 이름 o/r과 설치 3을 담는다.
+func (fx *accessFixture) pending(kind store.Kind) queue.Pending {
+	return queue.Pending{Kind: kind, OwnerID: fx.user.ID, Branch: "main",
+		AccessCheck: store.AccessCheck{AppID: fx.app.ID, RepoID: 2, InstallationID: 3, FullName: "o/r"}}
+}
+
+// beforeBuild는 GitHub가 mode 상황일 때 지금 하는 빌드 직전 확인의 결정이다.
+func (fx *accessFixture) beforeBuild(t *testing.T, mode string, p queue.Pending) queue.Decision {
+	t.Helper()
+	fx.state.Store(mode)
+	if err := fx.st.Pool().QueryRow(t.Context(), "SELECT clock_timestamp()").Scan(&p.Started); err != nil {
+		t.Fatal(err)
+	}
+	d, err := fx.worker.BeforeBuild(t.Context(), p)
+	if err != nil {
+		t.Fatalf("%s: BeforeBuild() = %v", mode, err)
+	}
+	return d
+}
+
+// stored는 저장된 앱이다.
+func (fx *accessFixture) stored(t *testing.T) store.UserApp {
+	t.Helper()
+	got, err := fx.st.UserAppByName(t.Context(), fx.user.ID, fx.app.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// recheck는 GitHub가 mode 상황일 때 접근 확인을 접수하고, Run이 저장된 앱을 done이 참인 상태로 바꾸기를 기다린다.
+func (fx *accessFixture) recheck(t *testing.T, mode string, done func(store.UserApp) bool) {
+	t.Helper()
+	fx.state.Store(mode)
+	if err := fx.st.RequestAccessCheck(t.Context(), 0, []int64{2}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); fx.worker.Run(ctx) }()
+	defer func() { cancel(); <-stopped }()
+	limit := time.After(30 * time.Second) // 시험이 멈췄을 때만 끊는다.
+	for {
+		got := fx.stored(t)
+		if done(got) {
+			return
+		}
+		select {
+		case <-limit:
+			t.Fatalf("%s: the requested access check was not applied: %+v", mode, got)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// newAdminFixture는 앱 주인이 관리자라 승인 없이 배포할 수 있는 fixture다.
+func newAdminFixture(t *testing.T) *accessFixture {
+	t.Helper()
 	fx := newAccessFixture(t)
-	st, user, a, state, worker := fx.st, fx.user, fx.app, fx.state, fx.worker
+	fx.worker.AdminIDs = []int64{fx.user.GitHubID}
+	return fx
+}
+
+func TestBeforeBuildRequiresApprovedOwner(t *testing.T) {
+	fx := newAccessFixture(t)
 	ctx := t.Context()
-	var err error
-	p := queue.Pending{Kind: store.KindAuto, OwnerID: user.ID, Branch: "main", AccessCheck: store.AccessCheck{AppID: a.ID, RepoID: 2, InstallationID: 3, FullName: "o/r"}}
-	check := func(mode string) queue.Decision {
-		state.Store(mode)
-		if err := st.Pool().QueryRow(ctx, "SELECT clock_timestamp()").Scan(&p.Started); err != nil {
-			t.Fatal(err)
-		}
-		d, err := worker.BeforeBuild(ctx, p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return d
+	p := fx.pending(store.KindAuto)
+	if d := fx.beforeBuild(t, "ok", p); d.Failure == "" {
+		t.Fatalf("pending owner: %+v, want a failure", d)
 	}
-	if check("ok").Failure == "" {
-		t.Fatal("pending")
+	fx.worker.AdminIDs = []int64{fx.user.GitHubID}
+	if d := fx.beforeBuild(t, "ok", p); d.SHA != "latest" {
+		t.Fatalf("admin owner: %+v, want the branch head", d)
 	}
-	worker.AdminIDs = []int64{1}
-	// 이름으로 설치를 찾아도 원래 저장소의 접근을 확인하기 전에는 연결을 바꾸지 않는다.
+	fx.worker.AdminIDs = nil
+	if _, err := fx.st.ApproveUser(ctx, fx.user.ID, fx.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d := fx.beforeBuild(t, "ok", p); d.SHA != "latest" {
+		t.Fatalf("approved owner: %+v, want the branch head", d)
+	}
+	if _, err := fx.st.RevokeUser(ctx, fx.user.ID, fx.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d := fx.beforeBuild(t, "ok", p); d.Failure == "" {
+		t.Fatalf("revoked owner: %+v, want a failure", d)
+	}
+}
+
+// 이름으로 설치를 찾아도 원래 저장소의 접근을 확인하기 전에는 연결을 바꾸지 않는다.
+func TestBeforeBuildKeepsConnectionUntilRepositoryIsVerified(t *testing.T) {
 	for _, tc := range []struct{ mode, want string }{
 		{"same-installation", removed},
 		{"different-installation", removed},
 		{"reinstalled-suspended", suspended},
 	} {
-		if d := check(tc.mode); d.Failure == "" || d.SHA != "" {
-			t.Fatal(tc.mode, d)
+		t.Run(tc.mode, func(t *testing.T) {
+			fx := newAdminFixture(t)
+			if d := fx.beforeBuild(t, tc.mode, fx.pending(store.KindAuto)); d.Failure == "" || d.SHA != "" {
+				t.Fatalf("decision = %+v, want a failure without a commit", d)
+			}
+			if got := fx.stored(t); got.AccessLostReason != tc.want || got.FullName != "o/r" || got.InstallationID != 3 {
+				t.Fatalf("stored reason = %q, repository = %q, installation = %d; want %q, o/r, 3", got.AccessLostReason, got.FullName, got.InstallationID, tc.want)
+			}
+		})
+	}
+}
+
+func TestBeforeBuildFollowsRename(t *testing.T) {
+	fx := newAdminFixture(t)
+	if d := fx.beforeBuild(t, "renamed", fx.pending(store.KindAuto)); d.SHA != "latest" {
+		t.Fatalf("decision = %+v, want the branch head", d)
+	}
+	if got := fx.stored(t); got.FullName != "o/new" || got.RepoURL != "https://github.com/o/new" || got.InstallationID != 3 || got.AccessLostReason != "" {
+		t.Fatalf("stored app = %+v, want the new name", got)
+	}
+}
+
+// 접근을 잃은 까닭을 저장하고, 접근이 돌아온 것이 확인되면 새 이름과 설치로 연결한다.
+func TestAccessLostAndRestored(t *testing.T) {
+	for mode, want := range map[string]string{
+		"delete": deleted, "reused": removed, "suspend": suspended, "remove": removed, "excluded": removed, "private": private,
+		// 공개 저장소는 설치에서 빼도 /repositories/2가 계속 200을 돌려준다.
+		"public-removed": removed,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			fx := newAdminFixture(t)
+			if d := fx.beforeBuild(t, mode, fx.pending(store.KindAuto)); d.Failure == "" || d.SHA != "" {
+				t.Fatalf("decision = %+v, want a failure without a commit", d)
+			}
+			if got := fx.stored(t); got.AccessLostReason != want {
+				t.Fatalf("stored reason = %q, want %q", got.AccessLostReason, want)
+			}
+			fx.recheck(t, "ok", func(a store.UserApp) bool {
+				return a.FullName == "o/new" && a.InstallationID == 4 && a.AccessLostReason == ""
+			})
+		})
+	}
+}
+
+// 설치 알림으로 접수한 확인은 Run이 처리한다.
+func TestRunRechecksAccess(t *testing.T) {
+	fx := newAdminFixture(t)
+	fx.recheck(t, "public-removed", func(a store.UserApp) bool { return a.AccessLostReason == removed && a.InstallationID == 3 })
+	fx.recheck(t, "readded", func(a store.UserApp) bool { return a.AccessLostReason == "" && a.InstallationID == 3 })
+	if d := fx.beforeBuild(t, "readded", fx.pending(store.KindAuto)); d.SHA != "latest" {
+		t.Fatalf("decision after the repository was added again = %+v", d)
+	}
+}
+
+// GitHub에서 확인하지 못하면 기다렸다 다시 하고, 1분 넘게 기다려야 하거나 다섯 번째에도 못 하면 실패한다.
+func TestBeforeBuildRetries(t *testing.T) {
+	fx := newAdminFixture(t)
+	p := fx.pending(store.KindAuto)
+	if d := fx.beforeBuild(t, "lookup-error", p); d.RetryAfter <= 0 || d.Failure != "" {
+		t.Errorf("installation lookup error: %+v, want a retry", d)
+	}
+	if d := fx.beforeBuild(t, "minute", p); d.RetryAfter != time.Minute || d.Failure != "" {
+		t.Errorf("rate limit of one minute: %+v, want a retry after 1m", d)
+	}
+	// 기다릴 시간이 0인 한도 응답도 확인 통과로 읽히면 안 된다.
+	if d := fx.beforeBuild(t, "limit-zero", p); d.RetryAfter != time.Second || d.Failure != "" || d.SHA != "" {
+		t.Errorf("rate limit of zero seconds: %+v, want a retry after 1s", d)
+	}
+	for _, mode := range []string{"limit", "branch"} {
+		if d := fx.beforeBuild(t, mode, p); d.Failure == "" {
+			t.Errorf("%s: %+v, want a failure", mode, d)
 		}
-		got, err := st.UserAppByName(ctx, user.ID, a.Name)
-		if err != nil || got.AccessLostReason != tc.want || got.FullName != p.FullName || got.InstallationID != p.InstallationID {
-			t.Fatal(tc.mode, got.AccessLostReason, got.FullName, got.InstallationID, err)
-		}
-	}
-	if check("ok").SHA != "latest" {
-		t.Fatal("admin")
-	}
-	worker.AdminIDs = nil
-	if _, err = st.ApproveUser(ctx, user.ID, user.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = st.RevokeUser(ctx, user.ID, user.ID); err != nil {
-		t.Fatal(err)
-	}
-	if check("ok").Failure == "" {
-		t.Fatal("revoked")
-	}
-	if _, err = st.ApproveUser(ctx, user.ID, user.ID); err != nil {
-		t.Fatal(err)
-	}
-	if d := check("renamed"); d.SHA != "latest" {
-		t.Fatal("rename", d)
-	}
-	renamed, err := st.UserAppByName(ctx, user.ID, a.Name)
-	if err != nil || renamed.FullName != "o/new" || renamed.RepoURL != "https://github.com/o/new" || renamed.InstallationID != 3 || renamed.AccessLostReason != "" {
-		t.Fatal(renamed, err)
-	}
-	// 공개 저장소는 설치에서 빼도 /repositories/2가 계속 200을 돌려준다.
-	for _, tc := range []struct{ mode, want string }{{"public-removed", removed}, {"readded", ""}} {
-		state.Store(tc.mode)
-		if err = st.RequestAccessCheck(ctx, 0, []int64{2}); err != nil {
-			t.Fatal(err)
-		}
-		if err = worker.process(ctx); err != nil {
-			t.Fatal(err)
-		}
-		got, err := st.UserAppByName(ctx, user.ID, a.Name)
-		if err != nil || got.AccessLostReason != tc.want || got.InstallationID != 3 {
-			t.Fatal(tc.mode, got.AccessLostReason, got.InstallationID, err)
-		}
-	}
-	if d := check("public-removed"); d.Failure == "" || d.SHA != "" {
-		t.Fatal("public-removed", d)
-	}
-	if d := check("lookup-error"); d.RetryAfter == 0 || d.Failure != "" {
-		t.Fatal("lookup-error", d)
-	}
-	if d := check("readded"); d.SHA != "latest" {
-		t.Fatal("readded", d)
-	}
-	for mode, want := range map[string]string{"delete": deleted, "reused": removed, "suspend": suspended, "remove": removed, "excluded": removed, "private": private} {
-		if check(mode).Failure == "" {
-			t.Fatal(mode)
-		}
-		got, err := st.UserAppByName(ctx, user.ID, a.Name)
-		if err != nil || got.AccessLostReason != want {
-			t.Fatal(got, err)
-		}
-		state.Store("ok")
-		if err = st.RequestAccessCheck(ctx, 0, []int64{2}); err != nil {
-			t.Fatal(err)
-		}
-		if err = worker.process(ctx); err != nil {
-			t.Fatal(err)
-		}
-		got, err = st.UserAppByName(ctx, user.ID, a.Name)
-		if err != nil || got.FullName != "o/new" || got.InstallationID != 4 || got.AccessLostReason != "" {
-			t.Fatal(got, err)
-		}
-	}
-	if check("branch").Failure == "" || check("limit").Failure == "" {
-		t.Fatal("missing failure")
-	}
-	if d := check("minute"); d.RetryAfter != time.Minute || d.Failure != "" {
-		t.Fatal("one minute", d)
 	}
 	for i, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, 0} {
 		p.Attempts = i
-		d := check("error")
-		if d.RetryAfter != want || (d.Failure != "") != (i == 4) {
-			t.Fatal(i, d)
+		if d := fx.beforeBuild(t, "error", p); d.RetryAfter != want || (d.Failure != "") != (i == 4) {
+			t.Errorf("GitHub error after %d attempts: %+v, want a retry after %s", i, d, want)
 		}
 	}
-	if check("ok").SHA != "latest" {
-		t.Fatal("recovery")
+	if d := fx.beforeBuild(t, "ok", p); d.SHA != "latest" {
+		t.Errorf("after GitHub recovered: %+v, want the branch head", d)
 	}
-	p.ServingSHA = "latest"
+}
+
+func TestBeforeBuildSkipsServingCommit(t *testing.T) {
+	fx := newAdminFixture(t)
 	for _, kind := range []store.Kind{store.KindAuto, store.KindDeployLatest} {
-		p.Kind = kind
-		if !check("ok").Skip {
-			t.Fatal(kind, "older push")
+		p := fx.pending(kind)
+		p.ServingSHA = "latest"
+		if d := fx.beforeBuild(t, "ok", p); !d.Skip {
+			t.Errorf("%v of the serving commit: %+v, want a skip", kind, d)
 		}
 	}
+	// 롤백과 다시 배포는 접수한 커밋을 쓰므로 브랜치를 읽지 않는다.
 	for _, kind := range []store.Kind{store.KindRollback, store.KindRedeploy} {
-		p.Kind = kind
-		if d := check("branch"); d != (queue.Decision{}) {
-			t.Fatal(kind, d)
+		p := fx.pending(kind)
+		p.ServingSHA = "latest"
+		if d := fx.beforeBuild(t, "branch", p); d != (queue.Decision{}) {
+			t.Errorf("%v without the branch: %+v, want to proceed", kind, d)
 		}
-		if check("private").Failure == "" {
-			t.Fatal(kind, "private")
+		if d := fx.beforeBuild(t, "private", p); d.Failure == "" {
+			t.Errorf("%v of a private repository: %+v, want a failure", kind, d)
 		}
 	}
 }
@@ -414,25 +478,15 @@ func deploymentStatus(t *testing.T, st *store.Store, appID, id int64) store.Stat
 	return ""
 }
 
-func TestRetryDelayIsNeverZero(t *testing.T) {
-	for _, after := range []time.Duration{0, -time.Second} {
-		err := fmt.Errorf("branch: %w", &github.RateLimitError{RetryAfter: after})
-		if d := retryDelay(0, err, time.Minute); d != time.Second {
-			t.Fatal(after, d)
-		}
-	}
-}
-
-// recordHandler는 남긴 문구를 모으고 첫 기록에서 cancel을 부른다.
-type recordHandler struct {
-	cancel   context.CancelFunc
-	messages *[]string
-}
+// recordHandler는 남긴 문구를 messages로 보낸다. 받는 쪽이 밀려 있으면 버린다.
+type recordHandler struct{ messages chan string }
 
 func (h recordHandler) Enabled(context.Context, slog.Level) bool { return true }
 func (h recordHandler) Handle(_ context.Context, r slog.Record) error {
-	*h.messages = append(*h.messages, r.Message)
-	h.cancel()
+	select {
+	case h.messages <- r.Message:
+	default:
+	}
 	return nil
 }
 func (h recordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
@@ -441,16 +495,22 @@ func (h recordHandler) WithGroup(string) slog.Handler      { return h }
 func TestWorkerWithoutLogUsesDefaultLogger(t *testing.T) {
 	st, _ := storetest.New(t)
 	st.Close()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var messages []string
+	messages := make(chan string, 1)
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	slog.SetDefault(slog.New(recordHandler{cancel: cancel, messages: &messages}))
+	slog.SetDefault(slog.New(recordHandler{messages}))
 
-	// 닫힌 DB로 확인을 가져오지 못하면 오류를 남기고, 기록이 cancel을 불러 Run이 끝난다.
-	Worker{Store: st}.Run(ctx)
-	if len(messages) == 0 || messages[0] != "저장소 접근 확인 실패" {
-		t.Fatalf("default logger messages = %q", messages)
+	// 닫힌 DB로는 확인을 가져오지 못해 Run이 오류를 남긴다.
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); Worker{Store: st}.Run(ctx) }()
+	defer func() { cancel(); <-stopped }()
+	select {
+	case message := <-messages:
+		if message != "저장소 접근 확인 실패" {
+			t.Fatalf("default logger message = %q", message)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Run without Log did not write to the default logger")
 	}
 }

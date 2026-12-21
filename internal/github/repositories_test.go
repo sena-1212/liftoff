@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -55,6 +56,15 @@ func items(format string, from, to int) string {
 	return strings.Join(list, ",")
 }
 
+// numbered는 0부터 n개의 번호를 format에 넣은 목록이다.
+func numbered(format string, n int) []string {
+	list := []string{}
+	for i := range n {
+		list = append(list, fmt.Sprintf(format, i))
+	}
+	return list
+}
+
 // 목록은 100개씩 이어 읽고 1,000개에서 멈춘다. 정확히 1,000개면 일부가 아니다.
 func TestListPages(t *testing.T) {
 	for _, c := range []struct {
@@ -63,68 +73,116 @@ func TestListPages(t *testing.T) {
 		truncated   bool
 	}{{0, 0, 1, false}, {100, 100, 1, false}, {101, 101, 2, false}, {1000, 1000, 10, false}, {1001, 1000, 10, true}} {
 		login, calls := listServer(t, "/user/installations/7/repositories", c.total, func(from, to int) string {
-			return `{"total_count":` + strconv.Itoa(c.total) + `,"repositories":[` + items(`{"id":%d,"name":"repo"}`, from, to) + `]}`
+			return `{"total_count":` + strconv.Itoa(c.total) + `,"repositories":[` + items(`{"id":%[1]d,"name":"repo-%04[1]d"}`, from, to) + `]}`
 		})
 		repositories, truncated, err := login.Repositories(t.Context(), testToken, 7)
-		if err != nil || len(repositories) != c.want || truncated != c.truncated || calls.Load() != c.calls {
-			t.Errorf("%d repositories: got %d, truncated = %t in %d calls, %v", c.total, len(repositories), truncated, calls.Load(), err)
+		if err != nil || truncated != c.truncated || calls.Load() != c.calls {
+			t.Errorf("%d repositories: truncated = %t in %d calls, %v", c.total, truncated, calls.Load(), err)
+		}
+		var ids []string
+		for _, r := range repositories {
+			ids = append(ids, strconv.FormatInt(r.ID, 10))
+		}
+		if !slices.Equal(ids, numbered("%d", c.want)) {
+			t.Errorf("%d repositories: got %d with IDs %v, want the first %d once each", c.total, len(ids), ids, c.want)
 		}
 
 		login, calls = listServer(t, "/repos/octo/blog.js/branches", c.total, func(from, to int) string {
 			return `[` + items(`{"name":"branch-%d","protected":false}`, from, to) + `]`
 		})
 		branches, truncated, err := login.Branches(t.Context(), testToken, "octo", "blog.js")
-		if err != nil || len(branches) != c.want || truncated != c.truncated || calls.Load() != c.calls ||
-			(c.want > 0 && branches[c.want-1] != fmt.Sprintf("branch-%d", c.want-1)) {
-			t.Errorf("%d branches: got %d, truncated = %t in %d calls, %v", c.total, len(branches), truncated, calls.Load(), err)
+		if err != nil || truncated != c.truncated || calls.Load() != c.calls {
+			t.Errorf("%d branches: truncated = %t in %d calls, %v", c.total, truncated, calls.Load(), err)
+		}
+		if !slices.Equal(branches, numbered("branch-%d", c.want)) {
+			t.Errorf("%d branches: got %d %v, want the first %d once each", c.total, len(branches), branches, c.want)
 		}
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// useTransport는 GitHub로 가는 요청을 네트워크 없이 transport가 받게 한다. synctest 안에서는 실제 소켓을 기다리는
+// 동안 가짜 시계가 가지 않고 synctest.Wait도 돌아오지 않는다.
+func useTransport(t *testing.T, transport roundTripFunc) {
+	t.Helper()
+	previous := http.DefaultClient.Transport
+	http.DefaultClient.Transport = transport
+	t.Cleanup(func() { http.DefaultClient.Transport = previous })
+}
+
+// answer는 handler가 r에 보내는 응답이다.
+func answer(r *http.Request, handler http.HandlerFunc) *http.Response {
+	recorder := httptest.NewRecorder()
+	handler(recorder, r)
+	return recorder.Result()
+}
+
 // 첫 쪽 뒤의 나머지는 다섯 쪽씩 함께 읽고, 늦게 온 쪽이 있어도 순서는 그대로다.
-// 다섯 요청이 모여야 답하므로 차례로 읽으면 끝나지 않는다.
 func TestPagesAreReadTogether(t *testing.T) {
 	const pages = 10
-	var inFlight, most atomic.Int32
-	var answered sync.WaitGroup // 2쪽을 뺀 나머지
-	answered.Add(pages - 2)
-	var once sync.Once
-	together := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var mu sync.Mutex
+	waiting := map[int]chan struct{}{} // 답을 기다리는 쪽
+	useTransport(t, func(r *http.Request) (*http.Response, error) {
 		number, _ := strconv.Atoi(r.URL.Query().Get("page"))
-		if number == 1 {
-			w.Header().Set("Link", pageLink(1, pages))
-		} else {
-			now := inFlight.Add(1)
-			defer inFlight.Add(-1)
-			for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
-			}
-			if now == 5 {
-				once.Do(func() { time.AfterFunc(100*time.Millisecond, func() { close(together) }) }) // 여섯 번째 요청이 있으면 그동안 온다
-			}
+		if number > 1 {
+			release := make(chan struct{})
+			mu.Lock()
+			waiting[number] = release
+			mu.Unlock()
 			select {
-			case <-together:
+			case <-release:
 			case <-r.Context().Done():
-				return
-			}
-			if number == 2 { // 가장 늦게 온다
-				answered.Wait()
-			} else {
-				defer answered.Done()
+				return nil, r.Context().Err()
 			}
 		}
-		reply(200, jsonType, `[`+items(`{"name":"branch-%04d"}`, (number-1)*100, number*100)+`]`)(w, r)
-	}))
-	defer srv.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	branches, truncated, err := Login{APIURL: srv.URL}.Branches(ctx, testToken, "octo", "blog")
-	if err != nil || truncated || len(branches) != pages*100 || !slices.IsSorted(branches) {
-		t.Errorf("got %d branches, truncated = %t, sorted = %t, %v", len(branches), truncated, slices.IsSorted(branches), err)
-	}
-	if n := most.Load(); n != 5 {
-		t.Errorf("%d pages were read at once, want 5", n)
-	}
+		return answer(r, func(w http.ResponseWriter, r *http.Request) {
+			if number == 1 {
+				w.Header().Set("Link", pageLink(1, pages))
+			}
+			reply(200, jsonType, `[`+items(`{"name":"branch-%04d"}`, (number-1)*100, number*100)+`]`)(w, r)
+		}), nil
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		var branches []string
+		var truncated bool
+		var err error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			branches, truncated, err = Login{APIURL: "https://api.github.test"}.Branches(t.Context(), testToken, "octo", "blog")
+		}()
+		most := 0
+		for {
+			synctest.Wait() // 지금 보낼 수 있는 요청은 모두 왔다.
+			mu.Lock()
+			most = max(most, len(waiting))
+			// 뒤쪽부터 답하고, 2쪽은 가장 늦게 답한다.
+			next := 2
+			for number := range waiting {
+				if number > next {
+					next = number
+				}
+			}
+			release := waiting[next]
+			delete(waiting, next)
+			mu.Unlock()
+			if release == nil {
+				break
+			}
+			close(release)
+		}
+		<-done
+		if most != 5 {
+			t.Errorf("%d pages were read at once, want 5", most)
+		}
+		if err != nil || truncated || !slices.Equal(branches, numbered("branch-%04d", pages*100)) {
+			t.Errorf("got %d branches, truncated = %t, %v; want branch-0000 to branch-0999 in order", len(branches), truncated, err)
+		}
+	})
 }
 
 // 함께 읽던 가운데 쪽이 실패하면 나머지를 취소하고 그 오류를 돌려준다. 남은 쪽과 실패한 쪽을 더 부르지 않는다.
@@ -238,33 +296,32 @@ func TestInstallations(t *testing.T) {
 
 // 실패의 종류를 구분하고, 오류에는 응답 본문과 토큰이 없다. 한 번만 부르고 둘째 쪽에서 실패해도 일부를 돌려주지 않는다.
 func TestListErrors(t *testing.T) {
-	inMinutes := func(minutes int) string {
-		return strconv.FormatInt(time.Now().Add(time.Duration(minutes)*time.Minute).Unix(), 10)
-	}
 	const other = -1 // 한도, 거절, 없음이 아닌 오류
 	for _, c := range []struct {
 		name   string
 		status int
 		header map[string]string
+		reset  time.Duration // 0이 아니면 응답하는 때부터 이 시간 뒤를 X-RateLimit-Reset으로 보낸다.
 		is     error
 		retry  time.Duration // 한도 오류면 다시 할 수 있을 때까지의 시간
 	}{
-		{"unauthorized", 401, nil, ErrUnauthorized, 0},
-		{"not found", 404, nil, ErrNotFound, 0},
-		{"forbidden", 403, map[string]string{"X-RateLimit-Remaining": "4999", "X-RateLimit-Reset": inMinutes(30)}, nil, other},
-		{"server error", 502, map[string]string{"Retry-After": "30"}, nil, other},
-		{"primary limit", 403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": inMinutes(30)}, nil, 30 * time.Minute},
-		{"primary limit as 429", 429, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": inMinutes(30)}, nil, 30 * time.Minute},
-		{"limit already reset", 403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": inMinutes(-5)}, nil, time.Second},
-		{"limit without reset", 403, map[string]string{"X-RateLimit-Remaining": "0"}, nil, time.Minute},
-		{"secondary limit", 403, map[string]string{"Retry-After": "90", "X-RateLimit-Remaining": "4000", "X-RateLimit-Reset": inMinutes(30)}, nil, 90 * time.Second},
-		{"both", 429, map[string]string{"Retry-After": "90", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": inMinutes(30)}, nil, 90 * time.Second},
-		{"429 without headers", 429, map[string]string{"X-RateLimit-Remaining": "4000", "X-RateLimit-Reset": inMinutes(30)}, nil, time.Minute},
-		{"unreadable retry-after", 429, map[string]string{"Retry-After": "soon"}, nil, time.Minute},
-		{"not JSON", 200, nil, nil, other},
+		{"unauthorized", 401, nil, 0, ErrUnauthorized, 0},
+		{"not found", 404, nil, 0, ErrNotFound, 0},
+		{"forbidden", 403, map[string]string{"X-RateLimit-Remaining": "4999"}, 30 * time.Minute, nil, other},
+		{"server error", 502, map[string]string{"Retry-After": "30"}, 0, nil, other},
+		{"primary limit", 403, map[string]string{"X-RateLimit-Remaining": "0"}, 30 * time.Minute, nil, 30 * time.Minute},
+		{"primary limit as 429", 429, map[string]string{"X-RateLimit-Remaining": "0"}, 30 * time.Minute, nil, 30 * time.Minute},
+		{"limit already reset", 403, map[string]string{"X-RateLimit-Remaining": "0"}, -5 * time.Minute, nil, time.Second},
+		{"limit without reset", 403, map[string]string{"X-RateLimit-Remaining": "0"}, 0, nil, time.Minute},
+		{"secondary limit", 403, map[string]string{"Retry-After": "90", "X-RateLimit-Remaining": "4000"}, 30 * time.Minute, nil, 90 * time.Second},
+		{"both", 429, map[string]string{"Retry-After": "90", "X-RateLimit-Remaining": "0"}, 30 * time.Minute, nil, 90 * time.Second},
+		{"429 without headers", 429, map[string]string{"X-RateLimit-Remaining": "4000"}, 30 * time.Minute, nil, time.Minute},
+		{"unreadable retry-after", 429, map[string]string{"Retry-After": "soon"}, 0, nil, time.Minute},
+		{"not JSON", 200, nil, 0, nil, other},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var calls int
+			var reset, answered time.Time
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if r.URL.Query().Get("page") == "1" {
@@ -275,10 +332,16 @@ func TestListErrors(t *testing.T) {
 				for key, value := range c.header {
 					w.Header().Set(key, value)
 				}
+				if c.reset != 0 {
+					answered = time.Now()
+					reset = time.Unix(answered.Add(c.reset).Unix(), 0)
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+				}
 				reply(c.status, jsonType, "leaked-body "+testToken)(w, r)
 			}))
 			defer srv.Close()
 			branches, _, err := Login{APIURL: srv.URL}.Branches(t.Context(), testToken, "octo", "blog")
+			returned := time.Now()
 			if err == nil || branches != nil || calls != 2 {
 				t.Fatalf("branches = %v, %v after %d calls, want an error after 2", branches, err, calls)
 			}
@@ -289,8 +352,14 @@ func TestListErrors(t *testing.T) {
 			if errors.As(err, &limited) != (c.retry > 0) {
 				t.Fatalf("error = %v, want a rate limit = %t", err, c.retry > 0)
 			}
-			if limited != nil && (limited.RetryAfter > c.retry || limited.RetryAfter < c.retry-5*time.Second) {
-				t.Errorf("retry after %s, want %s", limited.RetryAfter, c.retry)
+			if limited != nil {
+				least, most := c.retry, c.retry
+				if c.retry == c.reset { // reset까지의 시간은 응답을 보낸 때와 호출이 끝난 때 사이에 정해진다.
+					least, most = reset.Sub(returned), reset.Sub(answered)
+				}
+				if limited.RetryAfter < least || limited.RetryAfter > most {
+					t.Errorf("retry after %s, want %s to %s", limited.RetryAfter, least, most)
+				}
 			}
 			if strings.Contains(err.Error(), "leaked-body") || strings.Contains(err.Error(), testToken) {
 				t.Errorf("the error shows the response or the token: %v", err)
@@ -312,7 +381,7 @@ func TestListTimeout(t *testing.T) {
 func TestReadAppSource(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer user" {
-			t.Error("token")
+			t.Errorf("%s: Authorization is not the user's token", r.URL.Path)
 		}
 		switch r.URL.Path {
 		case "/repos/o/r":
@@ -320,11 +389,12 @@ func TestReadAppSource(t *testing.T) {
 		case "/repos/o/r/branches/feature/x":
 			fmt.Fprint(w, `{"commit":{"sha":"abc"}}`)
 		case "/repos/o/r/contents/Dockerfile":
-			if r.URL.Query().Get("ref") != "abc" {
-				t.Error("ref")
+			if ref := r.URL.Query().Get("ref"); ref != "abc" {
+				t.Errorf("%s: ref = %q, want the branch head abc", r.URL.Path, ref)
 			}
 			fmt.Fprint(w, `{"type":"file"}`)
 		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	}))

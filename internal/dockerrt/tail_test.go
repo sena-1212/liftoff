@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,11 +15,18 @@ import (
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
+// 출력이 커져도 보관하는 양은 같고 실패 이유에는 출력의 끝이 남는다(app-isolation-limits 완료 기준 12).
+// 버퍼는 밖에서 보이지 않으므로 실패하는 명령 하나를 돌리는 동안 이 프로세스가 할당한 양을 두 출력량에서 비교한다.
 func TestBuilderRunReportsTailFromBothStreams(t *testing.T) {
+	allocated := map[int]uint64{}
 	for _, size := range []int{1 << 10, 10 << 20} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
 			t.Setenv("LIFTOFF_TEST_CHILD_OUTPUT_BYTES", strconv.Itoa(size))
-			err := (&Builder{}).run(t.Context(), 10*time.Second, "test build", "", os.Args[0], "-test.run=^TestTailOutputChild$")
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			err := (&Builder{}).run(t.Context(), time.Minute, "test build", "", os.Args[0], "-test.run=^TestTailOutputChild$")
+			runtime.ReadMemStats(&after)
+			allocated[size] = after.TotalAlloc - before.TotalAlloc
 			var failure *deploy.Failure
 			if !errors.As(err, &failure) || !strings.HasSuffix(failure.Reason, "stdout-end\nstderr-end") {
 				t.Fatalf("run() = %v, want failure with both end markers", err)
@@ -27,6 +35,10 @@ func TestBuilderRunReportsTailFromBothStreams(t *testing.T) {
 				t.Errorf("failure reason is %d bytes", len(failure.Reason))
 			}
 		})
+	}
+	// 출력은 두 흐름을 합해 2KiB와 20MiB다. 다 보관하면 그 차이가 할당량에 그대로 나타난다.
+	if small, large := allocated[1<<10], allocated[10<<20]; large > small+1<<20 {
+		t.Errorf("allocated %d bytes for 10MiB of output and %d for 1KiB; the output buffer must not grow", large, small)
 	}
 }
 
@@ -49,7 +61,7 @@ func TestTailOutputChild(t *testing.T) {
 	os.Exit(1)
 }
 
-func TestOutputTailCapacityAndUTF8Boundary(t *testing.T) {
+func TestOutputTailKeepsEndOnUTF8Boundary(t *testing.T) {
 	for _, size := range []int{1 << 10, 10 << 20} {
 		var tail outputTail
 		chunk := bytes.Repeat([]byte("a"), 1024)

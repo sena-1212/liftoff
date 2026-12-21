@@ -117,12 +117,14 @@ func TestFlowFailures(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			builder := &deploytest.FakeBuilder{Err: tt.builderErr}
-			runtime := &deploytest.FakeRuntime{StartErr: tt.startErr}
-			proxy := &deploytest.FakeProxy{Err: tt.proxyErr}
+			runtime := &deploytest.FakeRuntime{}
+			proxy := &deploytest.FakeProxy{}
 			rec := &deploytest.MemoryRecorder{}
+			// 직전 배포가 서비스 중인 상태를 만든 뒤에 오류를 넣는다.
 			runtime.Start(context.Background(), deploy.ContainerSpec{Name: "liftoff-blog-6"})
-			runtime.StartErr = tt.startErr
+			proxy.Switch(context.Background(), deploy.SwitchRequest{AppName: "blog", Containers: []string{"liftoff-blog-6"}})
 			proxy.Switch(context.Background(), deploy.SwitchRequest{AppName: "other", Containers: []string{"x"}})
+			runtime.StartErr, proxy.Err = tt.startErr, tt.proxyErr
 			job := testJob()
 			job.PreviousContainers = []string{"liftoff-blog-6"}
 
@@ -139,8 +141,11 @@ func TestFlowFailures(t *testing.T) {
 			if _, ok := containers["liftoff-blog-6"]; !ok || len(containers) != 1 {
 				t.Fatalf("containers = %v, want only the previous one", containers)
 			}
-			if got := proxy.Targets("blog"); len(got) != 0 {
-				t.Fatalf("proxy target changed to %q", got)
+			if got := proxy.Targets("blog"); !reflect.DeepEqual(got, []string{"liftoff-blog-6"}) {
+				t.Fatalf("proxy targets of blog = %q, want the previous container", got)
+			}
+			if got := proxy.Targets("other"); !reflect.DeepEqual(got, []string{"x"}) {
+				t.Fatalf("proxy targets of the other app = %q", got)
 			}
 			if last, ok := rec.Last(); !ok || last.Outcome != deploy.Failed || last.Stage != tt.wantStage {
 				t.Fatalf("recorded = %+v, %v", last, ok)

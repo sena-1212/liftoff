@@ -134,7 +134,7 @@ func TestAppNetworksAndRemovalOfAVanishedNetwork(t *testing.T) {
 func TestAppImages(t *testing.T) {
 	const labels = `"Labels":{"dev.liftoff.app-id":"42","dev.liftoff.app":"blog"}`
 	removed := map[string]bool{}
-	var deletes []string
+	untagged := map[string]bool{}
 	cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
 		case "GET /images/json":
@@ -166,11 +166,16 @@ func TestAppImages(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			deletes = append(deletes, ref)
 			switch ref {
 			case "liftoff-blog:7-aaaa0001", "reg/blog@sha256:serving":
+				untagged[ref] = true
 				fmt.Fprintf(w, `[{"Untagged":%q}]`, ref)
 			case "sha256:serving", "sha256:old":
+				// 태그와 다이제스트가 남은 이미지는 Docker가 ID로 지워 주지 않는다.
+				if ref == "sha256:serving" && (!untagged["liftoff-blog:7-aaaa0001"] || !untagged["reg/blog@sha256:serving"]) {
+					http.Error(w, `{"message":"image is referenced in multiple repositories"}`, http.StatusConflict)
+					return
+				}
 				removed[ref] = true
 				fmt.Fprintf(w, `[{"Deleted":%q}]`, ref)
 			default:
@@ -180,18 +185,24 @@ func TestAppImages(t *testing.T) {
 		}
 	})
 	r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.DiscardHandler))
-	if got, err := r.AppImages(t.Context(), 42, "blog"); err != nil || !slices.Equal(got, []string{"sha256:serving", "sha256:old", "sha256:in-use", "sha256:operator"}) {
-		t.Fatalf("AppImages() = %v, %v", got, err)
+	images := func() []string {
+		t.Helper()
+		got, err := r.AppImages(t.Context(), 42, "blog")
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		return got
+	}
+	if got := images(); !slices.Equal(got, []string{"sha256:in-use", "sha256:old", "sha256:operator", "sha256:serving"}) {
+		t.Fatalf("AppImages() = %v", got)
 	}
 	if err := r.RemoveAppImages(t.Context(), 42, "blog"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"liftoff-blog:7-aaaa0001", "reg/blog@sha256:serving", "sha256:serving", "sha256:old"}; !slices.Equal(deletes, want) {
-		t.Fatalf("deletions = %v, want %v", deletes, want)
-	}
 	// 컨테이너가 아직 쓰는 이미지는 남은 것으로 알린다. 서버는 컨테이너가 지워진 뒤 다시 보낸다.
-	if got, err := r.AppImages(t.Context(), 42, "blog"); err != nil || !slices.Equal(got, []string{"sha256:in-use", "sha256:operator"}) {
-		t.Fatalf("AppImages() after removal = %v, %v", got, err)
+	if got := images(); !slices.Equal(got, []string{"sha256:in-use", "sha256:operator"}) {
+		t.Fatalf("AppImages() after removal = %v", got)
 	}
 	// 다시 지워도 성공이다.
 	if err := r.RemoveAppImages(t.Context(), 42, "blog"); err != nil {
