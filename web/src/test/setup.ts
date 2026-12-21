@@ -23,6 +23,8 @@ afterEach(() => {
   cleanup();
   // 시험이 실패해 중간에 멈춰도 다음 시험에 남지 않게 한다.
   vi.restoreAllMocks();
+  // 가짜 시계에 예약된 채 버리면, 전역 상태를 두는 라이브러리(화면 알림)가 다음 시험에서 멈춘다.
+  if (vi.isFakeTimers()) vi.runOnlyPendingTimers();
   vi.useRealTimers();
   focusManager.setEventListener(() => undefined);
   onlineManager.setOnline(true);
