@@ -8,7 +8,7 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { type UseQueryResult, useIsMutating, useQuery } from '@tanstack/react-query';
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
-import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
 import {
   ApiError,
   type Branches,
@@ -23,6 +23,7 @@ import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
+import { formatTime, isExhausted } from '../deploymentText';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import { appsQuery, installationsQuery, meQuery, repositoriesQuery } from '../queries';
 import css from './NewApp.module.css';
@@ -64,6 +65,7 @@ export function NewApp() {
 function Source({ me }: { me: Me }) {
   const notice = useArrival();
   const installations = useQuery(installationsQuery);
+  const usage = useQuery(appsQuery).data?.usage;
   const list = installations.data?.installations;
   const [account, chooseAccount] = useAccount(list);
   const [repositoryId, setRepositoryId] = useState<number>();
@@ -89,10 +91,22 @@ function Source({ me }: { me: Me }) {
   return (
     <AppFrame me={me} title="저장소 가져오기">
       <title>저장소 가져오기 | Liftoff</title>
-      <p className={css.about}>배포할 GitHub 저장소와 브랜치를 선택해 주세요.</p>
+      {/* 빌드할 시간이 없으면 만들 수 없으므로, 저장소를 고르게 하지 않는다. */}
+      {!(usage && isExhausted(usage)) && (
+        <p className={css.about}>배포할 GitHub 저장소와 브랜치를 선택해 주세요.</p>
+      )}
       <div className={css.panel} ref={panel} tabIndex={-1}>
         {notice}
-        {needsReconnect ? (
+        {usage && isExhausted(usage) ? (
+          <div role="status">
+            <Banner
+              status="warning"
+              title="이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다"
+              description={`${formatTime(usage.reset_at)}에 초기화됩니다.`}
+              endContent={<Button label="앱 목록으로" size="sm" as={Link} href="/" />}
+            />
+          </div>
+        ) : needsReconnect ? (
           <Reconnect />
         ) : (
           <>
@@ -469,6 +483,13 @@ function explainCreate(
         title: limit ? `앱은 ${limit}개까지 만들 수 있습니다` : '만들 수 있는 앱 수를 넘었습니다',
         description: '더 만들려면 관리자에게 문의해 주세요.',
       };
+    case 'build_minutes_exhausted': {
+      const at = error instanceof ApiError ? error.retryAt : undefined;
+      return {
+        title: '이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다',
+        description: at && `${formatTime(at.toISOString())}에 초기화됩니다.`,
+      };
+    }
     case 'repository_not_found':
       return { title: '저장소에 접근할 수 없습니다', description: '다른 저장소를 선택해 주세요.' };
     case 'branch_not_found':

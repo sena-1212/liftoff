@@ -1,0 +1,133 @@
+.screen {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-4);
+  max-width: 880px;
+  margin-top: var(--spacing-3);
+}
+
+.stale {
+  margin-block: var(--spacing-3);
+}
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2) var(--spacing-4);
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-4);
+  min-width: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.links li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.links svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--lift-icon);
+}
+
+/* 좁으면 다음 줄로 내려간다. */
+.deploy {
+  margin-inline-start: auto;
+}
+
+.card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-3);
+  padding: var(--spacing-4) var(--spacing-5);
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.head {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+}
+
+.head h2 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.rows {
+  display: grid;
+  gap: var(--spacing-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.rows > div {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: var(--spacing-3);
+}
+
+.rows dt {
+  color: var(--color-text-secondary);
+}
+
+.commit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-1) var(--spacing-2);
+}
+
+.commit code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.message {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.none {
+  color: var(--color-text-secondary);
+}
+
+.loading {
+  animation: appear 200ms 300ms both;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .card {
+    padding-inline: var(--spacing-4);
+  }
+}

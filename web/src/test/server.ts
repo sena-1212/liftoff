@@ -3,12 +3,14 @@ import type {
   AdminApp,
   App,
   Branches,
+  Deployment,
   Installation,
   Me,
   NewApp,
   Repositories,
   Repository,
   Status,
+  Usage,
   User,
 } from '../api';
 
@@ -46,6 +48,8 @@ export class FakeServer {
   /** 관리 화면의 모든 사용자 앱. */
   adminApps: AdminApp[] = [];
   appLimit = 3;
+  deployLatestEnabled = true;
+  usage: Usage = { used_minutes: 12, limit_minutes: 200, reset_at: RESET_AT };
   /** 보낸 앱 만들기 요청의 본문. */
   posted: NewApp[] = [];
   requests: string[] = [];
@@ -91,6 +95,9 @@ export class FakeServer {
     }
     if (key.startsWith('GET /api/github/')) return this.github(url.pathname);
     if (key.startsWith('GET /api/apps/')) return this.appReply(url.pathname.split('/').pop() ?? '');
+    const [, deployed, source] =
+      key.match(/^POST \/api\/apps\/([^/]+)\/deployments(?:\/(\d+)\/redeploy)?$/) ?? [];
+    if (deployed) return this.deployReply(decodeURIComponent(deployed), source, url);
     if (key.startsWith('DELETE /api/apps/')) {
       return this.deleteReply(decodeURIComponent(url.pathname.split('/').pop() ?? ''), url);
     }
@@ -124,6 +131,44 @@ export class FakeServer {
   /** 승인이 취소된 사용자도 자기 앱을 보고 삭제할 수 있다. */
   private isOwner() {
     return this.me?.status === 'approved' || this.me?.status === 'revoked';
+  }
+
+  /** 사용자의 배포 요청. 접수하면 대기 기록이 마지막 배포가 된다. */
+  private deployReply(name: string, source: string | undefined, url: URL): Reply {
+    if (this.me?.status !== 'approved' && !this.me?.admin) return error(403, 'approval_required');
+    const found = this.apps.find((each) => each.name === name);
+    if (!found || String(found.id) !== url.searchParams.get('id'))
+      return error(404, 'app_not_found');
+    if (!source && !this.deployLatestEnabled) return error(503, 'deploy_latest_disabled');
+    if (found.state === 'taking_down' || found.state === 'down')
+      return error(409, 'app_taken_down');
+    if (found.state === 'deleting') return error(409, 'app_deleting');
+    if (this.usage.used_minutes >= this.usage.limit_minutes) return this.exhausted();
+    const last = found.last_deployment;
+    if (source && !(last && String(last.id) === source && last.redeployable))
+      return error(409, 'not_redeployable');
+    found.last_deployment = deployment({
+      trigger: source ? 'redeploy' : 'deploy_latest',
+      status: 'queued',
+      commit_sha: source ? (last?.commit_sha ?? '') : '',
+      started_at: null,
+      finished_at: null,
+      redeployable: false,
+    });
+    return { status: 202, body: { deployment_id: found.last_deployment.id } };
+  }
+
+  private exhausted(): Reply {
+    const seconds = Math.ceil((Date.parse(this.usage.reset_at) - Date.now()) / 1000);
+    return {
+      ...error(429, 'build_minutes_exhausted'),
+      headers: { 'Retry-After': String(Math.max(1, seconds)) },
+    };
+  }
+
+  /** 목록과 상세 응답에 앱과 함께 담는 값. */
+  context() {
+    return { deploy_latest_enabled: this.deployLatestEnabled, usage: this.usage };
   }
 
   private deleteReply(name: string, url: URL): Reply {
@@ -175,20 +220,33 @@ export class FakeServer {
   private appReply(name: string): Reply {
     if (!this.isOwner()) return error(403, 'approval_required');
     const found = this.apps.find((each) => each.name === name);
-    return found ? { status: 200, body: found } : error(404, 'app_not_found');
+    return found
+      ? { status: 200, body: { ...found, ...this.context() } }
+      : error(404, 'app_not_found');
   }
 
   private appsReply(sent: NewApp | undefined): Reply {
     const { apps, appLimit: limit } = this;
-    if (!sent && this.isOwner()) return { status: 200, body: { apps, limit, count: apps.length } };
+    const list = { apps, limit, count: apps.length, ...this.context() };
+    if (!sent && this.isOwner()) return { status: 200, body: list };
     if (this.me?.status !== 'approved') return error(403, 'approval_required');
-    if (!sent) return { status: 200, body: { apps, limit, count: apps.length } };
+    if (!sent) return { status: 200, body: list };
     if (!/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(sent.name)) return error(400, 'invalid_name');
     if (apps.some(({ name }) => name === sent.name)) return error(409, 'name_taken');
     if (apps.length >= limit) return error(409, 'app_limit_reached');
+    if (this.usage.used_minutes >= this.usage.limit_minutes) return this.exhausted();
     const created = app(sent.name, `${sent.owner}/${sent.repo}`, sent.branch, {
       serving: false,
-      last_deployment: { status: 'queued', commit_sha: 'f00dbabe12', created_at: NOW },
+      serving_version: null,
+      service_state: 'none',
+      last_deployment: deployment({
+        trigger: 'app_create',
+        status: 'queued',
+        commit_sha: 'f00dbabe12',
+        started_at: null,
+        finished_at: null,
+        redeployable: false,
+      }),
     });
     apps.push(created);
     return { status: 201, body: created };
@@ -231,8 +289,28 @@ export function repository(id: number, fullName: string, isPrivate = false): Rep
 }
 
 const NOW = '2026-12-18T06:21:00Z';
+// 2027년 1월 1일 0시(한국 시간).
+export const RESET_AT = '2026-12-31T15:00:00Z';
 
 let nextAppId = 1;
+let nextDeploymentId = 1;
+
+/** 끝난 배포 기록. 시험이 보려는 값만 바꾼다. */
+export function deployment(more: Partial<Deployment> = {}): Deployment {
+  return {
+    id: nextDeploymentId++,
+    trigger: 'push',
+    status: 'succeeded',
+    commit_sha: '3f9c1ab2d4e',
+    commit_message: '첫 화면 문구 수정',
+    created_at: NOW,
+    started_at: NOW,
+    finished_at: NOW,
+    reason: null,
+    redeployable: true,
+    ...more,
+  };
+}
 
 export function app(name: string, fullName: string, branch = 'main', more: Partial<App> = {}): App {
   return {
@@ -246,7 +324,13 @@ export function app(name: string, fullName: string, branch = 'main', more: Parti
     port: 8080,
     health_path: '/',
     serving: true,
-    last_deployment: { status: 'succeeded', commit_sha: '3f9c1ab2d4e', created_at: NOW },
+    serving_version: {
+      commit_sha: '3f9c1ab2d4e',
+      commit_message: '첫 화면 문구 수정',
+      started_at: NOW,
+    },
+    service_state: 'serving',
+    last_deployment: deployment(),
     access: { lost: false },
     ...more,
   };

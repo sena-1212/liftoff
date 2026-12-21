@@ -6,13 +6,15 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useQuery } from '@tanstack/react-query';
 import { lazy, type RefObject, Suspense, useState } from 'react';
 import { Link } from 'react-router';
-import type { App, DeploymentStatus, Me } from '../api';
+import type { App, Me, Usage } from '../api';
 import { AppExample } from '../components/AppExample';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
+import { BuildUsage } from '../components/BuildUsage';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { StatusText } from '../components/StatusText';
+import { formatTime, reasonText, STATUS } from '../deploymentText';
 import { usePrefetchSource } from '../githubSource';
 import { appsQuery } from '../queries';
 import css from './Home.module.css';
@@ -66,6 +68,7 @@ export function Home({ me, titleRef }: HomeProps) {
           // 삭제한 앱의 카드와 메뉴는 사라지므로, 남는 화면 제목으로 초점을 옮긴다.
           onDeleted={() => titleRef.current?.focus()}
           isRevoked={isRevoked}
+          usage={apps.data.usage}
         />
       ) : (
         <>
@@ -73,6 +76,12 @@ export function Home({ me, titleRef }: HomeProps) {
             <p className={css.about}>
               GitHub 저장소를 연결하면 push할 때마다 앱을 배포하고 접속 주소를 만듭니다.
             </p>
+          )}
+          {/* 앱을 모두 삭제했어도 이번 달에 쓴 시간은 남는다. */}
+          {apps.data && apps.data.usage.used_minutes > 0 && (
+            <div className={css.usage}>
+              <BuildUsage usage={apps.data.usage} />
+            </div>
           )}
           {apps.data ? (
             isRevoked ? (
@@ -135,9 +144,10 @@ interface AppListProps {
   /** 승인이 취소된 주인이면 새 배포가 막혀 있다. */
   isRevoked: boolean;
   onDeleted: () => void;
+  usage: Usage;
 }
 
-function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted }: AppListProps) {
+function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted, usage }: AppListProps) {
   const isFull = count >= limit;
   return (
     <>
@@ -149,6 +159,9 @@ function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted }: AppLis
           ) : (
             <ImportButton />
           ))}
+      </div>
+      <div className={css.usage}>
+        <BuildUsage usage={usage} />
       </div>
       <ul className={css.apps} aria-label="내 앱">
         {apps.map((app) => (
@@ -172,31 +185,11 @@ function ImportButton() {
   );
 }
 
-const DEPLOYMENT: Record<
-  DeploymentStatus,
-  { label: string; tone: 'ok' | 'waiting' | 'off' | 'error' }
-> = {
-  queued: { label: '대기 중', tone: 'waiting' },
-  running: { label: '배포 중', tone: 'waiting' },
-  verifying: { label: '배포 중', tone: 'waiting' },
-  succeeded: { label: '성공', tone: 'ok' },
-  failed: { label: '실패', tone: 'error' },
-  skipped: { label: '변경 없음', tone: 'off' },
-  canceled: { label: '취소됨', tone: 'off' },
-};
-
 const ACCESS_LOST: Record<string, string> = {
   installation_deleted: 'GitHub에서 Liftoff 설치가 삭제되었거나 이 저장소가 빠졌습니다.',
   installation_suspended: 'GitHub에서 Liftoff 앱 설치가 정지되었습니다.',
   repository_removed: '저장소가 Liftoff 연결 목록에서 빠졌습니다.',
 };
-
-const when = new Intl.DateTimeFormat('ko-KR', {
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-});
 
 interface AppCardProps {
   app: App;
@@ -213,7 +206,8 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
   const canDelete = app.state === 'active' || app.state === 'restoring';
   // 승인이 취소됐거나 일시 중지·삭제 중이면 접근을 되찾아도 배포가 시작되지 않는다.
   const isBlocked = isRevoked || isTakenDown || app.state === 'deleting';
-  const deployment = last && DEPLOYMENT[last.status];
+  const deployment = last && STATUS[last.status];
+  const reason = last && reasonText(app, last);
   const host = app.url.replace(/^https?:\/\//, '');
   return (
     <article className={css.card} aria-labelledby={`app-${app.name}`}>
@@ -221,7 +215,9 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
         <span className={css.mark}>
           <Icon name="app" />
         </span>
-        <h2 id={`app-${app.name}`}>{app.name}</h2>
+        <h2 id={`app-${app.name}`}>
+          <Link to={`/app/${app.name}`}>{app.name}</Link>
+        </h2>
         <AppStatus app={app} />
         {canDelete && (
           <MoreMenu
@@ -277,12 +273,13 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
         {last && deployment ? (
           <span className={css.result}>
             <StatusText tone={deployment.tone}>{deployment.label}</StatusText>
-            <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>
-            <time dateTime={last.created_at}>{when.format(new Date(last.created_at))}</time>
+            {last.commit_sha && <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>}
+            <time dateTime={last.created_at}>{formatTime(last.created_at)}</time>
           </span>
         ) : (
           <span className={css.result}>없음</span>
         )}
+        {reason && <p className={css.why}>{reason.title}</p>}
       </div>
       {wantsDelete && (
         // 삭제는 드물어서 대화상자 코드는 처음 열 때 받는다. 한 번 열면 닫는 동안에도 그대로 둔다.
@@ -299,7 +296,7 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
   );
 }
 
-function TakenDown({ reason }: { reason: string }) {
+export function TakenDown({ reason }: { reason: string }) {
   return (
     <Banner
       status="warning"
@@ -310,7 +307,7 @@ function TakenDown({ reason }: { reason: string }) {
 }
 
 /** 배포가 다른 이유로 막혀 있으면(`isBlocked`) 접근이 끊긴 사실만 알린다. 다시 연결해도 배포되지 않는다. */
-function AccessLost({ app, isBlocked }: { app: App; isBlocked: boolean }) {
+export function AccessLost({ app, isBlocked }: { app: App; isBlocked: boolean }) {
   const { reason, reconnect_url: reconnect } = app.access;
   if (reason === 'private_repository') {
     return (
