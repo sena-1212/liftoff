@@ -16,7 +16,7 @@
 - [x] 3. **e2e 층 중복 정리.** 아래 층이 같은 분기를 이미 확인하는 e2e를 지우거나 합친다(`TestHistoryShowsEveryState`, `TestResumePicksCanceledAutoButNotRedeploy`, `TestAgentOfflineQueuesWithReason`, rollback·redeploy 거절 목록, proxycheck·proxyfacts 일부). 거절 목록은 api에 "오류 → HTTP 코드" 표 시험 하나로 옮긴다. 시험 주석에 적힌 spec "기준 N"은 남는 시험으로 옮겨 적는다. 파일: `test/e2e/` 다섯 파일, `internal/api/` 시험 하나. 확인: `go vet -tags e2e ./test/e2e/`, 바뀐 파일의 `make e2e RUN=...`.
 - [x] 4. **부분집합·구현 세부 시험 정리.** 다른 시험과 완전히 겹치거나, 컴파일만으로 보장되거나, 표준 라이브러리를 다시 확인하는 시험을 지우거나 table 행으로 합친다(점검 목록의 api·store·queue limits·agent·deploy·cmd 항목). 파일: 위 `internal/api/`·`internal/store/`·`internal/queue/limits_test.go`·`internal/agent/switch_test.go`·`internal/deploy/deploy_test.go`·`cmd/` 시험. 확인: `make test`, `make lint`.
 - [x] 5. **반복 준비 코드 헬퍼.** agent의 Run 실행 틀(헬퍼 둘을 하나로), remote의 잠금 반복, dockerrt 빌더 준비를 헬퍼로 묶는다. 시험의 뜻은 바꾸지 않는다. 파일: `internal/agent/grant_test.go`, `internal/remote/` 아래 `*_test.go`, `internal/dockerrt/` 아래 `*_test.go`. 확인: `make test`, `make lint`.
-- [ ] 6. **전체 확인과 리뷰.** `make test`, `make lint`, `make e2e` 전체(한 번에 하나), 시험 줄 수 비교. 다른 회사 모델로 로컬 리뷰를 받고 PR을 올린다. 확인: 위 명령의 결과.
+- [x] 6. **전체 확인과 리뷰.** `make test`, `make lint`, `make e2e` 전체(한 번에 하나), 시험 줄 수 비교. 다른 회사 모델로 로컬 리뷰를 받고 PR을 올린다. 확인: 위 명령의 결과.
 
 ## 테스트
 | 완료 기준 | 확인 |

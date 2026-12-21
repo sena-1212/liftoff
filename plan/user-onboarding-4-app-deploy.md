@@ -5,7 +5,7 @@
 ## Context
 3단위까지 승인된 사용자는 저장소와 브랜치를 고를 수만 있다. 이번 단위에서는 고른 저장소로 앱을 만들고, GitHub App 웹훅으로 push를 받아 자동 배포한다. 첫 화면에서는 내 앱의 주소와 배포 결과를 본다.
 - 배포 흐름은 그대로 쓰고 앱 주인, App 웹훅, 빌드 직전 확인을 더한다.
-- 운영자 앱과 운영자 API, 기존 웹훅은 그대로 둔다.
+- 토큰으로 등록한 앱과 토큰 API, 기존 웹훅은 그대로 둔다.
 
 ## 바뀌는 파일
 경로 앞에 `liftoff-infra/`가 없으면 `liftoff`의 파일이다.
@@ -50,7 +50,7 @@ e2e
 - [x] 1. **스키마와 저장.**
   - 마이그레이션 `0014_user_apps.sql`
     - `apps`에 열을 더한다:
-      - 앱 주인과 저장소: `owner_id`(users 참조, 운영자 앱은 NULL), `github_repo_id`, `github_installation_id`, `repo_full_name`
+      - 앱 주인과 저장소: `owner_id`(users 참조, 토큰으로 등록한 앱은 NULL), `github_repo_id`, `github_installation_id`, `repo_full_name`
       - 접근 상태: `access_lost_reason`(NULL이면 정상), `access_checked_at`(결과를 낸 확인의 시작 시각)
       - 다시 확인 요청: `access_check_requested_at`, `access_check_after`(재시도 시각), `access_check_lease_until`
       - 색인: `(github_repo_id, branch)`, `(owner_id)`
@@ -60,7 +60,7 @@ e2e
     - 앱과 첫 배포(`deploy_latest`)를 넣는다. 이름이 겹치면 지금처럼 UNIQUE 위반을 `ErrNameTaken`으로 바꾼다.
   - 앱 조회 `ListUserApps(owner)`와 `UserAppByName(owner, name)`은 앱마다 서비스 중인 배포와 마지막 배포를 함께 읽는다.
   - 자동 배포 `CreateAutoDeployments`가 앱을 찾는 조건:
-    - 운영자 웹훅: `owner_id IS NULL AND repo_key`
+    - 저장소별 웹훅: `owner_id IS NULL AND repo_key`
     - App 웹훅: `owner_id IS NOT NULL AND github_repo_id`
     - push의 저장소 이름·주소·설치 ID로 앱을 고치지 않는다. 늦게 온 push가 옛 이름을 되돌릴 수 있어서다. 이 값들은 빌드 전 확인이 GitHub에서 읽은 현재 값으로 고친다(5번).
   - 접근 확인 요청과 처리
@@ -72,7 +72,7 @@ e2e
   - 파일: `internal/store/migrations/0014_user_apps.sql`, `internal/store/apps.go`, `internal/store/deployments.go`, `internal/store/users.go`, `internal/store/*_test.go`, `internal/api/users.go`, `internal/api/session.go`
   - 확인: `make test PKG=./internal/store/` 시험 다섯 가지
     - 두 연결에서 같은 이름이나 상한을 넘는 요청을 동시에 넣으면 하나만 성공한다.
-    - 운영자 앱과 사용자 앱이 서로의 웹훅에 잡히지 않는다.
+    - 토큰으로 등록한 앱과 사용자 앱이 서로의 웹훅에 잡히지 않는다.
     - 이름을 바꾼 저장소는 ID로 찾고, 옛 이름을 쓰는 다른 저장소는 무시한다.
     - 접근 확인 차례는 한 서버만 잡는다.
     - 늦게 끝난 확인이 새 요청을 지우거나 더 새 결과를 덮지 않는다.
@@ -102,7 +102,7 @@ e2e
        사용자 토큰으로 조회한 설치 목록에 이 ID가 없으면 404 `repository_not_found`로 거절한다.
     5. 저장한다.
   - GitHub 오류는 3단위의 `githubError`(409·429·503)를 그대로 쓴다.
-  - 기본값: 포트 8080, 경로 `/`. 운영자 API의 기본값은 바꾸지 않는다.
+  - 기본값: 포트 8080, 경로 `/`. 토큰 API의 기본값은 바꾸지 않는다.
   - 앱 목록 응답에는 사용자 앱의 상한과 지금 앱 수를 함께 담는다. 상한은 `LIFTOFF_USER_APP_LIMIT`(기본 3)다.
   - 파일: `internal/api/userapps.go`, `internal/api/userapps_test.go`, `internal/api/api.go`
   - 확인: `make test PKG=./internal/api/`(아래 `API 계약`의 상태별 시험)
@@ -110,7 +110,7 @@ e2e
     - 서버 두 개에서 같은 이름과 상한
     - 생성 중 GitHub 오류가 나면 앱과 배포가 생기지 않는다.
 - [x] 4. **App 웹훅.**
-  - 경로는 `POST /webhooks/github-app`이다. 운영자 웹훅(`/webhooks/github`) 옆에 둔다. 서명은 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`으로 검사하고, 틀리면 401이다.
+  - 경로는 `POST /webhooks/github-app`이다. 저장소별 웹훅(`/webhooks/github`) 옆에 둔다. 서명은 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`으로 검사하고, 틀리면 401이다.
   - 이벤트별 처리:
     - `push`: 브랜치 push만 받고 태그와 브랜치 삭제는 무시한다. 같은 전달 ID는 한 번만 처리하고, 배포 생성은 1번의 `CreateAutoDeployments`로 한다.
     - `installation`(deleted·suspend·unsuspend·created·new_permissions_accepted), `installation_repositories`(added·removed): 해당 설치 ID나 저장소 ID의 앱에 접근 확인을 요청한다.
@@ -122,10 +122,10 @@ e2e
     - 서버 두 개에 같은 전달
     - 다른 브랜치·태그·삭제
     - 이름 바꾼 저장소
-    - 운영자 웹훅과의 구분
+    - 저장소별 웹훅과의 구분
     - 설치 이벤트가 요청만 남기고 GitHub를 부르지 않는다.
 - [x] 5. **빌드 전 확인과 접근 확인.**
-  - `remote.Runner.Gate`(인터페이스)는 `runner.go`의 `StartNext` 바로 앞, 프록시 확인 뒤에서 부른다. 이때 차례는 잡혀 있고 배포는 아직 `queued`이며 빌드 자리도 잡지 않았다. 운영자 앱(`owner_id` NULL)은 바로 통과한다.
+  - `remote.Runner.Gate`(인터페이스)는 `runner.go`의 `StartNext` 바로 앞, 프록시 확인 뒤에서 부른다. 이때 차례는 잡혀 있고 배포는 아직 `queued`이며 빌드 자리도 잡지 않았다. 토큰으로 등록한 앱(`owner_id` NULL)은 바로 통과한다.
   - 사용자 앱은 아래 순서로 판단한다.
     1. 주인 승인: `EffectiveStatus`가 승인이 아니면 `failed`(단계 `check`, 이유 승인 취소)다.
     2. `appaccess.Check`로 설치, 저장소, 비공개 여부를 확인한다.
@@ -154,7 +154,7 @@ e2e
     - 역순 push에서 최신 커밋만 배포된다.
     - 사용자 토큰 없이 동작한다.
 - [x] 6. **`PORT`와 설정.**
-  - `deploy.ContainerSpec`에 `Port`를 더하고 `dockerrt`가 `PORT=<port>`를 넣는다. 운영자 앱도 저장된 포트가 들어가므로 동작이 같다.
+  - `deploy.ContainerSpec`에 `Port`를 더하고 `dockerrt`가 `PORT=<port>`를 넣는다. 토큰으로 등록한 앱도 저장된 포트가 들어가므로 동작이 같다.
   - 옛 에이전트는 이 필드를 무시해 앱이 준비 확인에서 실패한다. 그래서 운영 적용은 에이전트를 먼저 올린다(8번).
   - 서버 설정
     - 필수 두 개: `LIFTOFF_GITHUB_APP_PRIVATE_KEY`(base64로 쓴 PEM, `encryptionKey`와 같은 방식), `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`.
@@ -185,7 +185,7 @@ e2e
     - 1440px·390px·320px에서 라이트와 다크를 캡처한다.
 - [x] 8. **문서, 실제 확인, 리뷰, 운영 적용.**
   - 문서
-    - `docs/design.md`: 사용자 앱과 운영자 앱의 구분, 웹훅은 알림으로만 쓰고 상태는 GitHub에서 다시 읽음, 빌드 직전 확인.
+    - `docs/design.md`: 사용자 앱과 토큰으로 등록한 앱의 구분, 웹훅은 알림으로만 쓰고 상태는 GitHub에서 다시 읽음, 빌드 직전 확인.
     - `docs/operations.md`: 새 설정, App 웹훅 설정, 개발용 웹훅 전달(smee.io, GitHub 문서의 방법).
   - 사용자가 개발용 App을 설정한다.
     - 웹훅을 켜고 smee 주소와 비밀값을 넣는다. Push 이벤트를 구독한다.
@@ -196,7 +196,7 @@ e2e
   - 운영 적용은 머지 뒤에 한다. apply와 공개는 사용자 승인을 받는다.
     1. `liftoff-infra` PR: 비밀 두 개(App 개인 키, App 웹훅 비밀값)와 서버 환경 변수, 문서. 값은 사용자가 Secret Manager에 직접 넣는다.
     2. 에이전트 이미지를 먼저 적용한다. 그다음 서버 이미지를 적용한다.
-    3. 사용자가 운영용 App에서 웹훅을 켜고 Push를 구독한다. 주소는 운영자 웹훅과 같은 API 호스트의 `https://api.mainship.cloud/webhooks/github-app`이다. 저장소 권한이 Contents와 Metadata 읽기뿐인지도 확인한다.
+    3. 사용자가 운영용 App에서 웹훅을 켜고 Push를 구독한다. 주소는 저장소별 웹훅과 같은 API 호스트의 `https://api.mainship.cloud/webhooks/github-app`이다. 저장소 권한이 Contents와 Metadata 읽기뿐인지도 확인한다.
     4. 화면을 공개한다. 운영팀 계정으로 앱 생성, push 배포, 저장소 제외와 복구를 확인한다.
     5. 전체 시험과 운영 확인을 마친 뒤 `check-spec`을 돌리고, 통과하면 `units/user-onboarding.md`의 4단위를 `완료`로 바꾼다.
   - 파일: `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-4-app-deploy.md`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `liftoff-infra/docs/`, `liftoff-infra/README.md`
@@ -209,7 +209,7 @@ e2e
 | 5 같은 이름·상한 동시 요청 | `internal/store/apps_test.go`, `internal/api/userapps_test.go`(서버 두 개) |
 | 6~7 401·403·관리자·본인 앱만 | `internal/api/userapps_test.go` |
 | 8, 20, 22, 23 실제 배포·`PORT`·경로·리다이렉트·기존 버전 유지 | `test/e2e/userapps_test.go`, 기존 `TestServersDownAppKeepsServing` |
-| 9~10, 12, 14, 25 웹훅·서명·중복·이름 변경·운영자 웹훅 구분 | `internal/api/appwebhook_test.go`, `internal/store/apps_test.go`(`TestUserAppAccessAndPush`) |
+| 9~10, 12, 14, 25 웹훅·서명·중복·이름 변경·저장소별 웹훅 구분 | `internal/api/appwebhook_test.go`, `internal/store/apps_test.go`(`TestUserAppAccessAndPush`) |
 | 11 응답한 서버가 멈춰도 처리 | `internal/api/appwebhook_test.go`(접수만 하고 다른 Runner가 처리) |
 | 13 역순 push | `internal/remote/runner_test.go`, `test/e2e/userapps_test.go` |
 | 15~19, 26 빌드 전 확인·알림 누락·역순·일시 오류·토큰 없이 | `internal/remote/runner_test.go`, `internal/appaccess/*_test.go` |
@@ -232,7 +232,7 @@ e2e
 - 접근 상태는 확인을 시작한 시각이 더 늦은 결과만 남긴다. 알림 뒤 확인과 빌드 전 확인이 동시에 돌아도 옛 결과가 새 결과를 덮지 않는다.
 - App JWT의 `iss`에는 이미 있는 client ID를 쓴다. GitHub 권장이라 App ID 설정을 따로 두지 않는다.
 - 설치 토큰은 캐시하지 않는다. 배포 한 번에 GitHub 호출이 4번 정도라 App 한도(시간당 5,000)에 여유가 있다.
-- 기본 포트 8080과 경로 `/`는 사용자 앱에만 적용한다. 운영자 API의 기본값(80, `/up`)은 기존 호출을 바꾸지 않으려고 둔다.
+- 기본 포트 8080과 경로 `/`는 사용자 앱에만 적용한다. 토큰 API의 기본값(80, `/up`)은 기존 호출을 바꾸지 않으려고 둔다.
 - 컨테이너의 `PORT`는 옛 에이전트가 무시하므로, 운영 적용은 에이전트 다음에 서버 순서로 한다. 버전 확인 장치는 만들지 않는다. 지금 에이전트는 운영 VM 한 대뿐이다.
 - 마이그레이션은 열만 더하고 기본값이 NULL이나 0이라, 서버를 이전 이미지로 되돌려도 DB가 호환된다. 새 설정 두 개가 필수라서, 이 이미지는 인프라 PR 없이 운영에 올리지 않는다.
 - 범위 밖으로 남긴 것(Fable 검토 의견): 사용자별 배포 요청 수·동시 빌드 상한, HTTPS로 강제 리다이렉트하는 앱 안내, 리다이렉트를 따라간 GET의 외부 요청. 출시 준비나 6단위에서 다룬다.

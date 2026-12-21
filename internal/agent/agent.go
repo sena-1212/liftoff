@@ -141,7 +141,7 @@ type Agent struct {
 	ProxyNetworks ProxyNetworks
 	ImagePruner   ImagePruner
 	ImagePuller   ImagePuller
-	// Resources가 없으면 삭제하는 앱의 retire 명령은 실패로 답하고, 내린 앱의 retire는 남은 이미지와 네트워크를 알리지 않는다.
+	// Resources가 없으면 삭제하는 앱의 retire 명령은 실패로 답하고, 일시 중지한 앱의 retire는 남은 이미지와 네트워크를 알리지 않는다.
 	Resources   AppResources
 	MaxCommands int
 	MaxBuilds   int

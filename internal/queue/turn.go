@@ -24,9 +24,9 @@ const (
 	// 기록 d가 빌드해야 하는지. 이미지가 있는 롤백과 복원만 빌드하지 않는다. 시작(startNext), 빌드 자리 예약(StartNext),
 	// 차례 후보(readyWork), 폴링의 빌드 자리 계산(Poll)이 같은 기준을 쓰도록 이 조각을 함께 쓴다.
 	sqlNeedsBuild = `NOT (d.kind IN ('rollback', 'restore') AND COALESCE(d.image, '') <> '')`
-	// 내렸거나 삭제를 요청한 앱이다. 배포를 시작하지 않고, 일반 점검(재등록·재시작·정리)도 하지 않는다.
+	// 일시 중지했거나 삭제를 요청한 앱이다. 배포를 시작하지 않고, 일반 점검(재등록·재시작·정리)도 하지 않는다.
 	sqlRemoved = `NOT ` + store.SQLAppDeployable
-	// 시작할 기록이 있는 앱. 내리거나 삭제한 앱에서는 아무것도 시작하지 않는다(startNext와 같은 조건).
+	// 시작할 기록이 있는 앱. 일시 중지하거나 삭제한 앱에서는 아무것도 시작하지 않는다(startNext와 같은 조건).
 	sqlReadyWork = `(` + store.SQLAppDeployable + ` AND EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND ` + sqlDue + `))`
 	// startNext와 같은 순서로 첫 기록만 본다. 빌드하지 않는 기록은 빌드 자리가 없어도 시작할 수 있다.
 	sqlReadyAgentWork = `(` + store.SQLAppDeployable + ` AND COALESCE((
@@ -49,12 +49,12 @@ const (
 	sqlUnsettled = `(` + sqlHasVerifying + ` OR ` + sqlHasOpenCall + ` OR ` + sqlHasOpenRestart + `)`
 	// 점검 기한이 됐다.
 	sqlNextCheckDue = `(a.next_check_at IS NULL OR a.next_check_at <= coalesce($3::timestamptz, now()))`
-	// 내림·삭제를 실제 상태에 맞출 때가 된 앱: 경로와 컨테이너를 지운 것을 아직 확인하지 못했거나, 삭제의 정리가 남았거나,
-	// 내린 앱을 다시 맞출 점검 기한이 됐다. 내린 앱은 지운 것을 확인한 뒤에도 점검 주기마다 다시 본다.
+	// 일시 중지·삭제를 실제 상태에 맞출 때가 된 앱: 경로와 컨테이너를 지운 것을 아직 확인하지 못했거나, 삭제의 정리가 남았거나,
+	// 일시 중지한 앱을 다시 맞출 점검 기한이 됐다. 일시 중지한 앱은 지운 것을 확인한 뒤에도 점검 주기마다 다시 본다.
 	sqlOfflineDue = `(` + sqlRemoved + ` AND (a.offline_at IS NULL OR a.deleted_at IS NOT NULL OR ` + sqlNextCheckDue + `))`
 	// 점검할 것이 있는 앱: 서비스 중인 버전이 있거나, 서비스한 적이 없어도 컨테이너를 만든 기록이 있다(남은 컨테이너 정리).
 	// 점검 기한을 먼저 본다. 기한이 안 된 앱에서 배포 이력을 읽지 않게 한다(sqlPruneDue도 같다).
-	// 내리거나 삭제한 앱은 빼서, 점검이 그 앱을 다시 등록하거나 다시 시작하지 않게 한다(sqlPruneDue도 같다).
+	// 일시 중지하거나 삭제한 앱은 빼서, 점검이 그 앱을 다시 등록하거나 다시 시작하지 않게 한다(sqlPruneDue도 같다).
 	sqlCheckDue = `(` + store.SQLAppDeployable + ` AND ` + sqlNextCheckDue + `
 	                AND (a.serving_deployment_id IS NOT NULL
 	                     OR EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.container IS NOT NULL)))`
@@ -84,7 +84,7 @@ type Purpose string
 const (
 	// PurposeSettle: 중단된 작업의 결과를 확정한다. 다른 일보다 먼저 한다.
 	PurposeSettle Purpose = "settle"
-	// PurposeOffline: 내렸거나 삭제를 요청한 앱의 경로와 컨테이너를 지우고, 삭제면 남은 정리를 마친다. 내린 앱은 지운 뒤에도
+	// PurposeOffline: 일시 중지했거나 삭제를 요청한 앱의 경로와 컨테이너를 지우고, 삭제면 남은 정리를 마친다. 일시 중지한 앱은 지운 뒤에도
 	// 점검 주기마다 다시 맞춘다. 끝나면 일반 점검으로 넘어가지 않고 차례를 놓는다.
 	PurposeOffline Purpose = "offline"
 	// PurposeWork: 대기 중인 기록을 실행한다. 실행 전에 프록시를 점검한다.
@@ -119,7 +119,7 @@ type Turn struct {
 type ClaimFilter struct {
 	// Work는 배포 자리가 있는지다. 없으면 대기 중인 기록을 까닭으로 차례를 잡지 않고, 잡더라도 목적은 work가 아니다.
 	Work bool
-	// Maintenance는 확정·내림·점검·정리 자리가 있는지다. 없으면 확정할 것이 남은 앱은 고르지 않는다(확정 전에는 배포를 시작하지 않는다).
+	// Maintenance는 확정·일시 중지·점검·정리 자리가 있는지다. 없으면 확정할 것이 남은 앱은 고르지 않는다(확정 전에는 배포를 시작하지 않는다).
 	Maintenance bool
 }
 
@@ -167,7 +167,7 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 }
 
 // startNext는 차례를 잡은 앱에서 가장 오래 기다린 기록을 진행 중으로 바꾼다. 대기 중인 기록이 없으면 nil이다.
-// 내리거나 삭제한 앱에서는 복원 기록을 포함해 아무것도 시작하지 않는다.
+// 일시 중지하거나 삭제한 앱에서는 복원 기록을 포함해 아무것도 시작하지 않는다.
 func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha string) (*Job, error) {
 	job := turn.Job()
 	// 롤백과 복원은 대상 기록이 서비스했던 이미지를 갖고 있다. 다른 종류는 대기 중일 때 이미지가 없다.
@@ -215,8 +215,8 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 }
 
 // ClaimTurn은 손볼 것이 있는 앱 하나의 작업 차례를 filter의 자리 안에서 잡는다. 없으면 nil을 돌려준다.
-// 확정할 것이 있는 앱을 가장 먼저, 다음으로 내리거나 삭제할 앱, 대기 중인 기록이 있는 앱, 마지막으로 점검이나 이미지 정리
-// 때가 된 앱을 고른다. 내리거나 삭제한 앱도 확정이 먼저다. 전환을 보낸 배포의 실제 결과를 알아야 무엇을 지울지 정해진다.
+// 확정할 것이 있는 앱을 가장 먼저, 다음으로 일시 중지하거나 삭제할 앱, 대기 중인 기록이 있는 앱, 마지막으로 점검이나 이미지 정리
+// 때가 된 앱을 고른다. 일시 중지하거나 삭제한 앱도 확정이 먼저다. 전환을 보낸 배포의 실제 결과를 알아야 무엇을 지울지 정해진다.
 // 삭제가 끝난 앱은 고르지 않는다. 점검과 정리는 둘 다 점검 기한(next_check_at)에 묶여 있으므로 한 종류의 후보로 보고 기한이 오래 지난 앱부터
 // 고른다. 점검을 먼저 고르면 점검할 앱이 늘 있을 때 정리만 필요한 앱이 차례를 얻지 못한다.
 // 확정할 것이 남은 앱에서는 다른 일을 시작하지 않는다.
@@ -390,7 +390,7 @@ func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfte
 	return err
 }
 
-// DeferRemoval은 내림·삭제 정리를 마치지 못한 offline 차례를 놓고 다시 시도할 때를 정한다. 간격은 연달아 미룬 횟수마다
+// DeferRemoval은 일시 중지·삭제 정리를 마치지 못한 offline 차례를 놓고 다시 시도할 때를 정한다. 간격은 연달아 미룬 횟수마다
 // first에서 두 배씩 늘어 most에서 멈춘다. 횟수는 offline 차례를 미루지 않고 놓거나(정리를 마침) 새 요청을 받을 때만
 // 0이 된다. 그 사이의 확정 차례(허락 뒤 실패한 retire를 닫는 것)는 횟수를 그대로 둔다. 간격은 갱신하는 문장에서
 // 지금 횟수로 계산해, 차례 도중에 들어온 새 요청이 되돌린 횟수를 옛 값으로 덮지 않는다.
@@ -631,19 +631,19 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 	return tx.Commit(ctx)
 }
 
-// Removal은 앱의 내림·삭제 상태다.
+// Removal은 앱의 일시 중지·삭제 상태다.
 type Removal struct {
-	TakenDown bool // 관리자가 내렸다
+	TakenDown bool // 관리자가 일시 중지했다
 	Deleting  bool // 주인이 삭제를 요청했다
 	Offline   bool // 경로와 컨테이너를 지운 것을 확인했다(offline_at)
 }
 
-// Wanted는 그 앱을 내려 두어야 하는지다.
+// Wanted는 그 앱을 일시 중지해 두어야 하는지다.
 func (r Removal) Wanted() bool { return r.TakenDown || r.Deleting }
 
 const removalColumns = `taken_down_at IS NOT NULL, deleted_at IS NOT NULL, offline_at IS NOT NULL`
 
-// Removal은 차례를 잡은 앱의 내림·삭제 상태를 읽는다. 차례를 잡은 동안에도 풀기와 삭제 요청은 들어오므로, 지우기 전과
+// Removal은 차례를 잡은 앱의 일시 중지·삭제 상태를 읽는다. 차례를 잡은 동안에도 재개와 삭제 요청은 들어오므로, 지우기 전과
 // 지운 뒤에 다시 읽는다. 차례를 잃었으면 ErrLost다.
 func (q *Queue) Removal(ctx context.Context, turn Turn) (Removal, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
@@ -658,17 +658,17 @@ func (q *Queue) Removal(ctx context.Context, turn Turn) (Removal, error) {
 	return r, err
 }
 
-// BeginOffline은 내리거나 삭제할 앱의 경로와 컨테이너를 지우기 직전에 부른다. 서비스 중인 기록 표시를 먼저 비워,
+// BeginOffline은 일시 중지하거나 삭제할 앱의 경로와 컨테이너를 지우기 직전에 부른다. 서비스 중인 기록 표시를 먼저 비워,
 // 지우는 명령의 결과를 받지 못하고 이 서버가 멈춰도 기록이 지워진 컨테이너를 서비스 중이라고 하지 않게 한다.
-// 풀 때 다시 띄울 기록은 내리기를 접수할 때 따로 적어 두었다(restore_deployment_id). 그 사이 풀려서 내려 둘 앱이
+// 재개할 때 다시 띄울 기록은 일시 중지를 접수할 때 따로 적어 두었다(restore_deployment_id). 그 사이 재개돼서 일시 중지해 둘 앱이
 // 아니면 아무것도 바꾸지 않는다. 돌려준 상태가 Wanted일 때만 지운다. 차례를 잃었으면 ErrLost다.
 func (q *Queue) BeginOffline(ctx context.Context, turn Turn) (Removal, error) {
 	return q.recordOffline(ctx, turn, `
 		UPDATE apps a SET serving_deployment_id = NULL, proxy_mismatch = false WHERE a.id = $1 AND `+sqlRemoved, turn.AppID)
 }
 
-// MarkOffline은 경로와 컨테이너가 남아 있지 않은 것을 확인한 뒤에 부른다. 내려 둘 앱이면 확인한 시각을 적는다.
-// 처음 확인한 시각을 남기므로 다시 맞출 때 불러도 바뀌지 않는다. 지우는 동안 풀렸으면 적지 않는다. 그 앱은 대기 중인
+// MarkOffline은 경로와 컨테이너가 남아 있지 않은 것을 확인한 뒤에 부른다. 일시 중지해 둘 앱이면 확인한 시각을 적는다.
+// 처음 확인한 시각을 남기므로 다시 맞출 때 불러도 바뀌지 않는다. 지우는 동안 재개됐으면 적지 않는다. 그 앱은 대기 중인
 // 복원 기록이 다시 띄운다. 차례를 잃었으면 ErrLost다.
 func (q *Queue) MarkOffline(ctx context.Context, turn Turn) (Removal, error) {
 	return q.recordOffline(ctx, turn, `
@@ -676,7 +676,7 @@ func (q *Queue) MarkOffline(ctx context.Context, turn Turn) (Removal, error) {
 		WHERE a.id = $1 AND `+sqlRemoved, turn.AppID, q.st.Now())
 }
 
-// recordOffline은 차례를 확인한 트랜잭션에서 update(내려 둘 앱일 때만 바꾸는 문장)를 실행하고, 그 뒤의 내림·삭제 상태를 돌려준다.
+// recordOffline은 차례를 확인한 트랜잭션에서 update(일시 중지해 둘 앱일 때만 바꾸는 문장)를 실행하고, 그 뒤의 일시 중지·삭제 상태를 돌려준다.
 func (q *Queue) recordOffline(ctx context.Context, turn Turn, update string, args ...any) (Removal, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -830,7 +830,7 @@ func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
 	if err != nil {
 		return Sweep{}, err
 	}
-	// 드레인 유예는 이전 버전의 정리에만 적용한다. 앱을 내릴 때는 모든 컨테이너의 종료 대기가 필요하다.
+	// 드레인 유예는 이전 버전의 정리에만 적용한다. 앱을 일시 중지할 때는 모든 컨테이너의 종료 대기가 필요하다.
 	if later && turn.Purpose != PurposeOffline {
 		return Sweep{}, ErrSweepLater
 	}
@@ -905,7 +905,7 @@ func (q *Queue) MarkContainersRemoved(ctx context.Context, turn Turn, plan Sweep
 	return err
 }
 
-// PrunePlan은 차례를 잡은 앱의 이미지 가운데 남길 것(keep)을 정해 돌려준다: 지금 서비스 중인 이미지와 풀 때 다시 띄울
+// PrunePlan은 차례를 잡은 앱의 이미지 가운데 남길 것(keep)을 정해 돌려준다: 지금 서비스 중인 이미지와 재개할 때 다시 띄울
 // 기록(restore_deployment_id)의 이미지, 그 전에 서비스한 서로 다른 이미지 가운데 최근 것 retain개(그 이미지를 쓴 기록이
 // 마지막으로 끝난 때 기준), 대기·진행·확인 중인 기록이 쓰는 이미지.
 // 서비스한 적이 있는데 남기지 않는 이미지는 같은 트랜잭션에서 롤백할 수 없는 이미지(retired_images)로 적는다.

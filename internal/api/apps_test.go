@@ -279,7 +279,7 @@ func TestOperatorAppID(t *testing.T) {
 	}
 }
 
-// finishDelete는 Runner가 하듯 삭제를 요청한 앱을 내리는 차례를 잡아, 경로와 컨테이너를 지운 것으로 적고 삭제를 끝낸다.
+// finishDelete는 Runner가 하듯 삭제를 요청한 앱을 일시 중지하는 차례를 잡아, 경로와 컨테이너를 지운 것으로 적고 삭제를 끝낸다.
 func finishDelete(t *testing.T, q *queue.Queue, appID int64) {
 	t.Helper()
 	ctx := t.Context()

@@ -21,10 +21,10 @@ var (
 	ErrVerifying          = errors.New("queue: the outcome of a deployment is being verified")
 	ErrImageNotRetained   = errors.New("queue: the image of the deployment is no longer kept for rollbacks")
 
-	// 내림·삭제와 겹쳐 거절하는 까닭. 배포·롤백 요청(토큰 API 포함)과 내리기·풀기·삭제가 함께 쓴다.
+	// 일시 중지·삭제와 겹쳐 거절하는 까닭. 배포·롤백 요청(토큰 API 포함)과 일시 중지·재개·삭제가 함께 쓴다.
 	ErrTakenDown = errors.New("queue: an administrator took the app down")
 	ErrDeleting  = errors.New("queue: the app is being deleted")
-	// ErrStale은 내리기·풀기 요청이 본 앱의 상태(removal_version)가 지금과 다르다는 뜻이다. 그 사이에 다른 내리기·풀기가 처리됐다.
+	// ErrStale은 일시 중지·재개 요청이 본 앱의 상태(removal_version)가 지금과 다르다는 뜻이다. 그 사이에 다른 일시 중지·재개가 처리됐다.
 	ErrStale = errors.New("queue: the app changed after the request read it")
 
 	// ErrNotRedeployable은 다시 배포할 원본이 맞지 않다는 뜻이다. 까닭은 아래 둘 가운데 하나이고 errors.Is로 함께 걸린다.
@@ -79,7 +79,7 @@ type AppCondition struct {
 	Name string
 }
 
-// lockDeployable은 앱 행을 잠그고 배포를 받을 수 있는 앱인지 본다. 내린 앱이면 ErrTakenDown, 삭제 중이면 ErrDeleting이다.
+// lockDeployable은 앱 행을 잠그고 배포를 받을 수 있는 앱인지 본다. 일시 중지한 앱이면 ErrTakenDown, 삭제 중이면 ErrDeleting이다.
 // 배포를 만드는 네 접수(최신 배포, 롤백, 재개, 다시 배포)가 모두 이것으로 시작한다. push 접수와 시작(startNext)도 같은
 // 조건(store.SQLAppDeployable)을 본다.
 func lockDeployable(ctx context.Context, tx pgx.Tx, appID int64, conditions []AppCondition) (lockedApp, error) {
@@ -398,10 +398,10 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 	return id, paused, nil
 }
 
-// DeletedSkipReason은 삭제를 요청해 시작하지 않았거나 멈춘 배포 기록에 적는 까닭이다. 내린 앱은 store.TakenDownSkipReason이다.
+// DeletedSkipReason은 삭제를 요청해 시작하지 않았거나 멈춘 배포 기록에 적는 까닭이다. 일시 중지한 앱은 store.TakenDownSkipReason이다.
 const DeletedSkipReason = "the app is being deleted"
 
-// lockUserApp은 내리기·풀기·삭제가 다루는 앱을 잠근다. 앱 ID로 받아 잠근 뒤에 확인하므로, 같은 이름으로 다시 만든 앱에
+// lockUserApp은 일시 중지·재개·삭제가 다루는 앱을 잠근다. 앱 ID로 받아 잠근 뒤에 확인하므로, 같은 이름으로 다시 만든 앱에
 // 옛 앱의 요청이 닿지 않는다. 토큰으로 등록한 앱과 삭제가 끝난 앱은 store.ErrNotFound다.
 func lockUserApp(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) {
 	app, err := lockAppRow(ctx, tx, appID)
@@ -414,10 +414,10 @@ func lockUserApp(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error)
 	return app, nil
 }
 
-// stopDeployments는 잠근 앱의 끝나지 않은 배포를 내림·삭제에 맞게 끝낸다. 대기 중인 기록은 건너뜀으로 바꾸고,
+// stopDeployments는 잠근 앱의 끝나지 않은 배포를 일시 중지·삭제에 맞게 끝낸다. 대기 중인 기록은 건너뜀으로 바꾸고,
 // 전환을 아직 허락하지 않은 진행 중 기록은 취소로 바꾼 뒤 세대를 올린다. Grant도 같은 앱 행을 잠근다. 재개 후보로는
 // 표시하지 않는다. 전환을 허락했거나 확인 중인 기록은 그대로 둔다. 결과를 모른 채 취소하면 서비스 버전을 잃으므로
-// 그 실행이나 확정(settle)이 실제 결과로 끝내고, 그 뒤에 내린다.
+// 그 실행이나 확정(settle)이 실제 결과로 끝내고, 그 뒤에 일시 중지한다.
 func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, reason string) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
@@ -440,12 +440,12 @@ func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, rea
 	return q.bumpGeneration(ctx, tx, appID)
 }
 
-// TakeDown은 관리자(by)가 사용자 앱을 서비스에서 내리도록 접수한다. 여기서는 바라는 상태만 적고, 경로와 컨테이너는
+// TakeDown은 관리자(by)가 사용자 앱의 일시 중지를 접수한다. 여기서는 바라는 상태만 적고, 경로와 컨테이너는
 // 그 앱의 차례를 잡은 서버가 지운다(PurposeOffline). version은 요청이 본 removal_version이다.
-// 삭제 중이면 ErrDeleting, version이 지금과 다르면 ErrStale, 이미 내린 앱이면 ErrTakenDown이다. 거절한 요청은 아무것도 바꾸지 않는다.
+// 삭제 중이면 ErrDeleting, version이 지금과 다르면 ErrStale, 이미 일시 중지한 앱이면 ErrTakenDown이다. 거절한 요청은 아무것도 바꾸지 않는다.
 //
-// 풀 때 다시 띄울 기록(restore_deployment_id)은 지금 서비스 중인 기록이다. 서비스 중인 기록이 없으면(앞선 풀기의 복원이
-// 끝나기 전에 다시 내림) 있던 값을 둔다.
+// 재개할 때 다시 띄울 기록(restore_deployment_id)은 지금 서비스 중인 기록이다. 서비스 중인 기록이 없으면(앞선 재개의 복원이
+// 끝나기 전에 다시 일시 중지) 있던 값을 둔다.
 func (q *Queue) TakeDown(ctx context.Context, appID int64, reason string, by, version int64) error {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
@@ -477,11 +477,11 @@ func (q *Queue) TakeDown(ctx context.Context, appID int64, reason string, by, ve
 	return tx.Commit(ctx)
 }
 
-// Restore는 내린 앱을 푼다. 내리기 전에 서비스하던 기록(restore_deployment_id)이 있으면 그 이미지로 빌드 없이 다시 띄우는
-// 복원 기록을 대기시키고 그 ID를 돌려준다. 없으면 배포 없이 풀고 nil을 돌려준다. 내린 동안의 push는 재개 후보가 아니므로
-// 배포되지 않는다. 삭제 중이면 ErrDeleting, version이 지금과 다르거나 내린 앱이 아니면 ErrStale이다.
+// Restore는 일시 중지한 앱을 재개한다. 일시 중지 전에 서비스하던 기록(restore_deployment_id)이 있으면 그 이미지로 빌드 없이 다시 띄우는
+// 복원 기록을 대기시키고 그 ID를 돌려준다. 없으면 배포 없이 재개하고 nil을 돌려준다. 일시 중지한 동안의 push는 자동 배포 재개 후보가 아니므로
+// 배포되지 않는다. 삭제 중이면 ErrDeleting, version이 지금과 다르거나 일시 중지한 앱이 아니면 ErrStale이다.
 //
-// 경로와 컨테이너를 지우는 중에 풀어도 복원 기록은 대기시킨다. 그 차례가 끝난 뒤에 시작하므로 마지막 요청대로 끝난다.
+// 경로와 컨테이너를 지우는 중에 재개해도 복원 기록은 대기시킨다. 그 차례가 끝난 뒤에 시작하므로 마지막 요청대로 끝난다.
 func (q *Queue) Restore(ctx context.Context, appID, version int64) (*int64, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
@@ -527,7 +527,7 @@ func (q *Queue) Restore(ctx context.Context, appID, version int64) (*int64, erro
 }
 
 // Delete는 주인(ownerID)이 자기 앱을 삭제하도록 접수한다. 여기서는 바라는 상태만 적고, 정리는 그 앱의 차례를 잡은 서버가
-// 한다(PurposeOffline). 정리가 끝나야 삭제가 끝난다(FinishDelete). 주인이 아니면 store.ErrNotFound, 내린 앱이면 ErrTakenDown이다.
+// 한다(PurposeOffline). 정리가 끝나야 삭제가 끝난다(FinishDelete). 주인이 아니면 store.ErrNotFound, 일시 중지한 앱이면 ErrTakenDown이다.
 // 이미 삭제 중이면 바꾸는 것 없이 성공한다.
 func (q *Queue) Delete(ctx context.Context, appID, ownerID int64) error {
 	tx, err := q.pool.Begin(ctx)

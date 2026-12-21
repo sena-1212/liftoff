@@ -87,7 +87,7 @@ func (q *Queue) ExternalBuilds(ctx context.Context, turn Turn) (map[int64]string
 	return ids, starting, rows.Err()
 }
 
-// retryRestore는 실패 기록과 다음 시도를 함께 커밋한다. 확정 도중 다시 내렸다 풀었으면 새 요청을 그대로 둔다.
+// retryRestore는 실패 기록과 다음 시도를 함께 커밋한다. 확정 도중 다시 일시 중지했다 재개했으면 새 요청을 그대로 둔다.
 func (q *Queue) retryRestore(ctx context.Context, tx pgx.Tx, appID, id int64, permanent bool) error {
 	var attempts int
 	var wanted, serving bool

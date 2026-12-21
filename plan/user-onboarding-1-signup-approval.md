@@ -45,9 +45,9 @@ CI와 문서
   - `api.New`의 인자는 그대로 두고, 화면의 주소·GitHub 설정·관리자 목록은 `ClientIPHeader`처럼 `Server`의 필드로 받는다. 비어 있으면 로그인과 관리자 권한이 모두 거절된다.
   - 파일: `internal/github/login.go`, `internal/api/login.go`, `internal/api/session.go`, `internal/api/api.go`, `go.mod`, `go.sum`
   - 확인: `make test PKG=./internal/github/`, `make test PKG=./internal/api/`(가짜 GitHub로 성공·취소·오류·지연·state 불일치·재사용, 로그인 쿠키가 없는 다른 브라우저의 완료 요청은 세션을 만들지 않음, 취소·오류·지연 때 사용자가 생기거나 바뀌지 않음, 다른 출처(`cross-site`, `same-site`, `Origin`만 다른 요청), 앞단이 Host를 바꿔도 설정한 화면의 `Origin`이면 통과, 주소에 따른 쿠키 이름과 속성, 서버 두 개에서 로그인 → 한쪽에서 로그아웃 → 같은 쿠키로 양쪽 401, 로그에 비밀값 없음)
-- [x] 3. **사용자 관리 API.** 관리자 여부는 요청마다 설정의 ID 목록으로 판단하고 DB에 저장하지 않는다.
+- [x] 3. **관리자 API.** 관리자 여부는 요청마다 설정의 ID 목록으로 판단하고 DB에 저장하지 않는다.
   - 파일: `internal/api/users.go`, `internal/api/api.go`
-  - 확인: `make test PKG=./internal/api/`(401·403·409이고 401·403에 사용자 정보가 없음, 승인과 취소가 다른 서버의 다음 요청에 적용, 관리자 목록이 다른 서버 두 개로 설정에서 뺀 관리자가 403이고 저장된 상태로 돌아감, 먼저 가입해도 관리자가 아님, 운영자 토큰과 세션의 교차 사용)
+  - 확인: `make test PKG=./internal/api/`(401·403·409이고 401·403에 사용자 정보가 없음, 승인과 취소가 다른 서버의 다음 요청에 적용, 관리자 목록이 다른 서버 두 개로 설정에서 뺀 관리자가 403이고 저장된 상태로 돌아감, 먼저 가입해도 관리자가 아님, 운영 토큰과 세션의 교차 사용)
 - [x] 4. **서버 설정과 세션 정리.**
   - 필수: `LIFTOFF_WEB_URL`(`https://`, 또는 `http://localhost[:포트]`. 경로 없음), `LIFTOFF_GITHUB_CLIENT_ID`, `LIFTOFF_GITHUB_CLIENT_SECRET`, `LIFTOFF_ADMIN_GITHUB_IDS`(쉼표로 나눈 숫자 ID, 하나 이상). DB에 연결하기 전에 검사하고 오류에 값을 넣지 않는다.
   - 끝난 세션은 시작 때와 하루 한 번 지운다.

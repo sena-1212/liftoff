@@ -2377,7 +2377,7 @@ describe('사용자 앱 관리', () => {
     open('/admin/apps');
     fireEvent.click(await button('blog 재개'));
     const dialog = await screen.findByRole('alertdialog');
-    // 그사이 다른 관리자가 풀었다가 새 이유로 다시 내렸다.
+    // 그사이 다른 관리자가 재개했다가 새 이유로 다시 일시 중지했다.
     blog.version = 5;
     blog.takedown = { reason: '다른 신고', at: '2026-12-20T02:00:00Z', by_login: 'other-admin' };
     comeBack();
@@ -2532,7 +2532,7 @@ describe('사용자 앱 관리', () => {
   });
 });
 
-describe('내 앱의 내림과 삭제', () => {
+describe('내 앱의 일시 중지와 삭제', () => {
   const card = async (name: string) => within(await screen.findByRole('article', { name }));
   const openMenu = async (name: string) => {
     fireEvent.click(await button(`${name} 메뉴`));
@@ -2763,7 +2763,7 @@ describe('승인이 취소된 사용자의 앱', () => {
     ];
   });
 
-  test('앱 목록과 내림 이유를 보이고, 앱을 만드는 버튼은 없다', async () => {
+  test('앱 목록과 일시 중지 이유를 보이고, 앱을 만드는 버튼은 없다', async () => {
     open();
     await heading('앱');
     expect((await card('my-app')).getByText('서비스 중')).toBeTruthy();

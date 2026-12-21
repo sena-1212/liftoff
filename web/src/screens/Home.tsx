@@ -208,7 +208,7 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
   const [isDeleting, setDeleting] = useState(false);
   const [wantsDelete, setWantsDelete] = useState(false);
   const last = app.last_deployment;
-  // 내렸거나 내리는 중인 앱은 관리자가 풀어야 삭제할 수 있다. 이미 삭제 중이면 다시 삭제할 수 없다.
+  // 일시 중지했거나 일시 중지하는 중인 앱은 관리자가 재개해야 삭제할 수 있다. 이미 삭제 중이면 다시 삭제할 수 없다.
   const isTakenDown = app.state === 'taking_down' || app.state === 'down';
   const canDelete = app.state === 'active' || app.state === 'restoring';
   // 승인이 취소됐거나 일시 중지·삭제 중이면 접근을 되찾아도 배포가 시작되지 않는다.

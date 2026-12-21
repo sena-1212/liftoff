@@ -11,7 +11,7 @@
 - Terraform은 인프라와 값의 자리만 관리하고, 출시 뒤 `terraform plan`에 버전 차이가 없다.
 
 ## 영향받는 사용자·시스템
-- 운영자의 출시·롤백 절차
+- 운영팀의 출시·롤백 절차
 - liftoff: 출시 워크플로, `docs/operations.md`
 - liftoff-infra: 변수, cloud-init, SSM 자원, 권한, 문서
 - GCP 서버 VM, AWS 앱 VM

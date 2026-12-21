@@ -53,7 +53,7 @@ PR2(나머지 내부 의존)
 - PR #43 머지 뒤 main에서 시작한다. 구현은 Paseo 별도 세션, 리뷰는 다른 새 세션이 한다.
 - 0번 점검 결과(2026-12-18, 유형별 파일:줄 목록은 점검 세션 보고에 있다):
   - 시각 열 조작(약 60곳)은 PR1. store·queue의 저장 계약 시험과 경고·비밀 누출 로그 검사는 남긴다.
-  - 로그 문구로 동작을 판정하는 곳과 e2e의 DB 조회 도우미(`commandCount` 등)는 시험 중계기(`test/e2e/relay_test.go`)가 기록한 에이전트↔서버 요청, 운영자 API, Docker 관찰로 바꾼다.
+  - 로그 문구로 동작을 판정하는 곳과 e2e의 DB 조회 도우미(`commandCount` 등)는 시험 중계기(`test/e2e/relay_test.go`)가 기록한 에이전트↔서버 요청, 토큰 API, Docker 관찰로 바꾼다.
   - api 시험은 HTTP 응답·store 공개 메서드로, DB 장애는 `storetest.OpenProxied`로 낸다. remote 시험은 `fakeAgent` 기록·`store.History`로 판정한다.
 - 공개 읽기 방법이 없는 곳(사용자 결정): 차례를 쥔 서버는 시험이 정하게 흐름을 바꾸고 차례가 풀렸는지는 다음 명령이 오는지로 본다(시험용 읽기 메서드 없음). 앱 배치(`machine_id`)는 목표 6의 자동 배치 전까지 예외. 상태 변경 이력은 store 시험으로 옮긴다. DB 전체 비교(`dbSnapshot`, `dumpDatabase`)는 특정 표에 기대지 않아 남긴다. 32비트 초과 ID 시험은 예외, `dockerrt`의 DEBUG 로그 확인은 지운다.
 - 5번 구현 메모(2026-12-19):

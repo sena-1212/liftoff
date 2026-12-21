@@ -34,7 +34,7 @@ linters:
         linters:
           - gosec
         text: G204
-      # 시험 전용 중단 지점: 폴더는 운영자가 준 환경 변수이고, 파일 이름은 코드 안의 고정된 지점 이름이다.
+      # 시험 전용 중단 지점: 폴더는 시험이 준 환경 변수이고, 파일 이름은 코드 안의 고정된 지점 이름이다.
       - path: cmd/liftoff-agent/hold\.go
         linters:
           - gosec

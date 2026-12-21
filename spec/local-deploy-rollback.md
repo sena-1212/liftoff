@@ -1,5 +1,7 @@
 # local-deploy-rollback
 
+> 이후 바뀜: 배포 종류에 최신 커밋 배포가 더해졌고, 다시 배포는 끝난 어떤 기록이든 받는다(→ `spec/redeploy-any-deployment.md`).
+
 ## 요구
 1. 컴퓨터 한 대에서 Liftoff 서버와 Liftoff 에이전트(둘 다 Go), kamal-proxy, Docker Engine, PostgreSQL로 intent의 결과 1~4를 만든다.
 2. API로 앱을 등록한다: 이름, 저장소 주소, 배포할 브랜치, 헬스체크 경로, 포트. 이름은 앱마다 다르고 호스트 이름으로 쓸 수 있는 형식이어야 한다. 저장소는 인증 없이 받을 수 있어야 한다.

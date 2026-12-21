@@ -47,7 +47,7 @@ func field(body any, keys ...string) any {
 // takedownSecret은 거절되는 이유에 넣는 문구다. 응답과 로그, 배포 기록에 나오면 안 된다.
 const takedownSecret = "test-secrET-123"
 
-// removalFixture는 앱 내리기·삭제를 켠 서버 두 대(a, b)와 끈 서버, 관리자·주인·다른 사용자·손님 브라우저를 준비한다.
+// removalFixture는 앱 일시 중지·삭제를 켠 서버 두 대(a, b)와 끈 서버, 관리자·주인·다른 사용자·손님 브라우저를 준비한다.
 type removalFixture struct {
 	t                          *testing.T
 	a, b, disabled             *webServer
@@ -135,7 +135,7 @@ func takedownPath(id int64) string { return fmt.Sprintf("/api/admin/apps/%d/take
 func restorePath(id int64) string  { return fmt.Sprintf("/api/admin/apps/%d/restore", id) }
 func deletePath(id int64) string   { return fmt.Sprintf("/api/apps/blog?id=%d", id) }
 
-// offlineTurn은 앱이 놓인 머신의 에이전트를 연결된 것으로 만들고, Runner처럼 appID의 앱을 내리는 차례를 잡는다.
+// offlineTurn은 앱이 놓인 머신의 에이전트를 연결된 것으로 만들고, Runner처럼 appID의 앱을 일시 중지하는 차례를 잡는다.
 func offlineTurn(t *testing.T, st *store.Store, appID int64) (*queue.Queue, queue.Turn) {
 	t.Helper()
 	ctx := t.Context()
@@ -158,7 +158,7 @@ func offlineTurn(t *testing.T, st *store.Store, appID int64) (*queue.Queue, queu
 	return q, *turn
 }
 
-// 관리자 앱 목록·내리기·풀기는 로그인과 관리자가 필요하고, 삭제는 주인만 한다. 기능을 끈 서버에서는 없는 앱과 같다.
+// 관리자 앱 목록·일시 중지·재개는 로그인과 관리자가 필요하고, 삭제는 주인만 한다. 기능을 끈 서버에서는 없는 앱과 같다.
 func TestAppRemovalAccess(t *testing.T) {
 	f := newRemovalFixture(t)
 	app := f.create()
@@ -180,7 +180,7 @@ func TestAppRemovalAccess(t *testing.T) {
 	}
 }
 
-// 내리는 이유는 공백이 아닌 1~512자이고 버전이 있어야 한다. 받은 이유는 앞뒤 공백을 떼어 보이고, 거절한 이유는
+// 일시 중지 이유는 공백이 아닌 1~512자이고 버전이 있어야 한다. 받은 이유는 앞뒤 공백을 떼어 보이고, 거절한 이유는
 // 응답과 로그, 배포 기록에 남지 않는다.
 func TestTakedownReason(t *testing.T) {
 	f := newRemovalFixture(t)
@@ -201,8 +201,8 @@ func TestTakedownReason(t *testing.T) {
 	}
 }
 
-// 내리기·풀기·삭제의 상태 전이: 버전이 다르거나 상태가 맞지 않는 요청은 거절하고, 내려 간 동안과 삭제 중에는 토큰 API
-// 배포 요청도 막는다. 주인은 이유를 보지만 누가 내렸는지는 보지 않는다. 삭제가 끝나면 앱이 사라지고 이름을 다시 쓴다.
+// 일시 중지·재개·삭제의 상태 전이: 버전이 다르거나 상태가 맞지 않는 요청은 거절하고, 일시 중지한 동안과 삭제 중에는 토큰 API
+// 배포 요청도 막는다. 주인은 이유를 보지만 누가 일시 중지했는지는 보지 않는다. 삭제가 끝나면 앱이 사라지고 이름을 다시 쓴다.
 func TestAppRemovalLifecycle(t *testing.T) {
 	f := newRemovalFixture(t)
 	app := f.create()
@@ -225,7 +225,7 @@ func TestAppRemovalLifecycle(t *testing.T) {
 	f.wantError(f.admin, f.b, "POST", take, body, 409, "app_changed")
 	f.wantError(f.admin, f.b, "POST", take, `{"version":1,"reason":"x"}`, 409, "app_taken_down")
 
-	// 승인이 취소된 주인도 이유를 본다. 누가 내렸는지는 보지 않는다.
+	// 승인이 취소된 주인도 이유를 본다. 누가 일시 중지했는지는 보지 않는다.
 	if resp := f.wantOK(f.admin, f.b, "POST", revokePath(f.ownerID), "", 200); field(resp, "status") != "revoked" {
 		t.Errorf("revoke = %v", resp)
 	}
@@ -256,7 +256,7 @@ func TestAppRemovalLifecycle(t *testing.T) {
 	if got := count(); got != float64(1) {
 		t.Errorf("apps of the owner while deleting = %v, want 1", got)
 	}
-	// Runner처럼 그 앱을 내리는 차례를 잡아 경로와 컨테이너를 지운 것으로 적으면 상한에서 빠지고, 삭제를 끝내면 사라진다.
+	// Runner처럼 그 앱을 일시 중지하는 차례를 잡아 경로와 컨테이너를 지운 것으로 적으면 상한에서 빠지고, 삭제를 끝내면 사라진다.
 	q, turn := offlineTurn(t, f.a.store, app.ID)
 	if _, err := q.BeginOffline(t.Context(), turn); err != nil {
 		t.Fatal(err)
@@ -285,7 +285,7 @@ func TestAppRemovalLifecycle(t *testing.T) {
 	}
 }
 
-// 내리기·풀기·삭제는 누가 어느 앱을 바꿨는지 로그로 추적할 수 있지만 이유 본문은 남기지 않는다.
+// 일시 중지·재개·삭제는 누가 어느 앱을 바꿨는지 로그로 추적할 수 있지만 이유 본문은 남기지 않는다.
 func TestAppRemovalAuditLog(t *testing.T) {
 	f := newRemovalFixture(t)
 	app := f.create()
@@ -315,7 +315,7 @@ func TestAppRemovalAuditLog(t *testing.T) {
 	}
 }
 
-// 두 서버에 같은 앱의 내리기와 삭제가 동시에 오면 한쪽만 바꾸고, 다른 쪽은 먼저 처리된 상태를 보고 거절한다.
+// 두 서버에 같은 앱의 일시 중지와 삭제가 동시에 오면 한쪽만 바꾸고, 다른 쪽은 먼저 처리된 상태를 보고 거절한다.
 func TestTakedownAndDeleteRace(t *testing.T) {
 	f := newRemovalFixture(t)
 	app := f.create()

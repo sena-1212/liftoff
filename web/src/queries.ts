@@ -25,7 +25,7 @@ export const meQuery = queryOptions({
   queryFn: ({ signal }) => getMe(signal),
 });
 
-/** 배포가 끝나지 않았거나 내리기·되돌리기·삭제가 처리 중인 앱이 있으면 결과가 나올 때까지 다시 읽는다. */
+/** 배포가 끝나지 않았거나 일시 중지·재개·삭제가 처리 중인 앱이 있으면 결과가 나올 때까지 다시 읽는다. */
 const IN_PROGRESS = new Set(['queued', 'running', 'verifying']);
 const SETTLING = new Set(['taking_down', 'restoring', 'deleting']);
 export const isChanging = (apps: Pick<App, 'state' | 'last_deployment'>[] | undefined) =>
