@@ -36,7 +36,7 @@ type Runtime struct {
 	limits         Limits
 	log            *slog.Logger
 	RegistryConfig string
-	// AllowPrivilegeEscalation은 운영자가 머신의 앱 컨테이너에서 no-new-privileges를 끌 때만 켠다.
+	// AllowPrivilegeEscalation은 운영팀이 머신의 앱 컨테이너에서 no-new-privileges를 끌 때만 켠다.
 	AllowPrivilegeEscalation bool
 }
 
@@ -362,7 +362,7 @@ func isLiftoffTag(appName, ref string) bool {
 	return i >= 0 && ref[:i] == "liftoff-"+appName
 }
 
-// hasForeignTag는 운영자가 붙인 것처럼 Liftoff가 만들지 않은 태그가 있는지다. 그런 이미지는 지우지 않는다.
+// hasForeignTag는 운영팀이 붙인 것처럼 Liftoff가 만들지 않은 태그가 있는지다. 그런 이미지는 지우지 않는다.
 func hasForeignTag(appName string, img image.Summary) bool {
 	for _, ref := range img.RepoTags {
 		// containerd 이미지 저장소는 다이제스트 참조도 RepoTags에 넣는다.

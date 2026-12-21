@@ -21,7 +21,7 @@ var (
 	ErrVerifying          = errors.New("queue: the outcome of a deployment is being verified")
 	ErrImageNotRetained   = errors.New("queue: the image of the deployment is no longer kept for rollbacks")
 
-	// 내림·삭제와 겹쳐 거절하는 까닭. 배포·롤백 요청(운영자 API 포함)과 내리기·풀기·삭제가 함께 쓴다.
+	// 내림·삭제와 겹쳐 거절하는 까닭. 배포·롤백 요청(토큰 API 포함)과 내리기·풀기·삭제가 함께 쓴다.
 	ErrTakenDown = errors.New("queue: an administrator took the app down")
 	ErrDeleting  = errors.New("queue: the app is being deleted")
 	// ErrStale은 내리기·풀기 요청이 본 앱의 상태(removal_version)가 지금과 다르다는 뜻이다. 그 사이에 다른 내리기·풀기가 처리됐다.
@@ -38,7 +38,7 @@ type lockedApp struct {
 	name           string
 	servingID      *int64
 	proxyMismatch  bool
-	ownerID        *int64 // 운영자 앱이면 nil
+	ownerID        *int64 // 토큰으로 등록한 앱이면 nil
 	takenDown      bool
 	deleting       bool
 	removalVersion int64
@@ -402,7 +402,7 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 const DeletedSkipReason = "the app is being deleted"
 
 // lockUserApp은 내리기·풀기·삭제가 다루는 앱을 잠근다. 앱 ID로 받아 잠근 뒤에 확인하므로, 같은 이름으로 다시 만든 앱에
-// 옛 앱의 요청이 닿지 않는다. 운영자 앱과 삭제가 끝난 앱은 store.ErrNotFound다.
+// 옛 앱의 요청이 닿지 않는다. 토큰으로 등록한 앱과 삭제가 끝난 앱은 store.ErrNotFound다.
 func lockUserApp(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) {
 	app, err := lockAppRow(ctx, tx, appID)
 	if err != nil {

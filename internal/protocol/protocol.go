@@ -81,7 +81,7 @@ const (
 	KindRetire = "retire"
 )
 
-// 컨테이너 상태. 주기 점검이 서비스 중인 컨테이너를 읽은 값이고, DB와 운영자 API에 그대로 남는다.
+// 컨테이너 상태. 주기 점검이 서비스 중인 컨테이너를 읽은 값이고, DB와 토큰 API에 그대로 남는다.
 const (
 	ContainerRunning = "running"
 	// ContainerStopped는 프로세스가 끝났는데 Docker가 다시 시작하지 않는 상태다(Docker의 exited, created. 데몬 비정상

@@ -12,7 +12,7 @@ import (
 )
 
 // 기준 9·10·12·25: GitHub App 웹훅은 서명이 맞고 연결된 저장소의 선택한 브랜치에 온 push만 그 사용자 앱에 배포를 만들고,
-// 같은 전달을 다른 서버에 다시 보내도 하나다. 서명이 없거나 틀리면 배포와 접근 상태를 바꾸지 않는다. 운영자 웹훅은 운영자 앱만 배포한다.
+// 같은 전달을 다른 서버에 다시 보내도 하나다. 서명이 없거나 틀리면 배포와 접근 상태를 바꾸지 않는다. 저장소별 웹훅은 토큰으로 등록한 앱만 배포한다.
 func TestAppWebhook(t *testing.T) {
 	secret := []byte("app-test-secret")
 	config := func(s *Server) { s.AppWebhookSecret = secret }
@@ -42,7 +42,7 @@ func TestAppWebhook(t *testing.T) {
 		s.Config.Handler.ServeHTTP(w, req)
 		return w.Code
 	}
-	// wantHistory는 운영자 API로 읽은 두 앱의 배포 기록이 최신순으로 "커밋 상태"와 같은지 본다.
+	// wantHistory는 토큰 API로 읽은 두 앱의 배포 기록이 최신순으로 "커밋 상태"와 같은지 본다.
 	wantHistory := func(after string, wantOp, wantUser []string) {
 		t.Helper()
 		for _, c := range []struct {

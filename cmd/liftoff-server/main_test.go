@@ -21,7 +21,7 @@ const unreachableDB = "postgres://liftoff:liftoff@127.0.0.1:1/liftoff?sslmode=di
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// 요구 1·6: 운영자 토큰이 없거나, 비었거나, 앞뒤에 공백·개행이 있으면 DB에 연결하기 전에 그 이름의 오류로
+// 요구 1·6: 운영 토큰이 없거나, 비었거나, 앞뒤에 공백·개행이 있으면 DB에 연결하기 전에 그 이름의 오류로
 // 시작하지 않고, 오류에 토큰 값이 없다.
 func TestRunRejectsBadOperatorToken(t *testing.T) {
 	for _, c := range []struct {
@@ -60,7 +60,7 @@ func TestRunRejectsBadOperatorToken(t *testing.T) {
 	}
 }
 
-// 교체 기간에 쓰는 운영자 웹훅의 이전 비밀값에 앞뒤 공백이나 제어 문자가 있으면 시작하지 않는다.
+// 교체 기간에 쓰는 저장소별 웹훅의 이전 비밀값에 앞뒤 공백이나 제어 문자가 있으면 시작하지 않는다.
 // GitHub App 웹훅의 이전 비밀값과 받아들이는 경우는 login_test.go에 있다.
 func TestRunRejectsBadPreviousWebhookSecret(t *testing.T) {
 	const key = "LIFTOFF_WEBHOOK_SECRET_PREVIOUS"
@@ -83,7 +83,7 @@ func TestRunRejectsBadPreviousWebhookSecret(t *testing.T) {
 	}
 }
 
-// 요구 6: 운영자 토큰을 설정한 채 다른 필수 설정이 없어 시작에 실패해도, 오류에 토큰 값이 없다.
+// 요구 6: 운영 토큰을 설정한 채 다른 필수 설정이 없어 시작에 실패해도, 오류에 토큰 값이 없다.
 func TestRunFailureDoesNotShowOperatorToken(t *testing.T) {
 	t.Setenv("LIFTOFF_DATABASE_URL", "")
 	t.Setenv("LIFTOFF_WEBHOOK_SECRET", "webhook-secret")

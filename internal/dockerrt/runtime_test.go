@@ -287,7 +287,7 @@ func TestPruneImages(t *testing.T) {
 			}
 			fmt.Fprint(w, `[{"Image":"blog:formerly-used","ImageID":"sha256:in-use","State":"exited"}]`)
 		default:
-			// 이미지를 조회하지 않는다. 운영자 태그가 붙은 이미지(multi, last-tag, aliased)는 건드리지 않고,
+			// 이미지를 조회하지 않는다. 운영팀 태그가 붙은 이미지(multi, last-tag, aliased)는 건드리지 않고,
 			// 이름으로는 이 앱의 Liftoff 저장소 태그만 떼며, 나머지는 ID로 지운다.
 			ref, ok := strings.CutPrefix(req.URL.Path, "/images/")
 			if req.Method != "DELETE" || !ok {

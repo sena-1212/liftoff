@@ -178,7 +178,7 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 		return false, errors.New("delete requested during takedown retire; retrying with image removal")
 	}
 	if !result.Clean() {
-		// 외부 태그가 붙었거나 다른 컨테이너가 쓰는 이미지는 지우지 않고 남는다. 운영자가 찾을 수 있게 남은 것을 적는다.
+		// 외부 태그가 붙었거나 다른 컨테이너가 쓰는 이미지는 지우지 않고 남는다. 운영팀이 찾을 수 있게 남은 것을 적는다.
 		return false, remainError(result)
 	}
 	if r.Images != nil {

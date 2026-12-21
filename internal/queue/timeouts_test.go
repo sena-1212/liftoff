@@ -111,7 +111,7 @@ func TestTakeoverAndSweepUseTheTimeoutsPinnedAtStart(t *testing.T) {
 		t.Fatalf("job = %+v, want stop timeout 120s", job)
 	}
 
-	// 진행 중에 운영자가 값을 바꾸고, 그 사이 서버가 멈춰 다른 서버가 넘겨받는다.
+	// 진행 중에 운영팀이 값을 바꾸고, 그 사이 서버가 멈춰 다른 서버가 넘겨받는다.
 	f.patchTimeouts("blog", ptr(1), ptr(1))
 	other := queue.New(f.st, "server-2")
 	f.clock.Advance(f.q.Lease + time.Second)
@@ -149,7 +149,7 @@ func TestTakeoverAndSweepUseTheTimeoutsPinnedAtStart(t *testing.T) {
 }
 
 // 큐는 컨테이너마다 그것을 만든 배포가 시작할 때 고정한 종료 대기를 작업(이전 컨테이너 값)과 정리 계획에 실어 준다.
-// A(30초)가 서비스 중일 때 B(120초)가 A를 교체하고, A의 컨테이너는 아직 정리되지 않았다. 운영자가 1초로 고친 뒤 시작한
+// A(30초)가 서비스 중일 때 B(120초)가 A를 교체하고, A의 컨테이너는 아직 정리되지 않았다. 운영팀이 1초로 고친 뒤 시작한
 // C가 실패해도, 정리 계획은 A에 A의 30초를, C에 C의 1초를 싣는다. B가 교체한 A의 값(작업의 이전 컨테이너 값)도 A의 것이다.
 func TestQueueCarriesTheStopTimeoutOfEachContainersOwnDeployment(t *testing.T) {
 	f := newFixture(t)

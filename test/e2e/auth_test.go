@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// 요구 5: 운영자 토큰을 바꿔 서버를 재시작하면 이전 토큰은 401, 새 토큰은 통과한다.
-// 에이전트 토큰은 newSystem이 운영자 토큰 없이 machine add로 만든다(machineToken).
+// 요구 5: 운영 토큰을 바꿔 서버를 재시작하면 이전 토큰은 401, 새 토큰은 통과한다.
+// 에이전트 토큰은 newSystem이 운영 토큰 없이 machine add로 만든다(machineToken).
 func TestOperatorTokenRotation(t *testing.T) {
 	s := newSystem(t, systemOptions{noAgent: true})
 	tokenA := s.operatorToken

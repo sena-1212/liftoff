@@ -29,7 +29,7 @@ type Server struct {
 	webhookSecret                                   []byte
 	AppWebhookSecret                                []byte
 	PreviousWebhookSecret, PreviousAppWebhookSecret []byte
-	// operatorTokenHash는 관리 경로가 받는 운영자 토큰의 SHA-256 값이다. 토큰 값 자체는 두지 않는다.
+	// operatorTokenHash는 토큰 API 경로가 받는 운영 토큰의 SHA-256 값이다. 토큰 값 자체는 두지 않는다.
 	operatorTokenHash []byte
 	log               *slog.Logger
 	// ClientIPHeader는 요청 로그의 client_ip를 읽을 헤더 이름이다. 서버 앞의 프록시가 실제 클라이언트 IP를 넣어 주고
@@ -62,7 +62,7 @@ type Server struct {
 }
 
 // New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
-// operatorToken이 비어 있으면 관리 경로는 모든 요청을 거부한다.
+// operatorToken이 비어 있으면 토큰 API 경로는 모든 요청을 거부한다.
 func New(st *store.Store, q interface {
 	DeploymentRequests
 	AgentCommands
@@ -83,20 +83,20 @@ func New(st *store.Store, q interface {
 }
 
 // Handler는 API의 경로를 묶은 핸들러를 돌려준다. 요청마다 로그 한 줄을 남긴다(logRequests).
-// 관리 경로는 운영자 토큰(requireOperator)으로, 웹훅은 서명으로, 에이전트 API는 에이전트 토큰으로, 화면의 API는 세션 쿠키로 검사한다.
+// 토큰 API 경로는 운영 토큰(requireAPIToken)으로, 웹훅은 서명으로, 에이전트 API는 에이전트 토큰으로, 화면의 API는 세션 쿠키로 검사한다.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("POST /apps", s.requireOperator(s.handleCreateApp))
-	mux.HandleFunc("GET /apps/{name}", s.requireOperator(s.handleGetApp))
-	mux.HandleFunc("PATCH /apps/{name}", s.requireOperator(s.handleUpdateApp))
-	mux.HandleFunc("GET /apps/{name}/deployments", s.requireOperator(s.handleListDeployments))
-	mux.HandleFunc("POST /apps/{name}/deployments", s.requireOperator(s.handleDeployLatest))
-	mux.HandleFunc("POST /apps/{name}/rollbacks", s.requireOperator(s.handleRollback))
-	mux.HandleFunc("POST /apps/{name}/auto-deploy/resume", s.requireOperator(s.handleResumeAutoDeploy))
-	mux.HandleFunc("POST /apps/{name}/deployments/{id}/redeploy", s.requireOperator(s.handleRedeploy))
+	mux.HandleFunc("POST /apps", s.requireAPIToken(s.handleCreateApp))
+	mux.HandleFunc("GET /apps/{name}", s.requireAPIToken(s.handleGetApp))
+	mux.HandleFunc("PATCH /apps/{name}", s.requireAPIToken(s.handleUpdateApp))
+	mux.HandleFunc("GET /apps/{name}/deployments", s.requireAPIToken(s.handleListDeployments))
+	mux.HandleFunc("POST /apps/{name}/deployments", s.requireAPIToken(s.handleDeployLatest))
+	mux.HandleFunc("POST /apps/{name}/rollbacks", s.requireAPIToken(s.handleRollback))
+	mux.HandleFunc("POST /apps/{name}/auto-deploy/resume", s.requireAPIToken(s.handleResumeAutoDeploy))
+	mux.HandleFunc("POST /apps/{name}/deployments/{id}/redeploy", s.requireAPIToken(s.handleRedeploy))
 	mux.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /webhooks/github-app", s.handleAppWebhook)
 	mux.HandleFunc("POST /agent/v1/poll", s.handleAgentPoll)

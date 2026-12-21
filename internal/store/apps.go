@@ -107,7 +107,7 @@ func LockAppName(ctx context.Context, tx pgx.Tx, name string) error {
 }
 
 // reserveAppName은 이름을 잠그고, 삭제가 끝난 지 AppNameReservation이 지나지 않은 같은 이름의 앱 가운데 주인이
-// 다른 것이 있으면 ErrAppNameTaken을 돌려준다. owner가 nil이면 운영자 앱이다(사용자 앱과는 언제나 주인이 다르다).
+// 다른 것이 있으면 ErrAppNameTaken을 돌려준다. owner가 nil이면 토큰으로 등록한 앱이다(사용자 앱과는 언제나 주인이 다르다).
 // 삭제가 끝나지 않은 같은 이름의 앱은 이름 인덱스(apps_name_key)가 막는다.
 func (s *Store) reserveAppName(ctx context.Context, tx pgx.Tx, name string, owner *int64) error {
 	if err := LockAppName(ctx, tx, name); err != nil {
@@ -328,7 +328,7 @@ func (s *Store) UserAppByName(ctx context.Context, owner int64, name string) (Us
 }
 
 // AdminAppByID는 사용자 앱을 ID로 찾는다. 요청을 처리한 뒤의 모습을 답하는 데 쓰므로 그 사이 삭제가 끝난 앱도 돌려준다.
-// 운영자 앱이거나 없으면 ErrNotFound다.
+// 토큰으로 등록한 앱이거나 없으면 ErrNotFound다.
 func (s *Store) AdminAppByID(ctx context.Context, id int64) (AdminApp, error) {
 	return scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.id=$1`, id))
 }
@@ -342,7 +342,7 @@ type AdminAppFilter struct {
 }
 
 // ListAllUserApps는 모든 사용자의 앱 가운데 삭제가 끝나지 않은 것을 최근에 만든 순서로 Offset부터 Limit개, 조건에 맞는
-// 전체 수와 함께 돌려준다. 운영자 앱은 없다. 둘을 같은 스냅숏에서 읽어 목록과 수가 어긋나지 않는다(ListUsers와 같다).
+// 전체 수와 함께 돌려준다. 토큰으로 등록한 앱은 없다. 둘을 같은 스냅숏에서 읽어 목록과 수가 어긋나지 않는다(ListUsers와 같다).
 func (s *Store) ListAllUserApps(ctx context.Context, f AdminAppFilter) ([]AdminApp, int, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {

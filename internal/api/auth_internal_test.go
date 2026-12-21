@@ -24,7 +24,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-// authOnlyServer는 저장소와 대기열 없이 운영자 토큰과 로거만 가진 Server다. 인증을 지나 앱을 조회하거나
+// authOnlyServer는 저장소와 대기열 없이 운영 토큰과 로거만 가진 Server다. 인증을 지나 앱을 조회하거나
 // 상태를 바꾸려 하면 nil 저장소에서 panic이 나므로, 401이 나오면 저장소에 닿지 않았다는 뜻이다.
 func authOnlyServer() http.Handler {
 	s := &Server{operatorTokenHash: hashOperatorToken(internalOperatorToken), log: slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -66,7 +66,7 @@ func TestOperatorAuthRejectsBeforeValidation(t *testing.T) {
 
 	maps.Copy(all, common)
 	for i, c := range cases {
-		// 토큰 검사는 경로와 상관없는 한 곳(requireOperator)에서 한다. 헤더 모양은 첫 경로에서 모두 보고,
+		// 토큰 검사는 경로와 상관없는 한 곳(requireAPIToken)에서 한다. 헤더 모양은 첫 경로에서 모두 보고,
 		// 나머지 경로는 토큰이 없을 때와 틀렸을 때 검사를 거치는지 본다.
 		auths := common
 		if i == 0 {

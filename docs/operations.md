@@ -83,14 +83,14 @@ main에서 검사를 통과하면 main-ci가 그 커밋의 화면을 버킷의 `
 
 서버를 멈출 때는 강제 종료까지 `LIFTOFF_SHUTDOWN_GRACE`(기본 2분)보다 1분 이상 길게 기다린다(`docker stop -t 180`). 서버는 그 한도까지 진행 중인 배포를 기다린 뒤 남은 CodeBuild 빌드의 중지를 요청한다. 먼저 강제 종료되면 빌드가 제한 시간까지 돌며 비용이 나간다.
 
-배포 도중 서버나 에이전트가 재시작되면 Liftoff는 실제 트래픽 전환 여부를 확인해 배포 결과를 확정한다. 중단된 배포는 자동으로 다시 실행하지 않는다. 빌드 중에 중단된 배포는 실패로 남으므로 운영자가 다시 배포해야 한다. 중단된 빌드가 나중에 성공해도 그 결과를 사용하지 않는다.
+배포 도중 서버나 에이전트가 재시작되면 Liftoff는 실제 트래픽 전환 여부를 확인해 배포 결과를 확정한다. 중단된 배포는 자동으로 다시 실행하지 않는다. 빌드 중에 중단된 배포는 실패로 남으므로 운영팀이 다시 배포해야 한다. 중단된 빌드가 나중에 성공해도 그 결과를 사용하지 않는다.
 
 AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이전트 빌드로 전환한다. 이때 ECR 정리는 멈춘다. 이미 게시한 이미지로도 롤백할 수 있도록 레지스트리 인증 파일 갱신은 유지한다.
 
 ## 등록 브랜치의 최신 버전 배포
 같은 이름으로 다시 만든 앱에 옛 요청이 적용되지 않게 하려면 `GET /apps/{name}`에서 받은 앱 `id`를 설정 변경·최신 배포·롤백·자동 배포 재개·다시 배포 요청에 `?id=42`처럼 붙인다(`POST /apps/blog/deployments?id=42`). 이름과 ID가 다르면 404 `app_not_found`이고, 생략하면 이름만으로 처리한다.
 
-웹훅 전달을 놓쳤다면 운영자 토큰으로 `POST /apps/{name}/deployments`를 호출한다. 빌드가 시작될 때의 브랜치 HEAD로 배포한다. 모든 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 설정해야 켜지고, 꺼도 이미 접수한 작업의 처리는 계속된다.
+웹훅 전달을 놓쳤다면 토큰 API `POST /apps/{name}/deployments`를 운영 토큰으로 호출한다. 빌드가 시작될 때의 브랜치 HEAD로 배포한다. 모든 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 설정해야 켜지고, 꺼도 이미 접수한 작업의 처리는 계속된다.
 
 배포가 실패했을 때 이력에 커밋 SHA가 있으면 그 기록을 다시 배포하고, 비어 있으면 최신 버전 배포를 다시 요청한다.
 
@@ -102,7 +102,7 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 되돌리기: 스위치를 켠 뒤에는 `0017` 이전 서버 이미지로 되돌리지 않는다. 이전 서버는 일시 중지한 앱을 점검으로 다시 살리고, 그 앱의 push도 배포할 수 있다. 문제가 있으면 스위치를 끈 채 앞으로 고쳐 배포한다. 삭제를 마친 이름을 다시 쓴 뒤에는 `0017`의 Down이 실패한다.
 
 오래 끝나지 않는 정리(일시 중지 중인데 계속 응답하는 앱, 끝나지 않는 삭제)는 아래로 찾는다. 서버 로그의 `app cleanup deferred`에 까닭이 적힌다. 간격은 연달아 실패할수록 늘어 최대 5분이다.
-- `app resources remain: ...`: 지운 뒤에도 남은 경로·컨테이너·이미지·네트워크다. 운영자가 앱 이미지에 직접 태그를 붙였거나 그 이미지로 라벨 없는 컨테이너를 띄워 두면 지우지 않고 남는다. 그 VM에서 태그나 컨테이너를 지운다.
+- `app resources remain: ...`: 지운 뒤에도 남은 경로·컨테이너·이미지·네트워크다. 운영팀이 앱 이미지에 직접 태그를 붙였거나 그 이미지로 라벨 없는 컨테이너를 띄워 두면 지우지 않고 남는다. 그 VM에서 태그나 컨테이너를 지운다.
 - `retire command ...: outcome unknown: ...`: 에이전트가 지우다 실패한 것이다. 예를 들어 `remove the app network`는 라벨 없는 조사용 컨테이너가 앱 네트워크에 붙어 있을 때 난다. 그 컨테이너를 네트워크에서 떼거나 지운다.
 - `waiting for earlier agent commands`: 같은 에이전트가 허락받은 명령의 결과를 아직 보내지 않은 것이다. 에이전트를 재시작하면 다음 차례에 이어 간다.
 
@@ -129,7 +129,7 @@ WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < n
 - Setup URL은 `<화면의 주소>/apps/new`로 하고 `Redirect on update`를 켠다. 저장소를 고르거나 바꾼 사용자가 Liftoff로 돌아온다.
 - `Request user authorization (OAuth) during installation`은 끈다. 켜면 Setup URL을 쓸 수 없다.
 - Repository permissions는 Contents 읽기와 GitHub가 함께 켜는 Metadata 읽기만 둔다.
-- Webhook의 Active를 켜고 Push를 구독한다. 운영용 Webhook URL은 API 주소의 `https://api.mainship.cloud/webhooks/github-app`이다. 화면 주소(`app.mainship.cloud`)는 `/api/`만 서버로 보낸다. 기존 운영자 앱의 `/webhooks/github`는 그대로 둔다.
+- Webhook의 Active를 켜고 Push를 구독한다. 운영용 Webhook URL은 API 주소의 `https://api.mainship.cloud/webhooks/github-app`이다. 화면 주소(`app.mainship.cloud`)는 `/api/`만 서버로 보낸다. 기존 토큰으로 등록한 앱의 `/webhooks/github`는 그대로 둔다.
 - Optional features의 `User-to-server token expiration`을 켠다. 끄면 새어 나간 사용자 토큰이 만료되지 않는다.
 - 설치 범위는 `Any account`로 한다. `Only on this account`로 두면 다른 사람이 로그인할 수 없다.
 
@@ -138,12 +138,12 @@ WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < n
 권한을 더하면 이미 설치한 사용자가 GitHub에서 승인하기 전까지 그 설치에는 새 권한이 없다.
 
 ### 사용자 앱 배포 설정
-GitHub App에서 만든 RSA 개인 키의 PEM 전체를 base64 한 줄로 인코딩해 `LIFTOFF_GITHUB_APP_PRIVATE_KEY`에 넣는다. Webhook secret은 새로 만들어 GitHub App과 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`에 같은 값을 넣는다. 운영자 웹훅과 비밀값을 나누어 한쪽의 서명으로 다른 쪽에 요청할 수 없게 한다.
+GitHub App에서 만든 RSA 개인 키의 PEM 전체를 base64 한 줄로 인코딩해 `LIFTOFF_GITHUB_APP_PRIVATE_KEY`에 넣는다. Webhook secret은 새로 만들어 GitHub App과 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`에 같은 값을 넣는다. 저장소별 웹훅과 비밀값을 나누어 한쪽의 서명으로 다른 쪽에 요청할 수 없게 한다.
 
 사용자 한 명이 만들 수 있는 앱은 기본 3개다. `LIFTOFF_USER_APP_LIMIT`을 바꿀 때는 모든 서버에 같은 양의 정수를 넣는다. 상한을 낮춰도 이미 만든 앱은 유지된다.
 
 ### 웹훅 비밀값 교체
-서버는 웹훅 서명을 현재 비밀값으로 확인하고, 맞지 않으면 이전 비밀값 하나로 다시 확인한다. 이전 비밀값은 운영자 웹훅이 `LIFTOFF_WEBHOOK_SECRET_PREVIOUS`, GitHub App 웹훅이 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS`다. 비워 두면 쓰지 않는다. 값이 있는데 앞뒤 공백이나 제어 문자가 있으면 서버가 시작하지 않는다.
+서버는 웹훅 서명을 현재 비밀값으로 확인하고, 맞지 않으면 이전 비밀값 하나로 다시 확인한다. 이전 비밀값은 저장소별 웹훅이 `LIFTOFF_WEBHOOK_SECRET_PREVIOUS`, GitHub App 웹훅이 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS`다. 비워 두면 쓰지 않는다. 값이 있는데 앞뒤 공백이나 제어 문자가 있으면 서버가 시작하지 않는다.
 
 GitHub는 비밀값을 하나만 가지므로 서버가 먼저 두 값을 모두 받게 한 뒤 GitHub 쪽을 바꾼다.
 1. 모든 서버에서 지금 값을 `_PREVIOUS`에, 새 값을 현재 변수에 넣고 다시 시작한다. 한 대라도 빠지면 그 서버는 교체 뒤의 웹훅을 거절한다.

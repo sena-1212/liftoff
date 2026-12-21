@@ -215,7 +215,7 @@ func TestTakeDownAndDeleteRace(t *testing.T) {
 }
 
 // 기준 14, 24: 이미 처리된 내리기·풀기를 같은 version으로 다시 보내도 그 뒤에 처리된 요청의 결과를 되돌리지 않는다.
-// 남의 앱과 운영자 앱에는 닿지 않고, 같은 이름으로 다시 만든 앱에 옛 앱 ID의 요청이 닿지 않는다.
+// 남의 앱과 토큰으로 등록한 앱에는 닿지 않고, 같은 이름으로 다시 만든 앱에 옛 앱 ID의 요청이 닿지 않는다.
 func TestRemovalRequestsAreConditional(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -268,7 +268,7 @@ func TestRemovalRequestsAreConditional(t *testing.T) {
 		t.Fatalf("stale requests changed the app: %+v, want %+v", got, restored)
 	}
 
-	// 주인이 아닌 사용자의 삭제와 운영자 앱의 내리기·풀기·삭제는 없는 앱과 같다.
+	// 주인이 아닌 사용자의 삭제와 토큰으로 등록한 앱의 내리기·풀기·삭제는 없는 앱과 같다.
 	for name, err := range map[string]error{
 		"delete by another user":       f.q.Delete(ctx, app.ID, admin.ID),
 		"take down of an operator app": f.q.TakeDown(ctx, operatorApp.ID, "abuse report", admin.ID, 0),

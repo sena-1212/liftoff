@@ -119,7 +119,7 @@ func (f *removalFixture) wantOK(who *browser, s *webServer, method, path, body s
 	return resp
 }
 
-// wantBlocked는 운영자의 배포·롤백·다시 배포·재개 요청이 409와 code로 거절되는지 본다.
+// wantBlocked는 토큰 API의 배포·롤백·다시 배포·재개 요청이 409와 code로 거절되는지 본다.
 func (f *removalFixture) wantBlocked(code string) {
 	f.t.Helper()
 	for _, action := range []string{"deployments", "rollbacks", "deployments/1/redeploy", "auto-deploy/resume"} {
@@ -201,7 +201,7 @@ func TestTakedownReason(t *testing.T) {
 	}
 }
 
-// 내리기·풀기·삭제의 상태 전이: 버전이 다르거나 상태가 맞지 않는 요청은 거절하고, 내려 간 동안과 삭제 중에는 운영자
+// 내리기·풀기·삭제의 상태 전이: 버전이 다르거나 상태가 맞지 않는 요청은 거절하고, 내려 간 동안과 삭제 중에는 토큰 API
 // 배포 요청도 막는다. 주인은 이유를 보지만 누가 내렸는지는 보지 않는다. 삭제가 끝나면 앱이 사라지고 이름을 다시 쓴다.
 func TestAppRemovalLifecycle(t *testing.T) {
 	f := newRemovalFixture(t)

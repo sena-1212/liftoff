@@ -171,7 +171,7 @@ func finishDeletion(t *testing.T, st *store.Store, appID int64, name string) {
 }
 
 // 삭제가 끝나기 전에는 누구도 그 이름을 쓰지 못한다. 끝난 뒤 7일 동안은 삭제한 주인만 쓰고, 그 뒤에는 누구나 쓴다.
-// 삭제 완료와 다른 주인·운영자의 생성이 겹쳐도 같다.
+// 삭제 완료와 다른 주인·토큰 API의 생성이 겹쳐도 같다.
 func TestAppNameReservation(t *testing.T) {
 	st, dsn := storetest.New(t)
 	clock := storetest.Freeze(st)
@@ -328,7 +328,7 @@ func TestUserAppLimitCountsUntilOffline(t *testing.T) {
 	list("two")
 }
 
-// 사용자 앱의 상태와 관리자 목록: 운영자 앱과 삭제가 끝난 앱은 없고, 내린 앱만 고를 수 있다.
+// 사용자 앱의 상태와 관리자 목록: 토큰으로 등록한 앱과 삭제가 끝난 앱은 없고, 내린 앱만 고를 수 있다.
 func TestAppStatesAndAdminList(t *testing.T) {
 	st, _ := storetest.New(t)
 	clock := storetest.Freeze(st)

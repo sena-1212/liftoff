@@ -257,7 +257,7 @@ func TestTwoServersRedeployAndPushKeepOneQueued(t *testing.T) {
 	}
 }
 
-// postTo는 serverURL의 서버에 운영자 토큰으로 본문 없는 POST를 보낸다. 고루틴에서 부를 수 있게 오류를 돌려준다.
+// postTo는 serverURL의 서버에 운영 토큰으로 본문 없는 POST를 보낸다. 고루틴에서 부를 수 있게 오류를 돌려준다.
 func (s *system) postTo(serverURL, path string) (int, map[string]any, error) {
 	req, err := http.NewRequest(http.MethodPost, serverURL+path, nil)
 	if err != nil {

@@ -30,7 +30,7 @@ func TestOversizedBodyIs413ForAgentAndActionRequests(t *testing.T) {
 	big := `{"instance_id":"` + strings.Repeat("a", 1<<20) + `"}`
 	afterFirst := "{}" + strings.Repeat(" ", 1<<20) + "{}"
 
-	// agent면 에이전트 토큰을, 아니면 운영자 토큰을 보낸다.
+	// agent면 에이전트 토큰을, 아니면 운영 토큰을 보낸다.
 	post := func(url, body string, agent bool) int {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))

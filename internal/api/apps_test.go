@@ -200,7 +200,7 @@ func TestCreateAppRejectsTrailingData(t *testing.T) {
 	}
 }
 
-// 운영자 요청을 재전송해도 삭제하기 전에 읽은 ID로는 새 앱의 설정과 배포를 바꾸지 못한다.
+// 토큰 API 요청을 재전송해도 삭제하기 전에 읽은 ID로는 새 앱의 설정과 배포를 바꾸지 못한다.
 func TestOperatorAppID(t *testing.T) {
 	ctx := t.Context()
 	st, _ := storetest.New(t)
