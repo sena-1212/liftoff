@@ -3373,6 +3373,39 @@ describe('배포 요청', () => {
     expect(redeployMenu()).toBeNull();
   });
 
+  const lastMonthExhausted = () =>
+    deployment({
+      status: 'skipped',
+      reason: { code: 'build_minutes_exhausted', detail: { reset_at: '2026-11-30T15:00:00Z' } },
+    });
+
+  test('지난달 소진으로 건너뛴 기록이 마지막이고 이번 달도 다 썼으면 이번 달 초기화 시각만 보인다', async () => {
+    exhaust();
+    openApp({ last_deployment: lastMonthExhausted() });
+    const last = await lastSection();
+    expect(last.getByText('건너뛴 배포는 자동으로 다시 시작되지 않습니다.')).toBeTruthy();
+    expect(last.queryByText(/에 초기화됩니다/)).toBeNull();
+    expect(screen.queryByText(new RegExp(shownResetTime('2026-11-30T15:00:00Z')))).toBeNull();
+    expect(screen.getAllByText(new RegExp(shownResetTime(RESET_AT))).length).toBeGreaterThan(0);
+  });
+
+  test('소진으로 건너뛴 기록 뒤에 빌드 시간이 다시 생기면 지난 초기화 시각 대신 지금 할 일을 말한다', async () => {
+    openApp({ last_deployment: lastMonthExhausted() });
+    const last = await lastSection();
+    expect(last.getByText(/^지금은 빌드 시간이 남아 있습니다\. 다시 배포하려면/)).toBeTruthy();
+    expect(last.queryByText(/에 초기화됩니다|잠시 후/)).toBeNull();
+  });
+
+  test('빌드 시간을 다 써도 접근이 끊긴 앱에는 목록처럼 다시 연결을 권한다', async () => {
+    const reconnect = 'https://github.com/settings/installations/7';
+    exhaust();
+    openApp({ access: { lost: true, reason: 'installation_suspended', reconnect_url: reconnect } });
+    await screen.findByText('이번 달 빌드 시간을 모두 썼습니다');
+    expect((await screen.findByRole('link', { name: '다시 연결' })).getAttribute('href')).toBe(
+      reconnect,
+    );
+  });
+
   test('빌드 시간을 다 썼으면 만들기 화면에 만들기 대신 안내와 초기화 시각이 보인다', async () => {
     exhaust();
     server.installations = [installation(1, 'haneul-dev')];

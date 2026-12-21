@@ -111,8 +111,19 @@ interface Source {
   context: ReasonContext | undefined;
 }
 
+const NOT_RESTARTED = '건너뛴 배포는 자동으로 다시 시작되지 않습니다.';
+
 const exhaustedNotice = (resetAt: string) =>
-  `${formatResetTime(resetAt)}에 초기화됩니다. 건너뛴 배포는 자동으로 다시 시작되지 않습니다.`;
+  `${formatResetTime(resetAt)}에 초기화됩니다. ${NOT_RESTARTED}`;
+
+/** 기록의 초기화 시각은 지난달 것일 수 있어, 앱 화면에서는 지금 상태로 안내한다. 이번 달 초기화 시각은 소진 안내에 있다. */
+function exhaustedBody(resetAt: string | undefined, context: ReasonContext | undefined) {
+  if (!context) return resetAt && exhaustedNotice(resetAt);
+  const now = '지금은 빌드 시간이 남아 있습니다.';
+  if (context.canRedeploy) return `${now} 다시 배포하려면 ${REDEPLOY}`;
+  if (context.canDeployLatest) return `${now} 배포하려면 ‘최신 커밋 배포’를 눌러 주세요.`;
+  return NOT_RESTARTED;
+}
 
 const REDEPLOY = '‘마지막 배포’ 오른쪽의 ⋯ 버튼에서 ‘다시 배포’를 눌러 주세요.';
 
@@ -192,17 +203,10 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
     title: 'GitHub를 확인하지 못했습니다',
     body: retry(context),
   }),
-  build_minutes_exhausted: ({ detail, context }) => {
-    const resetAt = detail.reset_at ?? context?.usage?.reset_at;
-    // 다음 달이 되어 시간이 다시 생겼으면 지난 초기화 시각 대신 할 일을 말한다.
-    return {
-      title: '빌드 시간이 없어 배포하지 않았습니다',
-      body:
-        context?.canRedeploy || context?.canDeployLatest
-          ? retry(context)
-          : resetAt && exhaustedNotice(resetAt),
-    };
-  },
+  build_minutes_exhausted: ({ detail, context }) => ({
+    title: '빌드 시간이 없어 배포하지 않았습니다',
+    body: exhaustedBody(detail.reset_at, context),
+  }),
   taken_down: () => ({ title: '앱이 일시 중지되어 배포하지 않았습니다' }),
   deleting: () => ({ title: '앱을 삭제하고 있어 배포하지 않았습니다' }),
   superseded: () => ({ title: '새 배포 요청이 있어 건너뛰었습니다' }),

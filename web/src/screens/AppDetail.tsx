@@ -131,7 +131,10 @@ function Overview({ app, me }: { app: Detail; me: Me }) {
 
       {app.takedown && <TakenDown reason={app.takedown.reason} />}
       {block && <Blocked block={block} app={app} />}
-      {app.access.lost && <AccessLost app={app} isBlocked={block !== null} />}
+      {/* 빌드 시간 소진은 다음 달에 풀리므로, 목록처럼 다시 연결은 그대로 권한다. */}
+      {app.access.lost && (
+        <AccessLost app={app} isBlocked={block !== null && block !== 'exhausted'} />
+      )}
 
       <Serving app={app} />
 
