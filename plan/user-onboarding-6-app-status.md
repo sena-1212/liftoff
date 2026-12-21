@@ -87,7 +87,7 @@ e2e
   - 소진이면 두 버튼과 만들기 대신 안내·초기화 시각을 보인다. 409·429는 토스트로 안내하고 다시 읽는다.
   - 파일: `web/src/App.tsx`, `web/src/api.ts`, `web/src/queries.ts`, `web/src/screens/AppDetail.tsx`, `web/src/screens/AppDetail.module.css`, `web/src/screens/appDetailQueries.ts`, `web/src/screens/Home.tsx`, `web/src/screens/NewApp.tsx`, `web/src/components/DeploymentReason.tsx`, `web/src/components/BuildUsage.tsx`, `web/src/deploymentText.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
   - 확인: `make web-check` — 이름이 `new`인 앱을 주소로 열기, 화면을 연 뒤 들어온 push와 성공·실패가 가짜 타이머 10초 안에 보임, 코드별 문구와 72자 자르기, 메뉴 숨김 조건, 소진·꺼짐 안내
-- [ ] 8. **e2e.**
+- [x] 8. **e2e.**
   - 실제 Docker와 kamal-proxy로 빌드 실패·준비 확인 실패 뒤 이유와 응답 커밋, 다시 배포·최신 커밋 배포(건너뜀 포함), 사용자 요청 뒤 push 자동 배포를 확인한다.
   - 파일: `test/e2e/appstatus_test.go`, `test/e2e/userapps_test.go`
   - 확인: `make e2e RUN='TestAppStatus|TestUserApp|TestRemoval|TestRollback|TestRedeploy|TestTwoServers|TestStoppedServingContainer'`

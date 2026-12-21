@@ -28,11 +28,11 @@ import (
 
 func TestUserApp(t *testing.T) {
 	for _, custom := range []bool{false, true} {
-		t.Run(fmt.Sprintf("custom=%t", custom), func(t *testing.T) { testUserApp(t, custom) })
+		t.Run(fmt.Sprintf("custom=%t", custom), func(t *testing.T) { testUserApp(t, custom, false) })
 	}
 }
 
-func testUserApp(t *testing.T, custom bool) {
+func testUserApp(t *testing.T, custom, statusScenario bool) {
 	repo := newRepo(t)
 	first := repo.commitApp(sampleConfig{Redirect: !custom})
 	// 에이전트가 시험 저장소에서만 소스를 받게 한다.
@@ -57,7 +57,8 @@ func testUserApp(t *testing.T, custom bool) {
 		case "/app/installations/3/access_tokens":
 			fmt.Fprint(w, `{"token":"test-installation-token"}`)
 		case "/repos/o/r/branches/main":
-			fmt.Fprintf(w, `{"commit":{"sha":%q}}`, head.Load())
+			sha := head.Load().(string)
+			fmt.Fprintf(w, `{"commit":{"sha":%q,"commit":{"message":%q}}}`, sha, "title "+sha+"\nbody")
 		case "/repos/o/r/contents/Dockerfile":
 			fmt.Fprint(w, `{"type":"file"}`)
 		default:
@@ -74,6 +75,7 @@ func testUserApp(t *testing.T, custom bool) {
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	q := queue.New(st, "worker")
 	server := api.New(st, q, []byte(webhookSecret), s.operatorToken, log)
+	server.DeployLatestEnabled = true
 	server.WebURL = "http://localhost:5173"
 	server.GitHubLogin = github.Login{APIURL: gh.URL, ClientID: "sample"}
 	server.GitHubApp = github.App{Login: server.GitHubLogin, PrivateKey: testKey()}
@@ -168,7 +170,9 @@ func testUserApp(t *testing.T, custom bool) {
 				Lost bool `json:"lost"`
 			} `json:"access"`
 			Last *struct {
-				FailureReason *string `json:"failure_reason"`
+				Reason *struct {
+					Code string `json:"code"`
+				} `json:"reason"`
 			} `json:"last_deployment"`
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -177,8 +181,8 @@ func testUserApp(t *testing.T, custom bool) {
 		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 			t.Fatal(err)
 		}
-		if out.Last != nil && out.Last.FailureReason != nil {
-			lastReason = *out.Last.FailureReason
+		if out.Last != nil && out.Last.Reason != nil {
+			lastReason = out.Last.Reason.Code
 		}
 		return out.Access.Lost, lastReason
 	}
@@ -201,6 +205,10 @@ func testUserApp(t *testing.T, custom bool) {
 		}
 		return accepted.DeploymentIDs[0]
 	}
+	if statusScenario {
+		checkAppStatus(t, s, repo, &head, session, app, first, push, wait)
+		return
+	}
 	// blocked는 빌드 전 확인에서 막혀 실패한 기록이 빌드 없이 사유를 남겼는지 보고 그 사유를 돌려준다.
 	// 막힌 동안에도 serving이 계속 응답한다.
 	blocked := func(id int64, wantLost bool, serving string) string {
@@ -213,10 +221,14 @@ func testUserApp(t *testing.T, custom bool) {
 			t.Fatalf("blocked deployment %d sent %d build commands, want none", id, n)
 		}
 		lost, lastReason := userApp()
-		if lost != wantLost || lastReason != rec.Failure.Reason {
-			t.Fatalf("owner sees access lost %t, last failure %q; want %t, %q", lost, lastReason, wantLost, rec.Failure.Reason)
+		wantReason := "owner_not_approved"
+		if wantLost {
+			wantReason = "access_lost"
 		}
-		return rec.Failure.Reason
+		if lost != wantLost || lastReason != wantReason {
+			t.Fatalf("owner sees access lost %t, last failure %q; want %t, %q", lost, lastReason, wantLost, wantReason)
+		}
+		return lastReason
 	}
 	if custom {
 		bad := repo.commitApp(sampleConfig{HealthFail: true})
