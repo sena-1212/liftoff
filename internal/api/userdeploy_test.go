@@ -110,7 +110,15 @@ func TestUserDeploymentFailureAndUsage(t *testing.T) {
 		}
 	}
 	f.wantOK(f.owner, f.b, "POST", latest, "", 202)
-	run(deploy.BuildError("compile failed AKIAAAAAAAAAAAAAAAAA"), "c")
+	failed := run(deploy.BuildError("compile failed AKIAAAAAAAAAAAAAAAAA"), "c")
+	history := f.wantOK(f.owner, f.b, "GET", "/api/deployments", "", 200)
+	if field(history, "deployments", "2", "serving") != true || field(history, "deployments", "0", "reason", "detail") != nil {
+		t.Fatal(history)
+	}
+	detail := f.wantOK(f.owner, f.a, "GET", fmt.Sprintf("/api/deployments/%d", failed.DeploymentID), "", 200)
+	if detail["latest"] != true || detail["serving"] != false || field(detail, "serving_version", "commit_sha") != "a" || field(detail, "serving_version", "commit_message") != "title a" || field(detail, "serving_version", "started_at") == nil || field(detail, "reason", "detail", "output") != "compile failed [redacted]" {
+		t.Fatal(detail)
+	}
 	got := f.wantOK(f.owner, f.a, "GET", "/api/apps/blog", "", 200)
 	if field(got, "last_deployment", "reason", "detail", "output") != "compile failed [redacted]" {
 		t.Fatal(got)
