@@ -267,6 +267,32 @@ func loop(wg *sync.WaitGroup, stop *atomic.Bool, interval time.Duration, fn func
 	}()
 }
 
+// seenDeployments는 반복 요청에서 새 버전이 응답했을 때의 배포 ID를 모은다. 새 배포의 ID는 push 응답을 받은 뒤에야 알 수 있으므로
+// 요청 중에는 모으기만 하고 판정은 ID를 안 뒤에 한다.
+type seenDeployments struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (s *seenDeployments) add(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ids = append(s.ids, id)
+}
+
+// others는 want가 아닌 배포 ID다.
+func (s *seenDeployments) others(want int64) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, id := range s.ids {
+		if id != strconv.FormatInt(want, 10) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // requestStats는 프록시를 거친 반복 요청의 결과를 센다.
 type requestStats struct {
 	total, failed atomic.Int64
@@ -307,13 +333,15 @@ func TestIsolationMemoryExhaustion(t *testing.T) {
 	var wg sync.WaitGroup
 	t.Cleanup(func() { stop.Store(true); wg.Wait() })
 	var bStats requestStats
-	var b2 atomic.Int64 // B의 새 배포 ID. 알려지기 전에는 이전 응답만 허용한다.
+	var b2 seenDeployments // B의 새 버전이 응답한 배포 ID. 새 배포의 ID를 안 뒤에 대조한다.
 	allowB := func(got appResponse) bool {
-		return got.SHA == vB && got.Deployment == strconv.FormatInt(b, 10) ||
-			got.SHA == vB2 && got.Deployment == strconv.FormatInt(b2.Load(), 10)
+		if got.SHA == vB2 {
+			b2.add(got.Deployment)
+			return true
+		}
+		return got.SHA == vB && got.Deployment == strconv.FormatInt(b, 10)
 	}
 	// A는 요청마다 메모리를 계속 할당해 한도에서 죽는다. Docker가 다시 띄우면 다음 요청이 또 죽인다.
-	loadStart := time.Now()
 	loop(&wg, &stop, 300*time.Millisecond, func() { fetchApp(proxyURL, appA+".localhost", "/leak") })
 	loop(&wg, &stop, 50*time.Millisecond, func() { bStats.request(proxyURL, appB+".localhost", allowB) })
 
@@ -322,20 +350,23 @@ func TestIsolationMemoryExhaustion(t *testing.T) {
 	})
 
 	// A에 부하가 계속되는 동안 B의 배포가 끝나고 새 버전이 응답한다.
+	pushAt := time.Now()
+	restartsAtPush := inspectContainer(t, ctrA).RestartCount
 	id := s.push(repoB, vB2)
-	b2.Store(id)
 	s.waitStatus(appB, id, "succeeded", deployWait)
+	doneAt := time.Now()
 	wantAnswer(t, appB, vB2, id)
 
-	// 부하는 아직 계속되고 있다. OOM은 지난 이벤트를 조회해 확인하므로 폴링처럼 놓치지 않는다.
+	// 부하는 아직 계속되고 있다. B의 배포가 진행되는 동안 A가 메모리 한도를 넘겼는지 지난 이벤트로 본다(폴링처럼 놓치지 않는다).
 	if stop.Load() {
 		t.Fatal("the load stopped before app B's deployment finished")
 	}
-	events := docker(t, "events", "--since", strconv.FormatInt(loadStart.Unix(), 10), "--until", strconv.FormatInt(time.Now().Unix()+1, 10),
+	events := docker(t, "events", "--since", strconv.FormatInt(pushAt.Unix(), 10), "--until", strconv.FormatInt(doneAt.Unix()+1, 10),
 		"--filter", "container="+idA, "--filter", "event=oom")
 	restarts := inspectContainer(t, ctrA).RestartCount
-	if !strings.Contains(events, "oom") || restarts < 1 {
-		t.Fatalf("app A had OOM events %q and %d restarts since the load began, want both", events, restarts)
+	if !strings.Contains(events, "oom") || restarts <= restartsAtPush {
+		t.Fatalf("while app B deployed (%s to %s) app A had OOM events %q and went from %d to %d restarts, want an OOM and a restart",
+			pushAt.Format(time.StampMilli), doneAt.Format(time.StampMilli), events, restartsAtPush, restarts)
 	}
 
 	stop.Store(true)
@@ -343,6 +374,9 @@ func TestIsolationMemoryExhaustion(t *testing.T) {
 	if bStats.total.Load() == 0 || bStats.failed.Load() != 0 {
 		t.Fatalf("app B answered %d of %d requests correctly while app A ran out of memory (first failure %s)",
 			bStats.total.Load()-bStats.failed.Load(), bStats.total.Load(), bStats.firstFailure())
+	}
+	if others := b2.others(id); len(others) != 0 {
+		t.Fatalf("app B's new version answered with deployments %v, want only %d", others, id)
 	}
 	t.Logf("app A restarted %d times; app B answered %d requests", restarts, bStats.total.Load())
 
@@ -371,7 +405,8 @@ func TestIsolationDeploymentCap(t *testing.T) {
 	s.hold("build")
 	holding := s.push(repos[holder], repos[holder].commit("second"))
 	eventually(t, deployWait, "the first app's build to be held", func() bool { return s.buildHeld(holding) })
-	waiting := s.push(repos[waiter], repos[waiter].commit("second"))
+	waiterSHA := repos[waiter].commit("second")
+	waiting := s.push(repos[waiter], waiterSHA)
 
 	// 대기 배포를 접수한 뒤에 시작한 그 앱의 점검 차례가 끝까지 갔다. 앱의 차례는 한 번에 하나이므로, 지금부터 세 번째 조회가
 	// 에이전트에 갔으면 두 번째 조회의 차례는 접수 뒤에 시작해 이미 놓였다(첫 조회는 접수 전에 만든 것일 수 있다).
@@ -401,7 +436,10 @@ func TestIsolationDeploymentCap(t *testing.T) {
 	s.release("build")
 	s.waitStatus(apps[holder], holding, "succeeded", deployWait)
 	s.waitStatus(apps[waiter], waiting, "succeeded", deployWait)
-	wantAnswer(t, apps[waiter], s.record(apps[waiter], waiting).CommitSHA, waiting)
+	if got := s.record(apps[waiter], waiting).CommitSHA; got != waiterSHA {
+		t.Fatalf("the queued deployment recorded commit %s, want the pushed %s", got, waiterSHA)
+	}
+	wantAnswer(t, apps[waiter], waiterSHA, waiting)
 	wantAnswer(t, apps[checked], shas[checked], ids[checked])
 }
 
@@ -443,33 +481,62 @@ func (s *system) wantImages(app string, deploymentIDs ...int64) {
 	}
 }
 
-// imageID는 이름이나 ID가 가리키는 이미지의 ID다. 없으면 빈 문자열이다.
-func imageID(ref string) string {
+// imageID는 이름이나 ID가 가리키는 이미지의 ID다. Docker가 그런 이미지가 없다고 답했을 때만 빈 문자열이고,
+// 조회 자체가 실패하면 오류다.
+func imageID(ref string) (string, error) {
 	out, err := tryDocker("image", "inspect", "--format", "{{.Id}}", ref)
 	if err != nil {
-		return ""
+		if strings.Contains(out, "No such image") {
+			return "", nil
+		}
+		return "", fmt.Errorf("docker image inspect %s: %v: %s", ref, err, out)
 	}
-	return out
+	return out, nil
+}
+
+// mustImageID는 imageID와 같되 조회가 실패하면 시험을 멈춘다.
+func mustImageID(t *testing.T, ref string) string {
+	t.Helper()
+	id, err := imageID(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // deploymentImages는 그 배포가 빌드한 이미지(앱과 배포 ID 라벨이 붙은 것)의 ID다. 태그는 빌드마다 달라 라벨로 찾는다.
-func deploymentImages(app string, deployment int64) []string {
+func deploymentImages(app string, deployment int64) ([]string, error) {
 	out, err := tryDocker("images", "-aq", "--no-trunc",
 		"--filter", "label=dev.liftoff.app="+app, "--filter", fmt.Sprintf("label=dev.liftoff.deployment-id=%d", deployment))
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("docker images: %v: %s", err, out)
 	}
 	ids := strings.Fields(out)
 	slices.Sort(ids)
-	return slices.Compact(ids)
+	return slices.Compact(ids), nil
 }
 
 // wantImageGone은 그 배포가 빌드한 이미지와 그 ID의 이미지 자체가 모두 없어질 때까지 기다린다.
+// 조회가 성공해 빈 목록을 받았고 Docker가 그 ID의 이미지가 없다고 답했을 때만 지워진 것으로 본다.
 func wantImageGone(t *testing.T, app string, deployment int64, id string) {
 	t.Helper()
+	var lastErr error
 	eventually(t, 90*time.Second, fmt.Sprintf("image of deployment %d (%s) to be removed", deployment, id), func() bool {
-		return len(deploymentImages(app, deployment)) == 0 && imageID(id) == ""
+		labeled, err := deploymentImages(app, deployment)
+		if err != nil {
+			lastErr = err
+			return false
+		}
+		got, err := imageID(id)
+		if err != nil {
+			lastErr = err
+			return false
+		}
+		return len(labeled) == 0 && got == ""
 	})
+	if lastErr != nil {
+		t.Logf("docker lookups failed while waiting: %v", lastErr)
+	}
 }
 
 // 완료 기준 13: 7번 배포한 뒤 정리가 끝나면 서비스 중인 이미지와 그 전 5개만 남는다. 빌드 뒤 실패한 배포의 이미지와 취소 뒤
@@ -534,7 +601,10 @@ func TestIsolationImageRetention(t *testing.T) {
 		t.Fatalf("the rejected rollback changed the app:\n before %s\n after  %s", before, after)
 	}
 
-	// 빌드를 붙잡은 배포를 롤백으로 취소한 뒤 빌드를 풀어도, 결국 취소된 배포의 이미지는 남지 않는다.
+	// 빌드를 붙잡은 배포를 롤백으로 취소한 뒤 빌드를 풀어도, 취소된 배포의 이미지는 남지 않는다.
+	// 에이전트는 취소된 빌드를 시작하지 않으므로 여기서는 늦게 성공한 빌드의 이미지가 생기지 않는다. 그 경우는 단위 시험이 본다:
+	// 취소된 작업의 늦은 빌드 결과는 기록되지 않고(queue의 TestRollbackCancelsWorkBeforeSwitch), 기록에 없는 앱 이미지는
+	// 정리된다(dockerrt의 TestPruneImages).
 	// 6번째로 롤백한 뒤 7번째로 다시 롤백하면 이력에 같은 이미지가 둘씩 생긴다(6번째 이미지 둘, 7번째 이미지 둘). 같은 이미지를
 	// 한 번만 세면 현재(7번째)를 뺀 6, 5, 4, 3, 2번째가 5개이므로 2번째 이미지가 남고, 기록 수로 세면 2번째는 정리된다.
 	healthy := repo.commitApp(sampleConfig{})
@@ -599,15 +669,17 @@ func TestIsolationLegacyContainerRedeploy(t *testing.T) {
 	var wg sync.WaitGroup
 	t.Cleanup(func() { stop.Store(true); wg.Wait() })
 	var stats requestStats
-	var next atomic.Int64 // 새 배포의 ID. 알려지기 전에는 이전 응답만 허용한다.
+	var next seenDeployments // 새 버전이 응답한 배포 ID. 새 배포의 ID를 안 뒤에 대조한다.
 	allow := func(got appResponse) bool {
-		return got.SHA == v1 && got.Deployment == strconv.FormatInt(a, 10) ||
-			got.SHA == v2 && got.Deployment == strconv.FormatInt(next.Load(), 10)
+		if got.SHA == v2 {
+			next.add(got.Deployment)
+			return true
+		}
+		return got.SHA == v1 && got.Deployment == strconv.FormatInt(a, 10)
 	}
 	loop(&wg, &stop, 25*time.Millisecond, func() { stats.request(proxyURL, host, allow) })
 
 	b := s.push(repo, v2)
-	next.Store(b)
 	s.waitStatus(app, b, "succeeded", deployWait)
 	// 이전 컨테이너가 드레인 뒤 지워질 때까지 요청을 이어 간다.
 	wantContainers(t, app, b)
@@ -618,6 +690,9 @@ func TestIsolationLegacyContainerRedeploy(t *testing.T) {
 	if stats.total.Load() < 20 || stats.failed.Load() != 0 {
 		t.Fatalf("%d of %d requests failed during the redeployment (first failure %s), want 0 of at least 20",
 			stats.failed.Load(), stats.total.Load(), stats.firstFailure())
+	}
+	if others := next.others(b); len(others) != 0 {
+		t.Fatalf("the new version answered with deployments %v, want only %d", others, b)
 	}
 
 	fresh := deploy.ContainerName(app, b)

@@ -3,6 +3,9 @@
 package e2e
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,24 +94,74 @@ func TestProxyFactsDeployTimeoutSurvivesKilledCLI(t *testing.T) {
 
 	execID, cmdID := f.startDeploy(slow, timeout.String(), "2s")
 	sampleControl(t, slow, appPort, "checked")
-	// kill이 늦으면 CLI가 이미 프록시의 시간 초과를 받아 끝났을 수도 있다.
+	// 제한 시간(30초)보다 훨씬 먼저 CLI를 죽인다. 프록시가 판정하기 전에 CLI가 죽었다는 증거로 종료 코드 137을 요구한다.
 	killOut, killErr := tryDocker("exec", f.proxy, "sh", "-c", killCLIScript, "sh", f.service)
 	f.waitExecDone(execID)
-	rc, out := f.result(cmdID)
-	killed := killErr == nil && rc == "137"
-	expired := rc == "1" && strings.Contains(out, "target failed to become healthy")
-	if !killed && !expired {
-		t.Fatalf("kill = %v (%s), result file = rc %q, out %q, want killed CLI or deploy timeout", killErr, killOut, rc, out)
+	if rc, out := f.result(cmdID); killErr != nil || rc != "137" {
+		t.Fatalf("kill = %v (%s), result file = rc %q, out %q, want the CLI killed before the proxy decided", killErr, killOut, rc, out)
 	}
 
-	if expired {
-		t.Log("proxy already reported the timeout before the CLI could be killed")
+	// CLI가 죽은 뒤에도 프록시는 헬스체크를 이어 가다가 제한 시간에 멈춘다. 멈췄으면 프록시가 그 호출을 시간 초과로 끝낸 것이다.
+	deployingAt, lastCheck := f.waitHealthChecksStop(slow, timeout+20*time.Second)
+	if ran := lastCheck.Sub(deployingAt); ran < timeout-3*time.Second || ran > timeout+3*time.Second {
+		t.Fatalf("proxy health-checked %s for %s after the deploy began, want about the %s deploy timeout", slow, ran, timeout)
 	}
-	time.Sleep(timeout + 10*time.Second)
 	f.wantTarget(a)
+	// 끝난 호출은 대상이 건강해져도 다시 헬스체크하거나 전환하지 않는다.
 	sampleControl(t, slow, appPort, "ready-now")
-	time.Sleep(5 * time.Second) // 전환이 남아 있다면 헬스체크가 여러 번 통과할 시간
+	readyAt := time.Now()
+	time.Sleep(3 * time.Second) // 헬스체크 간격(1초)의 몇 배
+	if _, last := f.healthChecks(slow); last.After(lastCheck) {
+		t.Fatalf("proxy health-checked %s again at %s after it timed out (ready at %s)", slow, last, readyAt)
+	}
 	f.wantTarget(a)
 	f.deployNow(slow)
 	f.wantTarget(slow)
+}
+
+// healthChecks는 프록시 로그에서 이 대상의 전환이 시작된 시각과 마지막 헬스체크 시각을 읽는다(프록시의 시계).
+func (f *proxyFacts) healthChecks(target string) (deployingAt, last time.Time) {
+	f.t.Helper()
+	logs, err := tryDocker("logs", "--since", f.started.Format(time.RFC3339Nano), f.proxy)
+	if err != nil {
+		f.t.Fatalf("proxy logs: %v", err)
+	}
+	want := fmt.Sprintf("%s:%d", target, appPort)
+	for _, line := range strings.Split(logs, "\n") {
+		var entry struct {
+			Time    time.Time `json:"time"`
+			Msg     string    `json:"msg"`
+			Targets []string  `json:"targets"`
+			URL     string    `json:"url"`
+		}
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		switch {
+		case entry.Msg == "Deploying" && slices.Equal(entry.Targets, []string{want}):
+			deployingAt = entry.Time
+		case strings.HasPrefix(entry.Msg, "Healthcheck") && strings.Contains(entry.URL, "//"+want+"/"):
+			last = entry.Time
+		}
+	}
+	return deployingAt, last
+}
+
+// waitHealthChecksStop은 이 대상의 헬스체크 로그가 3초 동안 더 늘지 않을 때까지 기다린다.
+func (f *proxyFacts) waitHealthChecksStop(target string, limit time.Duration) (deployingAt, last time.Time) {
+	f.t.Helper()
+	var seen time.Time
+	var stableSince time.Time
+	eventually(f.t, limit, "proxy to stop health-checking "+target, func() bool {
+		deployingAt, last = f.healthChecks(target)
+		if deployingAt.IsZero() || last.IsZero() {
+			return false
+		}
+		if !last.Equal(seen) {
+			seen, stableSince = last, time.Now()
+			return false
+		}
+		return time.Since(stableSince) >= 3*time.Second
+	})
+	return deployingAt, last
 }

@@ -100,7 +100,7 @@ func TestRegistry(t *testing.T) {
 			t.Fatalf("container %s image and running state = %q, want %s true", name, got, ref)
 		}
 	}
-	keepID, retireID := imageID(keep), imageID(retire)
+	keepID, retireID := mustImageID(t, keep), mustImageID(t, retire)
 	if keepID == "" || retireID == "" || keepID == retireID {
 		t.Fatalf("wanted two distinct local registry images, got %q and %q", keepID, retireID)
 	}
@@ -109,11 +109,11 @@ func TestRegistry(t *testing.T) {
 	wantFailure(missing, "image not found")
 
 	result := run(protocol.KindPrune, protocol.PrunePayload{AppID: appID, AppName: app, Keep: []string{keep}}, protocol.OutcomeOK)
-	if kept, retired, retiredByID := imageID(keep), imageID(retire), imageID(retireID); kept != keepID || retired != "" || retiredByID != "" {
+	if kept, retired, retiredByID := mustImageID(t, keep), mustImageID(t, retire), mustImageID(t, retireID); kept != keepID || retired != "" || retiredByID != "" {
 		t.Fatalf("prune result=%s, keep=%q want %q, retired digest=%q ID=%q", result.Result, kept, keepID, retired, retiredByID)
 	}
 	start(retireContainer, retire, protocol.OutcomeOK)
-	if got := imageID(retire); got != retireID {
+	if got := mustImageID(t, retire); got != retireID {
 		t.Fatalf("image ID after pulling again = %q, want %q", got, retireID)
 	}
 }
@@ -168,7 +168,7 @@ func pushRegistryImage(t *testing.T, config, host, app string, appID, deployment
 		"--label", fmt.Sprintf("%s=%d", dockerrt.LabelAppID, appID), "--label", dockerrt.LabelApp+"="+app,
 		"--label", fmt.Sprintf("%s=%d", dockerrt.LabelDeploymentID, deploymentID), dir)
 	t.Cleanup(func() { tryDocker("rmi", tag) })
-	id := imageID(tag)
+	id := mustImageID(t, tag)
 	docker(t, "--config", config, "push", tag)
 	ref := docker(t, "image", "inspect", "--format", "{{index .RepoDigests 0}}", tag)
 	if !strings.HasPrefix(ref, host+"/"+app+"@sha256:") || id == "" {
@@ -176,7 +176,7 @@ func pushRegistryImage(t *testing.T, config, host, app string, appID, deployment
 	}
 	t.Cleanup(func() { tryDocker("rmi", ref) })
 	docker(t, "rmi", tag)
-	if imageID(ref) != "" || imageID(id) != "" {
+	if mustImageID(t, ref) != "" || mustImageID(t, id) != "" {
 		t.Fatalf("image %s still exists locally after removing the pushed tag", ref)
 	}
 	return ref
