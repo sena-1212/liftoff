@@ -306,8 +306,9 @@ func TestLostGrantThenDeniedReportsNotStarted(t *testing.T) {
 		runtime, proxy := retireMachine()
 		a := retireAgent(s, runtime, proxy)
 		a.execute(t.Context(), command(t, "retire", protocol.KindRetire, protocol.RetirePayload{AppName: "blog", AppID: 7}))
-		if got := s.results["retire"]; got.Outcome != protocol.OutcomeFailed || len(proxy.removed) > 0 {
-			t.Fatalf("result = %+v, removed = %v", got, proxy.removed)
+		if got := s.results["retire"]; got.Outcome != protocol.OutcomeFailed || !strings.Contains(got.Reason, "not started") {
+			t.Fatalf("result = %+v, want a failure saying it was not started", got)
 		}
+		retireUntouched(t, runtime, proxy)
 	})
 }

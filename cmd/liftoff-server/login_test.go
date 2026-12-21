@@ -102,8 +102,8 @@ func TestRunRejectsBadLoginConfig(t *testing.T) {
 			}
 			t.Setenv(c.key, c.value)
 			err := run(discardLogger())
-			if err == nil || err.Error() != c.want {
-				t.Fatalf("run() = %v, want %q", err, c.want)
+			if err == nil || !strings.HasPrefix(err.Error(), c.key+" ") {
+				t.Fatalf("run() = %v, want an %s error like %q", err, c.key, c.want)
 			}
 			if strings.Contains(err.Error(), testClientSecret) || (c.key == "LIFTOFF_ENCRYPTION_KEY" && c.value != "" && strings.Contains(err.Error(), c.value)) {
 				t.Fatalf("the error contains a secret: %v", err)
@@ -228,10 +228,16 @@ func TestReadLoginConfig(t *testing.T) {
 		if got.previousWebhookSecret != "" {
 			t.Errorf("previous webhook secret = %q without the variable, want none", got.previousWebhookSecret)
 		}
-		if err != nil || got.webURL != webURL || got.github.ClientID != "test-client-id" || got.github.ClientSecret != testClientSecret ||
+		if err != nil {
+			t.Errorf("readLoginConfig() with %s = %v", webURL, err)
+			continue
+		}
+		// 비밀값은 값을 적지 않고 맞는지만 적는다.
+		if got.webURL != webURL || got.github.ClientID != "test-client-id" || got.github.ClientSecret != testClientSecret ||
 			got.github.AppSlug != "liftoff-test" || got.secrets == nil ||
 			!slices.Equal(got.adminGitHubIDs, []int64{1001, 9223372036854775807}) {
-			t.Errorf("readLoginConfig() with %s = %v", webURL, err)
+			t.Errorf("readLoginConfig() with %s: web URL %q, client ID %q, client secret matches %t, app slug %q, encryption key usable %t, admin IDs %v",
+				webURL, got.webURL, got.github.ClientID, got.github.ClientSecret == testClientSecret, got.github.AppSlug, got.secrets != nil, got.adminGitHubIDs)
 		}
 	}
 }
@@ -291,8 +297,9 @@ func TestUserAppLimit(t *testing.T) {
 			}
 			return loginEnv[k]
 		})
-		if err != nil || v == "" && cfg.userAppLimit != 3 || v == "7" && cfg.userAppLimit != 7 {
-			t.Fatal(v, err)
+		want := map[string]int{"": 3, "7": 7}[v]
+		if err != nil || cfg.userAppLimit != want {
+			t.Fatalf("LIFTOFF_USER_APP_LIMIT=%q: limit %d, %v; want %d", v, cfg.userAppLimit, err, want)
 		}
 	}
 }

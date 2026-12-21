@@ -89,19 +89,19 @@ func TestRunnerOfflineReconcileAndRestore(t *testing.T) {
 			f.agent.set(func(a *fakeAgent) { a.startFails = false })
 			if missing {
 				f.waitState(app, store.AppActive)
-				if f.servingID(app) != 0 {
-					t.Fatal("missing image served")
+				if id := f.servingID(app); id != 0 {
+					t.Fatalf("deployment %d serves although its image is missing", id)
 				}
 			} else {
 				f.waitState(app, store.AppRestoring)
 				f.clock.Advance(10 * time.Second)
 				f.eventually("restored", func() bool { return f.servingID(app) != 0 })
-				if f.startedImage(app, f.servingID(app)) != f.startedImage(app, first) {
-					t.Fatal("different image")
+				if got, want := f.startedImage(app, f.servingID(app)), f.startedImage(app, first); got != want {
+					t.Fatalf("the restored app started image %q, want the image it served before %q", got, want)
 				}
 			}
-			if gate.calls.Load() != 1 || len(f.agent.commandsOf(queue.CommandBuild, app.Name)) != 1 {
-				t.Fatal("restore went through gate or build")
+			if calls, builds := gate.calls.Load(), len(f.agent.commandsOf(queue.CommandBuild, app.Name)); calls != 1 || builds != 1 {
+				t.Fatalf("gate checks %d, builds %d; want 1 each from the first deployment (the restore uses neither)", calls, builds)
 			}
 		})
 	}
@@ -178,8 +178,8 @@ func TestRunnerDeleteWaitsForBuildAndRegistry(t *testing.T) {
 	f.waitState(app, store.AppDeleting)
 	f.clock.Advance(4 * retryDelay)
 	f.eventually("deleted", func() bool { _, err := f.st.AppByName(ctx, app.Name); return errors.Is(err, store.ErrNotFound) })
-	if images.calls.Load() != 2 || f.status(first) != "canceled" {
-		t.Fatal("cleanup incomplete")
+	if calls, status := images.calls.Load(), f.status(first); calls != 2 || status != "canceled" {
+		t.Fatalf("registry removals %d, first deployment %s; want 2 (one failed, one retried) and canceled", calls, status)
 	}
 }
 
@@ -218,8 +218,8 @@ func TestRunnerRestoreWaitsForStartedRetireAfterTakeover(t *testing.T) {
 	turns := f.turnsEnded(app)
 	f.clock.Advance(time.Minute + time.Second)
 	f.eventually("the turn that took over is released", func() bool { return f.turnsEnded(app) > turns })
-	if f.status(*id) != "queued" {
-		t.Fatal("restore before retire finished")
+	if got := f.status(*id); got != "queued" {
+		t.Fatalf("the restore is %s before the retire finished, want queued", got)
 	}
 	release()
 	f.eventually("retire closed", func() bool { open, err := q.CommandsOpen(ctx, queue.Turn{AppID: app.ID}); return err == nil && !open })
