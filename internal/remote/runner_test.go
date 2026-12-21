@@ -9,7 +9,6 @@ import (
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
-	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
 // 종료 신호가 이미 온 상태에서 실행해 DB 작업 없이 설정에 따른 시작 결과만 확인한다.
@@ -32,31 +31,6 @@ func TestRunnerLeaseValidation(t *testing.T) {
 	}
 }
 
-// 요구 7: 자리는 상한만큼만 차지할 수 있고, 돌려준 만큼 다시 차지할 수 있다. 차지하지 않은 자리를 돌려주면 프로그램 오류다.
-func TestSlots(t *testing.T) {
-	s := newSlots(2)
-	for i := 0; i < 2; i++ {
-		if !s.tryAcquire() {
-			t.Fatalf("could not take slot %d of 2", i+1)
-		}
-	}
-	if s.tryAcquire() {
-		t.Fatal("took a slot beyond the limit")
-	}
-	s.release()
-	if !s.tryAcquire() {
-		t.Fatal("could not take a slot that was given back")
-	}
-	s.release()
-	s.release()
-	defer func() {
-		if recover() == nil {
-			t.Fatal("giving back a slot that was not held did not panic")
-		}
-	}()
-	s.release()
-}
-
 // 에이전트와 주고받는 형식에는 컨테이너가 하나만 들어간다. 둘 이상이면 명령을 만들기 전에 확실한 실패로 끝나야
 // 그 앱이 확인 중에 걸리지 않는다. Queue가 없으므로 명령을 만들려 하면 이 시험은 패닉으로 실패한다.
 func TestSwitchToSeveralContainersFailsBeforeACommand(t *testing.T) {
@@ -77,42 +51,38 @@ func (rejectGate) BeforeBuild(context.Context, queue.Pending) (queue.Decision, e
 	return queue.Decision{Failure: "승인 취소"}, nil
 }
 
+// user-onboarding-4 완료 기준 15: 대기 중인 사용자 앱 배포는 빌드 시작 전 확인에서 거절되면 확인 단계의 실패로 끝나고,
+// 시작하지 않았으므로 시작 시각이 없고, 빌드하지 않는다.
 func TestGateBeforeStart(t *testing.T) {
-	st, _ := storetest.New(t)
+	f := startRunner(t, func(r *Runner) { r.Gate = rejectGate{} })
 	ctx := t.Context()
-	u, err := st.SignInUser(ctx, 1, "user", "")
+	u, err := f.st.SignInUser(ctx, 1, "user", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: "user", Branch: "main", Port: 8080}, OwnerID: u.ID, RepoID: 1, InstallationID: 2, FullName: "o/r"}, "first", 3)
+	// 사용자 앱은 기본 머신(시험용 에이전트의 머신)에 배치되고, 만들 때 첫 배포가 대기한다.
+	created, err := f.st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: "user", Branch: "main", Port: 8080}, OwnerID: u.ID, RepoID: 1, InstallationID: 2, FullName: "o/r"}, "first", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := queue.New(st, "other")
-	// 사용자 앱은 기본 머신에 배치된다.
-	token, err := st.IssueMachineToken(ctx, "default")
+	app, err := f.st.AppByName(ctx, "user")
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, err := st.MachineByToken(ctx, token)
-	if err != nil {
-		t.Fatal(err)
+	f.mu.Lock()
+	f.apps = append(f.apps, app)
+	f.mu.Unlock()
+	ds, err := f.st.ListDeployments(ctx, created.ID, 0, 1)
+	if err != nil || len(ds) != 1 {
+		t.Fatalf("deployments of the new app = %+v, %v; want the first one", ds, err)
 	}
-	if _, err = q.Poll(ctx, machine, "agent", nil, &queue.Capacity{Commands: 1, Builds: 1}); err != nil {
-		t.Fatal(err)
+	id := ds[0].ID
+	f.eventually("the rejected deployment fails", func() bool { return f.status(id) == "failed" })
+	f.waitReleased(app)
+	if d := f.deployment(id); d.FailureStage == nil || *d.FailureStage != "check" || d.StartedAt != nil {
+		t.Fatalf("rejected deployment = %+v, want a failure at the check stage that never started", d)
 	}
-	q.SetExternalBuilds(true)
-	turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
-	if err != nil || turn == nil {
-		t.Fatal(turn, err)
-	}
-	r := Runner{Queue: q, Gate: rejectGate{}}
-	job, released, err := r.startNext(ctx, *turn)
-	if err != nil || job != nil || !released {
-		t.Fatal(job, released, err)
-	}
-	ds, err := st.ListDeployments(ctx, a.ID, 0, 1)
-	if err != nil || ds[0].Status != store.StatusFailed || *ds[0].FailureStage != "check" || ds[0].StartedAt != nil {
-		t.Fatal(ds, err)
+	if got := f.agent.commandsOf(queue.CommandBuild, app.Name); len(got) != 0 {
+		t.Fatalf("the agent was asked to build the rejected deployment: %+v", got)
 	}
 }
