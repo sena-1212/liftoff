@@ -149,6 +149,11 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 	slices.Sort(containersBefore)
 	commandsBefore := s.commandTotal(id)
 
+	// 장애 직전부터 확정 뒤까지 앱 주소를 계속 요청해, 장애와 복구 사이에 잠깐이라도 응답이 끊기거나 다른 버전이
+	// 응답하지 않았는지 본다.
+	smp := startSampler(t, host, 100*time.Millisecond)
+	faultAt := time.Now()
+
 	// 확정에 쓰는 조회를 붙잡아, 확인 중인 동안을 볼 수 있게 한다.
 	// (작업 전의 프록시 점검도 같은 조회를 쓰므로 작업이 시작된 뒤에 건다.)
 	s.hold("observe")
@@ -212,6 +217,7 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 	wantServing()
 
 	// 붙잡은 것을 풀고 연결을 되돌리면 확정된다: 전환됐으면 성공, 아니면 실패.
+	releasedAt := time.Now()
 	s.releaseAll()
 	if fault == faultConnectionCut {
 		s.relay.reconnect()
@@ -221,6 +227,13 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 		want = "succeeded"
 	}
 	rec := s.waitStatus(app, id, want, 90*time.Second)
+	settledAt := time.Now()
+	smp.waitSamples(t, settledAt, 1, "")
+	servingSHA := v2
+	if point.switched {
+		servingSHA = newSHA
+	}
+	wantSteadyAnswers(t, smp.finish(), faultAt, releasedAt, settledAt, first, servingSHA, last)
 	if rec.Serving != point.switched {
 		t.Fatalf("serving flag of the settled deployment is %t, want %t", rec.Serving, point.switched)
 	}
@@ -268,6 +281,35 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 	}
 	if serving != 1 {
 		t.Fatalf("%d records are marked as serving, want 1", serving)
+	}
+}
+
+// wantSteadyAnswers는 장애부터 확정까지의 표본이 모두 서비스 중이던 버전의 응답인지 본다(첫 배포면 모두 404).
+// 확정 뒤에는 대기하던 마지막 push(last)가 이어서 배포될 수 있으므로 그 응답도 받아들인다.
+func wantSteadyAnswers(t *testing.T, samples []sample, faultAt, releasedAt, settledAt time.Time, first bool, servingSHA, last string) {
+	t.Helper()
+	duringFault := 0
+	for _, x := range samples {
+		if x.at.After(faultAt) && x.at.Before(releasedAt) {
+			duringFault++
+		}
+		afterSettle := x.at.After(settledAt)
+		switch {
+		case afterSettle && x.err == nil && x.status == http.StatusOK && x.sha == last:
+		case first && x.err == nil && x.status == http.StatusNotFound:
+		case !first && x.err == nil && x.status == http.StatusOK && x.sha == servingSHA:
+		default:
+			want := "200 from " + servingSHA
+			if first {
+				want = "404"
+			}
+			t.Fatalf("request at %s (fault at %s, settled at %s): status %d, sha %q, error %v; want %s",
+				x.at.Format(time.StampMilli), faultAt.Format(time.StampMilli), settledAt.Format(time.StampMilli),
+				x.status, x.sha, x.err, want)
+		}
+	}
+	if duringFault == 0 {
+		t.Fatal("no request reached the app between the fault and its recovery")
 	}
 }
 
