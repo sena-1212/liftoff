@@ -38,10 +38,15 @@ func (f *fixture) runningCommand() (queue.Job, string) {
 }
 
 // logLevels는 서버가 남긴 로그의 수준만 모은다. 문구가 아니라 실패와 복구를 몇 번 남겼는지를 본다.
+// warned는 첫 Warn(조회 실패를 다시 시도할 것으로 처리함)에서 닫힌다. 한 번 닫히면 그대로라 늦게 봐도 놓치지 않는다.
 type logLevels struct {
 	mu     sync.Mutex
 	levels []slog.Level
+	once   sync.Once
+	warned chan struct{}
 }
+
+func newLogLevels() *logLevels { return &logLevels{warned: make(chan struct{})} }
 
 func (l *logLevels) Enabled(context.Context, slog.Level) bool { return true }
 func (l *logLevels) WithAttrs([]slog.Attr) slog.Handler       { return l }
@@ -51,6 +56,9 @@ func (l *logLevels) Handle(_ context.Context, r slog.Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.levels = append(l.levels, r.Level)
+	if r.Level == slog.LevelWarn {
+		l.once.Do(func() { close(l.warned) })
+	}
 	return nil
 }
 
@@ -107,7 +115,7 @@ func receive(t *testing.T, ch <-chan waited) waited {
 // 명령을 기다리는 동안 DB 연결이 끊겼다 돌아오면 이어서 기다린다. 로그는 첫 실패와 복구만 남긴다.
 func TestWaitCommandSurvivesDBOutage(t *testing.T) {
 	f, proxy := newProxiedFixture(t)
-	logs := &logLevels{}
+	logs := newLogLevels()
 	f.q.Log = slog.New(logs)
 	_, id := f.runningCommand()
 	got := f.wait(id, 0)
@@ -166,12 +174,26 @@ func TestWaitCommandDoesNotRetryMissingCommandOrCancel(t *testing.T) {
 		_, err := f.q.WaitCommandWithin(ctx, id, 0)
 		got <- err
 	}()
-	rejected(t, proxy)
-	cancel()
+	// 거절이 두 번이면 첫 실패를 다시 시도할 것으로 처리한 것이다. 임대가 길어 취소 전에는 돌아오지 않는다.
+	deadline := time.Now().Add(10 * time.Second)
+	for proxy.Rejections() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the server tried the database %d times during the outage, want a retry", proxy.Rejections())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	select {
 	case err := <-got:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("wait = %v, want the caller's cancellation", err)
+		t.Fatalf("wait returned %v during the outage before the caller canceled", err)
+	default:
+	}
+	cancel()
+	// 취소가 진행 중이던 조회와 겹치면 그 조회의 오류가 돌아온다. 부르는 쪽(remote.Executor)은 어느 오류든 같게 다루므로
+	// 오류로 바로 돌아오는지만 본다.
+	select {
+	case err := <-got:
+		if err == nil {
+			t.Fatal("wait succeeded after the caller canceled during the outage")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("WaitCommandWithin kept retrying after the caller canceled")
@@ -190,42 +212,24 @@ func TestWaitCommandReportsNotDeliveredWhenVoidingWasUnclear(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	var holder int
-	if err := tx.QueryRow(ctx, `UPDATE commands SET status = 'void' WHERE id = $1 RETURNING pg_backend_pid()`, id).Scan(&holder); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void' WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
+	logs := newLogLevels()
+	f.q.Log = slog.New(logs)
 	got := f.wait(id, time.Millisecond)
-	// 무효로 바꾸는 요청이 이 행을 기다리다 제한 시간으로 실패하고, 다시 보낸 요청이 기다리기 시작한 것을 본다.
-	first := f.waitingSince(holder, time.Time{})
-	f.waitingSince(holder, first)
+	// 조회는 잠금에 막히지 않으므로 첫 실패는 무효로 바꾸는 요청의 제한 시간이다. 큐가 그 실패를 처리한(다시 시도하겠다고
+	// 남긴) 뒤에 커밋한다.
+	select {
+	case <-logs.warned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the voiding request did not fail behind the row lock")
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if w := receive(t, got); !errors.Is(w.err, queue.ErrNotDelivered) {
 		t.Fatalf("wait = %+v, %v, want ErrNotDelivered", w.cmd, w.err)
-	}
-}
-
-// waitingSince는 holder가 쥔 잠금 뒤에서 after보다 늦게 시작한 문장이 기다릴 때까지 기다리고, 그 문장의 시작 시각을 돌려준다.
-func (f *fixture) waitingSince(holder int, after time.Time) time.Time {
-	f.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var started *time.Time
-		if err := f.st.Pool().QueryRow(context.Background(), `
-			SELECT max(query_start) FROM pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)) OR pg_blocking_pids(pid) && ARRAY(
-				SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)))`,
-			holder).Scan(&started); err != nil {
-			f.t.Fatal(err)
-		}
-		if started != nil && started.After(after) {
-			return *started
-		}
-		if time.Now().After(deadline) {
-			f.t.Fatalf("no statement started after %s waits behind the lock", after)
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 

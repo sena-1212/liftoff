@@ -306,11 +306,12 @@ func TestRunningDeploymentBlocksOtherServers(t *testing.T) {
 	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
-	first, second := f.enqueue(blog), f.enqueue(blog)
+	first := f.push(blog)
 	job := f.claim()
-	if job == nil || job.DeploymentID != first {
-		t.Fatalf("claim = %+v, want deployment %d", job, first)
+	if job == nil || job.DeploymentID != first.ID {
+		t.Fatalf("claim = %+v, want deployment %d", job, first.ID)
 	}
+	second := f.push(blog).ID // 실행 중에 온 push는 대기한다
 	others := make([]*queue.Queue, 4)
 	for i := range others {
 		others[i] = queue.New(f.st, fmt.Sprintf("server-%d", i+2))
@@ -345,7 +346,7 @@ func TestRunningDeploymentBlocksOtherServers(t *testing.T) {
 	}
 
 	if got := startAll(); len(got) != 0 {
-		t.Fatalf("other servers started %+v while deployment %d of the app was running", got[0], first)
+		t.Fatalf("other servers started %+v while deployment %d of the app was running", got[0], first.ID)
 	}
 	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); err != nil {
 		t.Fatal(err)

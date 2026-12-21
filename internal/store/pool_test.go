@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"net/url"
 	"testing"
 	"time"
 
@@ -13,21 +14,30 @@ import (
 func TestOpenAppliesPoolSettings(t *testing.T) {
 	_, dsn := storetest.New(t)
 	for _, c := range []struct {
-		params   string
+		params   map[string]string
 		maxConns int32
 		ping     time.Duration
 	}{
-		{"", 8, 2 * time.Second},
-		{"&pool_max_conns=3&pool_ping_timeout=700ms", 3, 700 * time.Millisecond},
+		{nil, 8, 2 * time.Second},
+		{map[string]string{"pool_max_conns": "3", "pool_ping_timeout": "700ms"}, 3, 700 * time.Millisecond},
 	} {
-		st, err := store.Open(context.Background(), dsn+c.params)
+		u, err := url.Parse(dsn)
 		if err != nil {
-			t.Fatalf("Open with %q: %v", c.params, err)
+			t.Fatal(err)
+		}
+		q := u.Query()
+		for k, v := range c.params {
+			q.Set(k, v)
+		}
+		u.RawQuery = q.Encode()
+		st, err := store.Open(context.Background(), u.String())
+		if err != nil {
+			t.Fatalf("Open with %v: %v", c.params, err)
 		}
 		cfg := st.Pool().Config()
 		st.Close()
 		if cfg.MaxConns != c.maxConns || cfg.PingTimeout != c.ping {
-			t.Errorf("Open with %q: max conns %d, ping timeout %s; want %d and %s", c.params, cfg.MaxConns, cfg.PingTimeout, c.maxConns, c.ping)
+			t.Errorf("Open with %v: max conns %d, ping timeout %s; want %d and %s", c.params, cfg.MaxConns, cfg.PingTimeout, c.maxConns, c.ping)
 		}
 	}
 }

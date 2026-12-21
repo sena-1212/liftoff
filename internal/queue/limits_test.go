@@ -752,14 +752,21 @@ func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
 	}
 
 	// 자리가 생기면 다시 후보다. 대기 중인 명령 하나를 넘기면 그만큼 줄여 적는다(자리 3에서 하나를 넘겨도 남는다).
-	var generation int64
-	if err := f.st.Pool().QueryRow(ctx, `SELECT generation FROM apps WHERE id = $1`, blog.ID).Scan(&generation); err != nil {
-		t.Fatal(err)
+	// observe는 blog의 지금 세대로 점검 명령을 n개 만든다.
+	observe := func(n int) {
+		t.Helper()
+		var generation int64
+		if err := f.st.Pool().QueryRow(ctx, `SELECT generation FROM apps WHERE id = $1`, blog.ID).Scan(&generation); err != nil {
+			t.Fatal(err)
+		}
+		for range n {
+			if _, err := f.q.CreateCommand(ctx, queue.Job{AppID: blog.ID, MachineID: f.machine(), Generation: generation, AppName: "blog"},
+				queue.CommandObserve, protocol.ObservePayload{AppName: "blog"}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	if _, err := f.q.CreateCommand(ctx, queue.Job{AppID: blog.ID, MachineID: f.machine(), Generation: generation, AppName: "blog"},
-		queue.CommandObserve, protocol.ObservePayload{AppName: "blog"}); err != nil {
-		t.Fatal(err)
-	}
+	observe(1)
 	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 3, Builds: 1}); err != nil || len(got) != 1 {
 		t.Fatalf("poll = %v, %v", kinds(got), err)
 	}
@@ -773,6 +780,14 @@ func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
 		f.releaseTurn(*turn, time.Hour)
 	}
 	claimBlog("once its machine has free slots")
+	// 알린 자리를 넘긴 명령이 모두 쓰면 남은 자리가 없어 다시 후보가 아니다.
+	observe(2)
+	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 2, Builds: 1}); err != nil || len(got) != 2 {
+		t.Fatalf("poll with two slots = %v, %v; want the two commands", kinds(got), err)
+	}
+	if turn := f.claimWith(everything); turn != nil {
+		t.Fatalf("claimed %+v after the delivered commands used the last slots", turn)
+	}
 	// 한 번에 넘기는 수(MaxPollCommands)보다 많이 알려도 자리가 남은 것으로 본다.
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 2 * queue.MaxPollCommands, Builds: 1}); err != nil {
 		t.Fatal(err)

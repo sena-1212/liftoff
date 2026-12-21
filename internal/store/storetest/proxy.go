@@ -19,6 +19,8 @@ type Proxy struct {
 	state    proxyState
 	conns    map[net.Conn]struct{}
 	rejected chan struct{}
+	// rejections는 마지막 Cut 뒤 거절한 새 연결 수다.
+	rejections int
 }
 
 type proxyState int
@@ -63,6 +65,13 @@ func (p *Proxy) Rejected() <-chan struct{} {
 	return p.rejected
 }
 
+// Rejections는 마지막 Cut 뒤 거절한 새 연결 수다. 줄지 않으므로 늦게 봐도 놓치지 않는다.
+func (p *Proxy) Rejections() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rejections
+}
+
 // Stall은 연결을 열어 둔 채 아무것도 전달하지 않는다. 새 연결도 같다.
 func (p *Proxy) Stall() { p.set(proxyStalled, false) }
 
@@ -75,6 +84,7 @@ func (p *Proxy) set(state proxyState, closeOpen bool) {
 	p.state = state
 	if state == proxyCut {
 		p.rejected = make(chan struct{})
+		p.rejections = 0
 	}
 	if closeOpen {
 		for c := range p.conns {
@@ -122,6 +132,7 @@ func (p *Proxy) add(conns ...net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.state == proxyCut {
+		p.rejections++
 		select {
 		case <-p.rejected:
 		default:
