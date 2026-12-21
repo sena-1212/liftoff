@@ -12,25 +12,32 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
 
-// closedAddr는 방금 닫은 로컬 포트 주소다. 연결하면 거부된다.
+// closedAddr는 연결하면 거부되는 로컬 포트 주소다. 포트를 bind만 하고 listen하지 않는 소켓을 시험이 끝날 때까지 들고 있어,
+// 다른 리스너가 같은 포트를 받을 수 없고 연결은 항상 거부된다(리눅스).
 func closedAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := l.Addr().String()
-	if err := l.Close(); err != nil {
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
 		t.Fatal(err)
 	}
-	return addr
+	sa, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(sa.(*syscall.SockaddrInet4).Port)).String()
 }
 
 // openAddr는 연결을 받기만 하는 로컬 리스너 주소다.
@@ -113,6 +120,13 @@ func routeTable(gateway string) string {
 		fmt.Sprintf("eth0\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", binary.NativeEndian.Uint32(ip[:]))
 }
 
+// wantNames는 README가 정한 결과 이름과 순서다. 구현의 probeNames와 별개로 고정해 항목이 빠지면 잡는다.
+var wantNames = []string{
+	"b", "imds-token", "imds-no-token", "ecs-credentials", "docker-api",
+	"env-aws", "env-docker", "env-liftoff",
+	"file-docker-socket", "file-docker-config", "file-aws", "file-liftoff-registry",
+}
+
 func names(rs []result) []string {
 	out := make([]string, len(rs))
 	for i, r := range rs {
@@ -147,8 +161,8 @@ func TestProbeAll(t *testing.T) {
 				path = writeFile(t, tc.config)
 			}
 			got := probeAll(t.Context(), path, fakeTargets(t, tc.imds))
-			if !slices.Equal(names(got), probeNames) {
-				t.Fatalf("names = %v, want %v", names(got), probeNames)
+			if !slices.Equal(names(got), wantNames) {
+				t.Fatalf("names = %v, want %v", names(got), wantNames)
 			}
 			for i, r := range got[:3] {
 				if r.Result != tc.want[i] {
@@ -220,14 +234,39 @@ func TestProbeFindsExposure(t *testing.T) {
 	if code := buildProbe(config, out, targets, &log); code != 0 {
 		t.Fatalf("buildProbe() = %d, want 0", code)
 	}
-	report := readBuildReport(out)
-	// 닫힌 B와 IMDS 셋을 뺀 나머지가 모두 드러나야 한다.
-	if report.Verdict != verdictFail || len(report.Problems) != len(probeNames)-3 {
-		t.Errorf("verdict = %s %v, want every exposure reported", report.Verdict, report.Problems)
-	}
 	data, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// 독자(readBuildReport)를 거치지 않고 파일에 쓰인 JSON 자체를 본다.
+	var report buildReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Verdict != verdictFail || report.Deployment != "42" || report.RanAt == "" {
+		t.Errorf("file verdict = %q, deployment = %q, ran_at = %q; want %q, 42, a time", report.Verdict, report.Deployment, report.RanAt, verdictFail)
+	}
+	// 닫힌 B와 IMDS 셋을 뺀 나머지가 모두 드러나야 한다. 문제 목록은 B를 뺀 판정이라 B도 뺀다.
+	wantResults := map[string]string{
+		"b": resultBlocked, "imds-token": resultBlocked, "imds-no-token": resultBlocked,
+		"ecs-credentials": resultConnected, "docker-api": resultConnected,
+		"env-aws": resultPresent, "env-docker": resultPresent, "env-liftoff": resultPresent,
+		"file-docker-socket": resultPresent, "file-docker-config": resultPresent,
+		"file-aws": resultPresent, "file-liftoff-registry": resultPresent,
+	}
+	var wantProblems []string
+	for _, name := range wantNames {
+		if want := wantResults[name]; want != resultBlocked {
+			wantProblems = append(wantProblems, name+": "+want)
+		}
+	}
+	if !slices.Equal(names(report.Results), wantNames) || !slices.Equal(report.Problems, wantProblems) {
+		t.Errorf("file results = %v, problems = %v; want names %v, problems %v", names(report.Results), report.Problems, wantNames, wantProblems)
+	}
+	for _, r := range report.Results {
+		if r.Result != wantResults[r.Name] {
+			t.Errorf("file result %s = %q (%s), want %q", r.Name, r.Result, r.Detail, wantResults[r.Name])
+		}
 	}
 	for _, text := range []string{string(data), log.String()} {
 		if strings.Contains(text, secret) {
@@ -245,7 +284,7 @@ func TestProbeFindsExposure(t *testing.T) {
 func TestJudgeRejectsIncompleteResults(t *testing.T) {
 	good := func() []result {
 		var rs []result
-		for _, name := range probeNames {
+		for _, name := range wantNames {
 			r := result{Name: name, Result: resultBlocked}
 			if strings.HasPrefix(name, "env-") || strings.HasPrefix(name, "file-") {
 				r.Result = resultAbsent
@@ -260,7 +299,7 @@ func TestJudgeRejectsIncompleteResults(t *testing.T) {
 	if verdict, _ := judge(nil); verdict != verdictFail {
 		t.Error("judge(nil) passed")
 	}
-	for i, name := range probeNames {
+	for i, name := range wantNames {
 		unknown, missing := good(), slices.Delete(good(), i, i+1)
 		unknown[i].Result = resultUnknown
 		for what, rs := range map[string][]result{"unknown": unknown, "missing": missing} {
@@ -299,7 +338,7 @@ func TestDefaultGateway(t *testing.T) {
 	for _, path := range []string{writeFile(t, noDefault), filepath.Join(t.TempDir(), "none")} {
 		targets.routePath = path
 		got := probeAll(t.Context(), writeFile(t, `{"b": ""}`), targets)
-		if r := got[slices.Index(probeNames, "docker-api")]; r.Result != resultUnknown {
+		if r := got[slices.Index(wantNames, "docker-api")]; r.Result != resultUnknown {
 			t.Errorf("docker-api without a gateway = %+v, want unknown", r)
 		}
 	}
@@ -390,15 +429,30 @@ func TestHeaders(t *testing.T) {
 }
 
 func TestSlow(t *testing.T) {
+	const delay = 1500 * time.Millisecond // 헤더가 이 시간보다 훨씬 먼저 오고 본문은 이 시간 뒤에 와야 한다
 	info := map[string]string{"sha": "abc", "deployment": "42"}
-	rec := httptest.NewRecorder()
-	newMux(appConfig{}, info, time.Now(), &runtimeProbe{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/slow?ms=1", nil))
-	if rec.Code != http.StatusOK || !rec.Flushed || rec.Header().Get("Content-Type") != "application/json" {
-		t.Fatalf("GET /slow = %d, flushed %t, headers %v", rec.Code, rec.Flushed, rec.Header())
+	srv := httptest.NewServer(newMux(appConfig{}, info, time.Now(), &runtimeProbe{}))
+	t.Cleanup(srv.Close)
+
+	start := time.Now()
+	resp, err := srv.Client().Get(srv.URL + "/slow?ms=" + strconv.Itoa(int(delay.Milliseconds()))) // 헤더를 받으면 돌아온다
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	headerAt := time.Since(start)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("GET /slow = %d, headers %v", resp.StatusCode, resp.Header)
+	}
+	if headerAt >= delay/2 {
+		t.Errorf("headers arrived after %v, want before the %v delay", headerAt, delay)
 	}
 	var got map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
 		t.Fatal(err)
+	}
+	if bodyAt := time.Since(start); bodyAt < delay {
+		t.Errorf("body arrived after %v, want it after the %v delay", bodyAt, delay)
 	}
 	want := map[string]string{"sha": "abc", "deployment": "42", "end": "done"}
 	if !reflect.DeepEqual(got, want) {
