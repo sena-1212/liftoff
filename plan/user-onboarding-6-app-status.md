@@ -9,7 +9,7 @@
 - `internal/deploy/deploy.go`, `internal/deploy/switch.go`, `internal/deploy/reason.go`(새 파일), `internal/deploy/redact.go`(새 파일), `internal/deploy/*_test.go`
 - `internal/protocol/protocol.go`, `internal/agent/agent.go`, `internal/agent/*_test.go`
 - `internal/dockerrt/builder.go`, `internal/dockerrt/runtime.go`, `internal/dockerrt/*_test.go`
-- `internal/awsbuild/build.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/*_test.go`
+- `internal/awsbuild/build.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/testclients.go`(새 파일, 시험 빌드 전용), `internal/awsbuild/*_test.go`
 - `internal/kamalproxy/kamalproxy.go`, `internal/kamalproxy/*_test.go`
 - `internal/github/repositories.go`, `internal/github/*_test.go`
 - `internal/appaccess/access.go`, `internal/appaccess/*_test.go`
@@ -127,3 +127,4 @@ e2e
 - 5. `internal/queue/buildlimit.go`의 유실 처리도 면제를 확정한다. 에이전트 결과는 `FinishCommand`에서 명령과 함께 저장하고 외부 빌드와 같은 종료 처리를 쓴다. CodeBuild의 대기 만료·재시도용 예약 해제와 실제 빌드 종료를 구분해 종료 시점까지 외부 ID를 유지한다.
 - 6. `internal/store/apps.go`에서 서비스 중인 버전·마지막 기록·한도·사용량을 한 스냅숏으로 읽는다. `internal/store/limits.go`에 앱 생성 전 확인을 추가해 GitHub가 응답하지 않아도 소진을 알리고, 실제 생성 시 잠금 후 다시 확인한다.
 - 7. 기존 공용 부품(`AppStatus.tsx`·`AppFrame.tsx`)과 목록 스타일을 고쳐 썼다. 앱 생성의 빌드 시간 소진(429)도 앱 수 상한처럼 다시 읽게 `newAppQueries.ts`를 고쳤다. 새 조회는 `appDetailQueries.ts`에 두어 `queries.ts`는 바꾸지 않았다.
+- 시험 보강: CodeBuild 경로의 이유 시험을 `internal/remote`에서 로컬 Docker 경로와 같은 표로 돌리려고, SDK 가짜를 연결하는 `awsbuild.NewWithClients`를 `liftoff_test` 태그 파일에 둔다. 운영 빌드에는 없다. 가린 출력에서 `token: `이 가려져 레지스트리 인증 실패가 `build_failed`로 분류되던 것을 `deploy.BuildError`에서 고쳤다.
