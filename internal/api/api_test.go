@@ -439,7 +439,7 @@ func TestWebhookRequiresDeliveryID(t *testing.T) {
 	}
 }
 
-// tokenRoutes는 운영 토큰을 요구하는 토큰 API 경로 7개다. 본문은 토큰이 맞으면 처리될 만한 값이다.
+// tokenRoutes는 운영 토큰을 요구하는 토큰 API 경로 8개다. 본문은 토큰이 맞으면 처리될 만한 값이다.
 var tokenRoutes = []struct {
 	name, method, path, body string
 }{
