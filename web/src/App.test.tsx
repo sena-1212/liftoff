@@ -4126,7 +4126,7 @@ describe('배포 상세', () => {
   test('실패한 배포에는 계속 서비스 중인 커밋이 보인다', async () => {
     await openDetail({ ...serving, last_deployment: failed('build_failed') });
     expect(screen.getByText('빌드에 실패했습니다')).toBeTruthy();
-    expect(screen.getByText(new RegExp(`^${NOTICE.replace(/[().]/g, '\\$&')}`))).toBeTruthy();
+    expect(screen.getByText((text) => text.startsWith(NOTICE))).toBeTruthy();
   });
 
   test.each([
