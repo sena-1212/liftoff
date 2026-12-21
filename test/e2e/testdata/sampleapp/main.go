@@ -112,6 +112,11 @@ func main() {
 	var ready, checked atomic.Bool
 	if cfg.HealthHeld {
 		mux.HandleFunc("/ready-now", func(w http.ResponseWriter, r *http.Request) { ready.Store(true) })
+		// /not-ready는 헬스체크를 다시 막고, 다음 헬스체크가 올 때까지 /checked를 503으로 되돌린다.
+		mux.HandleFunc("/not-ready", func(w http.ResponseWriter, r *http.Request) {
+			ready.Store(false)
+			checked.Store(false)
+		})
 	}
 	mux.HandleFunc("/checked", func(w http.ResponseWriter, r *http.Request) {
 		if !checked.Load() {

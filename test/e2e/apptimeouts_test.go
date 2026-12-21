@@ -147,22 +147,40 @@ func TestAppStopTimeoutIsPerApp(t *testing.T) {
 	}
 }
 
+// 프록시 등록 복구는 서비스 중인 배포가 시작할 때 정한 헬스체크 대기(25초)를 쓴다. 앱의 지금 값(1초)이나 에이전트의
+// 기본값(4초)을 쓰면, 복구하는 동안 그보다 오래 준비되지 않는 앱의 등록은 실패한다.
 func TestProxyRepairUsesServingDeploymentTimeout(t *testing.T) {
-	s := newSystem(t, systemOptions{checkInterval: "2s", proxy: newOwnProxy(t)})
+	s := newSystem(t, systemOptions{checkInterval: "2s", deployTimeout: "4s", proxy: newOwnProxy(t)})
 	repo := newRepo(t)
-	sha := repo.commitApp(sampleConfig{HealthDelayMS: 9000})
+	sha := repo.commitApp(sampleConfig{HealthHeld: true})
 	app := s.registerAppWith(repo, map[string]any{"deploy_timeout_seconds": 25})
-	id := s.deployed(app, repo, sha)
+	id := s.push(repo, sha)
+	container := deploy.ContainerName(app, id)
+	sampleControl(t, container, appPort, "checked")
+	sampleControl(t, container, appPort, "ready-now")
+	s.waitStatus(app, id, "succeeded", deployWait)
 	status, body := s.api(http.MethodPatch, "/apps/"+app, map[string]any{"deploy_timeout_seconds": 1})
 	if status != http.StatusOK {
 		t.Fatalf("update app: %d %v", status, body)
 	}
+
+	// 준비 상태를 다시 닫고 프록시가 등록을 잃게 한다. 복구 등록의 헬스체크가 시작된 뒤, 1초와 4초가 모두 지나고
+	// 25초 안에만 준비를 연다.
+	sampleControl(t, container, appPort, "not-ready")
 	s.loseApp(app)
+	sampleControl(t, container, appPort, "checked")
+	time.Sleep(6 * time.Second)
+	sampleControl(t, container, appPort, "ready-now")
 	s.eventuallyAnswers(app, sha, id)
-	// 앱이 다시 응답하므로 재등록 명령은 이미 에이전트에 갔다. 그 명령이 받은 헬스체크 대기를 본다.
-	registers := s.appSent(app, "register")
-	if len(registers) != 1 {
-		t.Fatalf("%d register commands, want 1", len(registers))
+	// 준비가 닫혀 있는 동안 시작한 첫 복구 등록이 실패하지 않고 끝났다(결과는 앱이 응답한 뒤에 올 수 있다).
+	var registers []relayed
+	eventually(t, deployWait, "the result of the first register command", func() bool {
+		registers = s.appSent(app, "register")
+		return len(registers) > 0 && registers[0].Outcome != ""
+	})
+	var res protocol.SwitchResult
+	if registers[0].Outcome != protocol.OutcomeOK || json.Unmarshal(registers[0].Result, &res) != nil || res.Call != deploy.CallSucceeded {
+		t.Fatalf("first register command: outcome %q, result %s; want the proxy call to succeed", registers[0].Outcome, registers[0].Result)
 	}
 	var sent protocol.SwitchPayload
 	if err := json.Unmarshal(registers[0].Payload, &sent); err != nil {
