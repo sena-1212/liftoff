@@ -49,13 +49,15 @@ export function useDeploy() {
   const client = useQueryClient();
   const toast = useToast();
   return useMutation({
-    mutationFn: (request: DeployRequest) =>
+    // 다시 배포는 새 배포의 ID를 돌려줘, 상세 화면이 그리로 옮겨 갈 수 있다.
+    mutationFn: (request: DeployRequest): Promise<number | undefined> =>
       request.type === 'latest'
-        ? deployLatest(request.app)
+        ? deployLatest(request.app).then(() => undefined)
         : redeploy(request.app, request.deploymentId),
     onSuccess: () => toast({ body: '배포를 요청했습니다.' }),
     onError: (error) => toast({ type: 'error', isAutoHide: true, body: explain(error) }),
     // 접수됐든 거절됐든 상태를 다시 읽는다. 읽을 때까지 버튼을 진행 중으로 둔다.
+    // 배포 이력과 상세의 조회 키도 앱 목록의 키로 시작해 함께 다시 읽는다.
     onSettled: () => client.invalidateQueries({ queryKey: appsQuery.queryKey }),
   });
 }

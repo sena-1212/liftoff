@@ -295,11 +295,73 @@ export async function deployLatest(app: Pick<App, 'name' | 'id'>): Promise<void>
   await request(`${deploymentsPath(app)}?id=${app.id}`, { method: 'POST' });
 }
 
-/** 그 배포의 커밋을 다시 배포하도록 요청한다. */
-export async function redeploy(app: Pick<App, 'name' | 'id'>, deploymentId: number): Promise<void> {
-  await request(`${deploymentsPath(app)}/${deploymentId}/redeploy?id=${app.id}`, {
-    method: 'POST',
-  });
+/** 그 배포의 커밋을 다시 배포하도록 요청한다. 접수한 새 배포의 ID를 돌려준다. */
+export async function redeploy(
+  app: Pick<App, 'name' | 'id'>,
+  deploymentId: number,
+): Promise<number> {
+  const path = `${deploymentsPath(app)}/${deploymentId}/redeploy?id=${app.id}`;
+  return (await (await request(path, { method: 'POST' })).json()).deployment_id;
+}
+
+/** 배포 이력의 한 건. 목록의 이유에는 빌드 출력이 없다. */
+export interface HistoryDeployment extends Deployment {
+  app: { id: number; name: string; branch: string; repository_url: string };
+  /** 지금 주소에서 응답하는 배포인지. */
+  serving: boolean;
+}
+
+export interface DeploymentPage {
+  deployments: HistoryDeployment[];
+  /** 이어서 읽을 때 `before`에 넣는 값. 더 없으면 null이다. */
+  next_before: number | null;
+}
+
+export interface DeploymentDetail extends HistoryDeployment {
+  /** 그 앱의 마지막 배포인지. */
+  latest: boolean;
+  serving_version: ServingVersion | null;
+}
+
+/** `in_progress`는 대기·배포 중·확인 중이다. */
+export type DeploymentFilterStatus =
+  'in_progress' | 'succeeded' | 'failed' | 'skipped' | 'canceled';
+
+export interface DeploymentFilter {
+  app: number | null;
+  status: DeploymentFilterStatus | null;
+}
+
+/** 내 배포를 최신순으로 읽는다. `before`가 있으면 그보다 먼저 만든 것부터다. */
+export async function listDeployments(
+  { app, status }: DeploymentFilter,
+  before?: number,
+  signal?: AbortSignal,
+): Promise<DeploymentPage> {
+  const query = new URLSearchParams();
+  if (app !== null) query.set('app', String(app));
+  if (status !== null) query.set('status', status);
+  if (before !== undefined) query.set('before', String(before));
+  return (await request(`/api/deployments${query.size ? `?${query}` : ''}`, { signal })).json();
+}
+
+/** 내 배포 하나를 읽는다. 없으면 null이다. */
+export async function getDeployment(
+  id: number,
+  signal?: AbortSignal,
+): Promise<DeploymentDetail | null> {
+  try {
+    return await (await request(`/api/deployments/${id}`, { signal })).json();
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status === 404 &&
+      error.code === 'deployment_not_found'
+    ) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /** 앱을 삭제한다. 이름과 ID가 같은 앱을 가리키지 않으면 404다. */

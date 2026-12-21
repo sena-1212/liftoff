@@ -117,6 +117,38 @@
   padding: 56px var(--spacing-6);
 }
 
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--spacing-3) var(--spacing-6);
+}
+
+.title {
+  min-width: 0;
+}
+
+.titleLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-3);
+}
+
+.titleLine h1 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.below {
+  color: var(--color-text-secondary);
+}
+
+.aside {
+  margin-inline-start: auto;
+}
+
 @media (max-width: 767px) {
   .header {
     --edge: var(--spacing-4);

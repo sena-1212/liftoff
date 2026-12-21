@@ -12,19 +12,3 @@
   list-style: disc;
   overflow-wrap: anywhere;
 }
-
-.more figcaption {
-  color: var(--color-text-secondary);
-}
-
-.more pre {
-  max-height: 320px;
-  padding: var(--spacing-3);
-  overflow: auto;
-  border: 1px solid var(--lift-edge);
-  border-radius: var(--radius-inner);
-  background: var(--lift-canvas);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 18px;
-}

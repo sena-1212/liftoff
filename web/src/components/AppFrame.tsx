@@ -21,12 +21,35 @@ interface AppFrameProps {
   titleRef?: Ref<HTMLHeadingElement>;
   /** 제목으로 초점이 갈 때 함께 읽을 요소의 id. */
   titleDescribedBy?: string;
+  /** 제목 위의 경로. */
+  above?: ReactNode;
+  /** 제목 오른쪽에 붙는 상태. */
+  beside?: ReactNode;
+  /** 제목 아래의 설명 한 줄. */
+  below?: ReactNode;
+  /** 제목 줄의 오른쪽 끝. */
+  aside?: ReactNode;
   children: ReactNode;
 }
 
 /** 로그인한 화면의 틀: 위 막대, 탭, 화면 제목. 승인 대기 중에는 쓸 수 있는 탭이 없다. */
-export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: AppFrameProps) {
+export function AppFrame({
+  me,
+  title,
+  titleRef,
+  titleDescribedBy,
+  above,
+  beside,
+  below,
+  aside,
+  children,
+}: AppFrameProps) {
   const { pathname } = useLocation();
+  const heading = (
+    <h1 ref={titleRef} tabIndex={-1} aria-describedby={titleDescribedBy}>
+      {title}
+    </h1>
+  );
   return (
     <>
       <header className={css.header}>
@@ -56,15 +79,28 @@ export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: Ap
             >
               Apps
             </Link>
+            <NavLink to="/deployments">Deployments</NavLink>
             {me.admin && <NavLink to="/admin/users">Users</NavLink>}
             {me.admin && <NavLink to="/admin/apps">User Apps</NavLink>}
           </nav>
         )}
       </header>
       <main className={css.main}>
-        <h1 ref={titleRef} tabIndex={-1} aria-describedby={titleDescribedBy}>
-          {title}
-        </h1>
+        {above}
+        {beside || below || aside ? (
+          <div className={css.heading}>
+            <div className={css.title}>
+              <div className={css.titleLine}>
+                {heading}
+                {beside}
+              </div>
+              {below && <p className={css.below}>{below}</p>}
+            </div>
+            {aside && <div className={css.aside}>{aside}</div>}
+          </div>
+        ) : (
+          heading
+        )}
         {children}
       </main>
     </>

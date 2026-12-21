@@ -54,6 +54,16 @@ export const routes: RouteObject[] = [
         lazy: async () => ({ Component: (await import('./screens/AppDetail')).AppDetail }),
       },
       {
+        path: '/deployments',
+        lazy: async () => ({ Component: (await import('./screens/Deployments')).Deployments }),
+      },
+      {
+        path: '/deployments/:id',
+        lazy: async () => ({
+          Component: (await import('./screens/DeploymentDetail')).DeploymentDetail,
+        }),
+      },
+      {
         path: '/admin/users',
         // 관리자만 쓰므로 따로 받는다.
         lazy: async () => ({ Component: (await import('./screens/Users')).Users }),
