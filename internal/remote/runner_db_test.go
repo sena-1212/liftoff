@@ -1118,6 +1118,7 @@ func TestTwoRunnersMaintainAppWaitingForBuild(t *testing.T) {
 	stop, done := f.startServer(&Runner{Queue: q, RestartEnabled: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond, CheckInterval: f.checkInterval})
 	defer func() { stop(); <-done }()
 	f.agent.set(func(a *fakeAgent) { a.hold["busy"] = make(chan struct{}) })
+	defer f.agent.set(func(a *fakeAgent) { close(a.hold["busy"]); delete(a.hold, "busy") })
 	busy, err := f.st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: "busy", Branch: "main", Port: 80}, OwnerID: owner, RepoID: 2, InstallationID: 2, FullName: "o/busy"}, "other", 3)
 	if err != nil {
 		t.Fatal(err)

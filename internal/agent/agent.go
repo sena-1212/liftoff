@@ -310,12 +310,18 @@ func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result 
 		// 서버는 허락한 명령을 시작한 것으로 보므로, 결과를 보내 유실 판정까지 기다리지 않게 한다.
 		return nil, false, deploy.Failf("not started: agent is stopping")
 	}
+	started := time.Now()
 	built, err := a.Builder.Build(ctx, req)
+	built.Timing = &deploy.BuildTiming{StartedAt: started, FinishedAt: time.Now()}
 	var failure *deploy.Failure
-	if errors.As(err, &failure) && failure.Code != "" {
+	if errors.As(err, &failure) {
 		built.Code, built.Detail = failure.Code, failure.Detail
-	} else if err != nil && (req.CommitSHA != "" || built.CommitSHA == "") {
-		return nil, false, err
+	}
+	if err != nil {
+		if req.CommitSHA != "" || failure == nil {
+			built.CommitSHA = ""
+		}
+		built.Timing.Waived = (built.Code == "" || built.Code == deploy.Liftoff) && !errors.Is(err, context.Canceled)
 	}
 	return built, false, err
 }
@@ -835,7 +841,8 @@ func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, 
 	case execErr != nil:
 		req.Outcome, req.Reason = protocol.OutcomeUnknown, execErr.Error()
 	}
-	if result != nil && req.Outcome != protocol.OutcomeUnknown {
+	_, build := result.(deploy.BuildResult)
+	if result != nil && (build || req.Outcome != protocol.OutcomeUnknown) {
 		req.Result, _ = json.Marshal(result)
 	}
 	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)

@@ -426,13 +426,13 @@ func TestStopBuild(t *testing.T) {
 		return cb.Build{BuildComplete: id == stopped}, nil
 	}}, fakeImages{})
 	ctx := t.Context()
-	if done, err := b.BuildFinished(ctx, "build"); err != nil || done {
+	if done, _, err := b.BuildFinished(ctx, "build"); err != nil || done {
 		t.Fatalf("running build: finished = %t, %v", done, err)
 	}
 	if err := b.StopBuild(ctx, "build"); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := b.BuildFinished(ctx, "build"); err != nil || !done {
+	if done, _, err := b.BuildFinished(ctx, "build"); err != nil || !done {
 		t.Fatalf("stopped build: finished = %t, %v", done, err)
 	}
 }
@@ -471,10 +471,10 @@ func (missingBuilds) BatchGetBuilds(context.Context, *codebuild.BatchGetBuildsIn
 }
 func TestMissingBuildIsFinished(t *testing.T) {
 	b := testBuilder(missingBuilds{}, fakeImages{})
-	if done, err := b.BuildFinished(t.Context(), "gone"); err != nil || !done {
+	if done, _, err := b.BuildFinished(t.Context(), "gone"); err != nil || !done {
 		t.Fatal(done, err)
 	}
-	if done, err := b.BuildFinished(t.Context(), "other"); err == nil || done {
+	if done, _, err := b.BuildFinished(t.Context(), "other"); err == nil || done {
 		t.Fatal(done, err)
 	}
 }
@@ -516,5 +516,17 @@ func TestBuildFailureDetail(t *testing.T) {
 	var f *deploy.Failure
 	if !errors.As(err, &f) || f.Code != deploy.BuildFailed || f.Detail == nil || f.Detail.Output != "syntax error [registry] [redacted] [redacted]" || strings.Contains(f.Reason, "123456789012") {
 		t.Fatalf("build failure = %+v", f)
+	}
+}
+
+func TestStoppedBuildExcludesQueueTime(t *testing.T) {
+	start := time.Date(2026, 1, 31, 14, 55, 0, 0, time.UTC)
+	end := start.Add(5*time.Minute + time.Second)
+	b := testBuilder(fakeBuilds{poll: func(context.Context, string) (cb.Build, error) {
+		return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeStopped, StartTime: &start, EndTime: &end, Phases: []cb.BuildPhase{{PhaseType: cb.BuildPhaseTypeQueued, StartTime: &start, EndTime: aws.Time(start.Add(4 * time.Minute))}}}, nil
+	}}, fakeImages{})
+	done, timing, err := b.BuildFinished(t.Context(), "build")
+	if err != nil || !done || timing.Minutes() != 2 || !timing.FinishedAt.Equal(end) {
+		t.Fatalf("stopped build = %v %+v %v", done, timing, err)
 	}
 }

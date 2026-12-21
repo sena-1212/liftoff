@@ -65,7 +65,7 @@ e2e
   - 사용자 요청 접수(`RequestDeployLatest`·`RequestRedeploy`)와 앱 생성은 같은 잠금 순서로 사용량을 확인해 소진이면 기록을 만들지 않고 `ErrBuildMinutesExhausted`(초기화 시각)를 돌려준다. 토큰 API 접수는 확인하지 않는다.
   - 파일: `internal/queue/turn.go`, `internal/queue/buildlimit.go`, `internal/queue/queue.go`, `internal/queue/requests.go`, `internal/queue/offline.go`, `internal/remote/runner.go`, `internal/remote/offline.go`, `internal/store/apps.go`, `internal/queue/*_test.go`, `internal/remote/*_test.go`
   - 확인: `make test PKG='./internal/queue/ ./internal/remote/'` — 서버 두 대에서 한 사용자의 앱 세 개를 동시에 배포해도 자리는 상한 이하이고 대기 순서대로 시작, 상한 2면 둘이 함께, 취소·넘겨받기 뒤 CodeBuild가 도는 동안 자리 유지, 연결 끊긴 앱이 다른 앱을 막지 않음, 자리 대기 중 멈춘 컨테이너 재시작과 일시 중지, 토큰 기록은 막히지 않음, 남은 시간 0에서 시작·접수 없음
-- [ ] 5. **빌드 시간 세기.**
+- [x] 5. **빌드 시간 세기.**
   - 두 빌더가 실제 실행 시작·끝과 끝난 까닭을 공통 결과(`deploy`의 빌드 시간 정보)로 알린다. 에이전트는 `Builder.Build` 앞뒤에서 재고 실패 결과에도 담는다. CodeBuild는 `BatchGetBuilds`의 시작·끝에서 `QUEUED` 단계를 빼고, 중지한 빌드도 종료 확인 때 같은 값을 읽는다.
   - 빌드 자리 반환(4)과 같은 트랜잭션·같은 주인 잠금에서 기록마다 한 번 정한다(`WHERE build_charge IS NULL`). 실행 시간을 분 단위로 올려 `charged`로 적거나, 세지 않는 빌드면 `waived`로 적는다. `build_charged_at`은 확인한 시각이 아니라 실제 빌드가 끝난 시각이라, 결과가 다음 달에 와도 끝난 달에 든다. 한 번 정한 값은 늦게 온 결과가 바꾸지 않는다.
   - 세지 않는 빌드: 코드가 `liftoff`인 실패, 넘겨받기로 끝난 빌드(넘겨받을 때 바로 `waived`), 실행 시간을 끝내 알 수 없는 빌드, `origin='token'`.
@@ -123,3 +123,4 @@ e2e
 - 앱 수 상한 1은 운영 설정(`LIFTOFF_USER_APP_LIMIT=1`, liftoff-infra)으로 하고, 사용자 진행 확인 뒤 넣는다.
 - 2. 에이전트 결과의 기존 `result` JSON 안에 코드와 세부값을 담아 `internal/api/agent.go`는 그대로 둔다. CodeBuild는 이전 실패 문구 인코딩을 유지하고 별도 `LIFTOFF_FAILURE_CODE`를 함께 내보낸다. 두 빌더 모두 출력 끝부분을 읽은 직후 가리고, 코드가 없는 이전 결과에는 사용자 세부값을 붙이지 않는다.
 - 4. 접수와 시작이 같은 사용자 잠금·소진 검사를 쓰도록 `internal/store/limits.go`에 모으고, `AppCondition.OwnerID`는 접수 출처를 구분할 때부터 쓴다. `internal/remote/queue.go`에 중단된 외부 빌드 조회를 추가했다. 앱의 에이전트가 끊겨도 회수할 수 있게 앱 차례와 별개로 종료를 확인한다.
+- 5. `internal/queue/buildlimit.go`의 유실 처리도 면제를 확정한다. 에이전트 결과는 `FinishCommand`에서 명령과 함께 저장하고 외부 빌드와 같은 종료 처리를 쓴다. CodeBuild의 대기 만료·재시도용 예약 해제와 실제 빌드 종료를 구분해 종료 시점까지 외부 ID를 유지한다.

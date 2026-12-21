@@ -14,13 +14,33 @@ import (
 )
 
 type trackedBuild struct {
-	builder deploy.ExternalBuilder
+	builder deploy.Builder
 	q       RunnerQueue
 	job     queue.Job
 }
 
 func (b trackedBuild) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
-	return b.builder.BuildTracked(ctx, req, b)
+	var result deploy.BuildResult
+	var err error
+	if external, ok := b.builder.(deploy.ExternalBuilder); ok {
+		result, err = external.BuildTracked(ctx, req, b)
+	} else {
+		started := time.Now()
+		result, err = b.builder.Build(ctx, req)
+		if result.Timing == nil {
+			result.Timing = &deploy.BuildTiming{StartedAt: started, FinishedAt: time.Now()}
+		}
+	}
+	var failure *deploy.Failure
+	if result.Timing != nil && err != nil && !errors.Is(err, context.Canceled) && (!errors.As(err, &failure) || failure.Code == "" || failure.Code == deploy.Liftoff) {
+		result.Timing.Waived = true
+	}
+	if result.Timing != nil {
+		if recordErr := b.q.CompleteBuild(context.WithoutCancel(ctx), req.DeploymentID, result.Timing); recordErr != nil {
+			return result, recordErr
+		}
+	}
+	return result, err
 }
 
 func (b trackedBuild) Reserve(ctx context.Context, within time.Duration) error {
@@ -60,7 +80,7 @@ func (r *Runner) stopExternal(ctx context.Context, ids map[int64]string, startin
 		if !ok {
 			return errors.New("external builder unavailable")
 		}
-		done, err := builder.BuildFinished(call, id)
+		done, timing, err := builder.BuildFinished(call, id)
 		if err != nil {
 			return cleanupError("check external build", err)
 		}
@@ -69,7 +89,7 @@ func (r *Runner) stopExternal(ctx context.Context, ids map[int64]string, startin
 				return cleanupError("stop external build", err)
 			}
 			waiting = true
-		} else if err := r.Queue.RecordBuild(ctx, dep, ""); err != nil {
+		} else if err := r.Queue.CompleteBuild(ctx, dep, timing); err != nil {
 			return err
 		}
 	}

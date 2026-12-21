@@ -129,8 +129,8 @@ func (b *removalBuilder) StopBuild(context.Context, string) error {
 	}
 	return nil
 }
-func (b *removalBuilder) BuildFinished(context.Context, string) (bool, error) {
-	return b.done.Load(), nil
+func (b *removalBuilder) BuildFinished(context.Context, string) (bool, *deploy.BuildTiming, error) {
+	return b.done.Load(), nil, nil
 }
 
 type removalImages struct {

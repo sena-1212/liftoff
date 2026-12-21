@@ -482,10 +482,8 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 
 	exec := For(r.Queue, job)
 	var builder deploy.Builder = exec
-	if external, ok := r.Builder.(deploy.ExternalBuilder); ok {
-		builder = trackedBuild{external, r.Queue, job}
-	} else if r.Builder != nil {
-		builder = r.Builder
+	if r.Builder != nil {
+		builder = trackedBuild{r.Builder, r.Queue, job}
 	}
 	res := deploy.Flow{Builder: builder, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
 	if res.Outcome != deploy.Unknown {

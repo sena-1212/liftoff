@@ -1,6 +1,7 @@
 package queue_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -147,5 +148,81 @@ func TestDisconnectedAppDoesNotBlockBuild(t *testing.T) {
 	online := f.userApp("online", owner)
 	if job := f.claim(); job == nil || job.AppID != online.ID {
 		t.Fatalf("expected online app to start, got %+v", job)
+	}
+}
+
+func TestBuildMinutesAtActualFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		minutes int
+	}{
+		{"success", 2}, {"failure", 2}, {"canceled", 2}, {"liftoff", 0}, {"takeover", 0}, {"token", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTimedFixture(t)
+			ctx := t.Context()
+			admin, owner := f.people()
+			app := f.userApp("one", owner)
+			if tc.name == "token" {
+				if _, _, err := f.q.RequestDeployLatest(ctx, app.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			job := f.claim()
+			id, err := f.q.CreateCommand(ctx, *job, queue.CommandBuild, deploy.BuildRequest{DeploymentID: job.DeploymentID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := f.q.Poll(ctx, job.MachineID, "agent-1", nil, nil); err != nil || len(got) != 1 {
+				t.Fatal(got, err)
+			}
+			if ok, err := f.q.Grant(ctx, job.MachineID, id, "agent-1", "", nil); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			second := queue.New(f.st, "server-2")
+			end := time.Date(2026, 1, 31, 15, 0, 1, 0, time.UTC)
+			result := deploy.BuildResult{Timing: &deploy.BuildTiming{StartedAt: end.Add(-61 * time.Second), FinishedAt: end}}
+			outcome := queue.OutcomeOK
+			switch tc.name {
+			case "failure":
+				outcome = queue.OutcomeFailed
+				result.Code = deploy.BuildFailed
+			case "liftoff":
+				outcome = queue.OutcomeFailed
+			case "canceled":
+				f.takeDown(app, admin)
+				outcome = queue.OutcomeUnknown
+			case "takeover":
+				f.clock.Advance(queue.DefaultLease + time.Second)
+				if ok, err := second.TakeOverExpired(ctx); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			f.clock.Set(end.AddDate(0, 1, 0))
+			data, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			errs := make(chan error, 2)
+			for _, q := range []*queue.Queue{f.q, second} {
+				go func() { _, err := q.FinishCommand(ctx, job.MachineID, id, "agent-1", outcome, "", data); errs <- err }()
+			}
+			for range 2 {
+				if err := <-errs; err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx, err := f.st.Pool().Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			for at, want := range map[time.Time]int{end: tc.minutes, end.Add(-time.Minute): 0, *f.st.Now(): 0} {
+				got, err := store.BuildUsage(ctx, tx, owner.ID, &at)
+				if err != nil || got.UsedMinutes != want {
+					t.Fatalf("usage at %s = %+v %v want %d", at, got, err, want)
+				}
+			}
+		})
 	}
 }

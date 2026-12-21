@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
@@ -124,4 +125,47 @@ func (q *Queue) CanceledBuilds(ctx context.Context, machineID int64, instance st
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// CompleteBuild는 배포가 취소됐더라도 종료가 확인된 외부 빌드의 자리를 반환한다.
+func (q *Queue) CompleteBuild(ctx context.Context, id int64, timing *deploy.BuildTiming) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := q.completeBuild(ctx, tx, id, timing); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// 앱과 주인 순서로 잠근다. 늦게 온 결과는 넘겨받을 때 정한 면제도 바꾸지 않는다.
+func (q *Queue) completeBuild(ctx context.Context, tx pgx.Tx, id int64, timing *deploy.BuildTiming) error {
+	var owner *int64
+	var origin *string
+	if err := tx.QueryRow(ctx, `SELECT a.owner_id,d.origin FROM apps a JOIN deployments d ON d.app_id=a.id
+ WHERE d.id=$1 FOR NO KEY UPDATE OF a`, id).Scan(&owner, &origin); err != nil {
+		return err
+	}
+	if owner != nil {
+		if _, err := tx.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, *owner); err != nil {
+			return err
+		}
+	}
+	var finished *time.Time
+	minutes := timing.Minutes()
+	if minutes > 0 && owner != nil && origin != nil && *origin != "token" {
+		finished = &timing.FinishedAt
+	}
+	_, err := tx.Exec(ctx, `UPDATE deployments SET
+ external_build_id=NULL,external_build_until=NULL,
+ build_finished_at=coalesce($2::timestamptz,statement_timestamp()),
+ build_minutes=CASE WHEN build_charge IS NULL AND $3::timestamptz IS NOT NULL THEN $4::integer ELSE build_minutes END,
+ build_charged_at=CASE WHEN build_charge IS NULL THEN $3 ELSE build_charged_at END,
+ build_charge=coalesce(build_charge,CASE WHEN $3 IS NULL THEN 'waived' ELSE 'charged' END)
+ WHERE id=$1 AND build_finished_at IS NULL`, id, q.st.Now(), finished, minutes)
+	return err
 }

@@ -241,7 +241,7 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'verifying', reason_code = 'wait_liftoff', waiting_reason = 'the server that ran this deployment stopped responding'
+		SET status = 'verifying', build_charge=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_charge,'waived') END, reason_code = 'wait_liftoff', waiting_reason = 'the server that ran this deployment stopped responding'
 		WHERE app_id = $1 AND status = 'running'`, appID); err != nil {
 		return false, err
 	}
@@ -294,7 +294,7 @@ func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage,
 	defer cancel()
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE deployments
-		SET completed_stage = $3,build_finished_at=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_finished_at,$7::timestamptz,now()) END,
+		SET completed_stage = $3, build_charge=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_charge,'waived') END,build_finished_at=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_finished_at,$7::timestamptz,now()) END,
 		    image = COALESCE(NULLIF($4, ''), image),
 		    container = COALESCE(NULLIF($5, ''), container),
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6)
@@ -434,7 +434,7 @@ func (q *Queue) MarkVerifying(ctx context.Context, job Job, reason string) error
 		return ErrLost
 	}
 	tag, err := tx.Exec(ctx, `
-		UPDATE deployments SET status = 'verifying', reason_code = 'wait_liftoff', waiting_reason = $3
+		UPDATE deployments SET status = 'verifying', build_charge=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_charge,'waived') END, reason_code = 'wait_liftoff', waiting_reason = $3
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
 		job.DeploymentID, job.Generation, reason)
 	if err != nil {
@@ -940,19 +940,41 @@ func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, i
 			return true, nil
 		}
 	}
-	tag, err := q.pool.Exec(ctx, `
-		UPDATE commands
-		SET status = 'finished', outcome = $4, reason = NULLIF($5, ''), result = $6, finished_at = coalesce($7::timestamptz, now())
-		WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3 AND status IN ('delivered', 'started')`,
-		commandID, machineID, instanceID, outcome, reason, result, q.st.Now())
+	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
-	if tag.RowsAffected() == 1 {
-		return true, nil
+	defer tx.Rollback(ctx)
+	// Grant 재시도와 겹쳐도 잠금 순서는 앱 → 명령이다.
+	var dep *int64
+	err = tx.QueryRow(ctx, `
+ WITH locked AS MATERIALIZED (
+    SELECT a.id FROM commands c JOIN apps a ON a.id=c.app_id
+    WHERE c.id=$1 AND c.kind='build' AND c.machine_id=$2 AND c.agent_instance_id=$3
+    FOR NO KEY UPDATE OF a
+ )
+ UPDATE commands SET status='finished',outcome=$4,reason=NULLIF($5,''),result=$6,finished_at=coalesce($7::timestamptz,now())
+ WHERE id=$1 AND machine_id=$2 AND agent_instance_id=$3 AND status IN ('delivered','started')
+   AND (kind<>'build' OR app_id IN (SELECT id FROM locked))
+ RETURNING CASE WHEN kind='build' AND granted_at IS NOT NULL THEN deployment_id END`,
+		commandID, machineID, instanceID, outcome, reason, result, q.st.Now()).Scan(&dep)
+	if err == nil {
+		if dep != nil {
+			var built protocol.BuildResult
+			if json.Unmarshal(result, &built) != nil || (outcome == OutcomeFailed && (built.Code == "" || built.Code == deploy.Liftoff)) {
+				built.Timing = nil
+			}
+			if err := q.completeBuild(ctx, tx, *dep, built.Timing); err != nil {
+				return false, err
+			}
+		}
+		return true, tx.Commit(ctx)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
 	}
 	var already bool
-	err = q.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT status = 'finished' AND agent_instance_id = $3
 		FROM commands WHERE id = $1 AND machine_id = $2`, commandID, machineID, instanceID).Scan(&already)
 	if errors.Is(err, pgx.ErrNoRows) {

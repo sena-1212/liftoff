@@ -292,14 +292,8 @@ func TestAgentReportsCommitWithDefiniteLatestBuildFailure(t *testing.T) {
 			if got.Outcome != tc.outcome {
 				t.Fatalf("outcome = %q, want %q", got.Outcome, tc.outcome)
 			}
-			if tc.reportedSHA == "" {
-				if len(got.Result) != 0 {
-					t.Fatalf("unexpected build result: %s", got.Result)
-				}
-				return
-			}
 			var built protocol.BuildResult
-			if err := json.Unmarshal(got.Result, &built); err != nil || built.CommitSHA != tc.reportedSHA {
+			if err := json.Unmarshal(got.Result, &built); err != nil || built.CommitSHA != tc.reportedSHA || built.Timing == nil || built.Timing.FinishedAt.Before(built.Timing.StartedAt) {
 				t.Fatalf("result = %s, want commit %s", got.Result, tc.reportedSHA)
 			}
 		})

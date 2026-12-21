@@ -69,8 +69,23 @@ type BuildRequest struct {
 	CommitSHA    string // 비어 있으면 빌드가 등록 브랜치의 HEAD를 정한다.
 }
 
+// BuildTiming은 서비스 대기를 뺀 실제 실행 구간이다. 종료 시각으로 사용 월을 정한다.
+type BuildTiming struct {
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at"`
+	Waived     bool      `json:"waived,omitempty"`
+}
+
+func (b *BuildTiming) Minutes() int {
+	if b == nil || b.Waived || b.StartedAt.IsZero() || !b.FinishedAt.After(b.StartedAt) {
+		return 0
+	}
+	return int((b.FinishedAt.Sub(b.StartedAt)-1)/time.Minute) + 1
+}
+
 // BuildResult는 만든 이미지와 빌드에 쓴 커밋이다. 빌드가 실패해도 정해진 커밋은 돌려줄 수 있다.
 type BuildResult struct {
+	Timing    *BuildTiming  `json:"timing,omitempty"`
 	Code      ReasonCode    `json:"code,omitempty"`
 	Detail    *ReasonDetail `json:"detail,omitempty"`
 	Image     string        `json:"image"`
@@ -90,10 +105,10 @@ type ExternalBuilder interface {
 	Builder
 	BuildTracked(context.Context, BuildRequest, BuildTracker) (BuildResult, error)
 	StopBuild(context.Context, string) error
-	BuildFinished(context.Context, string) (bool, error)
+	BuildFinished(context.Context, string) (bool, *BuildTiming, error)
 }
 
-// BuildTracker는 시작 전에 자리를 잡고, 시작한 ID와 종료를 알린다. 빈 ID는 종료를 뜻한다.
+// BuildTracker는 시작 전에 자리를 잡고, 시작한 ID와 종료를 알린다. 빈 ID는 실행 없이 예약만 해제한다. 실행 종료는 BuildResult의 Timing으로 알린다.
 type BuildTracker interface {
 	Reserve(context.Context, time.Duration) error
 	Record(context.Context, string) error

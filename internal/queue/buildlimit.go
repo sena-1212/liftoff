@@ -64,7 +64,7 @@ func (q *Queue) allowBuild(ctx context.Context, tx pgx.Tx, turn Turn, id int64) 
 func (q *Queue) releaseInterrupted(ctx context.Context, db interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, appID int64) error {
-	_, err := db.Exec(ctx, `UPDATE deployments d SET build_finished_at=coalesce($2::timestamptz,now())
+	_, err := db.Exec(ctx, `UPDATE deployments d SET build_charge=coalesce(build_charge,'waived'),build_finished_at=coalesce($2::timestamptz,now())
  WHERE ($1::bigint=0 OR d.app_id=$1) AND d.build_started_at IS NOT NULL AND d.build_finished_at IS NULL AND d.status<>'running'
  AND (d.external_build_until<=coalesce($2::timestamptz,now()) OR (d.external_build_until IS NULL AND d.external_build_id IS NULL))
  AND NOT EXISTS (SELECT FROM commands c JOIN machines m ON m.id=c.machine_id WHERE c.deployment_id=d.id AND c.kind='build'
