@@ -29,16 +29,16 @@
 - 검토 보고서: `~/.cache/liftoff/review/test-audit/` (1-test, 2-queue-store, 3-api-web, 4-remote-agent-cmd, 5-rest). 저장소에는 넣지 않는다.
 - 에이전트 프로토콜 메시지, HTTP 응답, 화면 동작은 공개 계약이라 단언해도 된다. spec이 정한 값(예: 7일, 재시도 간격)은 구현 상수가 아니라 spec 값으로 단언한다.
 - 제품 코드가 시험을 막는 구조(시계·신호를 넣을 곳이 없음)면 고치지 않고 해당 지적을 남겨 보고한다. 제품 코드를 바꿀 필요가 있으면 별도 작업으로 나눈다.
-- 격리 기준 13의 "취소 뒤 늦게 끝난 빌드의 이미지"는 에이전트가 빌드를 멈춘 뒤로는 e2e에서 자연히 생기지 않는다. 만들 방법이 없으면 정리 동작을 단위 시험(`internal/remote`·`internal/queue`)에서 확인한다. e2e에서는 만들 방법이 없었고, 늦은 빌드 결과를 기록하지 않는 것은 `internal/queue`의 `TestRollbackCancelsWorkBeforeSwitch`, 기록에 없는 이미지를 지우는 것은 `internal/dockerrt`의 `TestPruneImages`가 확인한다.
-- 로컬 리뷰 지적은 Astra 6.3이 고쳤다(Codex 한도일 때 e2e는 Sonnet). 범위마다 PR #64~#69.
+- 격리 기준 13의 "취소 뒤 늦게 끝난 빌드의 이미지"는 에이전트가 빌드를 멈춘 뒤로는 e2e에서 만들 수 없다. 늦은 빌드 결과를 기록하지 않는 것은 `internal/queue`의 `TestRollbackCancelsWorkBeforeSwitch`, 기록에 없는 이미지를 지우는 것은 `internal/dockerrt`의 `TestPruneImages`가 확인한다.
+- 범위마다 PR #64~#69.
 - 고치지 않고 남긴 지적. 제품 코드가 필요한 것:
   - e2e 서버 종료 중 복구의 임대 경계: 서버 프로세스에 시계를 넣을 곳이 없다.
   - api의 `githubReadTimeout`·`tokenRefreshTimeout` 상수 비교: `github.Login`에 HTTP 클라이언트를 넣을 곳이 없다.
   - remote `containers_db_test`의 비공개 `checkContainers`·`confirmSwitch` 호출: 여러 컨테이너를 다루는 공개 진입점이 없다.
   - 에이전트 설정을 run 경계로 보는 시험: Docker 클라이언트를 바꿔 끼울 곳이 없다.
-  - 레지스트리 토큰 로그 시험(나머지 internal): 로그를 받을 곳이 없다.
+  - dockerrt 레지스트리 토큰 로그 시험의 비공개 `pullFailure` 호출: 토큰을 공개 경로로 넣을 수 없다.
 - 일반 관례보다 엄격해 고치지 않은 것: e2e 삭제 시험 분리, agent의 `execute` 직접 호출, cmd 설정 파서 시험, queue·store 수명 주기 시험 분리, 같은 패키지의 토큰 규칙 시험. queue·store의 DB 잠금 순서 시험은 PostgreSQL 격리 시험처럼 필요한 시험이라 남겼고, 내부 열을 읽는 `removal()` 도우미(약 30곳)는 일괄 재작성을 피해 남겼다.
 - 남은 한계:
   - `TestPollCapacityAndCommandLimits`는 빌드 자리를 무시하는 결함을 고루틴 순서에 따라 놓친다. 시나리오를 새로 짜야 한다.
   - `FuzzCreateApp`은 입력마다 DB를 복제해 `-fuzz` 탐색이 초당 2회 정도로 느리다.
-  - agent 재시도 간격은 spec 값이 없어 패키지 상수 `retryDelay`로 단언한다.
+  - remote 재시도 간격은 spec 값이 없어 패키지 상수 `retryDelay`로 단언한다.
