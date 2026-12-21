@@ -31,6 +31,9 @@ e2e
 문서
 - `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-6-app-status.md`, `plan/queue-command-ack.md`
 
+기타
+- `.gitleaksignore`
+
 ## 작업 순서
 - [x] 1. **스키마와 사용자 한도.**
   - `0021_app_status.sql`(열은 모두 NULL 허용)
@@ -96,7 +99,7 @@ e2e
   - `docs/design.md`: 빌드 시간을 세는 기준. `docs/operations.md`: 사용자별 한도를 넣고 지우는 SQL, 출시 순서(마이그레이션 → 서버 전체 → 에이전트, 서버를 바꾸는 동안 옛 서버는 한도를 보지 않음)와 되돌리기(열은 두고 이전 이미지로, 그동안 쌓인 사용량은 유지).
   - 파일: `docs/design.md`, `docs/operations.md`
   - 확인: `make test`, `make lint`, `make web-check` 전체와 8의 `make e2e`, `check-spec`
-- [ ] 10. **운영 확인(사용자 승인).** 출시 뒤 spec 검증 방법 38의 순서로 확인하고, 운영 DB를 켠 김에 `plan/queue-command-ack.md` A-4 쿼리를 돌려 0건이면 그 항목을 체크한다. 끝나면 `check-spec`을 다시 돌리고 통과하면 6단위를 `완료`로 바꾼다.
+- [x] 10. **운영 확인(사용자 승인).** 출시 뒤 spec 검증 방법 38의 순서로 확인하고, 운영 DB를 켠 김에 `plan/queue-command-ack.md` A-4 쿼리를 돌려 0건이면 그 항목을 체크한다. 끝나면 `check-spec`을 다시 돌리고 통과하면 6단위를 `완료`로 바꾼다.
   - 파일: `plan/user-onboarding-6-app-status.md`, `plan/queue-command-ack.md`, `units/user-onboarding.md`
   - 확인: 38의 순서 결과와 A-4 결과를 결정·메모에 남기고 `check-spec` 통과
 
@@ -129,3 +132,5 @@ e2e
 - 7. 기존 공용 부품(`AppStatus.tsx`·`AppFrame.tsx`)과 목록 스타일을 고쳐 썼다. 앱 생성의 빌드 시간 소진(429)도 앱 수 상한처럼 다시 읽게 `newAppQueries.ts`를 고쳤다. 새 조회는 `appDetailQueries.ts`에 두어 `queries.ts`는 바꾸지 않았다.
 - 시험 보강: CodeBuild 경로의 이유 시험을 `internal/remote`에서 로컬 Docker 경로와 같은 표로 돌리려고, SDK 가짜를 연결하는 `awsbuild.NewWithClients`를 `liftoff_test` 태그 파일에 둔다. 운영 빌드에는 없다. 가린 출력에서 `token: `이 가려져 레지스트리 인증 실패가 `build_failed`로 분류되던 것을 `deploy.BuildError`에서 고쳤다.
 - 로컬 리뷰 1라운드: Dockerfile 단계 실패 표시(`did not complete successfully: exit code`, `returned a non-zero code`)가 있으면 출력에 연결 오류 문구가 있어도 `build_failed`로 본다(단계가 디스크를 넘긴 경우 포함. CodeBuild는 빌드마다 새 환경이라 대부분 사용자 빌드 크기 탓이다). 에이전트는 서버 취소·retire로 멈춘 빌드만 세고 자기가 멈춰 끝난 빌드는 세지 않도록 명령 취소에 원인을 붙였다(`internal/agent/retire.go`). 사설 주소는 네 마디일 때만 가리고, 커밋 제목은 200자까지 남긴다.
+- 10. 운영 확인(2026-12-21, 서버·에이전트·화면 `5117917`, 운영팀 계정): Dockerfile을 깨뜨린 push는 `build_failed`(빌드 출력에 내부 정보 없음, 1분), 다시 배포도 같은 커밋으로 실패, 고친 커밋 push는 성공, 최신 커밋 배포는 `already_serving` 건너뜀(시간 안 셈). 사용자별 값으로 앱 수 2를 넣어 두 번째 앱을 만들고, 빌드 시간 상한 5분에서 두 앱을 함께 push하니 한 앱이 `wait_build_slot`으로 기다리다 `build_minutes_exhausted` 건너뜀이 되고 화면에 소진 안내와 초기화 시각이 보였다. 상한 20분에서는 먼저 push한 앱이 빌드를 마친 뒤 기다리던 앱이 빌드돼 둘 다 성공했다. 끝나고 사용자별 값을 지웠다. 같은 때 `plan/queue-command-ack.md` A-4 쿼리는 0건이었다.
+- `.gitleaksignore`: 가리기 시험의 가짜 비밀값이 처음 들어간 커밋을 secret-scan 예외로 둔다. 지금 파일의 그 줄에는 `gitleaks:allow`가 있다.
