@@ -20,9 +20,14 @@ func TestRedactBoundaries(t *testing.T) {
 		{"GitHub tokens", "ghs_abcDEF123 github_pat_11ABC_def", "[redacted] [redacted]"}, // gitleaks:allow 가리기 시험용 가짜 값
 		{"key=value secrets", "password=hunter2 token: abc Authorization: Bearer xyz LIFTOFF_AGENT_TOKEN=t0k", "[redacted] [redacted] [redacted] [redacted]"},
 		{"Basic and token schemes", "Authorization: Basic ZGVtbzpkZW1v authorization=token abc123", "[redacted] [redacted]"},
-		{"quoted keys and values", `{"password":"demo-secret","token": "t0k"} secret: 'x y'`, `{"[redacted],"[redacted]} [redacted]`},
+		{"quoted keys and values", `{"password":"demo-secret","token": "t0k"} secret: 'x y'`, `{[redacted],[redacted]} [redacted]`},
 		{"quotes inside a value", `password="can'tGuess123" password=can'tGuess123`, "[redacted] [redacted]"},
-		{"a value never spans lines", "token=basic\nERROR: compilation failed", "[redacted]\nERROR: compilation failed"},
+		{"a value never takes the next line", "token=basic\nERROR: compilation failed", "[redacted]\nERROR: compilation failed"},
+		{"a non-string value does not take the next key", "{\"token\":null,\"password\": \"demo-secret\"}\nERROR: compilation failed", "{\"token\":null,[redacted]}\nERROR: compilation failed"},
+		{"JSON value on the next line", "\"password\":\n  \"demo-secret\"", "[redacted]"},
+		{"escaped quote in a JSON value", `{"client_secret":"a\"b","name":"web"}`, `{[redacted],"name":"web"}`},
+		{"dictionary repr", `{'api_key': 'k1', 'name': 'web'}`, `{[redacted], 'name': 'web'}`},
+		{"non-secret keys stay", `{"name":"web","max_tokens":5} tokens: 3`, `{"name":"web","max_tokens":5} tokens: 3`},
 		{"credentials in a URL", "git clone https://x-access-token:ghs@github.com/o/r", "git clone [redacted]github.com/o/r"},
 		{"private addresses", "dial 10.0.3.7:5432 127.0.0.1 192.168.1.20 172.16.0.1 172.31.255.9", "dial [redacted]:5432 [redacted] [redacted] [redacted] [redacted]"},
 		{"public and non-private addresses stay", "8.8.8.8 172.15.0.1 172.32.0.1", "8.8.8.8 172.15.0.1 172.32.0.1"},
@@ -35,6 +40,10 @@ func TestRedactBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := deploy.Redact(tc.in); got != tc.want {
 				t.Fatalf("Redact(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			// 이미 가린 출력(저장된 출력)을 응답 때 다시 가려도 결과가 같다.
+			if again := deploy.Redact(tc.want); again != tc.want {
+				t.Fatalf("Redact(%q) = %q, want unchanged", tc.want, again)
 			}
 		})
 	}

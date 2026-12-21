@@ -82,7 +82,7 @@ e2e
 ## 결정·메모
 - 새 테이블·열 없이 `deployments`와 `apps`를 읽는다. 조회는 앱별 `LATERAL`이고, 상태 필터용으로 `0022`의 `(app_id, status, id DESC)` 인덱스를 더했다(임시 데이터 앱 30개·9만 건에서 실패 필터 7.5ms→0.28ms, 전체 조회는 기존 `(app_id, id DESC)`). 인덱스는 `0016`·`0019`처럼 `CONCURRENTLY`로 만들어 배포 기록 쓰기를 막지 않는다. 인덱스만 더하므로 서버를 이전 이미지로 되돌려도 DB는 호환된다.
 - `userdeploy.go`는 고치지 않고 `userDeploymentResponse`·`publicReason`을 그대로 쓴다. 두 빌드 방식의 비밀값 가림 공통 시험이 `internal/remote/reason_db_test.go`에 있어 새 두 경로를 거기에 더했다.
-- PR 뒤 서버 재검토에서 기존 `deploy.Redact`가 `Authorization: Basic <값>`의 값과 따옴표 붙은 키(`"password":"..."`)를 남기는 것을 찾아 고쳤다. 응답 때 다시 가리므로 이미 저장된 출력과 앱 화면에도 적용된다.
+- PR 뒤 서버 재검토에서 `deploy.Redact`가 `Authorization: Basic <값>`의 값과 JSON의 따옴표 키 값을 남기는 것을 찾았다. 정규식 하나를 고치면 다른 형식이 깨져서, 일반적인 방식(gitleaks·Datadog처럼 형식별 규칙을 따로 두기)에 따라 기존 규칙은 그대로 두고 헤더·따옴표 키·따옴표 값 규칙을 먼저 적용한다. 리뷰 사례를 시험 묶음으로 두고 다시 가려도 같은지 본다. 빌드에 넣는 우리 비밀값을 값 자체로 가리는 층은 다음 작업이다(사용자 결정). 이전에 `[redacted] <값>`으로 저장된 출력은 다시 가려도 남는다.
 - 상세의 `serving_version`은 앱 화면과 같은 서비스 중 조건일 때만 준다(확인 중·일시 중지·삭제 중은 `null`).
 - 상세에서 "다시 배포"를 누르면 새 배포의 상세로 간다(그대로 두면 버튼만 사라져 결과가 안 보임). 시안의 버튼 아이콘과 "⋯" 메뉴는 담을 항목이 없어 넣지 않았다. 제목 줄 배치 때문에 `AppFrame.module.css`를 고쳤다.
 - 커서는 토큰 API 이력(`internal/api/history.go`)과 같은 배포 ID 기준이다. ID 순서가 만든 순서이고 서버 여러 대에서도 같다.
