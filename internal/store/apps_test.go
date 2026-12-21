@@ -259,8 +259,9 @@ func TestAppNameReservation(t *testing.T) {
 	}
 	finishDeletion(t, st, second.ID, "site")
 
-	// 예약은 마지막 삭제가 끝난 때부터 센다.
-	clock.Advance(store.AppNameReservation - time.Second)
+	// 예약은 마지막 삭제가 끝난 때부터 7일이다(spec 기준 23).
+	const reservation = 7 * 24 * time.Hour
+	clock.Advance(reservation - time.Second)
 	if _, err := st.CreateUserApp(ctx, userApp("site", stranger.ID), "c", 3); !errors.Is(err, store.ErrAppNameTaken) {
 		t.Fatalf("create by another owner within the reservation = %v, want ErrAppNameTaken", err)
 	}

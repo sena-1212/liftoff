@@ -1,11 +1,10 @@
 package queue_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,28 +36,43 @@ func (f *fixture) runningCommand() (queue.Job, string) {
 	return *job, id
 }
 
-type retryLog struct {
-	bytes.Buffer
-	retry chan struct{}
+// logLevels는 서버가 남긴 로그의 수준만 모은다. 문구가 아니라 실패와 복구를 몇 번 남겼는지를 본다.
+type logLevels struct {
+	mu     sync.Mutex
+	levels []slog.Level
 }
 
-func (l *retryLog) Write(data []byte) (int, error) {
-	n, err := l.Buffer.Write(data)
-	if bytes.Contains(data, []byte("retrying")) {
-		select {
-		case l.retry <- struct{}{}:
-		default:
+func (l *logLevels) Enabled(context.Context, slog.Level) bool { return true }
+func (l *logLevels) WithAttrs([]slog.Attr) slog.Handler        { return l }
+func (l *logLevels) WithGroup(string) slog.Handler             { return l }
+
+func (l *logLevels) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.levels = append(l.levels, r.Level)
+	return nil
+}
+
+func (l *logLevels) count(level slog.Level) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, got := range l.levels {
+		if got == level {
+			n++
 		}
 	}
-	return n, err
+	return n
 }
 
-func (l *retryLog) wait(t *testing.T) {
+// rejected는 Cut 뒤 서버가 DB에 다시 연결하려다 거절당할 때까지 기다린다. 이 Store를 쓰는 것은 서버뿐이므로
+// 서버의 조회가 장애를 만났다는 뜻이다.
+func rejected(t *testing.T, proxy *storetest.Proxy) {
 	t.Helper()
 	select {
-	case <-l.retry:
+	case <-proxy.Rejected():
 	case <-time.After(10 * time.Second):
-		t.Fatal("no retry after DB failure")
+		t.Fatal("the server did not reach the database during the outage")
 	}
 }
 
@@ -92,13 +106,13 @@ func receive(t *testing.T, ch <-chan waited) waited {
 // 명령을 기다리는 동안 DB 연결이 끊겼다 돌아오면 이어서 기다린다. 로그는 첫 실패와 복구만 남긴다.
 func TestWaitCommandSurvivesDBOutage(t *testing.T) {
 	f, proxy := newProxiedFixture(t)
-	logs := retryLog{retry: make(chan struct{}, 1)}
-	f.q.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	logs := &logLevels{}
+	f.q.Log = slog.New(logs)
 	_, id := f.runningCommand()
 	got := f.wait(id, 0)
 
 	proxy.Cut()
-	logs.wait(t)
+	rejected(t, proxy)
 	if _, err := f.st.Pool().Exec(context.Background(),
 		`UPDATE commands SET status = 'finished', outcome = 'ok' WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
@@ -112,8 +126,8 @@ func TestWaitCommandSurvivesDBOutage(t *testing.T) {
 	if w := receive(t, got); w.err != nil || w.cmd.Outcome != queue.OutcomeOK {
 		t.Fatalf("wait = %+v, %v, want the finished command", w.cmd, w.err)
 	}
-	if out := logs.String(); strings.Count(out, "retrying") != 1 || strings.Count(out, "recovered") != 1 {
-		t.Fatalf("logs = %s, want one failure and one recovery", out)
+	if warn, info := logs.count(slog.LevelWarn), logs.count(slog.LevelInfo); warn != 1 || info != 1 {
+		t.Fatalf("logged %d warnings and %d infos, want one failure and one recovery", warn, info)
 	}
 }
 
@@ -133,22 +147,33 @@ func TestWaitCommandGivesUpAfterLease(t *testing.T) {
 	}
 }
 
-// 없는 명령과 부른 쪽의 취소는 다시 조회하지 않고 바로 돌려준다.
+// 없는 명령과 부른 쪽의 취소는 다시 조회하지 않고 바로 돌려준다. 임대를 길게 잡아 두었으므로 다시 조회하면
+// 돌아오지 않아 멈춤 방지 기한에 걸린다.
 func TestWaitCommandDoesNotRetryMissingCommandOrCancel(t *testing.T) {
 	f, proxy := newProxiedFixture(t)
 	_, id := f.runningCommand()
-	start := time.Now()
+	f.q.Lease = time.Hour
 	if w := receive(t, f.wait("00000000-0000-0000-0000-000000000000", 0)); w.err == nil {
 		t.Fatal("waiting for a missing command succeeded")
 	}
+
 	proxy.Cut()
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := f.q.WaitCommandWithin(ctx, id, 0); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("wait = %v, want the caller's context error", err)
-	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("took %s, want an immediate return", took)
+	got := make(chan error, 1)
+	go func() {
+		_, err := f.q.WaitCommandWithin(ctx, id, 0)
+		got <- err
+	}()
+	rejected(t, proxy)
+	cancel()
+	select {
+	case err := <-got:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("wait = %v, want the caller's cancellation", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("WaitCommandWithin kept retrying after the caller canceled")
 	}
 }
 
@@ -158,24 +183,48 @@ func TestWaitCommandReportsNotDeliveredWhenVoidingWasUnclear(t *testing.T) {
 	f.q.SetCallTimeouts(5*time.Second, 300*time.Millisecond)
 	ctx := context.Background()
 	_, id := f.runningCommand()
-	// 행을 잠가 두어 무효로 바꾸는 요청이 제한 시간을 넘기게 한다.
+	// 행을 잠가 두어 무효로 바꾸는 요청이 제한 시간을 넘기게 한다. 이 트랜잭션의 커밋이 잃어버린 응답의 변경이다.
 	tx, err := f.st.Pool().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void' WHERE id = $1`, id); err != nil {
+	var holder int
+	if err := tx.QueryRow(ctx, `UPDATE commands SET status = 'void' WHERE id = $1 RETURNING pg_backend_pid()`, id).Scan(&holder); err != nil {
 		t.Fatal(err)
 	}
-	logs := retryLog{retry: make(chan struct{}, 1)}
-	f.q.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	got := f.wait(id, time.Millisecond)
-	logs.wait(t)
+	// 무효로 바꾸는 요청이 이 행을 기다리다 제한 시간으로 실패하고, 다시 보낸 요청이 기다리기 시작한 것을 본다.
+	first := f.waitingSince(holder, time.Time{})
+	f.waitingSince(holder, first)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if w := receive(t, got); !errors.Is(w.err, queue.ErrNotDelivered) {
 		t.Fatalf("wait = %+v, %v, want ErrNotDelivered", w.cmd, w.err)
+	}
+}
+
+// waitingSince는 holder가 쥔 잠금 뒤에서 after보다 늦게 시작한 문장이 기다릴 때까지 기다리고, 그 문장의 시작 시각을 돌려준다.
+func (f *fixture) waitingSince(holder int, after time.Time) time.Time {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var started *time.Time
+		if err := f.st.Pool().QueryRow(context.Background(), `
+			SELECT max(query_start) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)) OR pg_blocking_pids(pid) && ARRAY(
+				SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)))`,
+			holder).Scan(&started); err != nil {
+			f.t.Fatal(err)
+		}
+		if started != nil && started.After(after) {
+			return *started
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("no statement started after %s waits behind the lock", after)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

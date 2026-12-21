@@ -649,13 +649,11 @@ func TestWaitCommandWithinVoidsUndelivered(t *testing.T) {
 	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{}); err != nil || len(got) != 0 {
 		t.Fatalf("poll without slots = %v, %v", kinds(got), err)
 	}
-	start := time.Now()
-	cmd, err := f.q.WaitCommandWithin(ctx, pending, 300*time.Millisecond)
+	guard, stop := context.WithTimeout(ctx, 10*time.Second) // 멈춤 방지
+	defer stop()
+	cmd, err := f.q.WaitCommandWithin(guard, pending, 300*time.Millisecond)
 	if !errors.Is(err, queue.ErrNotDelivered) || cmd.Status != queue.CommandVoid {
 		t.Fatalf("WaitCommandWithin = %+v, %v; want a void command and ErrNotDelivered", cmd, err)
-	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("took %v to give up", elapsed)
 	}
 	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil || len(got) != 0 {
 		t.Fatalf("the voided command was delivered: %v, %v", kinds(got), err)

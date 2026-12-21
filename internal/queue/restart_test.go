@@ -390,7 +390,7 @@ func TestOpenRestartSettlesAfterDeadline(t *testing.T) {
 
 // 확정 기한 전에 에이전트의 확실한 결과가 오면 기한을 기다리지 않고 배포가 진행된다. 그 뒤의 확정은 아무것도 적지 않는다.
 func TestOpenRestartDefiniteResultBeforeDeadline(t *testing.T) {
-	f := newFixture(t)
+	f := newTimedFixture(t)
 	ctx := t.Context()
 	app, id, next := f.openRestart()
 	turn, open := f.settleTurn(app)

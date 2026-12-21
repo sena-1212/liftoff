@@ -51,9 +51,11 @@ func change(t *testing.T, what string, want bool) func(bool, error) {
 }
 
 // 사용자마다 토큰은 하나이고 다시 저장하면 바뀐다. 만료 1분 전부터 갱신할 토큰으로 본다.
+// 시계를 고정해 저장과 조회 사이에 걸린 시간이 만료 판단에 섞이지 않게 한다.
 func TestGitHubTokenExpiry(t *testing.T) {
 	st, _ := storetest.New(t)
 	ctx := context.Background()
+	storetest.Freeze(st)
 	user, other := signIn(t, st, 101, "octo").ID, signIn(t, st, 102, "other").ID
 	wantGitHubToken(t, st, user, "", false, false)
 
