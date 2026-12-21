@@ -50,7 +50,7 @@ type Server struct {
 	// AdminGitHubIDs는 관리자의 GitHub 숫자 ID다. 모든 인스턴스에 같은 값을 넣는다.
 	AdminGitHubIDs []int64
 	GitHubApp      github.App
-	UserAppLimit   int
+	Limits         store.LimitDefaults
 
 	// webTimeout은 webRequestTimeout이다. 시험에서만 줄인다.
 	webTimeout time.Duration
@@ -76,7 +76,7 @@ func New(st *store.Store, q interface {
 		operatorTokenHash: hashOperatorToken(operatorToken),
 		log:               logger,
 		webTimeout:        webRequestTimeout,
-		UserAppLimit:      3,
+		Limits:            store.DefaultLimits(),
 		githubTimeout:     githubReadTimeout,
 		refreshTimeout:    tokenRefreshTimeout,
 	}
@@ -120,6 +120,8 @@ func (s *Server) webAPI() http.Handler {
 	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
 	mux.HandleFunc("GET /api/apps", s.requireOwner(s.listUserApps))
 	mux.HandleFunc("GET /api/apps/{name}", s.requireOwner(s.getUserApp))
+	mux.HandleFunc("POST /api/apps/{name}/deployments", s.requireApproved(s.userDeploy))
+	mux.HandleFunc("POST /api/apps/{name}/deployments/{id}/redeploy", s.requireApproved(s.userDeploy))
 	mux.HandleFunc("POST /api/apps", s.requireApproved(s.createUserApp))
 	mux.HandleFunc("GET /api/github/installations", s.requireLoginConfig(s.requireApproved(s.handleListInstallations)))
 	mux.HandleFunc("GET /api/github/installations/{id}/repositories", s.requireLoginConfig(s.requireApproved(s.handleListRepositories)))

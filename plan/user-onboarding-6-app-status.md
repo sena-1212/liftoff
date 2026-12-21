@@ -71,7 +71,7 @@ e2e
   - 세지 않는 빌드: 코드가 `liftoff`인 실패, 넘겨받기로 끝난 빌드(넘겨받을 때 바로 `waived`), 실행 시간을 끝내 알 수 없는 빌드, `origin='token'`.
   - 파일: `internal/deploy/deploy.go`, `internal/agent/agent.go`, `internal/protocol/protocol.go`, `internal/awsbuild/builder.go`, `internal/remote/runner.go`, `internal/remote/offline.go`, `internal/remote/queue.go`, `internal/queue/queue.go`, `internal/queue/offline.go`, `internal/store/deployments.go`, `internal/remote/*_test.go`, `internal/awsbuild/*_test.go`
   - 확인: `make test PKG='./internal/remote/ ./internal/awsbuild/ ./internal/queue/'` — 빌드 서비스 대기를 뺀 시간, 1분 1초는 2분, 월 경계에 걸친 빌드는 끝난 달, 취소된 빌드는 셈, Liftoff 쪽 실패·넘겨받은 빌드는 0, 두 서버가 같은 빌드를 확정해도 한 번
-- [ ] 6. **사용자 API.**
+- [x] 6. **사용자 API.**
   - 새 경로는 `requireApproved`(관리자 포함), 조회는 기존 `requireOwner`를 쓴다. 변경은 트랜잭션에서 주인·앱 ID·이름을 확인한 뒤 접수 조건을 본다(`queue.AppCondition`에 `OwnerID`를 더함). 그래서 남의 앱은 설정 꺼짐·소진보다 먼저 404다.
     - `POST /api/apps/{name}/deployments?id=` — 최신 커밋 배포(꺼진 서버 503)
     - `POST /api/apps/{name}/deployments/{id}/redeploy?id=` — 다시 배포
@@ -124,3 +124,4 @@ e2e
 - 2. 에이전트 결과의 기존 `result` JSON 안에 코드와 세부값을 담아 `internal/api/agent.go`는 그대로 둔다. CodeBuild는 이전 실패 문구 인코딩을 유지하고 별도 `LIFTOFF_FAILURE_CODE`를 함께 내보낸다. 두 빌더 모두 출력 끝부분을 읽은 직후 가리고, 코드가 없는 이전 결과에는 사용자 세부값을 붙이지 않는다.
 - 4. 접수와 시작이 같은 사용자 잠금·소진 검사를 쓰도록 `internal/store/limits.go`에 모으고, `AppCondition.OwnerID`는 접수 출처를 구분할 때부터 쓴다. `internal/remote/queue.go`에 중단된 외부 빌드 조회를 추가했다. 앱의 에이전트가 끊겨도 회수할 수 있게 앱 차례와 별개로 종료를 확인한다.
 - 5. `internal/queue/buildlimit.go`의 유실 처리도 면제를 확정한다. 에이전트 결과는 `FinishCommand`에서 명령과 함께 저장하고 외부 빌드와 같은 종료 처리를 쓴다. CodeBuild의 대기 만료·재시도용 예약 해제와 실제 빌드 종료를 구분해 종료 시점까지 외부 ID를 유지한다.
+- 6. `internal/store/apps.go`에서 서비스 중인 버전·마지막 기록·한도·사용량을 한 스냅숏으로 읽는다. `internal/store/limits.go`에 앱 생성 전 확인을 추가해 GitHub가 응답하지 않아도 소진을 알리고, 실제 생성 시 잠금 후 다시 확인한다.

@@ -33,12 +33,14 @@ type userAppResponse struct {
 		FullName string `json:"full_name"`
 		HTMLURL  string `json:"html_url"`
 	} `json:"repository"`
-	Branch     string          `json:"branch"`
-	Port       int             `json:"port"`
-	HealthPath string          `json:"health_path"`
-	Serving    bool            `json:"serving"`
-	Last       *lastDeployment `json:"last_deployment"`
-	Access     struct {
+	Branch         string          `json:"branch"`
+	Port           int             `json:"port"`
+	HealthPath     string          `json:"health_path"`
+	ServiceState   string          `json:"service_state"`
+	ServingVersion *servingVersion `json:"serving_version"`
+	Serving        bool            `json:"serving"`
+	Last           *lastDeployment `json:"last_deployment"`
+	Access         struct {
 		Lost         bool   `json:"lost"`
 		Reason       string `json:"reason,omitempty"`
 		ReconnectURL string `json:"reconnect_url,omitempty"`
@@ -46,10 +48,16 @@ type userAppResponse struct {
 }
 
 type lastDeployment struct {
-	Status        store.Status `json:"status"`
-	CommitSHA     string       `json:"commit_sha"`
-	CreatedAt     time.Time    `json:"created_at"`
-	FailureReason *string      `json:"failure_reason,omitempty"`
+	ID            int64             `json:"id"`
+	Trigger       string            `json:"trigger"`
+	CommitMessage string            `json:"commit_message,omitempty"`
+	StartedAt     *time.Time        `json:"started_at"`
+	FinishedAt    *time.Time        `json:"finished_at"`
+	Reason        *deploymentReason `json:"reason,omitempty"`
+	Redeployable  bool              `json:"redeployable"`
+	Status        store.Status      `json:"status"`
+	CommitSHA     string            `json:"commit_sha"`
+	CreatedAt     time.Time         `json:"created_at"`
 }
 
 func (s *Server) userApp(a store.UserApp) userAppResponse {
@@ -59,7 +67,15 @@ func (s *Server) userApp(a store.UserApp) userAppResponse {
 	}
 	out.Repository.FullName, out.Repository.HTMLURL = a.FullName, a.RepoURL
 	if d := a.Last; d != nil {
-		out.Last = &lastDeployment{d.Status, d.CommitSHA, d.CreatedAt, d.FailureReason}
+		out.Last = userDeploymentResponse(d)
+	}
+	out.ServiceState = "none"
+	if v := a.ServingVersion; v != nil {
+		out.ServiceState = "checking"
+		if a.Serving {
+			out.ServiceState = "serving"
+		}
+		out.ServingVersion = &servingVersion{CommitSHA: v.CommitSHA, CommitMessage: v.CommitMessage, StartedAt: v.FinishedAt}
 	}
 	if a.AccessLostReason != "" {
 		out.Access.Lost = true
@@ -70,7 +86,7 @@ func (s *Server) userApp(a store.UserApp) userAppResponse {
 }
 
 func (s *Server) listUserApps(w http.ResponseWriter, r *http.Request, u store.User) {
-	apps, err := s.store.ListUserApps(r.Context(), u.ID)
+	apps, limits, usage, err := s.store.AppOverview(r.Context(), u.ID, "", s.Limits)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -83,11 +99,11 @@ func (s *Server) listUserApps(w http.ResponseWriter, r *http.Request, u store.Us
 			count++
 		}
 	}
-	writeJSON(w, 200, map[string]any{"apps": out, "count": count, "limit": s.UserAppLimit})
+	writeJSON(w, 200, map[string]any{"apps": out, "count": count, "limit": limits.AppLimit, "usage": usage, "deploy_latest_enabled": s.DeployLatestEnabled})
 }
 
 func (s *Server) getUserApp(w http.ResponseWriter, r *http.Request, u store.User) {
-	a, err := s.store.UserAppByName(r.Context(), u.ID, r.PathValue("name"))
+	apps, _, usage, err := s.store.AppOverview(r.Context(), u.ID, r.PathValue("name"), s.Limits)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, 404, "app_not_found", "no such app")
 		return
@@ -96,7 +112,11 @@ func (s *Server) getUserApp(w http.ResponseWriter, r *http.Request, u store.User
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, 200, s.userApp(a))
+	writeJSON(w, 200, struct {
+		userAppResponse
+		Usage   store.AppUsage `json:"usage"`
+		Enabled bool           `json:"deploy_latest_enabled"`
+	}{s.userApp(apps[0]), usage, s.DeployLatestEnabled})
 }
 
 type userAppRequest struct {
@@ -134,6 +154,10 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		return
 	case !validBranch(in.Branch):
 		writeError(w, 404, "branch_not_found", "no such branch")
+		return
+	}
+	if err := s.store.AvailableBuildBudget(r.Context(), u.ID, s.Limits); err != nil {
+		s.writeActionError(w, r, err)
 		return
 	}
 	var repo github.Repository
@@ -181,17 +205,17 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		return
 	}
 	addr := "https://github.com/" + repo.FullName
-	a, err := s.store.CreateUserApp(r.Context(), store.UserApp{
+	a, err := s.store.CreateUserAppWithLimits(r.Context(), store.UserApp{
 		NewApp:  store.NewApp{Name: in.Name, RepoURL: addr, RepoKey: webhook.RepoKey(addr), Branch: in.Branch, HealthPath: in.HealthPath, Port: in.Port},
 		OwnerID: u.ID, RepoID: repo.ID, FullName: repo.FullName, InstallationID: installation,
-	}, sha, s.UserAppLimit, message)
+	}, sha, message, s.Limits)
 	switch {
 	case errors.Is(err, store.ErrAppNameTaken):
 		writeError(w, 409, "name_taken", "app name is already in use")
 	case errors.Is(err, store.ErrAppLimit):
 		writeError(w, 409, "app_limit_reached", "app limit reached")
 	case err != nil:
-		s.internalError(w, r, err)
+		s.writeActionError(w, r, err)
 	default:
 		writeJSON(w, 201, s.userApp(a))
 	}

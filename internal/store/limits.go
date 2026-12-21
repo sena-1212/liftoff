@@ -59,6 +59,21 @@ func (s *Store) CheckBuildBudget(ctx context.Context, tx pgx.Tx, owner int64, de
 	if _, err := tx.Exec(ctx, "SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", owner); err != nil {
 		return LimitDefaults{}, err
 	}
+	return s.readBuildBudget(ctx, tx, owner, defaults)
+}
+
+// AvailableBuildBudget은 외부 조회 전에 소진을 알린다. 접수할 때는 잠금 안에서 다시 확인한다.
+func (s *Store) AvailableBuildBudget(ctx context.Context, owner int64, defaults LimitDefaults) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_, err = s.readBuildBudget(ctx, tx, owner, defaults)
+	return err
+}
+
+func (s *Store) readBuildBudget(ctx context.Context, tx pgx.Tx, owner int64, defaults LimitDefaults) (LimitDefaults, error) {
 	limits, err := LimitsFor(ctx, tx, owner, defaults)
 	if err != nil {
 		return limits, err
@@ -74,7 +89,7 @@ func (s *Store) CheckBuildBudget(ctx context.Context, tx pgx.Tx, owner int64, de
 }
 
 func DefaultLimits() LimitDefaults {
-	return LimitDefaults{BuildConcurrency: 1, MonthlyBuildMinutes: 200}
+	return LimitDefaults{AppLimit: 3, BuildConcurrency: 1, MonthlyBuildMinutes: 200}
 }
 
 // BuildCandidateSQL은 사용자 한도 때문에 대기하는 기록을 다시 확인할 조건이다.

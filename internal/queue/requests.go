@@ -13,6 +13,7 @@ import (
 
 // 사용자의 요청(롤백, 재개, 다시 배포, 최신 배포)을 거절하는 까닭. 거절한 요청은 아무것도 바꾸지 않는다.
 var (
+	ErrLatestDisabled     = errors.New("queue: latest deployments disabled")
 	ErrDeploymentNotFound = errors.New("queue: the app has no such deployment")
 	ErrNeverServed        = errors.New("queue: the deployment has never served traffic")
 	ErrAlreadyServing     = errors.New("queue: the image of the deployment is serving now")
@@ -76,8 +77,9 @@ func lockAppRow(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) 
 // AppCondition은 배포를 접수할 때 잠근 앱이 만족해야 하는 조건이다.
 // 이름으로 받은 요청은 그 이름이 여전히 같은 앱 ID를 가리켜야 한다.
 type AppCondition struct {
-	OwnerID int64
-	Name    string
+	LatestDisabled bool
+	OwnerID        int64
+	Name           string
 }
 
 // lockDeployable은 앱 행을 잠그고 배포를 받을 수 있는 앱인지 본다. 일시 중지한 앱이면 ErrTakenDown, 삭제 중이면 ErrDeleting이다.
@@ -91,6 +93,11 @@ func lockDeployable(ctx context.Context, tx pgx.Tx, appID int64, conditions []Ap
 	for _, condition := range conditions {
 		if app.name != condition.Name || (condition.OwnerID != 0 && (app.ownerID == nil || *app.ownerID != condition.OwnerID)) {
 			return lockedApp{}, store.ErrNotFound
+		}
+	}
+	for _, c := range conditions {
+		if c.LatestDisabled {
+			return lockedApp{}, ErrLatestDisabled
 		}
 	}
 	return app, app.blocked()
