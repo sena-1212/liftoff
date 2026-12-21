@@ -896,7 +896,8 @@ func TestRunnerReleasesTurnWhenMaintenanceCommandIsNotTaken(t *testing.T) {
 	}
 	checks, turns := len(f.agent.commandsOf(queue.CommandObserve, c.Name)), f.turnsEnded(c)
 	f.clock.Advance(f.checkInterval)
-	// 점검 기한이 된 뒤의 마지막 폴링이다. 아직 명령이 없어 아무것도 가져가지 않는다.
+	// 점검 기한이 된 뒤의 마지막 폴링이다. 아직 명령이 없어 아무것도 가져가지 않는다. 시계를 AgentTimeout보다 멀리 밀었으므로
+	// 이 폴링 전에는 에이전트가 연결되지 않은 것으로 보여 Runner가 차례를 잡지 못하고, 명령도 이 폴링 뒤에야 만들어진다.
 	if cmds, err := f.agent.q.Poll(t.Context(), f.agent.machine, "fake-agent", nil, nil); err != nil || len(cmds) != 0 {
 		t.Fatalf("poll = %+v, %v, want no commands yet", cmds, err)
 	}
@@ -910,8 +911,13 @@ func TestRunnerReleasesTurnWhenMaintenanceCommandIsNotTaken(t *testing.T) {
 	// 자리가 다시 나도 무효가 된 명령은 오지 않고, 재시도 간격 동안 그 앱의 차례를 잡지 않는다.
 	id := f.push(c)
 	f.agent.set(func(fa *fakeAgent) { fa.starve = starveNone })
-	if err := f.agent.pollAndHandle(t.Context(), t); err != nil {
+	// 폴링이 돌려준 명령을 그 자리에서 본다. 처리는 고루틴에서 기록되므로 처리 기록으로는 늦게 보일 수 있다.
+	cmds, err := f.agent.pollOnce(t.Context())
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(cmds) != 0 {
+		t.Fatalf("the reconnected agent got %+v; the check command was not delivered in time and must not come", cmds)
 	}
 	if n := len(f.agent.commandsOf(queue.CommandObserve, c.Name)); n != checks {
 		t.Fatalf("the agent took %d check commands that were not delivered in time", n-checks)

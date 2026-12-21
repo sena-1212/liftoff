@@ -174,12 +174,13 @@ func TestRunnerRollbackCancelsExternalBuild(t *testing.T) {
 		name  string
 		lease time.Duration
 		late  bool // 취소를 알고도 성공으로 끝난다
-		// unaware면 서버가 임대를 갱신해 차례를 잃은 것을 알기 전에 빌드가 성공으로 끝난다.
+		// unaware면 서버가 임대를 갱신해 차례를 잃은 것을 알기 전에 빌드가 성공으로 끝난다. 갱신 주기(임대의 1/3, 실제 시간
+		// 10분)가 go test의 기본 상한(10분) 안에 오지 않게 해, 빌드가 언제 끝나도 서버가 먼저 알지 못하게 한다.
 		unaware bool
 	}{
 		{name: "build stops", lease: 6 * time.Second},
 		{name: "build finishes after cancellation", lease: 6 * time.Second, late: true},
-		{name: "build finishes before the lost turn is noticed", lease: time.Minute, unaware: true},
+		{name: "build finishes before the lost turn is noticed", lease: 30 * time.Minute, unaware: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := &fakeBuilder{hold: map[string]chan struct{}{}, ignoreCancel: tc.late}

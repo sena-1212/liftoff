@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,14 +71,29 @@ func (f *runnerFixture) checkedTwice(app store.App) {
 }
 
 // advanceBeforeRestartGrant는 에이전트가 restart의 허락을 요청하기 전에 시계를 d만큼 밀게 한다(명령을 만든 때와 허락한 때를 가른다).
-func (f *runnerFixture) advanceBeforeRestartGrant(d time.Duration) {
+// 돌려주는 함수는 첫 restart의 허락을 요청한 시각(민 뒤의 시각)이다. 아직 요청하지 않았으면 0이다.
+func (f *runnerFixture) advanceBeforeRestartGrant(d time.Duration) (firstGrantAt func() time.Time) {
+	var (
+		mu    sync.Mutex
+		first time.Time
+	)
 	f.agent.set(func(fa *fakeAgent) {
 		fa.beforeGrant = func(cmd queue.Command) {
 			if cmd.Kind == queue.CommandRestart {
 				f.clock.Advance(d)
+				mu.Lock()
+				if first.IsZero() {
+					first = *f.clock.Now()
+				}
+				mu.Unlock()
 			}
 		}
 	})
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return first
+	}
 }
 
 // 주기 점검이 서비스 중인 컨테이너가 멈춘 것을 보면 다시 시작하고, 돈다는 상태와 시도 시각(허락 시각)을 적는다.
@@ -93,9 +109,8 @@ func TestRunnerRestartsStoppedServingContainer(t *testing.T) {
 	}
 
 	f.setContainer(container, protocol.ContainerStopped)
-	f.advanceBeforeRestartGrant(time.Second)
+	grantAt := f.advanceBeforeRestartGrant(time.Second)
 	f.checkNow(app)
-	granted := f.clock.Now().Add(time.Second)
 	f.eventually("the container is started again", func() bool {
 		got := f.containerState(app)
 		return got.State == protocol.ContainerRunning && got.RestartAt != nil
@@ -104,7 +119,8 @@ func TestRunnerRestartsStoppedServingContainer(t *testing.T) {
 	if n := f.restarts(app); n != 1 {
 		t.Fatalf("%d restart commands, want 1", n)
 	}
-	if got := f.containerState(app).RestartAt; !got.Equal(granted) {
+	// 에이전트가 허락을 요청한 때의 가짜 시각이다. 시계는 시험과 에이전트만 밀고, 요청과 허락 사이에는 밀지 않는다.
+	if got, granted := f.containerState(app).RestartAt, grantAt(); granted.IsZero() || !got.Equal(granted) {
 		t.Fatalf("the recorded restart time is %s, want the time the restart was granted (%s)", got, granted)
 	}
 }

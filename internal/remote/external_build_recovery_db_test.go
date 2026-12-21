@@ -18,7 +18,9 @@ func TestRunnerExternalBuildSurvivesServerLoss(t *testing.T) {
 	f := startTimedRunner(t, func(r *Runner) {
 		r.Builder = b
 		r.Grace = time.Minute
-		fixtureQueue(r).Lease = time.Minute // 차례를 잃은 것을 알기 전에 빌드가 성공하게 한다
+		// 임대 갱신은 실제 시간으로 임대의 1/3(10분)마다 돈다. go test의 기본 상한(10분) 안에는 오지 않으므로, 이전 서버는
+		// 빌드가 끝나기 전에 차례를 잃은 것을 알지 못한다. 시계를 이만큼 밀어도 이미지 정리 주기(1시간)는 오지 않는다.
+		fixtureQueue(r).Lease = 30 * time.Minute
 	})
 	app := f.app("blog")
 	first := f.push(app)

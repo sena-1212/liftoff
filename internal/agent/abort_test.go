@@ -61,7 +61,9 @@ func (p abortProxy) Targets(ctx context.Context, appName string) ([]string, erro
 	return p.fakeProxy.Targets(ctx, appName)
 }
 
-func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFreezer) protocol.ResultRequest {
+// runAbort는 synctest 안에서 abort 명령 하나를 폴링으로 전달하고, 결과나 허락 거절을 받은 뒤 에이전트가 할 일을
+// 모두 마칠 때까지 기다렸다가 멈춘다. 서버가 받은 결과와 허락 요청을 돌려준다.
+func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFreezer) (protocol.ResultRequest, []protocol.GrantRequest) {
 	t.Helper()
 
 	server := newFakeServer(granted, command(t, "c-abort", protocol.KindAbort, protocol.AbortPayload{Container: "liftoff-blog-2", AppName: "blog"}))
@@ -72,12 +74,20 @@ func runAbort(t *testing.T, granted bool, proxy abortProxy, freezer ContainerFre
 	if freezer != nil {
 		a.Freezer = freezer
 	}
-	want := 0 // 허락받지 못하면 결과를 보내지 않는다
-	if granted {
-		want = 1
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() { a.Run(ctx); close(finished) }()
+	defer func() { cancel(); <-finished }()
+	// 허락받지 못하면 결과 대신 거절이 신호다. 그 뒤에도 에이전트가 무언가 하는지 보려고 모두 멈출 때까지 기다린다.
+	select {
+	case <-server.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the abort command was neither answered nor refused")
 	}
-	runUntil(t, a, server.done, want, 5*time.Second)
-	return server.results["c-abort"]
+	synctest.Wait()
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return server.results["c-abort"], slices.Clone(server.grants)
 }
 
 func TestAbort(t *testing.T) {
@@ -139,7 +149,7 @@ func TestAbort(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				freezer := &fakeFreezer{pauseErr: tt.pauseErr, unpauseErr: tt.unpauseErr}
 				proxy := abortProxy{fakeProxy: &fakeProxy{targets: targetList(tt.target)}, freezer: freezer, afterPause: tt.afterPause, failOnPause: tt.failOnPause}
-				res := runAbort(t, true, proxy, freezer)
+				res, _ := runAbort(t, true, proxy, freezer)
 				if res.Outcome != tt.wantOutcome {
 					t.Fatalf("outcome = %q (%s), want %q", res.Outcome, res.Reason, tt.wantOutcome)
 				}
@@ -163,10 +173,14 @@ func TestAbortDoesNothingWithoutGrantOrFreezer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		freezer := &fakeFreezer{}
 		proxy := abortProxy{fakeProxy: &fakeProxy{targets: []string{"liftoff-blog-1"}}, freezer: freezer}
-		if res := runAbort(t, false, proxy, freezer); res.Outcome != "" || len(freezer.ops) != 0 {
+		res, grants := runAbort(t, false, proxy, freezer)
+		if len(grants) != 1 {
+			t.Fatalf("without a grant: %d grant requests, want the one that was refused", len(grants))
+		}
+		if res.Outcome != "" || len(freezer.ops) != 0 {
 			t.Fatalf("without a grant: result %+v, steps %v; want neither", res, freezer.ops)
 		}
-		if res := runAbort(t, true, proxy, nil); res.Outcome != protocol.OutcomeFailed || len(freezer.ops) != 0 {
+		if res, _ := runAbort(t, true, proxy, nil); res.Outcome != protocol.OutcomeFailed || len(freezer.ops) != 0 {
 			t.Fatalf("without a freezer: result %+v, steps %v; want a definite failure and no steps", res, freezer.ops)
 		}
 	})
