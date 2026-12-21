@@ -3,10 +3,10 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Selector } from '@astryxdesign/core/Selector';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { MouseEvent, ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
-import type { DeploymentFilter, DeploymentFilterStatus, HistoryDeployment, Me } from '../api';
+import type { Apps, DeploymentFilter, DeploymentFilterStatus, HistoryDeployment, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { BuildUsage } from '../components/BuildUsage';
 import { EmptyState } from '../components/EmptyState';
@@ -22,9 +22,9 @@ import {
   STATUS,
   TRIGGER,
 } from '../deploymentText';
-import { appsQuery, meQuery } from '../queries';
+import { meQuery } from '../queries';
 import css from './Deployments.module.css';
-import { historyQuery, useMoreDeployments } from './deploymentsQueries';
+import { historyAppsQuery, historyQuery, useMoreDeployments } from './deploymentsQueries';
 
 /** 로그인하지 않았으면 `/login`으로, 승인 전이면 `/`로 보낸다. */
 export function SignedIn({ children }: { children: (me: Me) => ReactNode }) {
@@ -53,7 +53,7 @@ export function Deployments() {
 
 function History({ me }: { me: Me }) {
   const [params, setParams] = useSearchParams();
-  const apps = useQuery(appsQuery);
+  const apps = useQuery(historyAppsQuery);
   const appParam = params.get('app') ?? '';
   const statusParam = params.get('status') ?? '';
   // 주소를 고쳐 쓴 잘못된 값은 거르지 않은 것으로 본다.
@@ -107,6 +107,7 @@ function History({ me }: { me: Me }) {
       <List
         key={`${filter.app}/${filter.status}`}
         filter={filter}
+        apps={apps}
         canCreate={me.status !== 'revoked'}
         onReset={() => setParams({})}
       />
@@ -116,11 +117,25 @@ function History({ me }: { me: Me }) {
 
 interface ListProps {
   filter: DeploymentFilter;
+  apps: UseQueryResult<Apps>;
   canCreate: boolean;
   onReset: () => void;
 }
 
-function List({ filter, canCreate, onReset }: ListProps) {
+/** 목록 위에 보일 읽기 실패 안내. 한 번에 하나만 보이고, 이력의 것이 먼저다. */
+function readFailure(list: UseQueryResult, apps: UseQueryResult<Apps>) {
+  const stale = { status: 'warning', description: '마지막으로 읽은 내용입니다.' } as const;
+  if (list.isRefetchError) return { ...stale, title: '배포 이력을 새로 읽지 못했습니다' };
+  if (apps.isRefetchError) return { ...stale, title: '앱 목록을 새로 읽지 못했습니다' };
+  if (apps.data || apps.errorUpdatedAt === 0) return null;
+  return {
+    status: 'error',
+    title: '앱 목록을 불러오지 못했습니다',
+    description: '잠시 후 다시 시도해 주세요.',
+  } as const;
+}
+
+function List({ filter, apps, canCreate, onReset }: ListProps) {
   const client = useQueryClient();
   const list = useQuery(historyQuery(client, filter));
   const more = useMoreDeployments(filter);
@@ -130,9 +145,18 @@ function List({ filter, canCreate, onReset }: ListProps) {
     <Button
       label="다시 시도"
       size="sm"
-      isLoading={list.isFetching}
-      onClick={() => list.refetch()}
+      isLoading={list.isFetching || apps.isFetching}
+      onClick={() => {
+        list.refetch();
+        apps.refetch();
+      }}
     />
+  );
+  const failure = readFailure(list, apps);
+  const notice = failure && (
+    <div role="alert" className={css.stale}>
+      <Banner {...failure} endContent={retry} />
+    </div>
   );
 
   if (!rows && list.errorUpdatedAt > 0) {
@@ -145,37 +169,31 @@ function List({ filter, canCreate, onReset }: ListProps) {
   if (rows?.length === 0) {
     const isFiltered = filter.app !== null || filter.status !== null;
     return (
-      <div className={css.notice}>
-        {isFiltered ? (
-          <EmptyState
-            title="조건에 맞는 배포가 없습니다"
-            action={<Button label="필터 초기화" onClick={onReset} />}
-          />
-        ) : (
-          <EmptyState
-            title="아직 배포한 적이 없습니다"
-            action={
-              canCreate && (
-                <Button label="저장소 가져오기" variant="primary" as={Link} href="/apps/new" />
-              )
-            }
-          />
-        )}
-      </div>
+      <>
+        {notice}
+        <div className={css.notice}>
+          {isFiltered ? (
+            <EmptyState
+              title="조건에 맞는 배포가 없습니다"
+              action={<Button label="필터 초기화" onClick={onReset} />}
+            />
+          ) : (
+            <EmptyState
+              title="아직 배포한 적이 없습니다"
+              action={
+                canCreate && (
+                  <Button label="저장소 가져오기" variant="primary" as={Link} href="/apps/new" />
+                )
+              }
+            />
+          )}
+        </div>
+      </>
     );
   }
   return (
     <>
-      {list.isRefetchError && (
-        <div role="alert" className={css.stale}>
-          <Banner
-            status="warning"
-            title="배포 이력을 새로 읽지 못했습니다"
-            description="마지막으로 읽은 내용입니다."
-            endContent={retry}
-          />
-        </div>
-      )}
+      {notice}
       <table className={css.table}>
         <thead>
           <tr>

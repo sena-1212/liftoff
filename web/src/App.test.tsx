@@ -3927,6 +3927,74 @@ describe('배포 이력', () => {
     );
   });
 
+  test('이어 본 뒤 앱을 삭제하면 다음에 다시 읽을 때 그 앱의 배포가 모두 빠진다', async () => {
+    vi.useFakeTimers();
+    const gone = app('gone', 'haneul-dev/gone', 'main', { last_deployment: null });
+    const removed = [1, 2, 3].map((i) => deployment({ commit_message: `지울 ${i}` }));
+    gone.last_deployment = removed.pop() ?? null;
+    many(22);
+    server.apps.push(gone);
+    server.record(gone, ...removed);
+    open('/deployments');
+    await screen.findByRole('link', { name: '변경 22' });
+    await click('더 보기');
+    await screen.findByRole('link', { name: '지울 1' });
+    expect(rows()).toHaveLength(25);
+    server.apps.pop();
+    await advance(10_000);
+    expect(subjects()).toEqual(numbered(22, 1));
+  });
+
+  test('화면을 열어 두면 빌드 시간 사용량과 앱 필터도 따라 바뀐다', async () => {
+    vi.useFakeTimers();
+    many(1);
+    open('/deployments');
+    const usage = await screen.findByRole('region', { name: '이번 달 빌드 시간' });
+    expect(usage.textContent).toContain('12 / 200분');
+    server.usage = { ...server.usage, used_minutes: 15 };
+    server.apps.push(app('later', 'haneul-dev/later', 'main', { last_deployment: null }));
+    await advance(10_000);
+    expect(usage.textContent).toContain('15 / 200분');
+    fireEvent.click(screen.getByRole('combobox', { name: /^앱/ }));
+    expect(screen.getByRole('option', { name: 'later', hidden: true })).toBeTruthy();
+  });
+
+  test('앱 목록을 읽지 못하면 알리고 다시 시도할 수 있다', async () => {
+    vi.useFakeTimers();
+    many(1);
+    server.fail('GET /api/apps', 500);
+    open('/deployments');
+    await screen.findByText('앱 목록을 불러오지 못했습니다');
+    expect(subjects()).toEqual(['변경 1']);
+    server.override.clear();
+    await click('다시 시도');
+    await screen.findByRole('region', { name: '이번 달 빌드 시간' });
+    expect(screen.queryByText('앱 목록을 불러오지 못했습니다')).toBeNull();
+    server.fail('GET /api/apps', 500);
+    await advance(10_000);
+    expect(screen.getByText('앱 목록을 새로 읽지 못했습니다')).toBeTruthy();
+    server.override.clear();
+    await click('다시 시도');
+    await waitFor(() => expect(screen.queryByText('앱 목록을 새로 읽지 못했습니다')).toBeNull());
+  });
+
+  test.each([
+    ['배포가 없는 화면', '/deployments', '아직 배포한 적이 없습니다'],
+    ['거른 결과가 없는 화면', '/deployments?status=failed', '조건에 맞는 배포가 없습니다'],
+  ])('%s에서도 다시 읽지 못하면 알리고 다시 시도할 수 있다', async (_, path, title) => {
+    vi.useFakeTimers();
+    server.apps = [app('blog', 'haneul-dev/blog', 'main', { last_deployment: null })];
+    open(path);
+    await screen.findByText(title);
+    server.fail('GET /api/deployments', 500);
+    await advance(10_000);
+    expect(screen.getByText('배포 이력을 새로 읽지 못했습니다')).toBeTruthy();
+    expect(screen.getByText(title)).toBeTruthy();
+    server.override.clear();
+    await click('다시 시도');
+    await waitFor(() => expect(screen.queryByText('배포 이력을 새로 읽지 못했습니다')).toBeNull());
+  });
+
   test.each(['커밋 링크', '행의 빈 곳'])('%s을 누르면 그 배포의 상세가 열린다', async (where) => {
     const target = many(1);
     const router = open('/deployments');
@@ -4089,6 +4157,58 @@ describe('배포 상세', () => {
     expect(writeText).toHaveBeenCalledWith(OUTPUT);
   });
 
+  // 가리기는 서버가 한다. 화면은 받은 빌드 출력을 그대로 보이고, 응답의 다른 값은 내보이지 않는다.
+  const SECRETS = [
+    'AKIAIOSFODNN7EXAMPLE', // gitleaks:allow 가리기 시험용 가짜 값
+    '123456789012.dkr.ecr.ap-northeast-2.amazonaws.com',
+    '10.0.12.34',
+  ];
+  test.each([
+    [
+      '로컬 Docker',
+      [
+        '#7 [3/4] RUN npm run build',
+        '#7 0.512 npm error fetch http://[redacted]:8080/pkg',
+        '#7 ERROR: process "npm run build" did not complete successfully: exit code: 1',
+      ].join('\n'),
+    ],
+    [
+      'CodeBuild',
+      [
+        'Step 2/3 : RUN ./push.sh',
+        'AWS_ACCESS_KEY_ID=[redacted]',
+        'pushing [registry]/liftoff-apps:1',
+        "The command '/bin/sh -c ./push.sh' returned a non-zero code: 1",
+      ].join('\n'),
+    ],
+  ])(
+    '%s의 가린 출력은 화면과 복사 결과에 그대로 나오고, 원문 값은 어디에도 없다',
+    async (_, output) => {
+      const writeText = vi.fn(async (_text: string) => {});
+      withClipboard(writeText);
+      const last = Object.assign(failed('build_failed', { output }), {
+        failure_reason: `docker build failed: ${SECRETS.join(' ')}`,
+      });
+      const { router } = await openDetail({ last_deployment: last });
+      const leaked = () => SECRETS.filter((each) => document.body.innerHTML.includes(each));
+      const log = within(screen.getByRole('region', { name: '빌드 로그' }));
+      expect(log.getAllByRole('listitem').map((line) => line.textContent)).toEqual(
+        output.split('\n').map((line, i) => `${i + 1}${line}`),
+      );
+      await click('로그 복사');
+      await screen.findByText('로그를 복사했습니다.');
+      expect(writeText.mock.calls).toEqual([[output]]);
+      expect(leaked()).toEqual([]);
+      await act(() => router.navigate('/deployments'));
+      await screen.findByRole('table');
+      await screen.findByRole('link', { name: '첫 화면 문구 수정' });
+      expect(leaked()).toEqual([]);
+      await act(() => router.navigate('/app/my-app'));
+      await lastSection();
+      expect(leaked()).toEqual([]);
+    },
+  );
+
   test('복사하지 못하면 알린다', async () => {
     withClipboard(() => Promise.reject(new Error('denied')));
     await openDetail({ last_deployment: failed('build_failed', { output: 'npm error' }) });
@@ -4122,6 +4242,22 @@ describe('배포 상세', () => {
     const { last_deployment: last, ...rest } = { last_deployment: {}, ...more };
     await openDetail({ ...rest, last_deployment: deployment(last) });
     expect(redeployButton()).toBeNull();
+  });
+
+  test('앱의 마지막 배포가 더 새것이면 다시 배포와 마지막 배포의 안내가 없다', async () => {
+    const target = app('my-app', 'haneul-dev/my-app', 'main', {
+      last_deployment: failed('github_unavailable'),
+    });
+    server.apps = [target];
+    // 상세를 읽은 뒤, 앱을 읽기 전에 새 배포가 들어왔다.
+    server.override.set('GET /api/apps/my-app', () => ({
+      status: 200,
+      body: { ...target, last_deployment: deployment(), ...server.context() },
+    }));
+    open(`/deployments/${target.last_deployment?.id}`);
+    await shownDetail();
+    expect(redeployButton()).toBeNull();
+    expect(page().queryByText(/눌러 주세요|이전 버전/)).toBeNull();
   });
 
   test('빌드 시간을 다 썼으면 다시 배포가 없다', async () => {

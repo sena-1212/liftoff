@@ -107,7 +107,10 @@ interface OverviewProps {
 function Overview({ me, deployment, app, stale }: OverviewProps) {
   const deploy = useDeploy();
   const navigate = useNavigate();
-  const { status, latest, trigger, commit_sha: sha, started_at: startedAt } = deployment;
+  const { status, trigger, commit_sha: sha, started_at: startedAt } = deployment;
+  // 두 조회의 시점이 엇갈릴 수 있어, 앱 조회에서도 마지막 배포일 때만 마지막으로 본다. 서버의 다시 배포
+  // API는 끝난 배포면 마지막이 아니어도 받으므로 여기서 막는다.
+  const latest = deployment.latest && app.last_deployment?.id === deployment.id;
   // 배포를 새로 시작하는 동작은 마지막 배포에만 있다.
   const block = latest ? deployBlock(app, me, app.usage) : null;
   const canRedeploy = latest && block === null && deployment.redeployable;
