@@ -86,6 +86,16 @@ func TestUserHistoryAcrossServers(t *testing.T) {
 	if len(page["deployments"].([]any)) != 100 {
 		t.Fatal(page)
 	}
+	// 완료 기준 16: 시작 방식·이유·커밋 메시지가 없는 기존 기록도 앱 화면과 같은 규칙으로 보인다.
+	legacy := records[slices.IndexFunc(records, func(r record) bool { return r.status == "failed" })].id
+	for _, item := range page["deployments"].([]any) {
+		if field(item, "id") == float64(legacy) && (field(item, "trigger") != "push" || field(item, "commit_message") != nil || field(item, "redeployable") != true) {
+			t.Fatal(item)
+		}
+	}
+	if ld := f.wantOK(f.owner, f.b, "GET", fmt.Sprintf("/api/deployments/%d", legacy), "", 200); ld["trigger"] != "push" || ld["commit_message"] != nil || ld["latest"] != false || ld["status"] != "failed" {
+		t.Fatal(ld)
+	}
 	path := fmt.Sprintf("/api/deployments/%d", records[0].id)
 	d := f.wantOK(f.owner, f.a, "GET", path, "", 200)
 	if !reflect.DeepEqual(d, f.wantOK(f.owner, f.b, "GET", path, "", 200)) || d["latest"] != true || d["trigger"] != "push" || field(d, "reason", "code") != "wait_liftoff" || d["redeployable"] != false {
