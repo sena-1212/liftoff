@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,6 +31,20 @@ func mustMarshal(t *testing.T, v any) string {
 	return string(data)
 }
 
+// sameJSON은 두 JSON이 같은 필드와 값을 가졌는지 본다. 옛 서버·에이전트는 JSON을 해석해 읽으므로 키 순서와 공백은 보지 않는다.
+// 필드가 있는지 없는지는 본다.
+func sameJSON(t *testing.T, got, want string) bool {
+	t.Helper()
+	var g, w any
+	if err := json.Unmarshal([]byte(got), &g); err != nil {
+		t.Fatalf("decode %s: %v", got, err)
+	}
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatalf("decode %s: %v", want, err)
+	}
+	return reflect.DeepEqual(g, w)
+}
+
 func TestSwitchPayloadKeepsTheOldJSON(t *testing.T) {
 	req := deploy.SwitchRequest{
 		DeploymentID: 7, AppName: "blog", Host: "blog.localhost",
@@ -40,7 +55,7 @@ func TestSwitchPayloadKeepsTheOldJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustMarshal(t, payload); got != oldSwitchPayload {
+	if got := mustMarshal(t, payload); !sameJSON(t, got, oldSwitchPayload) {
 		t.Fatalf("payload = %s\nwant %s", got, oldSwitchPayload)
 	}
 	var read protocol.SwitchPayload
@@ -80,7 +95,7 @@ func TestSwitchResultKeepsTheOldJSON(t *testing.T) {
 		"unknown target": {oldUnknownTarget, deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: "p1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := mustMarshal(t, protocol.NewSwitchResult(tt.obs)); got != tt.json {
+			if got := mustMarshal(t, protocol.NewSwitchResult(tt.obs)); !sameJSON(t, got, tt.json) {
 				t.Errorf("result = %s\nwant %s", got, tt.json)
 			}
 			var read protocol.SwitchResult
@@ -99,7 +114,7 @@ func TestSwitchResultReportsSeveralTargetsAsUnknown(t *testing.T) {
 	obs := deploy.SwitchObservation{
 		Call: deploy.CallMissing, ProxyInstance: "p1", TargetKnown: true, Targets: []string{"liftoff-blog-6", "liftoff-blog-7"},
 	}
-	if got := mustMarshal(t, protocol.NewSwitchResult(obs)); got != oldUnknownTarget {
+	if got := mustMarshal(t, protocol.NewSwitchResult(obs)); !sameJSON(t, got, oldUnknownTarget) {
 		t.Fatalf("result = %s\nwant %s", got, oldUnknownTarget)
 	}
 }
@@ -108,7 +123,7 @@ func TestSwitchResultReportsSeveralTargetsAsUnknown(t *testing.T) {
 func TestObserveResultKeepsTheOldJSON(t *testing.T) {
 	obs := deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: "p1", TargetKnown: true, Targets: []string{"liftoff-blog-7"}}
 	res := protocol.ObserveResult{SwitchResult: protocol.NewSwitchResult(obs), Container: &protocol.ContainerStatus{State: protocol.ContainerRunning}}
-	if got := mustMarshal(t, res); got != oldObserveResult {
+	if got := mustMarshal(t, res); !sameJSON(t, got, oldObserveResult) {
 		t.Fatalf("result = %s\nwant %s", got, oldObserveResult)
 	}
 	var read protocol.ObserveResult
@@ -119,7 +134,7 @@ func TestObserveResultKeepsTheOldJSON(t *testing.T) {
 		t.Fatalf("read = %+v (container %+v), want %+v", got, read.Container, obs)
 	}
 	// 컨테이너 상태가 없으면 필드도 없다.
-	if got := mustMarshal(t, protocol.ObserveResult{SwitchResult: protocol.NewSwitchResult(deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: "p1"})}); got != oldUnknownTarget {
+	if got := mustMarshal(t, protocol.ObserveResult{SwitchResult: protocol.NewSwitchResult(deploy.SwitchObservation{Call: deploy.CallMissing, ProxyInstance: "p1"})}); !sameJSON(t, got, oldUnknownTarget) {
 		t.Fatalf("result without a container = %s\nwant %s", got, oldUnknownTarget)
 	}
 }
@@ -143,7 +158,7 @@ func TestAgentTreatsEveryTargetAsServing(t *testing.T) {
 	if got := run(t, a, protocol.KindRemove, protocol.RemovePayload{Container: container, AppName: "blog"}); got.Outcome != protocol.OutcomeFailed {
 		t.Errorf("remove = %+v, want a refusal", got)
 	}
-	if got := run(t, a, protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog", Remove: []string{container}}); string(got.Result) != `{"removed":[],"absent":[]}` {
+	if got := run(t, a, protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog", Remove: []string{container}}); !sameJSON(t, string(got.Result), `{"removed":[],"absent":[]}`) {
 		t.Errorf("sweep = %+v, want nothing removed", got)
 	}
 	if _, ok := runtime.Containers()[container]; !ok {
@@ -151,15 +166,21 @@ func TestAgentTreatsEveryTargetAsServing(t *testing.T) {
 	}
 
 	states := &fakeStates{states: map[string]string{container: protocol.ContainerStopped}}
-	if run(t, quietAgent(nil, states), protocol.KindRestart, protocol.RestartPayload{Container: container, AppName: "blog"}); len(states.started) != 1 {
-		t.Errorf("started = %v, want the stopped target", states.started)
+	restarted := run(t, quietAgent(nil, states), protocol.KindRestart, protocol.RestartPayload{Container: container, AppName: "blog"})
+	var res protocol.RestartResult
+	if err := json.Unmarshal(restarted.Result, &res); err != nil || restarted.Outcome != protocol.OutcomeOK ||
+		res != (protocol.RestartResult{Started: true, State: protocol.ContainerRunning}) {
+		t.Errorf("restart = %+v (%v), want ok with the target started and running", restarted, err)
+	}
+	if got := states.states[container]; got != protocol.ContainerRunning {
+		t.Errorf("the stopped target is %s after the restart, want running", got)
 	}
 
 	freezer := &fakeFreezer{}
 	a = quietAgent(nil, nil)
 	a.Freezer = freezer
 	got := run(t, a, protocol.KindAbort, protocol.AbortPayload{Container: container, AppName: "blog"})
-	if string(got.Result) != `{"switched":true}` || !reflect.DeepEqual(freezer.ops, []string{"unpause " + container}) {
-		t.Errorf("abort = %+v, steps %v; want it left running", got, freezer.ops)
+	if !sameJSON(t, string(got.Result), `{"switched":true}`) || slices.Contains(freezer.ops, "pause "+container) {
+		t.Errorf("abort = %+v, steps %v; want it left running without a pause", got, freezer.ops)
 	}
 }

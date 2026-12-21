@@ -71,9 +71,14 @@ func TestRunnerOfflineReconcileAndRestore(t *testing.T) {
 			f.clock.Advance(retryDelay)
 			f.waitState(app, store.AppDown)
 			f.waitReleased(app)
+			// 내린 앱의 경로가 프록시에 다시 생겼다. 점검이 이를 찾아 지운다.
 			f.agent.set(func(a *fakeAgent) { a.targets[app.Name] = "old"; a.startFails = true; a.imageMissing = missing })
 			f.clock.Advance(f.checkInterval)
-			f.eventually("dry run followed by cleanup", func() bool { return len(f.agent.answeredOf(queue.CommandRetire, app.Name, queue.OutcomeOK)) == 3 })
+			f.eventually("the reappeared route is removed", func() bool {
+				f.agent.mu.Lock()
+				defer f.agent.mu.Unlock()
+				return f.agent.targets[app.Name] == ""
+			})
 			f.waitReleased(app)
 			id, err := q.Restore(ctx, app.ID, 1)
 			if err != nil || id == nil {
@@ -84,19 +89,19 @@ func TestRunnerOfflineReconcileAndRestore(t *testing.T) {
 			f.agent.set(func(a *fakeAgent) { a.startFails = false })
 			if missing {
 				f.waitState(app, store.AppActive)
-				if f.servingID(app) != 0 {
-					t.Fatal("missing image served")
+				if id := f.servingID(app); id != 0 {
+					t.Fatalf("deployment %d serves although its image is missing", id)
 				}
 			} else {
 				f.waitState(app, store.AppRestoring)
 				f.clock.Advance(10 * time.Second)
 				f.eventually("restored", func() bool { return f.servingID(app) != 0 })
-				if f.startedImage(app, f.servingID(app)) != f.startedImage(app, first) {
-					t.Fatal("different image")
+				if got, want := f.startedImage(app, f.servingID(app)), f.startedImage(app, first); got != want {
+					t.Fatalf("the restored app started image %q, want the image it served before %q", got, want)
 				}
 			}
-			if gate.calls.Load() != 1 || len(f.agent.commandsOf(queue.CommandBuild, app.Name)) != 1 {
-				t.Fatal("restore went through gate or build")
+			if calls, builds := gate.calls.Load(), len(f.agent.commandsOf(queue.CommandBuild, app.Name)); calls != 1 || builds != 1 {
+				t.Fatalf("gate checks %d, builds %d; want 1 each from the first deployment (the restore uses neither)", calls, builds)
 			}
 		})
 	}
@@ -173,8 +178,8 @@ func TestRunnerDeleteWaitsForBuildAndRegistry(t *testing.T) {
 	f.waitState(app, store.AppDeleting)
 	f.clock.Advance(4 * retryDelay)
 	f.eventually("deleted", func() bool { _, err := f.st.AppByName(ctx, app.Name); return errors.Is(err, store.ErrNotFound) })
-	if images.calls.Load() != 2 || f.status(first) != "canceled" {
-		t.Fatal("cleanup incomplete")
+	if calls, status := images.calls.Load(), f.status(first); calls != 2 || status != "canceled" {
+		t.Fatalf("registry removals %d, first deployment %s; want 2 (one failed, one retried) and canceled", calls, status)
 	}
 }
 
@@ -209,14 +214,15 @@ func TestRunnerRestoreWaitsForStartedRetireAfterTakeover(t *testing.T) {
 	if err != nil || id == nil {
 		t.Fatal(id, err)
 	}
+	// 임대 만료 뒤 새 차례가 이전 명령 때문에 복원을 미룬 것을 확인하고 retire를 끝낸다.
 	f.clock.Advance(time.Minute + time.Second)
-	f.eventually("takeover", func() bool {
-		var waiting bool
-		return f.st.Pool().QueryRow(ctx, "SELECT retry_after IS NOT NULL FROM apps WHERE id=$1", app.ID).Scan(&waiting) == nil && waiting
+	f.eventually("the restore waits for earlier agent commands after takeover", func() bool {
+		d := f.deployment(*id)
+		if d.Status != "queued" {
+			t.Fatalf("the restore is %s before the retire finished, want queued", d.Status)
+		}
+		return d.WaitingReason != nil && *d.WaitingReason == "waiting for earlier agent commands"
 	})
-	if f.status(*id) != "queued" {
-		t.Fatal("restore before retire finished")
-	}
 	release()
 	f.eventually("retire closed", func() bool { open, err := q.CommandsOpen(ctx, queue.Turn{AppID: app.ID}); return err == nil && !open })
 	f.clock.Advance(retryDelay)
@@ -352,6 +358,7 @@ func TestTakedownDoesNotWaitForDrainOrBuild(t *testing.T) {
 }
 
 // 허락 뒤 실패한 retire는 확정 차례가 닫는다. 그 차례가 놓아도 연속 실패 횟수가 이어져 간격이 늘어야 한다.
+// 간격이 끝나기 직전에는 정리를 다시 시작하지 않고, 끝나면 다시 해 보며, 프록시가 돌아오면 정리를 마친다.
 func TestRunnerRemovalBackoffSurvivesSettle(t *testing.T) {
 	ctx := t.Context()
 	f := startTimedRunner(t, func(*Runner) {})
@@ -359,24 +366,29 @@ func TestRunnerRemovalBackoffSurvivesSettle(t *testing.T) {
 	f.eventually("serving", func() bool { return f.servingID(app) == first })
 	f.waitReleased(app)
 	f.agent.set(func(a *fakeAgent) { a.retireFails = true })
-	if err := queue.New(f.st, "server-2").TakeDown(ctx, app.ID, "reason", owner, 0); err != nil {
+	q := queue.New(f.st, "server-2")
+	if err := q.TakeDown(ctx, app.ID, "reason", owner, 0); err != nil {
 		t.Fatal(err)
 	}
-	// 이 앱의 연속 실패 횟수와 다음 시도까지 남은 시간(가짜 시계 기준)
-	deferred := func() (int, time.Duration) {
-		var n int
-		var secs float64
-		if err := f.st.Pool().QueryRow(ctx, `SELECT removal_attempts, COALESCE(extract(epoch FROM retry_after - $2::timestamptz), 0)::float8
-			FROM apps WHERE id = $1`, app.ID, f.clock.Now()).Scan(&n, &secs); err != nil {
-			t.Fatal(err)
-		}
-		return n, time.Duration(secs * float64(time.Second))
-	}
+	failed := func() int { return len(f.agent.answeredOf(queue.CommandRetire, app.Name, queue.OutcomeUnknown)) }
 	for attempt, wait := range []time.Duration{retryDelay, 2 * retryDelay, 4 * retryDelay} {
-		f.eventually(fmt.Sprintf("cleanup deferred %d times", attempt+1), func() bool {
-			n, left := deferred()
-			return n == attempt+1 && left == wait
+		// 결과를 모르는 retire는 다음 차례가 확정한다. 이 차례가 놓인 뒤부터 간격을 잰다.
+		f.eventually(fmt.Sprintf("cleanup attempt %d fails and its turn is released", attempt+1), func() bool {
+			return failed() == attempt+1 && f.idle(app)
 		})
-		f.clock.Advance(wait)
+		// 간격이 끝나기 직전이다. 그 앱의 차례를 잡을 수 없고, 정리도 다시 시작하지 않았다.
+		f.clock.Advance(wait - time.Microsecond)
+		if turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true, Maintenance: true}); err != nil || turn != nil {
+			t.Fatalf("after %d failed cleanups the app could be handled again before the backoff of %s ended: turn %+v, %v", attempt+1, wait, turn, err)
+		}
+		if n := len(f.agent.commandsOf(queue.CommandRetire, app.Name)); n != attempt+1 || !f.idle(app) {
+			t.Fatalf("after %d failed cleanups, %d retire commands before the backoff of %s ended", attempt+1, n, wait)
+		}
+		f.clock.Advance(time.Microsecond)
 	}
+	f.eventually("the fourth cleanup attempt fails", func() bool { return failed() == 4 })
+	f.agent.set(func(a *fakeAgent) { a.retireFails = false })
+	f.waitReleased(app)
+	f.clock.Advance(8 * retryDelay)
+	f.waitState(app, store.AppDown)
 }

@@ -84,7 +84,7 @@ func (p hangingProxy) Targets(ctx context.Context, appName string) ([]string, er
 type hangingFreezer struct{ fakeFreezer }
 
 func (f *hangingFreezer) Unpause(ctx context.Context, name string) error {
-	f.record("unpause "+name, nil)
+	f.note("unpause " + name)
 	<-ctx.Done()
 	return ctx.Err()
 }

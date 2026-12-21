@@ -228,14 +228,16 @@ func TestSweepStopsWaitingForTargetAtGrantWindow(t *testing.T) {
 	})
 }
 
-// hangingRereadProxy는 처음 두 번은 대상을 바로 알려 주고, 그 뒤의 조회는 돌아오지 않는 프록시다(ctx가 끝날 때까지 막힌다).
+// hangingRereadProxy는 머신의 컨테이너가 하나라도 지워진 뒤에 시작한 대상 조회는 돌려주지 않는 프록시다(ctx가 끝날 때까지
+// 막힌다). 그 전의 조회는 바로 알려 준다.
 type hangingRereadProxy struct {
 	*fakeProxy
-	reads *atomic.Int32
+	runtime *deploytest.FakeRuntime
+	started int // 처음 띄운 컨테이너 수
 }
 
 func (p hangingRereadProxy) Targets(ctx context.Context, appName string) ([]string, error) {
-	if p.reads.Add(1) > 2 {
+	if len(p.runtime.Containers()) < p.started {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -254,7 +256,7 @@ func TestSweepStopsWaitingForRereadAtGrantWindow(t *testing.T) {
 		defer cancel()
 		a := &Agent{
 			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Containers: runtime,
-			Proxy:      hangingRereadProxy{&fakeProxy{targets: []string{"other"}}, new(atomic.Int32)},
+			Proxy:      hangingRereadProxy{fakeProxy: &fakeProxy{targets: []string{"other"}}, runtime: runtime, started: 2},
 			InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}
 		finished := make(chan struct{})
@@ -304,8 +306,9 @@ func TestLostGrantThenDeniedReportsNotStarted(t *testing.T) {
 		runtime, proxy := retireMachine()
 		a := retireAgent(s, runtime, proxy)
 		a.execute(t.Context(), command(t, "retire", protocol.KindRetire, protocol.RetirePayload{AppName: "blog", AppID: 7}))
-		if got := s.results["retire"]; got.Outcome != protocol.OutcomeFailed || len(proxy.removed) > 0 {
-			t.Fatalf("result = %+v, removed = %v", got, proxy.removed)
+		if got := s.results["retire"]; got.Outcome != protocol.OutcomeFailed || !strings.Contains(got.Reason, "not started") {
+			t.Fatalf("result = %+v, want a failure saying it was not started", got)
 		}
+		retireUntouched(t, runtime, proxy)
 	})
 }

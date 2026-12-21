@@ -51,9 +51,11 @@ func TestDeniedBuildReleasesSlotsWithoutBuildingOrReporting(t *testing.T) {
 			server.replies <- protocol.PollResponse{Commands: []protocol.CommandMessage{
 				command(t, id, protocol.KindBuild, deploy.BuildRequest{}),
 			}}
-			<-server.polls
+			<-server.polls // 명령을 처리하는 동안 만들어졌을 수 있는 폴링이다
 			synctest.Wait()
-			if req := a.pollRequest(1, 1); *req.Capacity != (protocol.Capacity{Commands: 1, Builds: 1}) || len(req.Running) != 0 {
+			// 처리가 끝난 뒤에 보낸 다음 폴링이 알리는 자리를 본다.
+			server.replies <- protocol.PollResponse{}
+			if req := <-server.polls; req.Capacity == nil || *req.Capacity != (protocol.Capacity{Commands: 1, Builds: 1}) || len(req.Running) != 0 {
 				t.Fatalf("command %s still holds slots: capacity = %+v, running = %v", id, req.Capacity, req.Running)
 			}
 		}
