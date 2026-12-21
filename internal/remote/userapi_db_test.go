@@ -296,7 +296,7 @@ func (c *client) do(h http.Handler, method, path, body string) apiResponse {
 	return out
 }
 
-// lastOf는 앱 화면 응답의 마지막 배포다.
+// app은 앱 화면 응답이다. 200이 아니면 뒤의 확인이 뜻이 없어 멈춘다.
 func (c *client) app(h http.Handler, name string) apiResponse {
 	c.t.Helper()
 	got := c.do(h, "GET", "/api/apps/"+name, "")
