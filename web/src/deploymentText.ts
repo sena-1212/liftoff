@@ -53,13 +53,18 @@ export function commitSummary(message: string | undefined): string {
     : characters.join('');
 }
 
-export const isExhausted = (usage: Usage): boolean => usage.used_minutes >= usage.limit_minutes;
+export const isExhausted = (usage: Usage | undefined): boolean =>
+  usage !== undefined && usage.used_minutes >= usage.limit_minutes;
 
 /** 배포를 요청할 수 없는 까닭. */
 export type DeployBlock = 'taken_down' | 'deleting' | 'revoked' | 'exhausted';
 
 /** 여러 까닭이 겹치면 사용자가 먼저 풀어야 하는 것을 고른다. 관리자는 승인 상태와 상관없이 요청한다. */
-export function deployBlock(app: Pick<App, 'state'>, me: Me, usage: Usage): DeployBlock | null {
+export function deployBlock(
+  app: Pick<App, 'state'>,
+  me: Me,
+  usage: Usage | undefined,
+): DeployBlock | null {
   if (app.state === 'taking_down' || app.state === 'down') return 'taken_down';
   if (app.state === 'deleting') return 'deleting';
   if (!me.admin && me.status !== 'approved') return 'revoked';
@@ -71,7 +76,7 @@ export interface ReasonContext {
   block: DeployBlock | null;
   canDeployLatest: boolean;
   canRedeploy: boolean;
-  usage: Usage;
+  usage: Usage | undefined;
 }
 
 export interface ReasonText {
@@ -174,7 +179,7 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
     body: retry(context),
   }),
   build_minutes_exhausted: ({ detail, context }) => {
-    const resetAt = detail.reset_at ?? context?.usage.reset_at;
+    const resetAt = detail.reset_at ?? context?.usage?.reset_at;
     // 다음 달이 되어 시간이 다시 생겼으면 지난 초기화 시각 대신 할 일을 말한다.
     return {
       title: '한 달 빌드 시간을 모두 썼습니다',
@@ -193,7 +198,7 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
   auto_deploy_paused: ({ context }) => {
     const resume = '자동 배포는 운영팀이 다시 켜야 합니다.';
     const now =
-      context?.block === 'exhausted'
+      context?.block === 'exhausted' && context.usage
         ? `한 달 빌드 시간을 모두 썼습니다. ${formatTime(context.usage.reset_at)}에 초기화됩니다.`
         : context?.canDeployLatest
           ? '‘최신 커밋 배포’로 지금 배포할 수 있습니다.'

@@ -3039,6 +3039,21 @@ describe('앱 화면', () => {
     expect((await lastSection()).getByText('성공')).toBeTruthy();
   });
 
+  test('사용량이 없는 응답(이전 서버)에도 목록과 앱 화면은 열린다', async () => {
+    const old = app('my-app', 'haneul-dev/my-app');
+    server.override.set('GET /api/apps', () => ({
+      status: 200,
+      body: { apps: [old], limit: 3, count: 1 },
+    }));
+    server.override.set('GET /api/apps/my-app', () => ({ status: 200, body: old }));
+    const router = open();
+    await screen.findByRole('article', { name: 'my-app' });
+    expect(screen.queryByRole('region', { name: '이번 달 빌드 시간' })).toBeNull();
+    await act(() => router.navigate('/app/my-app'));
+    await lastSection();
+    expect(screen.queryByRole('region', { name: '이번 달 빌드 시간' })).toBeNull();
+  });
+
   test('이번 달 사용한 빌드 시간과 상한, 초기화 시각이 앱 화면과 목록에 보인다', async () => {
     server.usage = { used_minutes: 37, limit_minutes: 300, reset_at: RESET_AT };
     server.apps = [app('my-app', 'haneul-dev/my-app')];

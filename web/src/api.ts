@@ -239,7 +239,8 @@ export interface App {
 export interface DeployContext {
   /** 서버에서 최신 커밋 배포를 쓸 수 있는지. */
   deploy_latest_enabled: boolean;
-  usage: Usage;
+  /** 서버를 바꾸는 동안 이전 서버가 답하면 없다. */
+  usage?: Usage;
 }
 
 export interface Apps extends DeployContext {

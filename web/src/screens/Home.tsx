@@ -78,7 +78,7 @@ export function Home({ me, titleRef }: HomeProps) {
             </p>
           )}
           {/* 앱을 모두 삭제했어도 이번 달에 쓴 시간은 남는다. */}
-          {apps.data && apps.data.usage.used_minutes > 0 && (
+          {apps.data?.usage && apps.data.usage.used_minutes > 0 && (
             <div className={css.usage}>
               <BuildUsage usage={apps.data.usage} />
             </div>
@@ -144,7 +144,7 @@ interface AppListProps {
   /** 승인이 취소된 주인이면 새 배포가 막혀 있다. */
   isRevoked: boolean;
   onDeleted: () => void;
-  usage: Usage;
+  usage: Usage | undefined;
 }
 
 function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted, usage }: AppListProps) {
@@ -160,9 +160,11 @@ function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted, usage }:
             <ImportButton />
           ))}
       </div>
-      <div className={css.usage}>
-        <BuildUsage usage={usage} />
-      </div>
+      {usage && (
+        <div className={css.usage}>
+          <BuildUsage usage={usage} />
+        </div>
+      )}
       <ul className={css.apps} aria-label="내 앱">
         {apps.map((app) => (
           // 같은 이름으로 다시 만든 앱은 다른 카드다. 열려 있던 삭제창이 새 앱을 가리키지 않게 ID로 구분한다.

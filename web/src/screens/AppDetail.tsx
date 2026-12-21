@@ -194,7 +194,7 @@ function Overview({ app, me }: { app: Detail; me: Me }) {
         )}
       </section>
 
-      <BuildUsage usage={app.usage} />
+      {app.usage && <BuildUsage usage={app.usage} />}
     </div>
   );
 }
@@ -220,7 +220,7 @@ function Blocked({ block, app }: { block: DeployBlock; app: Detail }) {
     <Banner
       status="warning"
       title="이번 달 빌드 시간을 모두 썼습니다"
-      description={`${formatTime(app.usage.reset_at)}에 초기화됩니다. 그때까지는 배포할 수 없고, 서비스 중인 앱은 계속 응답합니다.`}
+      description={`${app.usage ? `${formatTime(app.usage.reset_at)}에 초기화됩니다. ` : ''}그때까지는 배포할 수 없고, 서비스 중인 앱은 계속 응답합니다.`}
     />
   );
 }
