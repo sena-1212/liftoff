@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -41,21 +42,30 @@ func TestAppWebhook(t *testing.T) {
 		s.Config.Handler.ServeHTTP(w, req)
 		return w.Code
 	}
-	// wantHistory는 두 앱의 배포 기록이 최신순으로 "커밋 상태"와 같은지 본다.
+	// wantHistory는 운영자 API로 읽은 두 앱의 배포 기록이 최신순으로 "커밋 상태"와 같은지 본다.
 	wantHistory := func(after string, wantOp, wantUser []string) {
 		t.Helper()
 		for _, c := range []struct {
 			name string
-			id   int64
 			want []string
-		}{{"operator app", op.ID, wantOp}, {"user app", app.ID, wantUser}} {
-			ds, err := b.store.ListDeployments(ctx, c.id, 0, 10)
-			got := []string{}
-			for _, d := range ds {
-				got = append(got, d.CommitSHA+" "+string(d.Status))
+		}{{op.Name, wantOp}, {app.Name, wantUser}} {
+			req := httptest.NewRequest("GET", "/apps/"+c.name+"/deployments", nil)
+			req.Header.Set("Authorization", "Bearer "+testOperator)
+			w := httptest.NewRecorder()
+			b.Config.Handler.ServeHTTP(w, req)
+			var history struct {
+				Deployments []struct {
+					CommitSHA string `json:"commit_sha"`
+					Status    string `json:"status"`
+				} `json:"deployments"`
 			}
-			if err != nil || !slices.Equal(got, c.want) {
-				t.Errorf("after %s: deployments of the %s = %q, %v, want %q", after, c.name, got, err, c.want)
+			err := json.Unmarshal(w.Body.Bytes(), &history)
+			got := []string{}
+			for _, d := range history.Deployments {
+				got = append(got, d.CommitSHA+" "+d.Status)
+			}
+			if w.Code != 200 || err != nil || !slices.Equal(got, c.want) {
+				t.Errorf("after %s: GET /apps/%s/deployments = %d %q (%v), want %q", after, c.name, w.Code, got, err, c.want)
 			}
 		}
 	}

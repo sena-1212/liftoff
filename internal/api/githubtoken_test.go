@@ -90,28 +90,35 @@ func loggedIn(t *testing.T, configure func(*Server)) (srv *webServer, gh *fakeGi
 // stallGuard는 기다리던 신호가 오지 않아도 시험이 멈추지 않게 하는 상한이다. 정상이면 닿지 않고, 판정은 신호로 한다.
 const stallGuard = 30 * time.Second
 
-// hang은 서버가 요청을 끊을 때까지 답하지 않는 GitHub다. cancelled는 서버가 요청을 끊으면 닫힌다.
+// hang은 서버가 요청을 끊을 때까지 답하지 않는 GitHub다. cancelled는 서버가 요청을 끊은 시각을 한 번 받는다.
 // 서버가 끊지 않아도 시험이 멈추지 않게 stallGuard 뒤에는 빈 응답으로 끝낸다.
-func hang() (handler http.HandlerFunc, cancelled <-chan struct{}) {
-	done := make(chan struct{})
+func hang() (handler http.HandlerFunc, cancelled <-chan time.Time) {
+	at := make(chan time.Time, 1)
 	var once sync.Once
 	return func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
-			once.Do(func() { close(done) })
+			once.Do(func() { at <- time.Now() })
 		case <-time.After(stallGuard):
 		}
-	}, done
+	}, at
 }
 
-// wantCancelled는 서버가 자기 제한 시간에 GitHub 요청을 끊었는지 본다. 끊긴 것을 가짜 GitHub가 알아채는 때는
+// limitBetween은 시험에서 정한 기한과 정하지 않았을 때의 기본 기한의 가운데다. 이보다 먼저 끝났으면 시험에서 정한
+// 기한을 쓴 것이다. 양쪽에 같은 여유를 두어, 정한 기한을 쓰면 느린 기계에서도 넘지 않고 기본 기한을 쓰면 넘는다.
+func limitBetween(set, fallback time.Duration) time.Duration { return (set + fallback) / 2 }
+
+// wantCancelled는 서버가 start에서 within 안에 GitHub 요청을 끊었는지 본다. 끊긴 것을 가짜 GitHub가 알아채는 때는
 // 서버가 답한 뒤일 수 있어 신호를 기다린다.
-func wantCancelled(t *testing.T, cancelled <-chan struct{}, what string) {
+func wantCancelled(t *testing.T, cancelled <-chan time.Time, start time.Time, within time.Duration, what string) {
 	t.Helper()
 	select {
-	case <-cancelled:
+	case at := <-cancelled:
+		if took := at.Sub(start); took > within {
+			t.Errorf("%s: the server gave up on GitHub after %s, want before %s with the time limit set by the test", what, took.Round(time.Millisecond), within)
+		}
 	case <-time.After(stallGuard):
-		t.Errorf("%s: the server did not give up on GitHub within its time limit", what)
+		t.Errorf("%s: the server did not give up on GitHub", what)
 	}
 }
 
@@ -242,16 +249,18 @@ func TestGitHubTokenRefreshFailures(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			srv, gh, _, id := loggedIn(t, nil)
 			failed, broken := srv, c.broken
-			var cancelled <-chan struct{}
+			const refreshTimeout = 2 * time.Second
+			var cancelled <-chan time.Time
 			if c.name == "timeout" {
-				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.refreshTimeout = 2 * time.Second })
+				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.refreshTimeout = refreshTimeout })
 				broken, cancelled = hang()
 			}
 			expireTokens(t, srv)
 			gh.breakPath(githubTokenPath, broken)
+			start := time.Now()
 			wantTokenError(t, failed, gh, id, c.want)
 			if cancelled != nil {
-				wantCancelled(t, cancelled, "refresh")
+				wantCancelled(t, cancelled, start, limitBetween(refreshTimeout, tokenRefreshTimeout), "refresh")
 			}
 			if n := gh.refreshCount(); n != 1 {
 				t.Errorf("%d refreshes, want 1", n)

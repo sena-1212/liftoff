@@ -49,30 +49,32 @@ func TestCreateAppKeepsValues(t *testing.T) {
 	}
 }
 
-// 요구 2: 어떤 입력이 오든 등록 요청은 201이나 400으로 끝난다. 받은 등록은 저장되어(PostgreSQL은 NUL과 잘못된 UTF-8을
+// 요구 2: 어떤 입력이 오든 등록 요청은 201이나 400으로 끝난다(본문이 1MiB를 넘으면 413). 받은 등록은 저장되어(PostgreSQL은 NUL과 잘못된 UTF-8을
 // 받지 않는다), 조회하면 보낸 값 그대로다. 받은 값은 기본값을 채우는 것 말고는 고치지 않는다.
 func FuzzCreateApp(f *testing.F) {
 	f.Add("blog", "https://example.com/acme/blog.git", "main", "/up", 80)
 	f.Add("api", "/tmp/repos/api", "release/1.0", "", 0)
 	f.Add("blog", "https://example.com/r", "기능/로그인", "/healthz?full=1", 3000)
 	f.Add("blog", "https://example.com/r", "main", "/up\x00", 80)
-	f.Add("blog", "file:/tmp/repos/blog", "HEAD", "/a b", 65536)
+	f.Add("blog", "file:/tmp/repos/blog", "HEAD", "/a\u00a0b", 65536)
 	f.Add("blog", "/tmp/repos/blog", "\xea", "/\xff", 3000)                                             // 잘못된 UTF-8(fuzz가 찾음)
 	f.Add("blog", "https://example.com/r", "main\xea", "/up", 80)                                       // 브랜치만 잘못된 UTF-8: 받으면 U+FFFD로 바뀐다
 	f.Add("blog", "https://example.com/"+strings.Repeat("가", 300), strings.Repeat("a", 256), "/up", 80) // 길이 한도
-	f.Add("blog", "https://"+strings.Repeat("Ⱥ", 1019)+"/r", "main", "/up", 80)                         // 유니코드 소문자가 더 긴 글자, 2048바이트
+	f.Add("blog", "https://"+strings.Repeat("\u023a", 1019)+"/r", "main", "/up", 80)                    // 유니코드 소문자가 더 긴 글자, 2048바이트
 	f.Add("blog", "https://example.com/r", "main", "/"+strings.Repeat("a", 1024), 80)                   // health_path 길이 한도
-	f.Add("blog", "https://example.com/r�", "main�", "/up�", 80)                                        // 대체 문자
+	f.Add("blog", "https://example.com/r\ufffd", "main\ufffd", "/up\ufffd", 80)                         // 대체 문자
+	f.Add("blog", "https://example.com/r", strings.Repeat("\x00", 200_000), "/up", 80)                  // 이스케이프하면 본문 한도(1MiB)를 넘는다
 	f.Fuzz(func(t *testing.T, name, repoURL, branch, healthPath string, port int) {
 		srv := newServer(t)
 		body := fmt.Sprintf(`{"name":%s,"repo_url":%s,"branch":%s,"health_path":%s,"port":%d}`,
 			jsonString(name), jsonString(repoURL), jsonString(branch), jsonString(healthPath), port)
 		status, resp := postJSON(t, srv.URL+"/apps", body)
 		switch {
-		case status == http.StatusBadRequest && errorCode(resp) == "invalid_request":
+		case status == http.StatusBadRequest && errorCode(resp) == "invalid_request",
+			status == http.StatusRequestEntityTooLarge && errorCode(resp) == "payload_too_large":
 			return
 		case status != http.StatusCreated:
-			t.Fatalf("POST /apps %q = %d %v, want 201 or 400", body, status, resp)
+			t.Fatalf("POST /apps %q = %d %v, want 201, 400 or 413", body, status, resp)
 		}
 		status, got := get(t, srv.URL+"/apps/"+url.PathEscape(name))
 		if status != http.StatusOK || got["name"] != name || got["repo_url"] != repoURL || got["branch"] != branch ||

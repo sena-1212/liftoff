@@ -295,8 +295,9 @@ func TestGitHubReadFailures(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			srv, gh, octo, _ := connected(t, nil)
 			failed := srv
+			const githubTimeout = time.Second
 			if c.name == "hang" {
-				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.githubTimeout = time.Second })
+				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.githubTimeout = githubTimeout })
 			}
 			gh.installations[101] = []fakeInstallation{{id: 7, login: "octo", repositories: repositoriesNamed("web")}}
 			for _, target := range []struct{ path, githubPath string }{
@@ -305,7 +306,7 @@ func TestGitHubReadFailures(t *testing.T) {
 				{branchesPath("octo/web"), "/repos/octo/web/branches"},
 			} {
 				broken := c.broken
-				var cancelled <-chan struct{}
+				var cancelled <-chan time.Time
 				if c.name == "hang" {
 					broken, cancelled = hang()
 				}
@@ -314,9 +315,11 @@ func TestGitHubReadFailures(t *testing.T) {
 					failures.Add(1)
 					broken(w, r)
 				})
+				start := time.Now()
 				resp := octo.wantError(failed, target.path, c.status, c.code)
 				if cancelled != nil {
-					wantCancelled(t, cancelled, target.path)
+					// 바깥 웹 요청의 기한(15초)이나 기본 GitHub 기한(12초)으로 끊겨도 같은 응답이라, 끊긴 시각으로 가린다.
+					wantCancelled(t, cancelled, start, limitBetween(githubTimeout, githubReadTimeout), target.path)
 				}
 				if got := resp.header.Get("Retry-After"); got != c.retryAfter {
 					t.Errorf("%s: Retry-After = %q, want %q", target.path, got, c.retryAfter)
@@ -385,16 +388,18 @@ func TestGitHubReadFailsWhileRefreshing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv, gh, octo, _ := connected(t, nil)
 			failed := srv
-			var cancelled <-chan struct{}
+			const refreshTimeout = time.Second
+			var cancelled <-chan time.Time
 			if name == "hang" {
-				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.githubTimeout, s.refreshTimeout = 2*time.Second, time.Second })
+				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.githubTimeout, s.refreshTimeout = 2*time.Second, refreshTimeout })
 				broken, cancelled = hang()
 			}
 			expireTokens(t, srv)
 			gh.breakPath(githubTokenPath, broken)
+			start := time.Now()
 			octo.wantError(failed, installationsPath, http.StatusServiceUnavailable, "github_unavailable")
 			if cancelled != nil {
-				wantCancelled(t, cancelled, "refresh")
+				wantCancelled(t, cancelled, start, limitBetween(refreshTimeout, tokenRefreshTimeout), "refresh")
 			}
 			gh.breakPath(githubTokenPath, nil)
 			if resp := octo.send(srv, "GET", installationsPath, nil); resp.status != http.StatusOK {

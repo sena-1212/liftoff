@@ -605,20 +605,22 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 func TestWebRequestsTimeOut(t *testing.T) {
 	setup, gh, dsn := newWebServer(t, nil)
 	stalled, proxy := storetest.OpenProxied(t, dsn)
-	srv := startWebServerOn(t, stalled, gh, func(s *Server) { s.webTimeout = time.Second })
+	const webTimeout = time.Second
+	srv := startWebServerOn(t, stalled, gh, func(s *Server) { s.webTimeout = webTimeout })
 	known, b := newBrowser(t), newBrowser(t)
 	known.login(setup, gh, account(101, "octo"))
 	callback := b.startLogin(setup, gh, account(202, "newcomer"))
 
 	proxy.Stall()
-	// 서버가 제한 시간에 끝내지 않아도 시험이 멈추지 않게, 요청마다 stallGuard 뒤에 DB 연결을 끊는다. 끊은 뒤에도 같은
-	// 응답이 나오므로, 끊기 전에 답했는지로 서버가 스스로 끝냈는지 판정한다. 끊었으면 다음 요청을 위해 다시 멈춘다.
+	// 요청마다 정한 기한과 기본 기한의 가운데에 DB 연결을 끊는다. 끊은 뒤에도 같은 응답이 나오므로, 끊기 전에 답했는지로
+	// 서버가 시험에서 정한 기한에 스스로 끝냈는지 판정한다. 기본 기한을 쓰거나 기한이 없으면 끊긴다. 끊었으면 다음 요청을 위해 다시 멈춘다.
+	guardAfter := limitBetween(webTimeout, webRequestTimeout)
 	within := func(what string, send func()) {
 		t.Helper()
-		guard := time.AfterFunc(stallGuard, proxy.Cut)
+		guard := time.AfterFunc(guardAfter, proxy.Cut)
 		send()
 		if !guard.Stop() {
-			t.Errorf("%s did not end within its time limit of 1s; the database was cut after %s", what, stallGuard)
+			t.Errorf("%s did not end within the time limit of %s set by the test; the database was cut after %s", what, webTimeout, guardAfter)
 			proxy.Stall()
 		}
 	}
