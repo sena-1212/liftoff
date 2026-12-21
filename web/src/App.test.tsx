@@ -3945,6 +3945,51 @@ describe('배포 이력', () => {
     expect(subjects()).toEqual(numbered(22, 1));
   });
 
+  test.each(['늦으면', '실패하면'])(
+    '앱 목록 갱신이 %s 새 앱의 이전 배포가 사라지지 않고, 다시 읽은 뒤에도 모두 보인다',
+    async (how) => {
+      vi.useFakeTimers();
+      many(1);
+      open('/deployments');
+      await screen.findByRole('link', { name: '변경 1' });
+      // 새 앱이 생기기 전의 목록. 늦는 경우에는 이 값이 뒤늦게 도착한다.
+      const before = {
+        status: 200,
+        body: { apps: [...server.apps], limit: 3, count: 1, ...server.context() },
+      };
+      let arrive = () => {};
+      if (how === '늦으면') {
+        server.override.set(
+          'GET /api/apps',
+          () => new Promise((resolve) => (arrive = () => resolve(before))),
+        );
+      } else {
+        server.fail('GET /api/apps', 500);
+      }
+      await advance(5_000);
+      const later = app('later', 'haneul-dev/later', 'main', { last_deployment: null });
+      const made = Array.from({ length: 22 }, (_, i) =>
+        deployment({ commit_message: `새 ${i + 1}` }),
+      );
+      later.last_deployment = made.pop() ?? null;
+      server.apps.push(later);
+      server.record(later, ...made);
+      await advance(5_000);
+      await click('더 보기');
+      await screen.findByRole('link', { name: '새 1' });
+      const all = [...Array.from({ length: 22 }, (_, i) => `새 ${22 - i}`), '변경 1'];
+      // 앱 목록이 아직 늦거나 실패하는 동안 다시 읽는다.
+      await advance(5_000);
+      expect(subjects()).toEqual(all);
+      server.override.clear();
+      await act(async () => arrive());
+      await advance(5_000);
+      expect(subjects()).toEqual(all);
+      await advance(120_000);
+      expect(subjects()).toEqual(all);
+    },
+  );
+
   test('화면을 열어 두면 빌드 시간 사용량과 앱 필터도 따라 바뀐다', async () => {
     vi.useFakeTimers();
     many(1);

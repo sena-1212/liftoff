@@ -1,41 +1,42 @@
 import { useToast } from '@astryxdesign/core/Toast';
 import { type QueryClient, queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  type App,
-  type DeploymentFilter,
-  type DeploymentPage,
-  getDeployment,
-  listDeployments,
-} from '../api';
+import { type DeploymentFilter, type DeploymentPage, getDeployment, listDeployments } from '../api';
 import { appsQuery, isNotWaiting, pollInterval } from '../queries';
 
 // 앱 목록의 키를 앞에 두어, 앱이 바뀌거나 배포를 요청한 뒤에 함께 다시 읽는다.
 const historyKey = ({ app, status }: DeploymentFilter) =>
   [...appsQuery.queryKey, 'history', app, status] as const;
 
+/** 캐시에 담는 이력. `listed`는 항목을 이을 때 앱 목록에 있던 앱이다. */
+type History = DeploymentPage & { listed?: number[] };
+
+const listedApps = (client: QueryClient) =>
+  client.getQueryData(appsQuery.queryKey)?.apps.map((app) => app.id);
+
 /**
  * 새로 읽은 첫 페이지에 이미 보던 그 뒤의 항목을 잇는다. 같은 배포는 새로 읽은 값을 쓴다.
- * 첫 페이지가 담는 범위에서 빠진 것(삭제한 앱, 거른 상태를 벗어난 배포)과, 그 뒤의 항목 중 앱 목록에 없는
- * 앱의 것은 버린다. 앱 목록을 아직 모르면 그대로 둔다.
+ * 첫 페이지가 담는 범위에서 빠진 것(삭제한 앱, 거른 상태를 벗어난 배포)과, 그 뒤의 항목 중 삭제한 앱의
+ * 것은 버린다. 앱 목록은 늦거나 읽지 못할 수 있어, 목록에 없는 앱이 아니라 있다가 없어진 앱만 삭제로 본다.
  */
 function mergeFirstPage(
-  seen: DeploymentPage | undefined,
+  seen: History | undefined,
   first: DeploymentPage,
-  apps: App[] | undefined,
-): DeploymentPage {
+  listed: number[] | undefined,
+): History {
+  const next = { ...first, listed };
   const oldest = first.deployments.at(-1);
-  if (!seen || !oldest || first.next_before === null) return first;
+  if (!seen || !oldest || first.next_before === null) return next;
   // 겹치는 것이 없으면 그 사이를 알 수 없으므로 새로 읽은 것부터 다시 보인다.
   const known = new Set(seen.deployments.map((each) => each.id));
-  if (!first.deployments.some((each) => known.has(each.id))) return first;
+  if (!first.deployments.some((each) => known.has(each.id))) return next;
   // 서비스 중인 배포가 새로 생긴 앱의 예전 항목에는 표시를 남기지 않는다.
   const serving = new Set(first.deployments.filter((d) => d.serving).map((d) => d.app.id));
-  const existing = apps && new Set(apps.map((app) => app.id));
+  const removed = new Set(listed && seen.listed?.filter((id) => !listed.includes(id)));
   const older = seen.deployments
-    .filter((each) => each.id < oldest.id && (existing?.has(each.app.id) ?? true))
+    .filter((each) => each.id < oldest.id && !removed.has(each.app.id))
     .map((each) => (each.serving && serving.has(each.app.id) ? { ...each, serving: false } : each));
-  if (!older.length) return first;
-  return { deployments: [...first.deployments, ...older], next_before: seen.next_before };
+  if (!older.length) return next;
+  return { ...next, deployments: [...first.deployments, ...older], next_before: seen.next_before };
 }
 
 /** 이력 화면의 빌드 시간 사용량과 앱 필터도 이력처럼 계속 다시 읽는다. */
@@ -51,8 +52,7 @@ export function historyQuery(client: QueryClient, filter: DeploymentFilter) {
     queryKey,
     queryFn: async ({ signal }) => {
       const first = await listDeployments(filter, undefined, signal);
-      const apps = client.getQueryData(appsQuery.queryKey)?.apps;
-      return mergeFirstPage(client.getQueryData<DeploymentPage>(queryKey), first, apps);
+      return mergeFirstPage(client.getQueryData<History>(queryKey), first, listedApps(client));
     },
     // push는 화면 밖에서 들어오므로 상태와 상관없이 다시 읽는다.
     refetchInterval: (query) => pollInterval(query, true),
@@ -68,12 +68,14 @@ export function useMoreDeployments(filter: DeploymentFilter) {
   return useMutation({
     mutationFn: (before: number) => listDeployments(filter, before),
     onSuccess: (page, before) =>
-      client.setQueryData<DeploymentPage>(historyKey(filter), (seen) =>
+      client.setQueryData<History>(historyKey(filter), (seen) =>
         // 읽는 사이 목록이 새로 시작됐으면 이어 붙이지 않는다.
         seen?.next_before === before
           ? {
               deployments: [...seen.deployments, ...page.deployments],
               next_before: page.next_before,
+              // 여기서 읽은 앱을 다음에 이을 때 삭제했는지 알 수 있게 남긴다.
+              listed: [...(seen.listed ?? []), ...(listedApps(client) ?? [])],
             }
           : seen,
       ),
