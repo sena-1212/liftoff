@@ -122,9 +122,23 @@ func runReasonCase(t *testing.T, c reasonCase, builder deploy.Builder) {
 	}
 	detail := browser.app(h, "site")
 	list := browser.do(h, "GET", "/api/apps", "")
-	for where, last := range map[string]any{"app": field(detail.body, "last_deployment"), "list": field(list.body, "apps", "0", "last_deployment")} {
+	history := browser.do(h, "GET", "/api/deployments", "")
+	item := browser.do(h, "GET", fmt.Sprintf("/api/deployments/%d", created.Last.ID), "")
+	if history.status != 200 || item.status != 200 || strings.Contains(history.raw, "failure_reason") || strings.Contains(item.raw, "failure_reason") || strings.Contains(history.raw, `"output"`) {
+		t.Fatalf("배포 이력 %d %s, 상세 %d %s", history.status, history.raw, item.status, item.raw)
+	}
+	for where, last := range map[string]any{
+		"app": field(detail.body, "last_deployment"), "list": field(list.body, "apps", "0", "last_deployment"),
+		"history": field(history.body, "deployments", "0"), "deployment": item.body,
+	} {
 		if field(last, "id") != float64(created.Last.ID) || field(last, "status") != string(c.status) || field(last, "reason", "code") != string(c.code) {
 			t.Errorf("%s: last deployment = %v, want %s %s", where, last, c.status, c.code)
+		}
+		if where == "history" && c.code == deploy.BuildFailed {
+			if field(last, "reason", "detail") != nil {
+				t.Errorf("목록에 빌드 출력이 있음: %v", last)
+			}
+			continue
 		}
 		got, _ := field(last, "reason", "detail").(map[string]any)
 		if len(got) != 0 || len(c.detail) != 0 {

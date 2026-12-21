@@ -6,7 +6,7 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useQuery } from '@tanstack/react-query';
 import { lazy, type MouseEvent, type RefObject, Suspense, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import type { App, Me, Usage } from '../api';
+import type { App, Deployment, Me, Usage } from '../api';
 import { AppExample } from '../components/AppExample';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
@@ -153,18 +153,16 @@ function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted, usage }:
     <>
       <div className={css.toolbar}>
         <p>{isFull ? `앱은 ${limit}개까지 만들 수 있습니다.` : `${count} / ${limit}개 사용 중`}</p>
-        {canCreate &&
-          (isFull ? (
-            <Button label="저장소 가져오기" variant="primary" isDisabled />
-          ) : (
-            <ImportButton />
-          ))}
-      </div>
-      {usage && (
-        <div className={css.usage}>
-          <BuildUsage usage={usage} />
+        <div className={css.tools}>
+          {usage && <BuildUsage usage={usage} />}
+          {canCreate &&
+            (isFull ? (
+              <Button label="저장소 가져오기" variant="primary" isDisabled />
+            ) : (
+              <ImportButton />
+            ))}
         </div>
-      )}
+      </div>
       <ul className={css.apps} aria-label="내 앱">
         {apps.map((app) => (
           // 같은 이름으로 다시 만든 앱은 다른 카드다. 열려 있던 삭제창이 새 앱을 가리키지 않게 ID로 구분한다.
@@ -208,8 +206,6 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
   const canDelete = app.state === 'active' || app.state === 'restoring';
   // 승인이 취소됐거나 일시 중지·삭제 중이면 접근을 되찾아도 배포가 시작되지 않는다.
   const isBlocked = isRevoked || isTakenDown || app.state === 'deleting';
-  const deployment = last && STATUS[last.status];
-  const reason = last && reasonText(app, last);
   const host = app.url.replace(/^https?:\/\//, '');
   const navigate = useNavigate();
   // 카드의 빈 곳을 눌러도 앱 화면으로 간다. 카드 안의 링크·버튼·대화상자와 글자 선택은 그대로 둔다.
@@ -281,19 +277,14 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
       </dl>
       {app.access.lost && <AccessLost app={app} isBlocked={isBlocked} />}
       {isTakenDown && <p className={css.cannotDelete}>관리자가 재개해야 삭제할 수 있습니다.</p>}
-      <div className={css.deploy}>
-        <span className={css.label}>마지막 배포</span>
-        {last && deployment ? (
-          <span className={css.result}>
-            <StatusText tone={deployment.tone}>{deployment.label}</StatusText>
-            {last.commit_sha && <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>}
-            <time dateTime={last.created_at}>{formatTime(last.created_at)}</time>
-          </span>
-        ) : (
+      {last ? (
+        <LastDeployment app={app} last={last} />
+      ) : (
+        <div className={css.deploy}>
+          <span className={css.label}>마지막 배포</span>
           <span className={css.result}>없음</span>
-        )}
-        {reason && <p className={css.why}>{reason.title}</p>}
-      </div>
+        </div>
+      )}
       {wantsDelete && (
         // 삭제는 드물어서 대화상자 코드는 처음 열 때 받는다. 한 번 열면 닫는 동안에도 그대로 둔다.
         <Suspense fallback={null}>
@@ -306,6 +297,23 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
         </Suspense>
       )}
     </article>
+  );
+}
+
+/** 카드의 마지막 배포 요약. 누르면 그 배포의 상세로 간다. */
+function LastDeployment({ app, last }: { app: App; last: Deployment }) {
+  const { label, tone } = STATUS[last.status];
+  const reason = reasonText(app, last);
+  return (
+    <Link to={`/deployments/${last.id}`} className={css.deploy}>
+      <span className={css.label}>마지막 배포</span>
+      <span className={css.result}>
+        <StatusText tone={tone}>{label}</StatusText>
+        {last.commit_sha && <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>}
+        <time dateTime={last.created_at}>{formatTime(last.created_at)}</time>
+      </span>
+      {reason && <span className={css.why}>{reason.title}</span>}
+    </Link>
   );
 }
 

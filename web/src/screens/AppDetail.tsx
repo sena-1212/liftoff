@@ -5,11 +5,10 @@ import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useQuery } from '@tanstack/react-query';
 import { Link, Navigate, useParams } from 'react-router';
-import type { AppDetail as Detail, Me } from '../api';
+import type { Deployment, AppDetail as Detail, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
 import { BuildUsage } from '../components/BuildUsage';
-import { DeploymentReason } from '../components/DeploymentReason';
 import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
@@ -21,6 +20,7 @@ import {
   deployBlock,
   formatResetTime,
   formatTime,
+  noCommit,
   reasonText,
   STATUS,
   TRIGGER,
@@ -90,8 +90,6 @@ function Overview({ app, me }: { app: Detail; me: Me }) {
   const canDeployLatest = block === null && app.deploy_latest_enabled;
   const canRedeploy = block === null && last?.redeployable === true;
   const isSending = deploy.isPending;
-  const reason =
-    last && reasonText(app, last, { block, canDeployLatest, canRedeploy, usage: app.usage });
 
   return (
     <div className={css.screen}>
@@ -157,44 +155,7 @@ function Overview({ app, me }: { app: Detail; me: Me }) {
           )}
         </div>
         {last ? (
-          <>
-            <dl className={css.rows}>
-              <div>
-                <dt>상태</dt>
-                <dd>
-                  <StatusText tone={STATUS[last.status].tone}>
-                    {STATUS[last.status].label}
-                  </StatusText>
-                </dd>
-              </div>
-              {Object.hasOwn(TRIGGER, last.trigger) && (
-                <div>
-                  <dt>시작 방식</dt>
-                  <dd>{TRIGGER[last.trigger]}</dd>
-                </div>
-              )}
-              <div>
-                <dt>커밋</dt>
-                <dd>
-                  {last.commit_sha ? (
-                    <Commit app={app} sha={last.commit_sha} message={last.commit_message} />
-                  ) : // 끝난 배포는 커밋이 더 정해지지 않는다.
-                  ['queued', 'running', 'verifying'].includes(last.status) ? (
-                    '커밋 정하는 중'
-                  ) : (
-                    '없음'
-                  )}
-                </dd>
-              </div>
-              {last.started_at ? (
-                <Time label="시작" at={last.started_at} />
-              ) : (
-                <Time label="요청" at={last.created_at} />
-              )}
-              {last.finished_at && <Time label="종료" at={last.finished_at} />}
-            </dl>
-            {reason && <DeploymentReason status={last.status} reason={reason} />}
-          </>
+          <LastDeployment app={app} last={last} />
         ) : (
           <p className={css.none}>아직 배포한 적이 없습니다.</p>
         )}
@@ -202,6 +163,29 @@ function Overview({ app, me }: { app: Detail; me: Me }) {
 
       {app.usage && <BuildUsage usage={app.usage} />}
     </div>
+  );
+}
+
+/** 마지막 배포의 결과와 이유 요약. 빌드 로그와 자세한 안내는 누르면 가는 상세에 있다. */
+function LastDeployment({ app, last }: { app: Detail; last: Deployment }) {
+  const { id, status, trigger, commit_sha: sha, created_at: createdAt } = last;
+  const reason = reasonText(app, last);
+  const message = commitSummary(last.commit_message);
+  const short = sha.slice(0, 7);
+  return (
+    <Link to={`/deployments/${id}`} className={css.last}>
+      <span className={css.result}>
+        <StatusText tone={STATUS[status].tone}>{STATUS[status].label}</StatusText>
+        <span className={css.subject}>{message || short || noCommit(status)}</span>
+      </span>
+      <span className={css.meta}>
+        {message && short && <code>{short}</code>}
+        {trigger !== 'push' && Object.hasOwn(TRIGGER, trigger) && <span>{TRIGGER[trigger]}</span>}
+        <time dateTime={createdAt}>{formatTime(createdAt)}</time>
+      </span>
+      {reason && <span className={css.why}>{reason.title}</span>}
+      <span className={css.go}>상세 보기</span>
+    </Link>
   );
 }
 

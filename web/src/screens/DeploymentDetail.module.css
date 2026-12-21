@@ -1,0 +1,101 @@
+.path {
+  margin-bottom: var(--spacing-3);
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-3);
+}
+
+.notice {
+  margin-top: var(--spacing-6);
+}
+
+.screen {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-6);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--spacing-4);
+  padding: var(--spacing-4) var(--spacing-5);
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.facts > div {
+  min-width: 0;
+}
+
+.facts dt {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.facts dd {
+  margin-top: var(--spacing-1);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.facts a {
+  color: inherit;
+}
+
+.commit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-3);
+}
+
+.commit code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.branch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  color: var(--color-text-secondary);
+}
+
+.branch svg {
+  width: 14px;
+  height: 14px;
+  color: var(--lift-icon);
+}
+
+.loading {
+  margin-top: var(--spacing-6);
+  animation: appear 200ms 300ms both;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-inline: var(--spacing-4);
+  }
+}

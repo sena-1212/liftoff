@@ -4,6 +4,8 @@ import type {
   App,
   Branches,
   Deployment,
+  DeploymentDetail,
+  HistoryDeployment,
   Installation,
   Me,
   NewApp,
@@ -48,6 +50,10 @@ export class FakeServer {
   /** 관리 화면의 모든 사용자 앱. */
   adminApps: AdminApp[] = [];
   appLimit = 3;
+  /** 앱의 마지막 배포보다 앞선 배포들. 마지막 배포는 앱에 있다. */
+  history: { app: App; deployment: Deployment }[] = [];
+  /** 지금 서비스 중인 배포의 ID. */
+  serving = new Set<number>();
   deployLatestEnabled = true;
   usage: Usage = { used_minutes: 12, limit_minutes: 200, reset_at: RESET_AT };
   /** 보낸 앱 만들기 요청의 본문. */
@@ -86,6 +92,71 @@ export class FakeServer {
     this.override.set(key, () => ({ ...error(status, code), headers }));
   }
 
+  /** 그 앱의 지난 배포로 남긴다. */
+  record(app: App, ...deployments: Deployment[]) {
+    this.history.push(...deployments.map((each) => ({ app, deployment: each })));
+  }
+
+  /** 삭제하지 않은 내 앱의 배포를 최신순으로. */
+  private entries() {
+    const last = this.apps.flatMap((app) =>
+      app.last_deployment ? [{ app, deployment: app.last_deployment }] : [],
+    );
+    return [...this.history.filter(({ app }) => this.apps.includes(app)), ...last].sort(
+      (a, b) => b.deployment.id - a.deployment.id,
+    );
+  }
+
+  private item({ app, deployment }: { app: App; deployment: Deployment }): HistoryDeployment {
+    return {
+      ...deployment,
+      app: {
+        id: app.id,
+        name: app.name,
+        branch: app.branch,
+        repository_url: app.repository.html_url,
+      },
+      serving: this.serving.has(deployment.id),
+    };
+  }
+
+  private historyReply(url: URL): Reply {
+    if (!this.isOwner()) return error(403, 'approval_required');
+    const status = url.searchParams.get('status');
+    const statuses =
+      status === 'in_progress' ? ['queued', 'running', 'verifying'] : status && [status];
+    const app = Number(url.searchParams.get('app'));
+    const before = Number(url.searchParams.get('before'));
+    const limit = Number(url.searchParams.get('limit') ?? 20);
+    const found = this.entries().filter(
+      (each) =>
+        (!app || each.app.id === app) &&
+        (!before || each.deployment.id < before) &&
+        (!statuses || statuses.includes(each.deployment.status)),
+    );
+    const deployments = found.slice(0, limit).map((each) => {
+      const { reason, ...item } = this.item(each);
+      if (!reason?.detail) return { ...item, reason };
+      // 목록에는 빌드 출력을 담지 않는다.
+      const { output: _, ...detail } = reason.detail;
+      return { ...item, reason: { ...reason, detail } };
+    });
+    const next = found.length > limit ? (deployments.at(-1)?.id ?? null) : null;
+    return { status: 200, body: { deployments, next_before: next } };
+  }
+
+  private deploymentReply(id: number): Reply {
+    if (!this.isOwner()) return error(403, 'approval_required');
+    const found = this.entries().find((each) => each.deployment.id === id);
+    if (!found) return error(404, 'deployment_not_found');
+    const body: DeploymentDetail = {
+      ...this.item(found),
+      latest: found.app.last_deployment?.id === id,
+      serving_version: found.app.serving ? found.app.serving_version : null,
+    };
+    return { status: 200, body };
+  }
+
   private reply(key: string, url: URL, sent: unknown): Reply {
     if (!this.me) return error(401, 'not_logged_in');
     if (key === 'GET /api/me') return { status: 200, body: this.me };
@@ -94,6 +165,10 @@ export class FakeServer {
       return { status: 204 };
     }
     if (key.startsWith('GET /api/github/')) return this.github(url.pathname);
+    if (key === 'GET /api/deployments') return this.historyReply(url);
+    if (key.startsWith('GET /api/deployments/')) {
+      return this.deploymentReply(Number(url.pathname.split('/').pop()));
+    }
     if (key.startsWith('GET /api/apps/')) return this.appReply(url.pathname.split('/').pop() ?? '');
     const [, deployed, source] =
       key.match(/^POST \/api\/apps\/([^/]+)\/deployments(?:\/(\d+)\/redeploy)?$/) ?? [];
@@ -147,6 +222,7 @@ export class FakeServer {
     const last = found.last_deployment;
     if (source && !(last && String(last.id) === source && last.redeployable))
       return error(409, 'not_redeployable');
+    if (last) this.record(found, last);
     found.last_deployment = deployment({
       trigger: source ? 'redeploy' : 'deploy_latest',
       status: 'queued',

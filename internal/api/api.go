@@ -118,6 +118,8 @@ func (s *Server) webAPI() http.Handler {
 	mux.HandleFunc("GET "+loginCallbackPath, s.requireLoginConfig(s.handleLoginCallback))
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
+	mux.HandleFunc("GET /api/deployments", s.requireOwner(s.listUserDeployments))
+	mux.HandleFunc("GET /api/deployments/{id}", s.requireOwner(s.getUserDeployment))
 	mux.HandleFunc("GET /api/apps", s.requireOwner(s.listUserApps))
 	mux.HandleFunc("GET /api/apps/{name}", s.requireOwner(s.getUserApp))
 	mux.HandleFunc("POST /api/apps/{name}/deployments", s.requireApproved(s.userDeploy))

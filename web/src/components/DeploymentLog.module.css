@@ -1,0 +1,65 @@
+.log {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-4);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.head h2 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.note {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.copy {
+  margin-inline-start: auto;
+}
+
+.lines {
+  margin: 0;
+  padding: var(--spacing-2) 0;
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 20px;
+  list-style: none;
+}
+
+.lines li {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: var(--spacing-3);
+  padding-inline-end: var(--spacing-4);
+  border-left: 3px solid transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.number {
+  color: var(--lift-icon);
+  text-align: right;
+  user-select: none;
+}
+
+.lines li:has(mark) {
+  border-left-color: var(--color-error);
+  background: var(--color-error-muted);
+}
+
+.lines mark {
+  background: none;
+  color: var(--color-on-error-muted);
+}

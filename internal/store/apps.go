@@ -228,10 +228,11 @@ const (
 	     WHEN a.taken_down_at IS NOT NULL THEN 'down'
 	     WHEN a.restore_wanted THEN 'restoring'
 	     ELSE 'active' END`
+	sqlServing = `a.serving_deployment_id IS NOT NULL AND NOT a.proxy_mismatch AND a.taken_down_at IS NULL AND a.deleted_at IS NULL AND NOT a.restore_wanted`
 	// userAppSelect는 scanUserApp이 읽는 사용자 앱이다. 앱마다 마지막 배포를 함께 읽는다.
 	userAppSelect = `SELECT a.id,a.owner_id,a.name,a.repo_url,a.repo_key,a.branch,a.health_path,a.port,
  a.github_repo_id,a.github_installation_id,a.repo_full_name,COALESCE(a.access_lost_reason,''),
- a.serving_deployment_id IS NOT NULL AND NOT a.proxy_mismatch AND a.taken_down_at IS NULL AND a.deleted_at IS NULL AND NOT a.restore_wanted,
+ ` + sqlServing + `,
  ` + sqlAppState + `,` + sqlCountsTowardLimit + `,
  a.taken_down_at,COALESCE(a.takedown_reason,''),COALESCE(tb.github_login,''),o.github_login,a.removal_version,
  d.id,d.status,d.commit_sha,d.created_at,coalesce(d.kind,''),d.origin,d.source_deployment_id,

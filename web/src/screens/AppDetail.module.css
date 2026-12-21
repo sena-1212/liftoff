@@ -112,6 +112,76 @@
   color: var(--color-text-secondary);
 }
 
+/* 마지막 배포 요약 전체가 상세로 가는 링크다. */
+.last {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--spacing-1) var(--spacing-3);
+  margin: calc(-1 * var(--spacing-2));
+  padding: var(--spacing-2);
+  border-radius: var(--radius-element);
+  color: inherit;
+  text-decoration: none;
+}
+
+.last:hover {
+  background: var(--color-background-muted);
+}
+
+.last:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+}
+
+.last > * {
+  grid-column: 1;
+  min-width: 0;
+}
+
+.result {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+}
+
+.subject {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-3);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meta code {
+  color: var(--color-text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.why {
+  color: var(--color-text-secondary);
+}
+
+.last > .go {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.go::after {
+  margin-left: var(--spacing-1);
+  content: "›" / "";
+}
+
 .loading {
   animation: appear 200ms 300ms both;
 }
