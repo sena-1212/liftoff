@@ -10,6 +10,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
@@ -43,8 +44,8 @@ type logLevels struct {
 }
 
 func (l *logLevels) Enabled(context.Context, slog.Level) bool { return true }
-func (l *logLevels) WithAttrs([]slog.Attr) slog.Handler        { return l }
-func (l *logLevels) WithGroup(string) slog.Handler             { return l }
+func (l *logLevels) WithAttrs([]slog.Attr) slog.Handler       { return l }
+func (l *logLevels) WithGroup(string) slog.Handler            { return l }
 
 func (l *logLevels) Handle(_ context.Context, r slog.Record) error {
 	l.mu.Lock()
@@ -326,13 +327,9 @@ func TestFailureReasonWithNULIsRecorded(t *testing.T) {
 	if err := f.q.Finish(ctx, job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Reason: raw}); err != nil {
 		t.Fatal(err)
 	}
-	var command, deployment string
-	if err := f.st.Pool().QueryRow(ctx, `
-		SELECT c.reason, d.failure_reason FROM commands c JOIN deployments d ON d.id = c.deployment_id WHERE c.id = $1`,
-		id).Scan(&command, &deployment); err != nil {
-		t.Fatal(err)
-	}
-	if command != want || deployment != want {
-		t.Fatalf("reasons = %q and %q, want %q", command, deployment, want)
+	command := f.command(id).Reason
+	deployment := f.deployment(store.App{ID: job.AppID}, job.DeploymentID).FailureReason
+	if command != want || deployment == nil || *deployment != want {
+		t.Fatalf("reasons = %q and %v, want %q", command, deployment, want)
 	}
 }

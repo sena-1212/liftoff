@@ -172,8 +172,8 @@ func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
 	if err := f.q.Finish(ctx, *job1, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:img1", Containers: []string{"liftoff-blog-1"}}); err != nil {
 		t.Fatal(err)
 	}
-	app, _ := f.st.AppByName(ctx, "blog")
-	if app.ServingDeploymentID == nil || *app.ServingDeploymentID != first.ID {
+	app, err := f.st.AppByName(ctx, "blog")
+	if err != nil || app.ServingDeploymentID == nil || *app.ServingDeploymentID != first.ID {
 		t.Fatalf("serving deployment = %v, want %d", app.ServingDeploymentID, first.ID)
 	}
 	// 결과를 기록했어도 작업 차례를 놓기 전에는 다음 기록을 가져갈 수 없고, 정리용 삭제 명령은 만들 수 있다.
@@ -201,11 +201,14 @@ func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
 	if err := f.q.Finish(ctx, *job3, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Reason: "Dockerfile not found"}); err != nil {
 		t.Fatal(err)
 	}
-	app, _ = f.st.AppByName(ctx, "blog")
-	if *app.ServingDeploymentID != first.ID {
-		t.Fatalf("serving deployment changed to %d after a failure", *app.ServingDeploymentID)
+	app, err = f.st.AppByName(ctx, "blog")
+	if err != nil || app.ServingDeploymentID == nil || *app.ServingDeploymentID != first.ID {
+		t.Fatalf("serving deployment after a failure = %v, %v; want %d", app.ServingDeploymentID, err, first.ID)
 	}
-	list, _ := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	list, err := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("deployments of blog = %+v, %v; want the failed record %d first", list, err, job3.DeploymentID)
+	}
 	if list[0].Status != store.StatusFailed || list[0].FailureStage == nil || *list[0].FailureStage != "build" ||
 		list[0].FailureReason == nil || *list[0].FailureReason != "Dockerfile not found" {
 		t.Fatalf("failed record = %+v", list[0])
@@ -544,11 +547,18 @@ func TestConcurrentPushesLeaveOneQueued(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	var queued, skipped int
-	if err := f.st.Pool().QueryRow(context.Background(), `
-		SELECT count(*) FILTER (WHERE status = 'queued'), count(*) FILTER (WHERE status = 'skipped')
-		FROM deployments WHERE app_id = $1`, blog.ID).Scan(&queued, &skipped); err != nil {
+	list, err := f.st.ListDeployments(context.Background(), blog.ID, 0, 100)
+	if err != nil {
 		t.Fatal(err)
+	}
+	var queued, skipped int
+	for _, d := range list {
+		switch d.Status {
+		case store.StatusQueued:
+			queued++
+		case store.StatusSkipped:
+			skipped++
+		}
 	}
 	if queued != 1 || skipped != 11 {
 		t.Fatalf("%d queued and %d skipped, want 1 and 11", queued, skipped)
@@ -568,7 +578,10 @@ func TestAgentOfflineKeepsDeploymentQueued(t *testing.T) {
 	if err := f.q.UpdateWaitingReasons(ctx); err != nil {
 		t.Fatal(err)
 	}
-	list, _ := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	list, err := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("deployments of blog = %+v, %v; want deployment %d", list, err, dep.ID)
+	}
 	if list[0].Status != store.StatusQueued || list[0].WaitingReason == nil || *list[0].WaitingReason == "" {
 		t.Fatalf("record = %+v, want queued with a waiting reason", list[0])
 	}
@@ -577,7 +590,10 @@ func TestAgentOfflineKeepsDeploymentQueued(t *testing.T) {
 	if err := f.q.UpdateWaitingReasons(ctx); err != nil {
 		t.Fatal(err)
 	}
-	list, _ = f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	list, err = f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("deployments of blog after the agent connected = %+v, %v; want deployment %d", list, err, dep.ID)
+	}
 	if list[0].WaitingReason != nil {
 		t.Fatalf("waiting reason %q remains after the agent connected", *list[0].WaitingReason)
 	}

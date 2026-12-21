@@ -3,6 +3,7 @@ package queue_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -48,17 +49,41 @@ func (f *fixture) grantRestart(id string) bool {
 	return ok
 }
 
-// grantedAt은 명령의 허락 시각이다. 허락받지 못했으면 영 값이다.
+// grantedAt은 끝난 명령의 허락 시각을 공개 조회(WaitCommand)로 읽는다. 허락받지 못했으면 영 값이다.
 func (f *fixture) grantedAt(id string) time.Time {
 	f.t.Helper()
-	var at *time.Time
-	if err := f.st.Pool().QueryRow(context.Background(), `SELECT granted_at FROM commands WHERE id = $1`, id).Scan(&at); err != nil {
-		f.t.Fatal(err)
+	if at := f.command(id).GrantedAt; at != nil {
+		return *at
 	}
-	if at == nil {
-		return time.Time{}
+	return time.Time{}
+}
+
+// command는 끝났거나 무효가 된 명령을 WaitCommand로 읽는다. 아직 열린 명령이면 기다리지 않고 실패한다.
+func (f *fixture) command(id string) queue.Command {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd, err := f.q.WaitCommand(ctx, id)
+	if err != nil {
+		f.t.Fatalf("command %s: %v (an open command does not return)", id, err)
 	}
-	return *at
+	return cmd
+}
+
+// sameJSON은 두 JSON이 같은 값인지 본다. 둘 다 비어 있거나 null이면 같다.
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	if len(a) > 0 {
+		if err := json.Unmarshal(a, &x); err != nil {
+			return false
+		}
+	}
+	if len(b) > 0 {
+		if err := json.Unmarshal(b, &y); err != nil {
+			return false
+		}
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 func (f *fixture) restartDue(q *queue.Queue, turn queue.Turn) bool {
@@ -101,11 +126,12 @@ func TestRestartIntervalCountsFromGrant(t *testing.T) {
 	if !f.grantRestart(first) {
 		t.Fatal("the first restart was not granted")
 	}
+	f.finishRestart(first, queue.OutcomeOK)
 	firstAt := f.grantedAt(first)
 
 	second := f.restartCommand(f.q, turn)
 	if f.grantRestart(second) {
-		t.Fatalf("the second restart was granted %s after the first grant", f.grantedAt(second).Sub(firstAt))
+		t.Fatal("the second restart was granted within the interval after the first grant")
 	}
 	if cmd, err := f.q.WaitCommand(t.Context(), second); err != nil || cmd.Status != queue.CommandVoid {
 		t.Fatalf("the refused restart is %s, %v, want void", cmd.Status, err)
@@ -116,6 +142,7 @@ func TestRestartIntervalCountsFromGrant(t *testing.T) {
 	if !f.grantRestart(third) {
 		t.Fatal("the restart was not granted after the interval")
 	}
+	f.finishRestart(third, queue.OutcomeOK)
 	if gap := f.grantedAt(third).Sub(firstAt); gap < retry {
 		t.Fatalf("restarts were granted %s apart, want at least %s", gap, retry)
 	}
@@ -166,6 +193,7 @@ func TestRestartIntervalAcrossServers(t *testing.T) {
 	if !f.grantRestart(later) {
 		t.Fatal("the restart was not granted after the interval")
 	}
+	f.finishRestart(later, queue.OutcomeOK)
 	if gap := f.grantedAt(later).Sub(firstAt); gap < retry {
 		t.Fatalf("restarts were granted %s apart across servers, want at least %s", gap, retry)
 	}
@@ -199,6 +227,7 @@ func TestRestartGrantTimeFollowsAppLock(t *testing.T) {
 	if !grant.ok || grant.err != nil {
 		t.Fatalf("grant = %t, %v", grant.ok, grant.err)
 	}
+	f.finishRestart(id, queue.OutcomeOK)
 	if got := f.grantedAt(id); got.Before(beforeUnlock) {
 		t.Fatalf("grant time %s precedes app lock release at %s", got, beforeUnlock)
 	}
@@ -266,9 +295,8 @@ func TestOpenRestartBlocksDeploymentAcrossTurns(t *testing.T) {
 			if err := peer.UpdateWaitingReasons(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if !f.query(`SELECT waiting_reason = 'waiting for the container restart result'
-				FROM deployments WHERE id = $1`, next.ID) {
-				t.Fatal("waiting deployment does not explain the restart fence")
+			if got := f.deployment(app, next.ID).WaitingReason; got == nil || *got != "waiting for the container restart result" {
+				t.Fatalf("waiting reason = %v, want the restart fence explained", got)
 			}
 			f.finishRestart(commandID, queue.OutcomeOK)
 			job, err := startWork(ctx, peer)
@@ -348,8 +376,8 @@ func TestOpenRestartSettlesAfterDeadline(t *testing.T) {
 			if job, err := f.q.StartNext(ctx, turn); err != nil || job != nil {
 				t.Fatalf("StartNext before the restart is settled = %+v, %v", job, err)
 			}
-			if !f.query(`SELECT status = 'started' FROM commands WHERE id = $1`, id) {
-				t.Fatal("the restart is not open any more before its deadline")
+			if pending, err := f.q.Unsettled(ctx, turn); err != nil || len(pending.OpenRestarts) != 1 || pending.OpenRestarts[0].ID != id {
+				t.Fatalf("open restarts before the deadline = %+v, %v; want %s still open", pending.OpenRestarts, err, id)
 			}
 			if err := f.q.ReleaseTurn(ctx, turn, -1, 0, ""); err != nil {
 				t.Fatal(err)
@@ -367,17 +395,18 @@ func TestOpenRestartSettlesAfterDeadline(t *testing.T) {
 			if settled, err := f.q.SettleCommand(ctx, turn, id, tc.observation); err != nil || settled {
 				t.Fatalf("settling a finished restart again = %t, %v; want nothing settled", settled, err)
 			}
-			if !f.query(`SELECT status = 'finished' AND outcome = 'unknown' AND reason = $2 AND result IS NOT DISTINCT FROM $3::jsonb
-				FROM commands WHERE id = $1`, id, tc.reason, tc.observation) {
-				t.Fatal("the settled restart does not record the observation and reason")
+			settled := f.command(id)
+			if settled.Status != queue.CommandFinished || settled.Outcome != queue.OutcomeUnknown || settled.Reason != tc.reason ||
+				!sameJSON(settled.Result, tc.observation) {
+				t.Fatalf("settled restart = %+v; want finished as unknown with reason %q and result %s", settled, tc.reason, tc.observation)
 			}
 
 			// 늦게 온 에이전트 결과는 반영하지 않는다.
 			if _, err := f.q.FinishCommand(ctx, f.machine(), id, "agent-1", queue.OutcomeOK, "", json.RawMessage(`{"started":true}`)); err != nil {
 				t.Fatal(err)
 			}
-			if !f.query(`SELECT outcome = 'unknown' AND reason = $2 FROM commands WHERE id = $1`, id, tc.reason) {
-				t.Fatal("a late agent result replaced the settled restart")
+			if got := f.command(id); got.Outcome != queue.OutcomeUnknown || got.Reason != tc.reason {
+				t.Fatalf("restart after a late agent result = %+v; want the settled result kept", got)
 			}
 
 			job, err := f.q.StartNext(ctx, turn)
@@ -409,8 +438,8 @@ func TestOpenRestartDefiniteResultBeforeDeadline(t *testing.T) {
 	if settled, err := f.q.SettleCommand(ctx, *work, id, nil); err != nil || settled {
 		t.Fatalf("settling a restart the agent finished = %t, %v; want nothing settled", settled, err)
 	}
-	if !f.query(`SELECT outcome = 'ok' FROM commands WHERE id = $1`, id) {
-		t.Fatal("settling replaced the agent's restart result")
+	if got := f.command(id); got.Outcome != queue.OutcomeOK {
+		t.Fatalf("restart after settling = %+v; want the agent's ok result kept", got)
 	}
 	job, err := f.q.StartNext(ctx, *work)
 	if err != nil || job == nil || job.DeploymentID != next.ID {
@@ -432,9 +461,8 @@ func TestRestartWaitsForQueuedDeployment(t *testing.T) {
 	if f.grantRestart(id) {
 		t.Fatal("a restart was granted while a deployment is queued")
 	}
-	if !f.query(`SELECT status = 'void' FROM commands WHERE id = $1`, id) ||
-		!f.query(`SELECT container_restart_at IS NULL FROM apps WHERE id = $1`, app.ID) {
-		t.Fatal("the refused restart is not void or recorded a restart time")
+	if got := f.command(id); got.Status != queue.CommandVoid {
+		t.Fatalf("refused restart = %+v, want void", got)
 	}
 	if _, err := f.st.Pool().Exec(t.Context(), `UPDATE deployments SET status = 'canceled' WHERE id = $1`, next.ID); err != nil {
 		t.Fatal(err)

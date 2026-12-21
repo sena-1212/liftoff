@@ -1,11 +1,36 @@
 package store_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/store"
+	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
+
+// Open이 연 풀은 연결 문자열이 정하지 않은 값에 기본값(연결 8개, ping 제한 2초)을 쓰고, 정한 값은 그대로 쓴다.
+func TestOpenAppliesPoolSettings(t *testing.T) {
+	_, dsn := storetest.New(t)
+	for _, c := range []struct {
+		params   string
+		maxConns int32
+		ping     time.Duration
+	}{
+		{"", 8, 2 * time.Second},
+		{"&pool_max_conns=3&pool_ping_timeout=700ms", 3, 700 * time.Millisecond},
+	} {
+		st, err := store.Open(context.Background(), dsn+c.params)
+		if err != nil {
+			t.Fatalf("Open with %q: %v", c.params, err)
+		}
+		cfg := st.Pool().Config()
+		st.Close()
+		if cfg.MaxConns != c.maxConns || cfg.PingTimeout != c.ping {
+			t.Errorf("Open with %q: max conns %d, ping timeout %s; want %d and %s", c.params, cfg.MaxConns, cfg.PingTimeout, c.maxConns, c.ping)
+		}
+	}
+}
 
 // 연결 문자열이 pool_max_conns를 정하지 않으면 8을 쓰고, 정하면 그 값을 쓴다. pgx가 받는 형식(여러 호스트 URL,
 // 따옴표로 묶은 키=값)에서도 같다. 연결 없이 설정만 만든다.

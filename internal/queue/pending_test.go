@@ -76,11 +76,10 @@ func TestWaitReasonShownOnQueuedDeployment(t *testing.T) {
 		if err := f.q.UpdateWaitingReasons(ctx); err != nil {
 			t.Fatal(err)
 		}
-		var got string
-		if err := f.st.Pool().QueryRow(ctx, `SELECT COALESCE(waiting_reason, '') FROM deployments WHERE id = $1`, dep.ID).Scan(&got); err != nil {
-			t.Fatal(err)
+		if got := f.deployment(blog, dep.ID).WaitingReason; got != nil {
+			return *got
 		}
-		return got
+		return ""
 	}
 
 	turn := f.turn()

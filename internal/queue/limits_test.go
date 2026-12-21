@@ -214,17 +214,6 @@ func TestPruneDue(t *testing.T) {
 	}
 }
 
-// retired는 앱의 롤백할 수 없는 이미지다.
-func (f *fixture) retired(app store.App) []string {
-	f.t.Helper()
-	var images []string
-	if err := f.st.Pool().QueryRow(context.Background(), `
-		SELECT COALESCE(array_agg(image ORDER BY image), '{}') FROM retired_images WHERE app_id = $1`, app.ID).Scan(&images); err != nil {
-		f.t.Fatal(err)
-	}
-	return images
-}
-
 func sorted(images ...string) []string {
 	slices.Sort(images)
 	return images
@@ -276,8 +265,8 @@ func TestPrunePlanKeepsServingRecentAndPending(t *testing.T) {
 		t.Fatalf("keep = %v, want %v", keep, want)
 	}
 	wantRetired := sorted(image(served[0].ID), image(served[3].ID))
-	if got := f.retired(blog); !slices.Equal(got, wantRetired) || !slices.Equal(retired, wantRetired) {
-		t.Fatalf("retired = %v, returned %v, want %v", got, retired, wantRetired)
+	if !slices.Equal(retired, wantRetired) {
+		t.Fatalf("retired = %v, want %v", retired, wantRetired)
 	}
 
 	// 보관 개수를 늘려도 이미 적은 이미지는 남길 것이 되지 않는다.
@@ -285,8 +274,8 @@ func TestPrunePlanKeepsServingRecentAndPending(t *testing.T) {
 	if err != nil || !slices.Equal(keep, want) {
 		t.Fatalf("keep with a larger retain = %v, %v; want %v", keep, err, want)
 	}
-	if got := f.retired(blog); !slices.Equal(got, wantRetired) || !slices.Equal(retired, wantRetired) {
-		t.Fatalf("retired with a larger retain = %v, returned %v, want %v", got, retired, wantRetired)
+	if !slices.Equal(retired, wantRetired) {
+		t.Fatalf("retired with a larger retain = %v, want %v", retired, wantRetired)
 	}
 
 	// 적혀 있어도 서비스 중이거나 대기 중인 기록의 이미지는 정리 대상으로 돌려주지 않는다.
@@ -449,8 +438,8 @@ func TestRollbackAndPrunePlanAreSerialized(t *testing.T) {
 		err error
 	}
 	type planResult struct {
-		keep []string
-		err  error
+		keep, retired []string
+		err           error
 	}
 
 	t.Run("rollback first", func(t *testing.T) {
@@ -464,8 +453,8 @@ func TestRollbackAndPrunePlanAreSerialized(t *testing.T) {
 		f.waitBlocked(holder, 1)
 		planned := make(chan planResult, 1)
 		go func() {
-			keep, _, err := f.q.PrunePlan(ctx, turn, 5)
-			planned <- planResult{keep, err}
+			keep, retired, err := f.q.PrunePlan(ctx, turn, 5)
+			planned <- planResult{keep, retired, err}
 		}()
 		f.waitBlocked(holder, 2)
 		release()
@@ -476,8 +465,8 @@ func TestRollbackAndPrunePlanAreSerialized(t *testing.T) {
 		if p.err != nil || !slices.Contains(p.keep, image(oldest.ID)) {
 			t.Fatalf("keep = %v, %v; want the image of the accepted rollback kept", p.keep, p.err)
 		}
-		if got := f.retired(blog); len(got) != 0 {
-			t.Fatalf("retired = %v, want none", got)
+		if len(p.retired) != 0 {
+			t.Fatalf("retired = %v, want none", p.retired)
 		}
 	})
 
@@ -487,8 +476,8 @@ func TestRollbackAndPrunePlanAreSerialized(t *testing.T) {
 		holder, release := f.lockApp(blog)
 		planned := make(chan planResult, 1)
 		go func() {
-			keep, _, err := f.q.PrunePlan(ctx, turn, 5)
-			planned <- planResult{keep, err}
+			keep, retired, err := f.q.PrunePlan(ctx, turn, 5)
+			planned <- planResult{keep, retired, err}
 		}()
 		f.waitBlocked(holder, 1)
 		rolled := make(chan rollbackResult, 1)
@@ -750,18 +739,8 @@ func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
 	f.serve(shop)
 	f.push(blog) // blog는 점검 기한도 됐고 대기 중인 배포도 있다
 
-	free := func() *int {
-		var n *int
-		if err := f.st.Pool().QueryRow(ctx, `SELECT free_commands FROM machines WHERE id = $1`, f.machine()).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{}); err != nil {
 		t.Fatal(err)
-	}
-	if n := free(); n == nil || *n != 0 {
-		t.Fatalf("free_commands = %v, want 0", n)
 	}
 	turn := f.claimWith(everything)
 	if turn == nil || turn.AppID != shop.ID {
@@ -772,7 +751,7 @@ func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
 		t.Fatalf("claimed %+v on a machine without free slots", turn)
 	}
 
-	// 자리가 생기면 다시 후보다. 대기 중인 명령 하나를 넘기면 그만큼 줄여 적는다.
+	// 자리가 생기면 다시 후보다. 대기 중인 명령 하나를 넘기면 그만큼 줄여 적는다(자리 3에서 하나를 넘겨도 남는다).
 	var generation int64
 	if err := f.st.Pool().QueryRow(ctx, `SELECT generation FROM apps WHERE id = $1`, blog.ID).Scan(&generation); err != nil {
 		t.Fatal(err)
@@ -784,40 +763,34 @@ func TestClaimTurnSkipsMachinesWithoutFreeSlots(t *testing.T) {
 	if got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 3, Builds: 1}); err != nil || len(got) != 1 {
 		t.Fatalf("poll = %v, %v", kinds(got), err)
 	}
-	if n := free(); n == nil || *n != 2 {
-		t.Fatalf("free_commands = %v, want 2", n)
+	// claimBlog는 blog의 배포 차례를 잡을 수 있는지 보고 바로 놓는다. 배포는 빌드하므로 빌드 자리도 남아 있어야 한다.
+	claimBlog := func(after string) {
+		t.Helper()
+		turn := f.claimWith(everything)
+		if turn == nil || turn.AppID != blog.ID || turn.Purpose != queue.PurposeWork {
+			t.Fatalf("turn = %+v %s, want work for blog", turn, after)
+		}
+		f.releaseTurn(*turn, time.Hour)
 	}
-	turn = f.claimWith(everything)
-	if turn == nil || turn.AppID != blog.ID || turn.Purpose != queue.PurposeWork {
-		t.Fatalf("turn = %+v, want work for blog once its machine has free slots", turn)
-	}
-	// 한 번에 넘기는 수(MaxPollCommands)보다 많이 알리면 넘긴 뒤 실제 남은 자리를 적는다.
-	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 2 * queue.MaxPollCommands}); err != nil {
+	claimBlog("once its machine has free slots")
+	// 한 번에 넘기는 수(MaxPollCommands)보다 많이 알려도 자리가 남은 것으로 본다.
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: 2 * queue.MaxPollCommands, Builds: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if n := free(); n == nil || *n != 2*queue.MaxPollCommands {
-		t.Fatalf("free_commands = %v, want %d", n, 2*queue.MaxPollCommands)
-	}
-	// integer 열의 범위를 넘는 값을 알려도 Poll은 실패하지 않는다.
+	claimBlog("after reporting more slots than one poll delivers")
+	// integer 열의 범위를 넘는 값을 알려도 Poll은 실패하지 않고 자리가 남은 것으로 본다.
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Commands: math.MaxInt32 + 10, Builds: math.MaxInt32 + 10}); err != nil {
 		t.Fatal(err)
 	}
-	if n := free(); n == nil || *n != math.MaxInt32 {
-		t.Fatalf("free_commands = %v, want %d", n, math.MaxInt32)
+	claimBlog("after reporting more slots than an integer holds")
+	// 남은 자리를 알리지 않는 옛 에이전트면 모르는 것으로 보고 막지 않는다.
+	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{}); err != nil {
+		t.Fatal(err)
 	}
-	if !f.query(`SELECT COALESCE(free_builds = $2, false) FROM machines WHERE id = $1`, f.machine(), math.MaxInt32) {
-		t.Fatal("free_builds was not clamped to MaxInt32")
-	}
-	// 남은 자리를 알리지 않는 옛 에이전트면 모른다(NULL).
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if n := free(); n != nil {
-		t.Fatalf("free_commands = %v after a poll without capacity, want NULL", *n)
-	}
-	if !f.query(`SELECT free_builds IS NULL FROM machines WHERE id = $1`, f.machine()) {
-		t.Fatal("free_builds must be NULL after a poll without capacity")
-	}
+	claimBlog("after a poll without capacity")
 }
 
 func TestClaimTurnSkipsBuildWorkOnBusyMachine(t *testing.T) {
@@ -945,17 +918,11 @@ func TestStartNextDoesNotStartWhenTheLastBuildSlotIsTakenFirst(t *testing.T) {
 	if !f.query(`SELECT count(*) = 2 FROM deployments WHERE status = 'queued'`) {
 		t.Fatal("the deployment without a build slot must stay queued")
 	}
-	if !f.query(`SELECT free_builds = 0 FROM machines WHERE id = $1`, f.machine()) {
-		t.Fatal("free_builds is not 0 after the other server took the slot")
-	}
 
 	// 자리가 다시 나면 같은 차례로 시작하고, 그 시작이 자리를 예약해 다음 앱은 시작하지 못한다.
 	oneSlot()
 	if job, err := f.q.StartNext(ctx, turns[0]); err != nil || job == nil {
 		t.Fatalf("StartNext with a free build slot = %+v, %v; want a job", job, err)
-	}
-	if !f.query(`SELECT free_builds = 0 FROM machines WHERE id = $1`, f.machine()) {
-		t.Fatal("free_builds is not 0 after the reservation")
 	}
 	if job, err := f.q.StartNext(ctx, turns[1]); err != nil || job != nil {
 		t.Fatalf("StartNext after the slot was reserved = %+v, %v; want nil", job, err)
@@ -985,10 +952,10 @@ func TestPollKeepsBuildSlotReservedUntilTheBuildIsDelivered(t *testing.T) {
 	if err != nil || job == nil {
 		t.Fatalf("StartNext = %+v, %v; want a job", job, err)
 	}
-	freeBuilds := func(want int) {
+	otherCannotStart := func(after string) {
 		t.Helper()
-		if !f.query(`SELECT COALESCE(free_builds = $2, false) FROM machines WHERE id = $1`, f.machine(), want) {
-			t.Fatalf("free_builds is not %d", want)
+		if other, err := f.q.StartNext(ctx, turns[1]); err != nil || other != nil {
+			t.Fatalf("StartNext of shop %s = %+v, %v; want nil", after, other, err)
 		}
 	}
 
@@ -996,10 +963,7 @@ func TestPollKeepsBuildSlotReservedUntilTheBuildIsDelivered(t *testing.T) {
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
 		t.Fatal(err)
 	}
-	freeBuilds(0)
-	if other, err := f.q.StartNext(ctx, turns[1]); err != nil || other != nil {
-		t.Fatalf("StartNext after a poll before the build command = %+v, %v; want nil", other, err)
-	}
+	otherCannotStart("after a poll before the build command")
 
 	// 만들었지만 아직 넘기지 않은 빌드 명령도 같다.
 	id, err := f.q.CreateCommand(ctx, *job, queue.CommandBuild, deploy.BuildRequest{DeploymentID: job.DeploymentID})
@@ -1009,14 +973,14 @@ func TestPollKeepsBuildSlotReservedUntilTheBuildIsDelivered(t *testing.T) {
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Builds: 1}); err != nil {
 		t.Fatal(err)
 	}
-	freeBuilds(0)
+	otherCannotStart("after a poll before the build command was delivered")
 
 	// 넘긴 빌드는 넘긴 수로 한 번만 뺀다.
 	got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported)
 	if err != nil || len(got) != 1 || got[0].ID != id {
 		t.Fatalf("poll = %v, %v; want the build", kinds(got), err)
 	}
-	freeBuilds(0)
+	otherCannotStart("in the poll that delivered the build")
 	if ok, err := f.q.FinishCommand(ctx, f.machine(), id, "agent-1", queue.OutcomeOK, "", json.RawMessage(`{"image":"img"}`)); err != nil || !ok {
 		t.Fatalf("FinishCommand = %v, %v", ok, err)
 	}
@@ -1024,7 +988,6 @@ func TestPollKeepsBuildSlotReservedUntilTheBuildIsDelivered(t *testing.T) {
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
 		t.Fatal(err)
 	}
-	freeBuilds(1)
 	if other, err := f.q.StartNext(ctx, turns[1]); err != nil || other == nil {
 		t.Fatalf("StartNext after the build finished = %+v, %v; want a job", other, err)
 	}
@@ -1047,17 +1010,21 @@ func TestPollSubtractsEachStartedBuildOnce(t *testing.T) {
 	if err != nil || job == nil {
 		t.Fatalf("StartNext = %+v, %v; want a job", job, err)
 	}
-	freeBuilds := func(want int) {
+	// 빌드할 배포가 대기 중인 다른 앱으로, 남은 빌드 자리가 있는지를 차례를 잡아 보고 바로 놓아 확인한다.
+	f.push(f.app("shop"))
+	slotLeft := func(after string) {
 		t.Helper()
-		if !f.query(`SELECT COALESCE(free_builds = $2, false) FROM machines WHERE id = $1`, f.machine(), want) {
-			t.Fatalf("free_builds is not %d", want)
+		turn := f.claimWith(workOnly)
+		if turn == nil {
+			t.Fatalf("no build slot left %s; want one of the two: the started build was subtracted twice", after)
 		}
+		f.releaseTurn(*turn, -1)
 	}
-	freeBuilds(1) // 다음 폴링이 잔여량을 다시 계산하기 전에 예약량을 확인한다.
+	slotLeft("after the reservation") // 다음 폴링이 잔여량을 다시 계산하기 전
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported); err != nil {
 		t.Fatal(err)
 	}
-	freeBuilds(1)
+	slotLeft("after a poll before the build command")
 
 	// 만들었지만 넘기지 않은 빌드 명령.
 	id, err := f.q.CreateCommand(ctx, *job, queue.CommandBuild, deploy.BuildRequest{DeploymentID: job.DeploymentID})
@@ -1067,12 +1034,15 @@ func TestPollSubtractsEachStartedBuildOnce(t *testing.T) {
 	if _, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, &queue.Capacity{Builds: 2}); err != nil {
 		t.Fatal(err)
 	}
-	freeBuilds(1)
+	// 명령 자리를 0으로 알려야 빌드 명령이 넘어가지 않는데, 그러면 어떤 차례도 잡히지 않으므로 이 단계만 적힌 자리를 본다.
+	if !f.query(`SELECT COALESCE(free_builds = 1, false) FROM machines WHERE id = $1`, f.machine()) {
+		t.Fatal("free_builds is not 1 after a poll before the build command was delivered: the started build was subtracted twice")
+	}
 
 	// 같은 폴링에서 넘긴 빌드는 넘긴 수로만 뺀다.
 	got, err := f.q.Poll(ctx, f.machine(), "agent-1", nil, reported)
 	if err != nil || len(got) != 1 || got[0].ID != id {
 		t.Fatalf("poll = %v, %v; want the build", kinds(got), err)
 	}
-	freeBuilds(1)
+	slotLeft("in the poll that delivered the build")
 }

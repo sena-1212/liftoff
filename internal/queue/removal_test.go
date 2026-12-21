@@ -1019,7 +1019,7 @@ func TestRetireExecSurvivesLostAgent(t *testing.T) {
 			} else {
 				ok, err := f.q.FinishCommand(t.Context(), f.machine(), id, "agent-1", queue.OutcomeUnknown, "timeout", nil)
 				if err != nil || !ok {
-					t.Fatal(ok, err)
+					t.Fatalf("FinishCommand of the proxy removal as unknown = %v, %v; want accepted", ok, err)
 				}
 			}
 			if open, err := f.q.CommandsOpen(t.Context(), turn); err != nil || !open {
@@ -1032,14 +1032,14 @@ func TestRetireExecSurvivesLostAgent(t *testing.T) {
 			}
 			pending, err := f.q.Unsettled(t.Context(), *next)
 			if err != nil || len(pending.OpenCalls) != 1 || pending.OpenCalls[0].Handle != "handle-1" {
-				t.Fatal(pending, err)
+				t.Fatalf("Unsettled = %+v, %v; want the open proxy removal with handle-1", pending, err)
 			}
 			if ok, err := f.q.SettleCommand(t.Context(), *next, id, nil); err != nil || !ok {
-				t.Fatal(ok, err)
+				t.Fatalf("SettleCommand of the proxy removal = %v, %v; want settled", ok, err)
 			}
 			f.releaseTurn(*next, 0)
 			if job := f.claim(); job == nil || job.Kind != store.KindRestore {
-				t.Fatal(job)
+				t.Fatalf("claim after settling = %+v, want the restore", job)
 			}
 		})
 	}
@@ -1066,12 +1066,12 @@ func TestExternalBuildDeadline(t *testing.T) {
 		turn := f.offlineTurn(app)
 		ids, starting, err := f.q.ExternalBuilds(ctx, turn)
 		if err != nil || starting != (id == "") || ids[job.DeploymentID] != id {
-			t.Fatal(ids, starting, err)
+			t.Fatalf("ExternalBuilds (build id %q) = %v, starting %t, %v; want deployment %d with that id", id, ids, starting, err, job.DeploymentID)
 		}
 		f.clock.Advance(time.Minute)
 		ids, starting, err = f.q.ExternalBuilds(ctx, turn)
 		if err != nil || starting || len(ids) > 0 {
-			t.Fatal("expired build still blocks deletion", ids, starting, err)
+			t.Fatalf("ExternalBuilds after the deadline (build id %q) = %v, starting %t, %v; want none blocking deletion", id, ids, starting, err)
 		}
 	}
 }
