@@ -46,11 +46,29 @@ type statusResponse struct {
 	} `json:"usage"`
 }
 
+type historyDeployment struct {
+	ID      int64  `json:"id"`
+	Serving bool   `json:"serving"`
+	Latest  bool   `json:"latest"`
+	Status  string `json:"status"`
+	Reason  struct {
+		Code   string `json:"code"`
+		Detail struct {
+			Output string `json:"output"`
+		} `json:"detail"`
+	} `json:"reason"`
+	ServingVersion struct {
+		SHA string `json:"commit_sha"`
+	} `json:"serving_version"`
+}
+
 func checkAppStatus(t *testing.T, s *system, repo *gitRepo, head *atomic.Value, session, app, first string, push func(string) int64, wait func(int64, string, string) record) {
 	t.Helper()
-	request := func(method, path string, want int) statusResponse {
+	const key = "AKIAIOSFODNN7EXAMPLE"
+	const address = "10.0.3.7"
+	call := func(method, path string, want int, out any) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), method, s.serverURL+"/api/apps/"+app+path, nil)
+		req, err := http.NewRequestWithContext(t.Context(), method, s.serverURL+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,11 +82,26 @@ func checkAppStatus(t *testing.T, s *system, repo *gitRepo, head *atomic.Value, 
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out statusResponse
-		if err := json.Unmarshal(raw, &out); err != nil || res.StatusCode != want {
+		if strings.Contains(string(raw), key) || strings.Contains(string(raw), address) || strings.Contains(string(raw), "failure_reason") {
+			t.Fatalf("%s 응답에 가리지 않은 값이 있음", path)
+		}
+		if err := json.Unmarshal(raw, out); err != nil || res.StatusCode != want {
 			t.Fatalf("%s %s: %d %s, want %d", method, path, res.StatusCode, raw, want)
 		}
+	}
+	request := func(method, path string, want int) statusResponse {
+		t.Helper()
+		var out statusResponse
+		call(method, "/api/apps/"+app+path, want, &out)
 		return out
+	}
+	history := func() []historyDeployment {
+		t.Helper()
+		var page struct {
+			Deployments []historyDeployment `json:"deployments"`
+		}
+		call("GET", "/api/deployments", 200, &page)
+		return page.Deployments
 	}
 	check := func(serving, sha, trigger, status, reason string) statusResponse {
 		t.Helper()
@@ -84,13 +117,22 @@ func checkAppStatus(t *testing.T, s *system, repo *gitRepo, head *atomic.Value, 
 	redeploy := func(id int64) int64 {
 		return request("POST", fmt.Sprintf("/deployments/%d/redeploy?id=%d", id, initial.ID), 202).DeploymentID
 	}
-	repo.write("Dockerfile", "FROM scratch\nCOPY does-not-exist /x\n")
+	repo.write("Dockerfile", "FROM scratch\nCOPY does-not-exist-"+key+"-"+address+" /x\n")
 	bad := repo.commit("broken build")
 	head.Store(bad)
 	wait(push(bad), "failed", first)
 	failed := check(first, bad, "push", "failed", "build_failed")
 	if !strings.Contains(failed.Last.Reason.Detail.Output, "does-not-exist") {
 		t.Fatal("missing build error output")
+	}
+	page := history()
+	if len(page) < 2 || page[0].ID != failed.Last.ID || page[0].Reason.Code != "build_failed" || page[0].Reason.Detail.Output != "" || page[0].Serving || page[1].ID != initial.Last.ID || !page[1].Serving {
+		t.Fatalf("실패 직후 배포 이력 = %+v", page)
+	}
+	var detail historyDeployment
+	call("GET", fmt.Sprintf("/api/deployments/%d", failed.Last.ID), 200, &detail)
+	if detail.ID != failed.Last.ID || !detail.Latest || detail.Status != "failed" || detail.Reason.Code != "build_failed" || detail.ServingVersion.SHA != first || detail.Reason.Detail.Output != failed.Last.Reason.Detail.Output || !strings.Contains(detail.Reason.Detail.Output, "does-not-exist-[redacted]-[redacted]") {
+		t.Fatalf("실패 상세 = %+v", detail)
 	}
 	unhealthy := repo.commitApp(sampleConfig{HealthFail: true})
 	head.Store(unhealthy)
@@ -119,5 +161,14 @@ func checkAppStatus(t *testing.T, s *system, repo *gitRepo, head *atomic.Value, 
 	next := repo.commit("automatic")
 	head.Store(next)
 	wait(push(next), "succeeded", next)
-	check(next, next, "push", "succeeded", "")
+	success := check(next, next, "push", "succeeded", "")
+	page = history()
+	if len(page) == 0 || page[0].ID != success.Last.ID || page[0].Status != "succeeded" || !page[0].Serving {
+		t.Fatalf("수정 후 배포 이력 = %+v", page)
+	}
+	for _, d := range page[1:] {
+		if d.Serving {
+			t.Fatalf("이전 배포에 서비스 중 표시 = %+v", d)
+		}
+	}
 }
