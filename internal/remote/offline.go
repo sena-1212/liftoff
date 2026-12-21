@@ -49,6 +49,9 @@ func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
 	if err != nil {
 		return err
 	}
+	return r.stopExternal(ctx, ids, starting)
+}
+func (r *Runner) stopExternal(ctx context.Context, ids map[int64]string, starting bool) error {
 	builder, ok := r.Builder.(deploy.ExternalBuilder)
 	call, cancel := context.WithTimeout(ctx, r.pruneImagesWithin)
 	defer cancel()
@@ -198,4 +201,32 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 func remainError(r protocol.RetireResult) error {
 	return fmt.Errorf("app resources remain: targets=%v containers=%v images=%v networks=%v",
 		r.Targets, r.Containers, r.Images, r.Networks)
+}
+
+// 앱 차례와 별개로 중단된 외부 빌드를 회수한다. 에이전트가 오프라인이어도 동작한다.
+func (r *Runner) cleanInterrupted(ctx context.Context) {
+	ticker := time.NewTicker(retryDelay)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ids, err := r.Queue.InterruptedBuilds(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					r.Log.Error("read interrupted builds", "error", err)
+				}
+				continue
+			}
+			for dep, id := range ids {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := r.stopExternal(ctx, map[int64]string{dep: id}, false); err != nil {
+					r.Log.Debug("external build cleanup pending", "deployment", dep, "error", err)
+				}
+			}
+		}
+	}
 }

@@ -54,7 +54,7 @@ e2e
   - 커밋을 정하는 모든 곳(앱 생성, 빌드 전 확인의 시작과 "이미 서비스 중" 건너뜀)이 SHA와 메시지를 함께 적는다. 다시 배포·롤백·관리자 재개·복원 재시도는 원본 기록의 메시지를 이어받는다.
   - 파일: `internal/github/repositories.go`, `internal/github/*_test.go`, `internal/appaccess/access.go`, `internal/remote/queue.go`, `internal/api/userapps.go`, `internal/store/apps.go`, `internal/queue/requests.go`, `internal/queue/turn.go`, `internal/queue/offline.go`
   - 확인: `make test PKG='./internal/github/ ./internal/appaccess/ ./internal/queue/'` — 빌드 직전에 브랜치가 나아가면 바뀐 커밋의 메시지, 복원 재시도도 원본 메시지
-- [ ] 4. **빌드 자리와 소진(큐).**
+- [x] 4. **빌드 자리와 소진(큐).**
   - 빌드 자리: `build_started_at`이 있고 `build_finished_at`이 없는 기록(`origin`이 `token`이거나 NULL이면 제외). `StartChecked`가 자리를 잡을 때 `build_started_at`을 적고, 빌드 종료가 확인될 때(결과 도착, 외부 빌드 종료 확인, 에이전트 명령 유실 판정, `external_build_until` 경과) `build_finished_at`을 적는다.
   - 취소·넘겨받기로 기록이 `running`을 벗어나도 실제 빌드가 끝날 때까지 자리를 센다. 일시 중지·삭제에서만 부르던 `stopBuilds`(중지와 종료 확인)를 넘겨받기와 롤백 취소 뒤에도 부른다. 취소(롤백·일시 중지·삭제)·넘겨받기 때 실행을 허락한 빌드 명령과 외부 빌드 예약·ID가 모두 없으면(자리만 잡고 빌드는 시작 전) 자리를 바로 돌려준다. 외부 빌드 예약만 있으면 `external_build_until`까지 센다. 이미 `waived`인 기록도 종료를 확인할 때 자리를 돌려준다.
   - 판단은 `queue/buildlimit.go` 한 곳에 모은다. 잠금 순서는 앱 행 → 주인 `users` 행이다. 잠근 뒤 사용량과 자리를 새로 읽는다.
@@ -122,3 +122,4 @@ e2e
 - 앱 화면이 `/apps/:name`이 아닌 까닭: `/apps/new`는 GitHub App Setup URL이라 옮길 수 없고, 같은 접두어면 `new`라는 앱을 열 수 없다.
 - 앱 수 상한 1은 운영 설정(`LIFTOFF_USER_APP_LIMIT=1`, liftoff-infra)으로 하고, 사용자 진행 확인 뒤 넣는다.
 - 2. 에이전트 결과의 기존 `result` JSON 안에 코드와 세부값을 담아 `internal/api/agent.go`는 그대로 둔다. CodeBuild는 이전 실패 문구 인코딩을 유지하고 별도 `LIFTOFF_FAILURE_CODE`를 함께 내보낸다. 두 빌더 모두 출력 끝부분을 읽은 직후 가리고, 코드가 없는 이전 결과에는 사용자 세부값을 붙이지 않는다.
+- 4. 접수와 시작이 같은 사용자 잠금·소진 검사를 쓰도록 `internal/store/limits.go`에 모으고, `AppCondition.OwnerID`는 접수 출처를 구분할 때부터 쓴다. `internal/remote/queue.go`에 중단된 외부 빌드 조회를 추가했다. 앱의 에이전트가 끊겨도 회수할 수 있게 앱 차례와 별개로 종료를 확인한다.

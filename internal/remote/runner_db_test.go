@@ -1108,3 +1108,38 @@ func TestSettleHealthFailure(t *testing.T) {
 		t.Fatalf("settled failure = %+v", d)
 	}
 }
+
+func TestTwoRunnersMaintainAppWaitingForBuild(t *testing.T) {
+	f := startRunner(t, func(r *Runner) {})
+	ctx := t.Context()
+	app, owner, first := f.ownerApp()
+	f.eventually("serving", func() bool { return f.servingID(app) == first })
+	q := queue.New(f.st, "server-2")
+	stop, done := f.startServer(&Runner{Queue: q, RestartEnabled: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond, CheckInterval: f.checkInterval})
+	defer func() { stop(); <-done }()
+	f.agent.set(func(a *fakeAgent) { a.hold["busy"] = make(chan struct{}) })
+	busy, err := f.st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: "busy", Branch: "main", Port: 80}, OwnerID: owner, RepoID: 2, InstallationID: 2, FullName: "o/busy"}, "other", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.eventually("other build started", func() bool { return f.agent.building(busy.Last.ID) })
+	pending, _, err := q.RequestRedeploy(ctx, app.ID, first, queue.AppCondition{Name: app.Name, OwnerID: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.eventually("waiting for build slot", func() bool { return f.deployment(pending).ReasonCode == deploy.WaitBuildSlot })
+	name := deploy.ContainerName(app.Name, first)
+	f.agent.set(func(a *fakeAgent) { a.containers[name] = protocol.ContainerStopped })
+	f.eventually("serving container restarted", func() bool {
+		f.agent.mu.Lock()
+		defer f.agent.mu.Unlock()
+		return f.agent.containers[name] == protocol.ContainerRunning
+	})
+	if err := q.TakeDown(ctx, app.ID, "test", owner, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.waitState(app, store.AppDown)
+	if d := f.deployment(pending); d.Status != store.StatusSkipped || d.StartedAt != nil || d.ReasonCode != deploy.TakenDown {
+		t.Fatalf("waiting app = %+v", d)
+	}
+}

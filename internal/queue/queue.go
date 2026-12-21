@@ -65,9 +65,10 @@ var ErrAgentLost = errors.New("queue: the agent that took the command restarted 
 
 // Queue는 배포 기록과 명령을 다룬다. 여러 서버가 같은 DB로 함께 써도 된다.
 type Queue struct {
-	st    *store.Store
-	pool  *pgxpool.Pool
-	owner string
+	Limits store.LimitDefaults
+	st     *store.Store
+	pool   *pgxpool.Pool
+	owner  string
 	// Lease는 작업 차례의 임대 시간이다.
 	Lease time.Duration
 	// CommandSilence는 에이전트가 가져간 명령을 실행 중이라고 알리지 않아도 기다리는 시간이다.
@@ -90,7 +91,7 @@ type Queue struct {
 
 // New는 Queue를 만든다. owner는 이 서버 프로세스를 구별하는 값이며, 앱의 작업 차례를 잡을 때 적는다.
 func New(st *store.Store, owner string) *Queue {
-	return &Queue{pool: st.Pool(), st: st, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
+	return &Queue{Limits: store.DefaultLimits(), pool: st.Pool(), st: st, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
 		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry, Log: slog.Default(),
 		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout}
 }
@@ -254,6 +255,9 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
+	if err := q.releaseInterrupted(ctx, q.pool, 0); err != nil {
+		return err
+	}
 	_, err := q.pool.Exec(ctx, `
 		UPDATE deployments d
 		SET waiting_reason = COALESCE(w.agent_reason, w.wait_reason),
@@ -290,12 +294,12 @@ func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage,
 	defer cancel()
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE deployments
-		SET completed_stage = $3,
+		SET completed_stage = $3,build_finished_at=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_finished_at,$7::timestamptz,now()) END,
 		    image = COALESCE(NULLIF($4, ''), image),
 		    container = COALESCE(NULLIF($5, ''), container),
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(stage), res.Image, containerColumn(res.Containers), res.CommitSHA)
+		job.DeploymentID, job.Generation, string(stage), res.Image, containerColumn(res.Containers), res.CommitSHA, q.st.Now())
 	if err != nil {
 		return err
 	}
@@ -353,6 +357,9 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrLost
+	}
+	if err := q.releaseInterrupted(ctx, tx, job.AppID); err != nil {
+		return err
 	}
 	if res.Outcome == deploy.Succeeded {
 		// 방금 전환했으므로 프록시의 대상은 이 기록의 컨테이너다.
@@ -453,7 +460,10 @@ func (q *Queue) bumpGeneration(ctx context.Context, tx pgx.Tx, appID int64) erro
 		UPDATE commands SET status = 'void', finished_at = coalesce($2::timestamptz, now())
 		WHERE app_id = $1 AND status IN ('pending', 'delivered')
 		  AND generation < (SELECT generation FROM apps WHERE id = $1)`, appID, q.st.Now())
-	return err
+	if err != nil {
+		return err
+	}
+	return q.releaseInterrupted(ctx, tx, appID)
 }
 
 // CommandKind는 에이전트에게 시키는 일의 종류다.

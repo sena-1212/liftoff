@@ -76,7 +76,8 @@ func lockAppRow(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) 
 // AppCondition은 배포를 접수할 때 잠근 앱이 만족해야 하는 조건이다.
 // 이름으로 받은 요청은 그 이름이 여전히 같은 앱 ID를 가리켜야 한다.
 type AppCondition struct {
-	Name string
+	OwnerID int64
+	Name    string
 }
 
 // lockDeployable은 앱 행을 잠그고 배포를 받을 수 있는 앱인지 본다. 일시 중지한 앱이면 ErrTakenDown, 삭제 중이면 ErrDeleting이다.
@@ -88,7 +89,7 @@ func lockDeployable(ctx context.Context, tx pgx.Tx, appID int64, conditions []Ap
 		return lockedApp{}, err
 	}
 	for _, condition := range conditions {
-		if app.name != condition.Name {
+		if app.name != condition.Name || (condition.OwnerID != 0 && (app.ownerID == nil || *app.ownerID != condition.OwnerID)) {
 			return lockedApp{}, store.ErrNotFound
 		}
 	}
@@ -111,7 +112,8 @@ func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64, conditions
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := lockDeployable(ctx, tx, appID, conditions); err != nil {
+	origin, err := q.requestOrigin(ctx, tx, appID, conditions)
+	if err != nil {
 		return 0, false, err
 	}
 	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
@@ -126,8 +128,8 @@ func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64, conditions
 	var paused bool
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO deployments (origin, app_id, commit_sha, kind, status)
-		VALUES ('token', $1, '', 'deploy_latest', 'queued')
-		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID).Scan(&id, &paused); err != nil {
+		VALUES ($2, $1, '', 'deploy_latest', 'queued')
+		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, origin).Scan(&id, &paused); err != nil {
 		return 0, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -353,7 +355,8 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := lockDeployable(ctx, tx, appID, conditions); err != nil {
+	origin, err := q.requestOrigin(ctx, tx, appID, conditions)
+	if err != nil {
 		return 0, false, err
 	}
 	var (
@@ -388,8 +391,8 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 	)
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id,commit_message)
-		VALUES ('token', $1, $2, 'redeploy', 'queued', $3,(select commit_message from deployments where id=$3))
-		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, commitSHA, sourceID).Scan(&id, &paused); err != nil {
+		VALUES ($4, $1, $2, 'redeploy', 'queued', $3,(select commit_message from deployments where id=$3))
+		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, commitSHA, sourceID, origin).Scan(&id, &paused); err != nil {
 		return 0, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
