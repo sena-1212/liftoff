@@ -19,6 +19,7 @@ import {
   commitSummary,
   type DeployBlock,
   deployBlock,
+  formatResetTime,
   formatTime,
   reasonText,
   STATUS,
@@ -65,12 +66,14 @@ function Screen({ me, name }: { me: Me; name: string }) {
         // 같은 이름으로 다시 만든 앱에는 앞 앱에 보낸 요청의 상태를 남기지 않는다.
         <Overview key={app.data.id} app={app.data} me={me} />
       ) : app.data === null ? (
-        <EmptyState
-          title="앱을 찾을 수 없습니다"
-          action={<Button label="앱 목록으로" as={Link} href="/" />}
-        />
+        <div className={css.failure}>
+          <EmptyState
+            title="앱을 찾을 수 없습니다"
+            action={<Button label="앱 목록으로" as={Link} href="/" />}
+          />
+        </div>
       ) : app.errorUpdatedAt > 0 ? (
-        <div role="alert">
+        <div role="alert" className={css.failure}>
           <EmptyState title="앱을 불러오지 못했습니다" action={retry} />
         </div>
       ) : (
@@ -154,7 +157,7 @@ function Overview({ app, me }: { app: Detail; me: Me }) {
           <>
             <dl className={css.rows}>
               <div>
-                <dt>결과</dt>
+                <dt>상태</dt>
                 <dd>
                   <StatusText tone={STATUS[last.status].tone}>
                     {STATUS[last.status].label}
@@ -185,7 +188,7 @@ function Overview({ app, me }: { app: Detail; me: Me }) {
               ) : (
                 <Time label="요청" at={last.created_at} />
               )}
-              {last.finished_at && <Time label="완료" at={last.finished_at} />}
+              {last.finished_at && <Time label="종료" at={last.finished_at} />}
             </dl>
             {reason && <DeploymentReason status={last.status} reason={reason} />}
           </>
@@ -220,7 +223,7 @@ function Blocked({ block, app }: { block: DeployBlock; app: Detail }) {
     <Banner
       status="warning"
       title="이번 달 빌드 시간을 모두 썼습니다"
-      description={`${app.usage ? `${formatTime(app.usage.reset_at)}에 초기화됩니다. ` : ''}그때까지는 배포할 수 없고, 서비스 중인 앱은 계속 응답합니다.`}
+      description={`${app.usage ? `${formatResetTime(app.usage.reset_at)}에 초기화됩니다. ` : ''}그때까지는 배포할 수 없고, 서비스 중인 앱은 계속 응답합니다.`}
     />
   );
 }

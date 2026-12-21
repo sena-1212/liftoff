@@ -10,6 +10,11 @@
   margin-block: var(--spacing-3);
 }
 
+/* 제목 바로 아래에 붙지 않게 띄운다. */
+.failure {
+  margin-top: var(--spacing-6);
+}
+
 .summary {
   display: flex;
   flex-wrap: wrap;

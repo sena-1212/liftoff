@@ -23,7 +23,7 @@ import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
-import { formatTime, isExhausted } from '../deploymentText';
+import { formatResetTime, isExhausted } from '../deploymentText';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import { appsQuery, installationsQuery, meQuery, repositoriesQuery } from '../queries';
 import css from './NewApp.module.css';
@@ -102,7 +102,7 @@ function Source({ me }: { me: Me }) {
             <Banner
               status="warning"
               title="이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다"
-              description={`${formatTime(usage.reset_at)}에 초기화됩니다.`}
+              description={`${formatResetTime(usage.reset_at)}에 초기화됩니다.`}
               endContent={<Button label="앱 목록으로" size="sm" as={Link} href="/" />}
             />
           </div>
@@ -487,7 +487,7 @@ function explainCreate(
       const at = error instanceof ApiError ? error.retryAt : undefined;
       return {
         title: '이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다',
-        description: at && `${formatTime(at.toISOString())}에 초기화됩니다.`,
+        description: at && `${formatResetTime(at.toISOString())}에 초기화됩니다.`,
       };
     }
     case 'repository_not_found':

@@ -43,6 +43,17 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', {
 
 export const formatTime = (iso: string): string => dateTime.format(new Date(iso));
 
+// 초기화 시각은 자정이라, "오전 12:00"으로 헷갈리지 않게 24시간제로 보인다.
+const resetTime = new Intl.DateTimeFormat('ko-KR', {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+export const formatResetTime = (iso: string): string => resetTime.format(new Date(iso));
+
 const MESSAGE_LIMIT = 72;
 
 /** 커밋 메시지의 첫 줄. 길면 잘라 …를 붙인다. 이모지가 반으로 잘리지 않게 글자 단위로 센다. */
@@ -101,11 +112,14 @@ interface Source {
 }
 
 const exhaustedNotice = (resetAt: string) =>
-  `${formatTime(resetAt)}에 초기화됩니다. 건너뛴 배포는 자동으로 다시 시작되지 않습니다.`;
+  `${formatResetTime(resetAt)}에 초기화됩니다. 건너뛴 배포는 자동으로 다시 시작되지 않습니다.`;
 
-/** 같은 커밋을 다시 배포하라는 안내. 지금 누를 수 있는 것만 말한다. */
+const REDEPLOY = '‘마지막 배포’ 오른쪽의 ⋯ 버튼에서 ‘다시 배포’를 눌러 주세요.';
+
+/** 다시 배포하라는 안내. 지금 누를 수 있는 것만 말한다. 커밋 없이 끝난 배포는 최신 커밋을 권한다. */
 function retry(context: ReasonContext | undefined): string | undefined {
-  if (context?.canRedeploy) return '잠시 후 마지막 배포 메뉴에서 ‘다시 배포’를 눌러 주세요.';
+  if (context?.canRedeploy) return `잠시 후 ${REDEPLOY}`;
+  if (context?.canDeployLatest) return '잠시 후 ‘최신 커밋 배포’를 눌러 주세요.';
   if (context?.block === 'exhausted') return '빌드 시간이 초기화된 뒤 다시 배포해 주세요.';
   return undefined;
 }
@@ -130,12 +144,12 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
     output: detail.output,
   }),
   build_timeout: ({ detail }) => ({
-    title: '빌드 제한 시간을 넘었습니다',
+    title: '빌드 제한 시간을 초과했습니다',
     body: `${
       detail.timeout_seconds
         ? `빌드는 ${duration(detail.timeout_seconds)} 안에 끝나야 합니다. `
         : ''
-    }Dockerfile의 빌드 단계를 줄인 뒤 push해 주세요.`,
+    }빌드 시간이 줄도록 Dockerfile을 고친 뒤 push해 주세요.`,
   }),
   start_failed: () => ({
     title: '컨테이너를 시작하지 못했습니다',
@@ -153,9 +167,9 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
             ? undefined
             : '앱은 아직 서비스되지 않습니다.',
     checks: [
-      `앱이 PORT 환경 변수의 포트(${detail.port ?? app.port})에서 0.0.0.0으로 요청을 받는지`,
+      `앱이 0.0.0.0의 ${detail.port ?? app.port} 포트(PORT 환경 변수)에서 요청을 받는지`,
       `준비 확인 경로(${detail.path ?? app.health_path})가 2xx로 응답하는지`,
-      '앱이 시작하다가 멈추지 않는지',
+      '앱이 시작 중에 종료되지 않는지',
     ],
   }),
   branch_missing: ({ app }) => ({
@@ -182,29 +196,30 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
     const resetAt = detail.reset_at ?? context?.usage?.reset_at;
     // 다음 달이 되어 시간이 다시 생겼으면 지난 초기화 시각 대신 할 일을 말한다.
     return {
-      title: '한 달 빌드 시간을 모두 썼습니다',
-      body: context?.canRedeploy ? retry(context) : resetAt && exhaustedNotice(resetAt),
+      title: '빌드 시간이 없어 배포하지 않았습니다',
+      body:
+        context?.canRedeploy || context?.canDeployLatest
+          ? retry(context)
+          : resetAt && exhaustedNotice(resetAt),
     };
   },
   taken_down: () => ({ title: '앱이 일시 중지되어 배포하지 않았습니다' }),
   deleting: () => ({ title: '앱을 삭제하고 있어 배포하지 않았습니다' }),
-  superseded: () => ({ title: '더 새로운 배포 요청이 있어 건너뛰었습니다' }),
+  superseded: () => ({ title: '새 배포 요청이 있어 건너뛰었습니다' }),
   already_serving: ({ context }) => ({
     title: '이미 서비스 중인 커밋입니다',
-    body: context?.canRedeploy
-      ? '같은 커밋을 다시 빌드하려면 마지막 배포 메뉴에서 ‘다시 배포’를 눌러 주세요.'
-      : undefined,
+    body: context?.canRedeploy ? `같은 커밋을 다시 빌드하려면 ${REDEPLOY}` : undefined,
   }),
   auto_deploy_paused: ({ context }) => {
-    const resume = '자동 배포는 운영팀이 다시 켜야 합니다.';
+    const resume = '자동 배포를 다시 켜려면 관리자에게 문의해 주세요.';
     const now =
       context?.block === 'exhausted' && context.usage
-        ? `한 달 빌드 시간을 모두 썼습니다. ${formatTime(context.usage.reset_at)}에 초기화됩니다.`
+        ? `이번 달 빌드 시간을 모두 썼습니다. ${formatResetTime(context.usage.reset_at)}에 초기화됩니다.`
         : context?.canDeployLatest
           ? '‘최신 커밋 배포’로 지금 배포할 수 있습니다.'
           : undefined;
     return {
-      title: '자동 배포가 멈춰 있어 건너뛰었습니다',
+      title: '자동 배포가 중지되어 건너뛰었습니다',
       body: now ? `${now} ${resume}` : resume,
     };
   },
@@ -218,11 +233,11 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
     body: '빌드가 끝나면 자동으로 시작합니다.',
   }),
   wait_liftoff: () => ({
-    title: 'Liftoff 쪽 문제로 기다리는 중입니다',
-    body: '문제가 해결되면 자동으로 이어집니다.',
+    title: 'Liftoff 서버 문제로 대기 중입니다',
+    body: '해결되면 자동으로 진행됩니다.',
   }),
   liftoff: ({ context }) => ({
-    title: 'Liftoff 쪽 문제로 배포하지 못했습니다',
+    title: 'Liftoff 서버 문제로 배포하지 못했습니다',
     body: retry(context),
   }),
 };

@@ -2013,7 +2013,7 @@ describe('앱 목록', () => {
     expect(failed.getByText('develop')).toBeTruthy();
     expect(failed.getByText('서비스 전')).toBeTruthy();
     expect(failed.getByText('실패')).toBeTruthy();
-    expect(failed.getByText('Liftoff 쪽 문제로 배포하지 못했습니다')).toBeTruthy();
+    expect(failed.getByText('Liftoff 서버 문제로 배포하지 못했습니다')).toBeTruthy();
 
     expect(screen.getByText('2 / 3개 사용 중')).toBeTruthy();
     expect(
@@ -2810,6 +2810,15 @@ const shownTime = (iso: string) =>
     hour: 'numeric',
     minute: '2-digit',
   });
+/** 화면에 보이는 초기화 시각 표기. 24시간제다. */
+const shownResetTime = (iso: string) =>
+  new Date(iso).toLocaleString('ko-KR', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
 /** 시계를 직접 흘려 보낸다. */
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const section = async (name: string) => within(await screen.findByRole('region', { name }));
@@ -2971,6 +2980,8 @@ describe('앱 화면', () => {
     expect(last.getByText('배포한 커밋')).toBeTruthy();
     expect(last.getByText(shownTime('2026-12-18T02:00:00Z'))).toBeTruthy();
     expect(last.getByText(shownTime('2026-12-18T02:03:00Z'))).toBeTruthy();
+    expect(last.getByText('상태')).toBeTruthy();
+    expect(last.getByText('종료')).toBeTruthy();
   });
 
   test('커밋이 정해지기 전이면 "커밋 정하는 중"이 보인다', async () => {
@@ -3061,7 +3072,7 @@ describe('앱 화면', () => {
     const usage = async () => {
       const shown = await section('이번 달 빌드 시간');
       expect(shown.getByText('37분 / 300분')).toBeTruthy();
-      expect(shown.getByText(`${shownTime(RESET_AT)}에 초기화됩니다.`)).toBeTruthy();
+      expect(shown.getByText(`${shownResetTime(RESET_AT)}에 초기화됩니다.`)).toBeTruthy();
     };
     await usage();
     await act(() => router.navigate('/app/my-app'));
@@ -3094,7 +3105,7 @@ describe('배포 결과의 이유', () => {
       'failed',
       'build_timeout',
       { timeout_seconds: 900 },
-      '빌드 제한 시간을 넘었습니다',
+      '빌드 제한 시간을 초과했습니다',
       [/15분 안에 끝나야 합니다/],
     ],
     [
@@ -3123,21 +3134,21 @@ describe('배포 결과의 이유', () => {
     ],
     ['skipped', 'taken_down', undefined, '앱이 일시 중지되어 배포하지 않았습니다', []],
     ['canceled', 'deleting', undefined, '앱을 삭제하고 있어 배포하지 않았습니다', []],
-    ['skipped', 'superseded', undefined, '더 새로운 배포 요청이 있어 건너뛰었습니다', []],
+    ['skipped', 'superseded', undefined, '새 배포 요청이 있어 건너뛰었습니다', []],
     ['skipped', 'already_serving', undefined, '이미 서비스 중인 커밋입니다', [/다시 빌드하려면/]],
     ['canceled', 'rollback_superseded', undefined, '롤백 요청이 있어 이 배포를 취소했습니다', []],
     [
       'skipped',
       'build_minutes_exhausted',
       { reset_at: '2026-12-31T15:00:00Z' },
-      '한 달 빌드 시간을 모두 썼습니다',
+      '빌드 시간이 없어 배포하지 않았습니다',
       [],
     ],
     ['queued', 'wait_github', undefined, 'GitHub 확인을 기다리는 중입니다', []],
     ['queued', 'wait_build_slot', undefined, '다른 앱의 빌드가 끝나기를 기다리는 중입니다', []],
-    ['queued', 'wait_liftoff', undefined, 'Liftoff 쪽 문제로 기다리는 중입니다', []],
-    ['verifying', 'liftoff', undefined, 'Liftoff 쪽 문제로 기다리는 중입니다', []],
-    ['verifying', 'something_new', undefined, 'Liftoff 쪽 문제로 기다리는 중입니다', []],
+    ['queued', 'wait_liftoff', undefined, 'Liftoff 서버 문제로 대기 중입니다', []],
+    ['verifying', 'liftoff', undefined, 'Liftoff 서버 문제로 대기 중입니다', []],
+    ['verifying', 'something_new', undefined, 'Liftoff 서버 문제로 대기 중입니다', []],
   ] as const)(
     '%s의 %s는 목록과 앱 화면에 같은 요약으로 보인다',
     async (state, code, detail, title, more) => {
@@ -3170,7 +3181,7 @@ describe('배포 결과의 이유', () => {
         }),
       });
       const last = await lastSection();
-      expect(last.getByText('Liftoff 쪽 문제로 배포하지 못했습니다')).toBeTruthy();
+      expect(last.getByText('Liftoff 서버 문제로 배포하지 못했습니다')).toBeTruthy();
       expect(last.getByText(/‘다시 배포’를 눌러/)).toBeTruthy();
       expect(last.queryByText(/10\.0\.0\.1|9999|PORT|빌드 출력|registry/)).toBeNull();
     },
@@ -3191,17 +3202,17 @@ describe('배포 결과의 이유', () => {
         last_deployment: failed('health_failed', { port: 3000, path: '/ready' }),
       });
       const last = await lastSection();
-      expect(last.getByText(/PORT 환경 변수의 포트\(3000\)에서 0\.0\.0\.0/)).toBeTruthy();
+      expect(last.getByText(/0\.0\.0\.0의 3000 포트\(PORT 환경 변수\)에서/)).toBeTruthy();
       expect(last.getByText(/준비 확인 경로\(\/ready\)가 2xx/)).toBeTruthy();
-      expect(last.getByText(/시작하다가 멈추지 않는지/)).toBeTruthy();
+      expect(last.getByText(/시작 중에 종료되지 않는지/)).toBeTruthy();
       expect(last.getByText(shown)).toBeTruthy();
     },
   );
 
   const paused = () => deployment({ status: 'skipped', reason: { code: 'auto_deploy_paused' } });
-  const RESUME = '자동 배포는 운영팀이 다시 켜야 합니다.';
+  const RESUME = '자동 배포를 다시 켜려면 관리자에게 문의해 주세요.';
 
-  test('자동 배포가 멈춰 건너뛴 push에는 최신 커밋 배포와 운영팀 안내가 보인다', async () => {
+  test('자동 배포가 멈춰 건너뛴 push에는 최신 커밋 배포와 관리자 문의 안내가 보인다', async () => {
     openApp({ last_deployment: paused() });
     expect(
       (await lastSection()).getByText(`‘최신 커밋 배포’로 지금 배포할 수 있습니다. ${RESUME}`),
@@ -3222,7 +3233,7 @@ describe('배포 결과의 이유', () => {
     const last = await lastSection();
     expect(
       last.getByText(
-        `한 달 빌드 시간을 모두 썼습니다. ${shownTime(RESET_AT)}에 초기화됩니다. ${RESUME}`,
+        `이번 달 빌드 시간을 모두 썼습니다. ${shownResetTime(RESET_AT)}에 초기화됩니다. ${RESUME}`,
       ),
     ).toBeTruthy();
     expect(last.queryByText(/최신 커밋 배포’로/)).toBeNull();
@@ -3320,7 +3331,7 @@ describe('배포 요청', () => {
   });
 
   test.each([
-    [409, 'rollback_unfinished', '앞선 롤백이 아직 끝나지 않았습니다. 끝난 뒤 다시 해 주세요.'],
+    [409, 'rollback_unfinished', '이전 롤백이 아직 진행 중입니다. 끝난 뒤 다시 시도해 주세요.'],
     [409, 'not_redeployable', '이 배포는 다시 배포할 수 없습니다.'],
     [409, 'app_taken_down', '관리자가 앱을 일시 중지해 배포할 수 없습니다.'],
     [409, 'app_deleting', '삭제 중인 앱은 배포할 수 없습니다.'],
@@ -3345,7 +3356,7 @@ describe('배포 요청', () => {
     // 화면을 연 뒤에 시간이 다 쓰였다.
     exhaust();
     await click('최신 커밋 배포');
-    await screen.findByText(/^한 달 빌드 시간을 모두 썼습니다\. .+에 초기화됩니다\.$/);
+    await screen.findByText(/^이번 달 빌드 시간을 모두 썼습니다\. .+에 초기화됩니다\.$/);
     await screen.findByText('이번 달 빌드 시간을 모두 썼습니다');
     expect(latestButton()).toBeNull();
     expect(redeployMenu()).toBeNull();
@@ -3356,7 +3367,7 @@ describe('배포 요청', () => {
     openApp();
     await screen.findByText('이번 달 빌드 시간을 모두 썼습니다');
     expect(
-      screen.getByText(new RegExp(`^${shownTime(RESET_AT)}에 초기화됩니다\\. 그때까지`)),
+      screen.getByText(new RegExp(`^${shownResetTime(RESET_AT)}에 초기화됩니다\\. 그때까지`)),
     ).toBeTruthy();
     expect(latestButton()).toBeNull();
     expect(redeployMenu()).toBeNull();
@@ -3370,7 +3381,7 @@ describe('배포 요청', () => {
     };
     open('/apps/new');
     await screen.findByText('이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다');
-    expect(screen.getByText(`${shownTime(RESET_AT)}에 초기화됩니다.`)).toBeTruthy();
+    expect(screen.getByText(`${shownResetTime(RESET_AT)}에 초기화됩니다.`)).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('button', { name: '배포하기' })).toBeNull();
   });
@@ -3389,5 +3400,143 @@ describe('배포 요청', () => {
     await screen.findByText('이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다');
     expect(server.apps).toEqual([]);
     expect(screen.queryByRole('button', { name: '배포하기' })).toBeNull();
+  });
+});
+
+describe('화면 검토 뒤 고친 것', () => {
+  beforeEach(() => {
+    server.me = me('approved');
+  });
+
+  /** 배너의 제목 아래에 덧붙는 영역. 내용이 없으면 빈 상자만 남으므로 없어야 한다. */
+  const extra = () => document.querySelector('.astryx-banner-content');
+
+  test.each([
+    ['대기', deployment({ status: 'queued', reason: { code: 'wait_build_slot' } })],
+    ['건너뜀', deployment({ status: 'skipped', reason: { code: 'superseded' } })],
+    ['Liftoff 문제', deployment({ status: 'failed', reason: { code: 'liftoff' } })],
+    ['출력이 빈 빌드 실패', failed('build_failed', { output: '' })],
+  ])('%s 안내에는 덧붙일 것이 없으면 빈 상자를 두지 않는다', async (_, last) => {
+    openApp({ last_deployment: last });
+    await lastSection();
+    expect(extra()).toBeNull();
+  });
+
+  test.each([
+    ['확인할 것', failed('health_failed')],
+    ['빌드 출력', failed('build_failed', { output: 'npm error' })],
+  ])('%s은 제목 아래에 보인다', async (_, last) => {
+    openApp({ last_deployment: last });
+    await lastSection();
+    expect(extra()?.textContent).toMatch(/확인해 주세요|npm error/);
+  });
+
+  test('서비스 상태를 확인하는 중인 앱은 목록과 앱 화면에 "상태 확인 중"으로 보인다', async () => {
+    server.apps = [
+      app('my-app', 'haneul-dev/my-app', 'main', { serving: false, service_state: 'checking' }),
+    ];
+    const router = open();
+    const card = within(await screen.findByRole('article', { name: 'my-app' }));
+    expect(card.getByText('상태 확인 중')).toBeTruthy();
+    expect(card.queryByText('서비스 전')).toBeNull();
+    await act(() => router.navigate('/app/my-app'));
+    await lastSection();
+    expect(screen.getByText('상태 확인 중')).toBeTruthy();
+    expect(screen.queryByText('서비스 전')).toBeNull();
+  });
+
+  const unresolved = (code: string) =>
+    deployment({
+      status: 'failed',
+      commit_sha: '',
+      commit_message: '',
+      reason: { code },
+      redeployable: false,
+    });
+
+  test.each(['liftoff', 'github_unavailable'])(
+    '커밋 없이 끝난 %s 실패는 최신 커밋 배포를 권한다',
+    async (code) => {
+      openApp({ last_deployment: unresolved(code) });
+      const last = await lastSection();
+      expect(last.getByText('잠시 후 ‘최신 커밋 배포’를 눌러 주세요.')).toBeTruthy();
+      expect(redeployMenu()).toBeNull();
+    },
+  );
+
+  test('최신 커밋 배포를 쓸 수 없으면 권하지 않는다', async () => {
+    server.deployLatestEnabled = false;
+    openApp({ last_deployment: unresolved('liftoff') });
+    const last = await lastSection();
+    expect(last.getByText('Liftoff 서버 문제로 배포하지 못했습니다')).toBeTruthy();
+    expect(last.queryByText(/눌러 주세요/)).toBeNull();
+  });
+
+  test('초기화 시각은 목록·앱 화면·만들기 화면에서 24시간제로 보인다', async () => {
+    exhaust();
+    server.apps = [app('my-app', 'haneul-dev/my-app')];
+    const router = open();
+    const shown = async () => {
+      const texts = await screen.findAllByText(/에 초기화됩니다/);
+      for (const each of texts) {
+        expect(each.textContent).toMatch(/\d+월 \d+일 \d{2}:\d{2}에 초기화됩니다/);
+        expect(each.textContent).not.toMatch(/오전|오후/);
+      }
+    };
+    await screen.findByRole('article', { name: 'my-app' });
+    await shown();
+    await act(() => router.navigate('/app/my-app'));
+    await lastSection();
+    await shown();
+    await act(() => router.navigate('/apps/new'));
+    await screen.findByText('이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다');
+    await shown();
+  });
+
+  const openList = async () => {
+    server.apps = [
+      app('my-app', 'haneul-dev/my-app', 'main', {
+        access: {
+          lost: true,
+          reason: 'repository_removed',
+          reconnect_url: 'https://github.com/settings/installations/7',
+        },
+      }),
+    ];
+    const router = open();
+    const card = within(await screen.findByRole('article', { name: 'my-app' }));
+    return { router, card };
+  };
+
+  test.each(['마지막 배포', 'main', '서비스 중'])(
+    '앱 카드의 "%s"처럼 빈 곳을 눌러도 앱 화면으로 간다',
+    async (text) => {
+      const { router, card } = await openList();
+      fireEvent.click(card.getByText(text));
+      await heading('my-app');
+      expect(router.state.location.pathname).toBe('/app/my-app');
+    },
+  );
+
+  test('카드 안의 다른 링크·버튼·메뉴·삭제창은 앱 화면으로 가지 않고 그대로 동작한다', async () => {
+    const { router, card } = await openList();
+    for (const name of [/^my-app\.apps\.example/, /^haneul-dev\/my-app/, '다시 연결']) {
+      const link = card.getByRole('link', { name });
+      // jsdom은 페이지 이동을 하지 못한다.
+      link.addEventListener('click', (event) => event.preventDefault());
+      fireEvent.click(link);
+    }
+    await click('my-app 메뉴');
+    fireEvent.click(await screen.findByRole('menuitem', { name: '앱 삭제' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByText(/되돌릴 수 없습니다/));
+    expect(router.state.location.pathname).toBe('/');
+  });
+
+  test('카드의 글자를 선택하는 중에는 앱 화면으로 가지 않는다', async () => {
+    const { router, card } = await openList();
+    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'main' } as Selection);
+    fireEvent.click(card.getByText('main'));
+    expect(router.state.location.pathname).toBe('/');
   });
 });

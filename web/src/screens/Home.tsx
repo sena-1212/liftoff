@@ -4,8 +4,8 @@ import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useQuery } from '@tanstack/react-query';
-import { lazy, type RefObject, Suspense, useState } from 'react';
-import { Link } from 'react-router';
+import { lazy, type MouseEvent, type RefObject, Suspense, useState } from 'react';
+import { Link, useNavigate } from 'react-router';
 import type { App, Me, Usage } from '../api';
 import { AppExample } from '../components/AppExample';
 import { AppFrame } from '../components/AppFrame';
@@ -211,8 +211,19 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
   const deployment = last && STATUS[last.status];
   const reason = last && reasonText(app, last);
   const host = app.url.replace(/^https?:\/\//, '');
+  const navigate = useNavigate();
+  // 카드의 빈 곳을 눌러도 앱 화면으로 간다. 카드 안의 링크·버튼·대화상자와 글자 선택은 그대로 둔다.
+  const openApp = ({ target, currentTarget, metaKey, ctrlKey, shiftKey }: MouseEvent) => {
+    if (metaKey || ctrlKey || shiftKey || window.getSelection()?.toString()) return;
+    // 메뉴처럼 카드 밖에 그린 것에서 올라온 클릭은 카드를 누른 것이 아니다.
+    if (!(target instanceof Element) || !currentTarget.contains(target)) return;
+    const control = target.closest('a, button, dialog, [role="menu"], [popover]');
+    if (control && currentTarget.contains(control)) return;
+    navigate(`/app/${app.name}`);
+  };
   return (
-    <article className={css.card} aria-labelledby={`app-${app.name}`}>
+    // biome-ignore lint/a11y/useKeyWithClickEvents: 키보드로는 앱 이름 링크로 간다.
+    <article className={css.card} aria-labelledby={`app-${app.name}`} onClick={openApp}>
       <div className={css.head}>
         <span className={css.mark}>
           <Icon name="app" />

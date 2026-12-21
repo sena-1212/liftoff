@@ -254,6 +254,15 @@
   text-decoration: underline;
 }
 
+/* 카드 전체를 누를 수 있다. 불러오는 동안의 자리 표시 카드는 누를 것이 없다. */
+article.card {
+  cursor: pointer;
+}
+
+article.card:hover {
+  border-color: var(--lift-icon);
+}
+
 .result {
   display: inline-flex;
   flex-wrap: wrap;
