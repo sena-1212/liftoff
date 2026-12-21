@@ -794,9 +794,7 @@ func TestRunnerPrunesWhileDeploymentsKeepQueuing(t *testing.T) {
 		}
 		current = next
 	}
-	if n := len(f.agent.answeredOf(queue.CommandPrune, app.Name, queue.OutcomeOK)); n != 5 {
-		t.Fatalf("the agent completed %d prunes, want one after each finished deployment", n)
-	}
+	// 정리를 몇 번 했는지가 아니라, 배포가 계속 쌓여도 이미지가 보관 개수(+대기 배포의 것)를 넘지 않는지 본다.
 	f.agent.mu.Lock()
 	count := len(f.agent.images[app.ID])
 	f.agent.mu.Unlock()

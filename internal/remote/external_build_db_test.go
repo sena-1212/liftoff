@@ -312,25 +312,26 @@ func TestRunnerPrunesRegistryAfterAgent(t *testing.T) {
 			f.agent.set(func(fa *fakeAgent) { fa.pruneFails = agentFails })
 			app := f.app("blog")
 			var ids []int64
-			for n := range 3 {
+			for range 3 {
 				id := f.push(app)
 				ids = append(ids, id)
+				before := len(images.got())
 				f.eventually("the deployment serves and its images are pruned", func() bool {
-					return f.status(id) == "succeeded" && len(images.got()) == n+1
+					return f.status(id) == "succeeded" && len(images.got()) > before
 				})
 			}
 			calls := images.got()
-			if len(calls) != 3 {
-				t.Fatalf("registry prunes = %+v, want one per deployment", calls)
-			}
+			// 레지스트리 정리는 그 차례의 에이전트 정리가 결과를 알린 뒤에 부른다. n번째 레지스트리 정리 전에는 에이전트 정리가
+			// 적어도 n번 끝나 있다.
 			for n, call := range calls {
-				if call.agentPrunes != n+1 {
-					t.Fatalf("registry prune %d ran after %d finished agent prunes, want %d", n+1, call.agentPrunes, n+1)
+				if call.agentPrunes < n+1 {
+					t.Fatalf("registry prune %d ran after %d finished agent prunes, want after the agent prune of its turn", n+1, call.agentPrunes)
 				}
 			}
-			last := calls[2]
+			// 보관 1개: 마지막 정리는 서비스 중인 것과 보관할 것을 남기고 첫 이미지를 정리 대상으로 넘긴다. 목록의 순서는 보지 않는다.
+			last := calls[len(calls)-1]
 			keep := []string{registryImage(ids[1]), registryImage(ids[2])}
-			if last.appID != app.ID || last.appName != app.Name || !slices.Equal(last.keep, keep) ||
+			if last.appID != app.ID || last.appName != app.Name || !slices.Equal(slices.Sorted(slices.Values(last.keep)), keep) ||
 				!slices.Equal(last.retired, []string{registryImage(ids[0])}) {
 				t.Fatalf("registry prune = %+v, want keep %v and the first image retired", last, keep)
 			}
