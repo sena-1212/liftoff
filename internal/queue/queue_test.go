@@ -172,8 +172,8 @@ func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
 	if err := f.q.Finish(ctx, *job1, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:img1", Containers: []string{"liftoff-blog-1"}}); err != nil {
 		t.Fatal(err)
 	}
-	app, _ := f.st.AppByName(ctx, "blog")
-	if app.ServingDeploymentID == nil || *app.ServingDeploymentID != first.ID {
+	app, err := f.st.AppByName(ctx, "blog")
+	if err != nil || app.ServingDeploymentID == nil || *app.ServingDeploymentID != first.ID {
 		t.Fatalf("serving deployment = %v, want %d", app.ServingDeploymentID, first.ID)
 	}
 	// 결과를 기록했어도 작업 차례를 놓기 전에는 다음 기록을 가져갈 수 없고, 정리용 삭제 명령은 만들 수 있다.
@@ -201,22 +201,28 @@ func TestClaimRunsOneDeploymentPerAppInOrder(t *testing.T) {
 	if err := f.q.Finish(ctx, *job3, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Reason: "Dockerfile not found"}); err != nil {
 		t.Fatal(err)
 	}
-	app, _ = f.st.AppByName(ctx, "blog")
-	if *app.ServingDeploymentID != first.ID {
-		t.Fatalf("serving deployment changed to %d after a failure", *app.ServingDeploymentID)
+	app, err = f.st.AppByName(ctx, "blog")
+	if err != nil || app.ServingDeploymentID == nil || *app.ServingDeploymentID != first.ID {
+		t.Fatalf("serving deployment after a failure = %v, %v; want %d", app.ServingDeploymentID, err, first.ID)
 	}
-	list, _ := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	list, err := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("deployments of blog = %+v, %v; want the failed record %d first", list, err, job3.DeploymentID)
+	}
 	if list[0].Status != store.StatusFailed || list[0].FailureStage == nil || *list[0].FailureStage != "build" ||
 		list[0].FailureReason == nil || *list[0].FailureReason != "Dockerfile not found" {
 		t.Fatalf("failed record = %+v", list[0])
 	}
 }
 
-// 여러 서버가 각자 연결로 동시에 차례를 잡고 시작해도(운영 경로인 ClaimTurn+StartNext) 한 기록은 한 번만,
-// 한 앱에서는 한 번에 하나만 실행된다.
+// 여러 서버가 각자 연결로 동시에 차례를 잡고 시작해도(운영 경로인 ClaimTurn+StartNext) 한 기록은 한 번만 실행된다.
+// 시계를 고정해 임대와 에이전트 연결이 실행 시간과 상관없이 유지되고, 작업자는 모든 기록이 끝나면 멈춘다.
+// 한 앱에서 겹쳐 시작하지 않는다는 보장은 TestRunningDeploymentBlocksOtherServers가 순서를 고정해 확인한다.
+// 여기의 겹침 검사는 실행이 실제로 겹쳐 보일 때만 잡는 보조 검사다.
 func TestClaimConcurrently(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
+	f := newTimedFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // 멈춤 방지
+	defer cancel()
 	const apps, perApp, workers = 4, 5, 8
 	for i := 0; i < apps; i++ {
 		app := f.app(fmt.Sprintf("app-%d", i))
@@ -230,6 +236,7 @@ func TestClaimConcurrently(t *testing.T) {
 		running  = map[int64]int64{} // 앱 ID → 실행 중인 기록
 		executed = map[int64]int{}
 		overlap  atomic.Int32
+		done     atomic.Int32
 		wg       sync.WaitGroup
 	)
 	for w := 0; w < workers; w++ {
@@ -237,15 +244,17 @@ func TestClaimConcurrently(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			idle := 0
-			for idle < 20 {
+			for done.Load() < apps*perApp {
+				if ctx.Err() != nil {
+					t.Errorf("%d of %d deployments finished before the deadline", done.Load(), apps*perApp)
+					return
+				}
 				turn, err := q.ClaimTurn(ctx, workOnly)
 				if err != nil {
 					t.Errorf("ClaimTurn: %v", err)
 					return
 				}
 				if turn == nil {
-					idle++
 					continue
 				}
 				job, err := q.StartNext(ctx, *turn)
@@ -253,7 +262,6 @@ func TestClaimConcurrently(t *testing.T) {
 					t.Errorf("StartNext in a work turn = %+v, %v; want a job", job, err)
 					return
 				}
-				idle = 0
 				mu.Lock()
 				if _, busy := running[job.AppID]; busy {
 					overlap.Add(1)
@@ -273,6 +281,7 @@ func TestClaimConcurrently(t *testing.T) {
 					t.Errorf("ReleaseTurn: %v", err)
 					return
 				}
+				done.Add(1)
 			}
 		}()
 	}
@@ -288,6 +297,66 @@ func TestClaimConcurrently(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("deployment %d executed %d times", id, n)
 		}
+	}
+}
+
+// 한 서버가 앱의 기록을 실행하는 동안에는 다른 서버들이 함께 차례를 잡아도 그 앱의 다음 기록을 시작하지 못한다.
+// 결과를 적고 차례를 놓은 뒤에는 그 가운데 한 서버만 다음 기록을 시작한다.
+func TestRunningDeploymentBlocksOtherServers(t *testing.T) {
+	f := newTimedFixture(t)
+	ctx := context.Background()
+	blog := f.app("blog")
+	first := f.push(blog)
+	job := f.claim()
+	if job == nil || job.DeploymentID != first.ID {
+		t.Fatalf("claim = %+v, want deployment %d", job, first.ID)
+	}
+	second := f.push(blog).ID // 실행 중에 온 push는 대기한다
+	others := make([]*queue.Queue, 4)
+	for i := range others {
+		others[i] = queue.New(f.st, fmt.Sprintf("server-%d", i+2))
+	}
+	// startAll은 다른 서버들이 함께 출발해 차례를 잡고 시작한 기록을 돌려준다.
+	startAll := func() []*queue.Job {
+		t.Helper()
+		var (
+			mu      sync.Mutex
+			started []*queue.Job
+			wg      sync.WaitGroup
+		)
+		begin := make(chan struct{})
+		for _, q := range others {
+			wg.Go(func() {
+				<-begin
+				job, err := startWork(ctx, q)
+				if err != nil {
+					t.Errorf("start on another server: %v", err)
+					return
+				}
+				if job != nil {
+					mu.Lock()
+					started = append(started, job)
+					mu.Unlock()
+				}
+			})
+		}
+		close(begin)
+		wg.Wait()
+		return started
+	}
+
+	if got := startAll(); len(got) != 0 {
+		t.Fatalf("other servers started %+v while deployment %d of the app was running", got[0], first.ID)
+	}
+	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.Release(ctx, *job); err != nil {
+		t.Fatal(err)
+	}
+	got := startAll()
+	if len(got) != 1 || got[0].DeploymentID != second {
+		t.Fatalf("after the first deployment finished, other servers started %d deployments (%+v); want only %d", len(got), got, second)
 	}
 }
 
@@ -344,8 +413,8 @@ func TestCommandLifecycle(t *testing.T) {
 	if err != nil || len(delivered) != 1 || delivered[0].ID != id || delivered[0].Kind != queue.CommandStart {
 		t.Fatalf("poll = %+v, %v", delivered, err)
 	}
-	if again, _ := f.q.Poll(ctx, machine, "agent-1", []string{id}, nil); len(again) != 0 {
-		t.Fatalf("command delivered twice: %+v", again)
+	if again, err := f.q.Poll(ctx, machine, "agent-1", []string{id}, nil); err != nil || len(again) != 0 {
+		t.Fatalf("poll after reporting the command = %+v, %v; want no commands", again, err)
 	}
 
 	granted, err := f.q.Grant(ctx, machine, id, "agent-1", "", nil)
@@ -353,12 +422,12 @@ func TestCommandLifecycle(t *testing.T) {
 		t.Fatalf("grant = %v, %v", granted, err)
 	}
 	// 허락 응답이 유실돼 다시 물으면 같은 답을 받는다.
-	if granted, _ := f.q.Grant(ctx, machine, id, "agent-1", "", nil); !granted {
-		t.Fatal("repeated grant request was refused")
+	if granted, err := f.q.Grant(ctx, machine, id, "agent-1", "", nil); err != nil || !granted {
+		t.Fatalf("repeated grant = %v, %v; want granted", granted, err)
 	}
 	// 재시작한(다른 인스턴스의) 에이전트는 허락받지 못한다.
-	if granted, _ := f.q.Grant(ctx, machine, id, "agent-2", "", nil); granted {
-		t.Fatal("another agent instance was granted")
+	if granted, err := f.q.Grant(ctx, machine, id, "agent-2", "", nil); err != nil || granted {
+		t.Fatalf("grant to another agent instance = %v, %v; want refused", granted, err)
 	}
 
 	result := json.RawMessage(`{"ok":true}`)
@@ -371,8 +440,12 @@ func TestCommandLifecycle(t *testing.T) {
 		}
 	}
 	cmd, err := f.q.WaitCommand(ctx, id)
-	if err != nil || cmd.Status != queue.CommandFinished || cmd.Outcome != queue.OutcomeOK || string(cmd.Result) != `{"ok": true}` {
+	if err != nil || cmd.Status != queue.CommandFinished || cmd.Outcome != queue.OutcomeOK {
 		t.Fatalf("command = %+v, %v", cmd, err)
+	}
+	var got struct{ OK *bool }
+	if err := json.Unmarshal(cmd.Result, &got); err != nil || got.OK == nil || !*got.OK {
+		t.Fatalf("command result = %s (%v), want ok=true", cmd.Result, err)
 	}
 	// 끝난 명령의 결과는 바뀌지 않는다.
 	f.q.FinishCommand(ctx, machine, id, "agent-1", queue.OutcomeFailed, "late", nil)
@@ -413,8 +486,8 @@ func TestGrantRefusesOldGeneration(t *testing.T) {
 			t.Fatalf("command %s = %+v, %v, want void", id, cmd, err)
 		}
 		// 무효가 된 명령의 결과는 받지 않는다.
-		if ok, _ := f.q.FinishCommand(ctx, machine, id, "agent-1", queue.OutcomeOK, "", nil); ok {
-			t.Fatalf("result of void command %s was accepted", id)
+		if ok, err := f.q.FinishCommand(ctx, machine, id, "agent-1", queue.OutcomeOK, "", nil); err != nil || ok {
+			t.Fatalf("result of void command %s = %v, %v; want refused", id, ok, err)
 		}
 	}
 	// 이미 허락받은 명령은 그대로 실행 중이고 결과를 받을 수 있다.
@@ -475,11 +548,18 @@ func TestConcurrentPushesLeaveOneQueued(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	var queued, skipped int
-	if err := f.st.Pool().QueryRow(context.Background(), `
-		SELECT count(*) FILTER (WHERE status = 'queued'), count(*) FILTER (WHERE status = 'skipped')
-		FROM deployments WHERE app_id = $1`, blog.ID).Scan(&queued, &skipped); err != nil {
+	list, err := f.st.ListDeployments(context.Background(), blog.ID, 0, 100)
+	if err != nil {
 		t.Fatal(err)
+	}
+	var queued, skipped int
+	for _, d := range list {
+		switch d.Status {
+		case store.StatusQueued:
+			queued++
+		case store.StatusSkipped:
+			skipped++
+		}
 	}
 	if queued != 1 || skipped != 11 {
 		t.Fatalf("%d queued and %d skipped, want 1 and 11", queued, skipped)
@@ -499,7 +579,10 @@ func TestAgentOfflineKeepsDeploymentQueued(t *testing.T) {
 	if err := f.q.UpdateWaitingReasons(ctx); err != nil {
 		t.Fatal(err)
 	}
-	list, _ := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	list, err := f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("deployments of blog = %+v, %v; want deployment %d", list, err, dep.ID)
+	}
 	if list[0].Status != store.StatusQueued || list[0].WaitingReason == nil || *list[0].WaitingReason == "" {
 		t.Fatalf("record = %+v, want queued with a waiting reason", list[0])
 	}
@@ -508,7 +591,10 @@ func TestAgentOfflineKeepsDeploymentQueued(t *testing.T) {
 	if err := f.q.UpdateWaitingReasons(ctx); err != nil {
 		t.Fatal(err)
 	}
-	list, _ = f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	list, err = f.st.ListDeployments(ctx, blog.ID, 0, 10)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("deployments of blog after the agent connected = %+v, %v; want deployment %d", list, err, dep.ID)
+	}
 	if list[0].WaitingReason != nil {
 		t.Fatalf("waiting reason %q remains after the agent connected", *list[0].WaitingReason)
 	}
@@ -547,8 +633,8 @@ func TestLeaseExpiryAndTakeover(t *testing.T) {
 	if took, err := other.TakeOverExpired(ctx); err != nil || !took {
 		t.Fatalf("takeover = %v, %v", took, err)
 	}
-	if took, _ := other.TakeOverExpired(ctx); took {
-		t.Fatal("the same turn was taken over twice")
+	if took, err := other.TakeOverExpired(ctx); err != nil || took {
+		t.Fatalf("second takeover = %v, %v; want nothing taken over", took, err)
 	}
 	if got := f.status(dep.ID); got != store.StatusVerifying {
 		t.Fatalf("deployment is %s after takeover, want verifying", got)

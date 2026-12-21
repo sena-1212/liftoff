@@ -55,10 +55,9 @@ func TestPruneDeliveries(t *testing.T) {
 	if deleted, ran, err := st.PruneDeliveries(ctx, store.DeliveryRetention); err != nil || !ran || deleted != 1 {
 		t.Fatalf("prune = %d, %v, %v, want 1, true, nil", deleted, ran, err)
 	}
-	var left string
-	if err := st.Pool().QueryRow(ctx,
-		`SELECT string_agg(delivery_id, ',') FROM webhook_deliveries`).Scan(&left); err != nil || left != "d-recent" {
-		t.Fatalf("left = %q, %v, want d-recent", left, err)
+	// 지운 전달은 다시 오면 새로 접수한다.
+	if _, err := st.CreateAutoDeployments(ctx, store.Push{DeliveryID: "d-old"}); err != nil {
+		t.Fatalf("redelivery after pruning: %v, want it accepted again", err)
 	}
 	push := store.Push{DeliveryID: "d-recent", RepoKey: "github.com/x/y", Branch: "main", CommitSHA: "abc"}
 	if _, err := st.CreateAutoDeployments(ctx, push); !errors.Is(err, store.ErrDuplicateDelivery) {

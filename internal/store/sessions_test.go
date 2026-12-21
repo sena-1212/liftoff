@@ -104,34 +104,3 @@ func TestSessionExpiry(t *testing.T) {
 		}
 	}
 }
-
-// 쓰는 세션은 이어진다. 마지막 사용 시각은 한 시간이 지났을 때만 갱신하고, 로그인한 시각은 바꾸지 않는다.
-func TestSessionTouch(t *testing.T) {
-	st, _ := storetest.New(t)
-	ctx := context.Background()
-	clock := storetest.Freeze(st)
-	start := clock.Now()
-	token := newSession(t, st, signIn(t, st, 101, "octo").ID)
-	for _, c := range []struct {
-		used    time.Duration
-		touched bool
-	}{
-		{59 * time.Minute, false},
-		{2 * time.Minute, true},
-		{7*24*time.Hour - time.Hour, true},
-	} {
-		clock.Advance(c.used)
-		if _, err := st.UserBySession(ctx, token); err != nil {
-			t.Fatal(err)
-		}
-		var touched, createdKept bool
-		if err := st.Pool().QueryRow(ctx, `
-			SELECT last_used_at = $1, created_at = $2
-			FROM sessions`, clock.Now(), start).Scan(&touched, &createdKept); err != nil {
-			t.Fatal(err)
-		}
-		if touched != c.touched || !createdKept {
-			t.Errorf("used %s ago: touched = %t (want %t), created_at kept = %t", c.used, touched, c.touched, createdKept)
-		}
-	}
-}

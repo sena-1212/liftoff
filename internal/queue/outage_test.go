@@ -1,16 +1,16 @@
 package queue_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
@@ -37,28 +37,43 @@ func (f *fixture) runningCommand() (queue.Job, string) {
 	return *job, id
 }
 
-type retryLog struct {
-	bytes.Buffer
-	retry chan struct{}
+// logLevels는 서버가 남긴 로그의 수준만 모은다. 문구가 아니라 실패와 복구를 몇 번 남겼는지를 본다.
+type logLevels struct {
+	mu     sync.Mutex
+	levels []slog.Level
 }
 
-func (l *retryLog) Write(data []byte) (int, error) {
-	n, err := l.Buffer.Write(data)
-	if bytes.Contains(data, []byte("retrying")) {
-		select {
-		case l.retry <- struct{}{}:
-		default:
+func (l *logLevels) Enabled(context.Context, slog.Level) bool { return true }
+func (l *logLevels) WithAttrs([]slog.Attr) slog.Handler       { return l }
+func (l *logLevels) WithGroup(string) slog.Handler            { return l }
+
+func (l *logLevels) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.levels = append(l.levels, r.Level)
+	return nil
+}
+
+func (l *logLevels) count(level slog.Level) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, got := range l.levels {
+		if got == level {
+			n++
 		}
 	}
-	return n, err
+	return n
 }
 
-func (l *retryLog) wait(t *testing.T) {
+// rejected는 Cut 뒤 서버가 DB에 다시 연결하려다 거절당할 때까지 기다린다. 이 Store를 쓰는 것은 서버뿐이므로
+// 서버의 조회가 장애를 만났다는 뜻이다.
+func rejected(t *testing.T, proxy *storetest.Proxy) {
 	t.Helper()
 	select {
-	case <-l.retry:
+	case <-proxy.Rejected():
 	case <-time.After(10 * time.Second):
-		t.Fatal("no retry after DB failure")
+		t.Fatal("the server did not reach the database during the outage")
 	}
 }
 
@@ -92,13 +107,13 @@ func receive(t *testing.T, ch <-chan waited) waited {
 // 명령을 기다리는 동안 DB 연결이 끊겼다 돌아오면 이어서 기다린다. 로그는 첫 실패와 복구만 남긴다.
 func TestWaitCommandSurvivesDBOutage(t *testing.T) {
 	f, proxy := newProxiedFixture(t)
-	logs := retryLog{retry: make(chan struct{}, 1)}
-	f.q.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	logs := new(logLevels)
+	f.q.Log = slog.New(logs)
 	_, id := f.runningCommand()
 	got := f.wait(id, 0)
 
 	proxy.Cut()
-	logs.wait(t)
+	rejected(t, proxy)
 	if _, err := f.st.Pool().Exec(context.Background(),
 		`UPDATE commands SET status = 'finished', outcome = 'ok' WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
@@ -112,8 +127,8 @@ func TestWaitCommandSurvivesDBOutage(t *testing.T) {
 	if w := receive(t, got); w.err != nil || w.cmd.Outcome != queue.OutcomeOK {
 		t.Fatalf("wait = %+v, %v, want the finished command", w.cmd, w.err)
 	}
-	if out := logs.String(); strings.Count(out, "retrying") != 1 || strings.Count(out, "recovered") != 1 {
-		t.Fatalf("logs = %s, want one failure and one recovery", out)
+	if warn, info := logs.count(slog.LevelWarn), logs.count(slog.LevelInfo); warn != 1 || info != 1 {
+		t.Fatalf("logged %d warnings and %d infos, want one failure and one recovery", warn, info)
 	}
 }
 
@@ -133,47 +148,127 @@ func TestWaitCommandGivesUpAfterLease(t *testing.T) {
 	}
 }
 
-// 없는 명령과 부른 쪽의 취소는 다시 조회하지 않고 바로 돌려준다.
+// 이 풀의 연결을 모두 빌려 두면 조회마다 연결을 기다리다 제한 시간이 끝난다.
+// 다른 사용자가 없는 풀이라 취소된 획득 횟수의 증가분이 곧 실패한 조회 시도 수다.
+func blockDatabase(t *testing.T, st *store.Store) (attempts func() int64) {
+	t.Helper()
+	pool := st.Pool()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for range pool.Stat().MaxConns() {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Release)
+	}
+	before := pool.Stat().CanceledAcquireCount()
+	return func() int64 { return pool.Stat().CanceledAcquireCount() - before }
+}
+
+// 없는 명령과 부른 쪽의 취소는 다시 조회하지 않고 바로 돌려준다. 임대를 길게 잡아 두었으므로 다시 조회하면
+// 돌아오지 않아 멈춤 방지 기한에 걸린다.
 func TestWaitCommandDoesNotRetryMissingCommandOrCancel(t *testing.T) {
-	f, proxy := newProxiedFixture(t)
+	f := newFixture(t)
 	_, id := f.runningCommand()
-	start := time.Now()
+	f.q.Lease = time.Hour
 	if w := receive(t, f.wait("00000000-0000-0000-0000-000000000000", 0)); w.err == nil {
 		t.Fatal("waiting for a missing command succeeded")
 	}
-	proxy.Cut()
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+
+	f.q.SetCallTimeouts(5*time.Second, 100*time.Millisecond)
+	attempts := blockDatabase(t, f.st)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := f.q.WaitCommandWithin(ctx, id, 0); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("wait = %v, want the caller's context error", err)
+	got := make(chan error, 1)
+	go func() {
+		_, err := f.q.WaitCommandWithin(ctx, id, 0)
+		got <- err
+	}()
+	deadline := time.After(10 * time.Second)
+	for attempts() < 2 {
+		select {
+		case err := <-got:
+			t.Fatalf("wait returned %v before retrying during the outage", err)
+		case <-deadline:
+			t.Fatalf("database attempts = %d, want a retry", attempts())
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("took %s, want an immediate return", took)
+	select {
+	case err := <-got:
+		t.Fatalf("wait returned %v during the outage before the caller canceled", err)
+	default:
+	}
+	cancel()
+	// 취소가 진행 중이던 조회와 겹치면 그 조회의 오류가 돌아온다. 부르는 쪽(remote.Executor)은 어느 오류든 같게 다루므로
+	// 오류로 바로 돌아오는지만 본다.
+	select {
+	case err := <-got:
+		if err == nil {
+			t.Fatal("wait succeeded after the caller canceled during the outage")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("WaitCommandWithin kept retrying after the caller canceled")
+	}
+}
+
+// failVoiding은 void 변경만 거절한다. nextval은 롤백해도 되돌아가지 않아 실패를 뒤늦게 확인할 수 있다.
+func failVoiding(t *testing.T, st *store.Store) (commitVoid func(string)) {
+	t.Helper()
+	pool := st.Pool()
+	if _, err := pool.Exec(t.Context(), `
+		CREATE SEQUENCE void_attempts;
+		CREATE FUNCTION reject_void() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM nextval('void_attempts');
+			RAISE EXCEPTION 'void rejected';
+		END $$;
+		CREATE TRIGGER reject_void AFTER UPDATE ON commands
+			FOR EACH ROW WHEN (NEW.status = 'void') EXECUTE FUNCTION reject_void()`); err != nil {
+		t.Fatal(err)
+	}
+	return func(id string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		for {
+			var attempted bool
+			if err := pool.QueryRow(ctx, "SELECT is_called FROM void_attempts").Scan(&attempted); err != nil {
+				t.Fatalf("waiting for a failed void update: %v", err)
+			}
+			if attempted {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// 트리거 제거는 실패한 UPDATE의 잠금이 풀릴 때까지 기다린다. 같은 트랜잭션에서
+		// 변경을 반영해 큐의 재시도가 직접 무효화에 성공할 틈을 주지 않는다.
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, "DROP TRIGGER reject_void ON commands"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "UPDATE commands SET status = 'void' WHERE id = $1", id); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
 // 전달 기한이 지난 명령을 무효로 바꾸는 요청의 응답만 잃어도, 전달되지 않은 것으로 알린다.
 func TestWaitCommandReportsNotDeliveredWhenVoidingWasUnclear(t *testing.T) {
-	f := newFixture(t)
-	f.q.SetCallTimeouts(5*time.Second, 300*time.Millisecond)
-	ctx := context.Background()
+	f := newTimedFixture(t)
 	_, id := f.runningCommand()
-	// 행을 잠가 두어 무효로 바꾸는 요청이 제한 시간을 넘기게 한다.
-	tx, err := f.st.Pool().Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE commands SET status = 'void' WHERE id = $1`, id); err != nil {
-		t.Fatal(err)
-	}
-	logs := retryLog{retry: make(chan struct{}, 1)}
-	f.q.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	f.clock.Advance(time.Second)
+	commitVoid := failVoiding(t, f.st)
 	got := f.wait(id, time.Millisecond)
-	logs.wait(t)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	commitVoid(id)
 	if w := receive(t, got); !errors.Is(w.err, queue.ErrNotDelivered) {
 		t.Fatalf("wait = %+v, %v, want ErrNotDelivered", w.cmd, w.err)
 	}
@@ -277,13 +372,9 @@ func TestFailureReasonWithNULIsRecorded(t *testing.T) {
 	if err := f.q.Finish(ctx, job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Reason: raw}); err != nil {
 		t.Fatal(err)
 	}
-	var command, deployment string
-	if err := f.st.Pool().QueryRow(ctx, `
-		SELECT c.reason, d.failure_reason FROM commands c JOIN deployments d ON d.id = c.deployment_id WHERE c.id = $1`,
-		id).Scan(&command, &deployment); err != nil {
-		t.Fatal(err)
-	}
-	if command != want || deployment != want {
-		t.Fatalf("reasons = %q and %q, want %q", command, deployment, want)
+	command := f.command(id).Reason
+	deployment := f.deployment(store.App{ID: job.AppID}, job.DeploymentID).FailureReason
+	if command != want || deployment == nil || *deployment != want {
+		t.Fatalf("reasons = %q and %v, want %q", command, deployment, want)
 	}
 }

@@ -201,7 +201,7 @@ func TestPollAcknowledgesLeasedCommand(t *testing.T) {
 			f, _, id := leasedCommand(t)
 			f.clock.Advance(offset)
 			if got := f.poll("agent-1", []string{id}, &queue.Capacity{}); len(got) != 0 {
-				t.Fatal(got)
+				t.Fatalf("poll reporting %s at %s from the deadline = %v, want nothing", id, offset, got)
 			}
 			f.clock.Advance(5 * time.Second)
 			if got := f.poll("agent-1", nil, nil); len(got) != 0 {
@@ -217,7 +217,7 @@ func TestRedeliveryLeaseAcrossServers(t *testing.T) {
 	f, _, id := leasedCommand(t)
 	machine := f.machine()
 	if got := f.poll("other", []string{id}, nil); len(got) != 0 {
-		t.Fatal(got)
+		t.Fatalf("poll of another instance reporting %s = %v, want nothing", id, got)
 	}
 	f.clock.Advance(ackWait - time.Microsecond)
 	if got := f.poll("agent-1", nil, nil); len(got) != 0 {

@@ -71,7 +71,7 @@ func TestUserAppConcurrency(t *testing.T) {
 			a, b = b, a
 		}
 		if a != want || b != nil {
-			t.Fatalf("%v %v", a, b)
+			t.Fatalf("concurrent CreateUserApp of %q with limit %d = %v and %v, want %v and nil", names, limit, a, b, want)
 		}
 	}
 }
@@ -100,7 +100,7 @@ func TestUserAppAccessAndPush(t *testing.T) {
 	}{{0, op.RepoKey, "one", op.ID}, {5, "new", "two", a.ID}, {6, op.RepoKey, "three", 0}} {
 		ds, err := st.CreateAutoDeployments(ctx, store.Push{DeliveryID: tc.delivery, RepoID: tc.id, RepoKey: tc.key, Branch: "main", CommitSHA: tc.delivery})
 		if err != nil || tc.want == 0 && len(ds) != 0 || tc.want != 0 && (len(ds) != 1 || ds[0].AppID != tc.want) {
-			t.Fatalf("%v %v", ds, err)
+			t.Fatalf("push %q (repo %d, key %q) = %+v, %v; want a record for app %d (0: none)", tc.delivery, tc.id, tc.key, ds, err, tc.want)
 		}
 	}
 	if err = st.RequestAccessCheck(ctx, 7, nil); err != nil {
@@ -108,10 +108,10 @@ func TestUserAppAccessAndPush(t *testing.T) {
 	}
 	old, err := st.ClaimAccessCheck(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("first ClaimAccessCheck: %v", err)
 	}
 	if _, err = st.ClaimAccessCheck(ctx); err != store.ErrNotFound {
-		t.Fatal(err)
+		t.Fatalf("second ClaimAccessCheck = %v, want ErrNotFound while the first check runs", err)
 	}
 	if err = st.RequestAccessCheck(ctx, 0, []int64{5}); err != nil {
 		t.Fatal(err)
@@ -128,11 +128,11 @@ func TestUserAppAccessAndPush(t *testing.T) {
 	}
 	c, err := st.ClaimAccessCheck(ctx)
 	if err != nil || c.FullName != "o/new" {
-		t.Fatalf("%+v %v", c, err)
+		t.Fatalf("ClaimAccessCheck after the newer check = %+v, %v; want full name o/new", c, err)
 	}
 	got, err := st.UserAppByName(ctx, u.ID, a.Name)
-	if err != nil || got.AccessLostReason != "" || got.Last.CommitSHA != "two" {
-		t.Fatalf("%+v %v", got, err)
+	if err != nil || got.AccessLostReason != "" || got.Last == nil || got.Last.CommitSHA != "two" {
+		t.Fatalf("UserAppByName = %+v, %v; want access kept (an older lost result ignored) and the last commit two", got, err)
 	}
 }
 
@@ -259,8 +259,9 @@ func TestAppNameReservation(t *testing.T) {
 	}
 	finishDeletion(t, st, second.ID, "site")
 
-	// 예약은 마지막 삭제가 끝난 때부터 센다.
-	clock.Advance(store.AppNameReservation - time.Second)
+	// 예약은 마지막 삭제가 끝난 때부터 7일이다(spec 기준 23).
+	const reservation = 7 * 24 * time.Hour
+	clock.Advance(reservation - time.Second)
 	if _, err := st.CreateUserApp(ctx, userApp("site", stranger.ID), "c", 3); !errors.Is(err, store.ErrAppNameTaken) {
 		t.Fatalf("create by another owner within the reservation = %v, want ErrAppNameTaken", err)
 	}
@@ -444,10 +445,7 @@ func TestPushAndAccessCheckSkipRemovedApps(t *testing.T) {
 	if d.Status != store.StatusSkipped || d.FinishedAt == nil || d.FailureReason == nil || *d.FailureReason != store.TakenDownSkipReason {
 		t.Fatalf("push to a taken-down app = %+v, want skipped with the takedown reason", d)
 	}
-	var held bool
-	if err := st.Pool().QueryRow(ctx, `SELECT held_by_pause FROM deployments WHERE id = $1`, d.ID).Scan(&held); err != nil || held {
-		t.Fatalf("held_by_pause of a push to a taken-down app = %v, %v, want false", held, err)
-	}
+	// 이 push가 풀린 뒤 재개로 배포되지 않는 것은 queue의 TestTakenDownAppRefusesDeployments가 본다.
 	if created, err := st.CreateAutoDeployments(ctx, store.Push{DeliveryID: "d-2", RepoID: 6, Branch: "main", CommitSHA: "b"}); err != nil || len(created) != 0 {
 		t.Fatalf("push to an app being deleted = %+v, %v, want no record", created, err)
 	}

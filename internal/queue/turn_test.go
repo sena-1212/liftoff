@@ -299,10 +299,15 @@ func TestSweepPlanCandidates(t *testing.T) {
 	if f.serving(blog) != b.ID {
 		t.Fatalf("serving deployment became %d", f.serving(blog))
 	}
-	var marked bool
-	if err := f.st.Pool().QueryRow(ctx, `SELECT container_removed FROM deployments WHERE id = $1`, b.ID).Scan(&marked); err != nil || marked {
-		t.Fatalf("the serving deployment was marked as removed (%v)", err)
+	// 서비스 중이라 무시한 기록은 없음으로 적히지 않았으므로, 밀려나면 후보가 된다.
+	f.releaseTurn(*turn, time.Hour)
+	rollback := f.claim()
+	if rollback == nil || rollback.Kind != store.KindRollback {
+		t.Fatalf("claim = %+v, want the queued rollback", rollback)
 	}
+	f.finish(*rollback, deploy.Succeeded)
+	after := queue.Turn{AppID: rollback.AppID, MachineID: rollback.MachineID, Generation: rollback.Generation, AppName: rollback.AppName}
+	f.wantRemove(f.sweepPlan(after), "blog", b.ID, d.ID)
 }
 
 // failedWithStart는 대기 기록을 실행해 컨테이너 실행을 허락받게 하고, 그 명령을 outcome으로 끝낸 뒤 기록을 실패로 끝낸다.
@@ -485,16 +490,6 @@ func (f *fixture) settleSwitch(res deploy.Result, drainGrace time.Duration, befo
 	return a, b, *claimed
 }
 
-// sweepAfterSet은 그 앱에 드레인 유예(sweep_after)가 적혀 있는지다.
-func (f *fixture) sweepAfterSet(appID int64) bool {
-	f.t.Helper()
-	var set bool
-	if err := f.st.Pool().QueryRow(context.Background(), `SELECT sweep_after IS NOT NULL FROM apps WHERE id = $1`, appID).Scan(&set); err != nil {
-		f.t.Fatal(err)
-	}
-	return set
-}
-
 // 드레인이 끝났다는 근거 없이 성공으로 확정하면, 차례를 놓기 전에 서버가 죽어도(다음 점검 시각이 저장되지 않아도)
 // 넘겨받은 서버는 드레인 유예 동안 그 앱의 남은 컨테이너를 정리하지 않는다.
 func TestSweepPlanWaitsForDrainGrace(t *testing.T) {
@@ -545,19 +540,14 @@ func TestSweepPlanWaitsForDrainGraceWhateverTheRecordSays(t *testing.T) {
 func TestSweepPlanWithoutDrainGrace(t *testing.T) {
 	f := newFixture(t)
 	a, _, turn := f.settleSwitch(deploy.Result{Outcome: deploy.Succeeded}, 0, nil)
-	if f.sweepAfterSet(turn.AppID) {
-		t.Fatal("sweep_after is set without a drain grace")
-	}
 	f.wantRemove(f.sweepPlan(turn), "blog", a.ID)
 }
 
-// 실패로 확정하면 유예가 주어져도 서비스 대상이 바뀌지 않으므로 유예를 적지 않는다.
+// 실패로 확정하면 유예가 주어져도 서비스 대상이 바뀌지 않으므로 유예 없이 실패한 기록을 정리한다.
 func TestFinishVerifyingFailureIgnoresDrainGrace(t *testing.T) {
 	f := newFixture(t)
-	_, _, turn := f.settleSwitch(deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageSwitch, Reason: "not switched"}, time.Hour, nil)
-	if f.sweepAfterSet(turn.AppID) {
-		t.Fatal("sweep_after is set after a failure")
-	}
+	_, b, turn := f.settleSwitch(deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageSwitch, Reason: "not switched"}, time.Hour, nil)
+	f.wantRemove(f.sweepPlan(turn), "blog", b.ID)
 }
 
 // 명령을 가져간 에이전트가 재시작했거나 실행 중이라고 알리지 않으면 기다리던 서버는 결과를 알 수 없다고 본다.
@@ -724,15 +714,15 @@ func TestCheckedDeploymentReplaced(t *testing.T) {
 	turn := *f.turn()
 	p, err := f.q.Pending(ctx, turn)
 	if err != nil || p.DeploymentID != a.Last.ID || p.OwnerID != u.ID {
-		t.Fatal(p, err)
+		t.Fatalf("Pending = %+v, %v; want deployment %d of owner %d", p, err, a.Last.ID, u.ID)
 	}
 	push("next", "new", 1)
 	if job, err := f.q.StartChecked(ctx, turn, p.DeploymentID, "first"); err != nil || job != nil {
-		t.Fatal(job, err)
+		t.Fatalf("StartChecked after a newer push = %+v, %v; want nothing started", job, err)
 	}
 	p, err = f.q.Pending(ctx, turn)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Pending after the newer push: %v", err)
 	}
 	if err = f.q.DeferOrFinish(ctx, turn, p.DeploymentID, queue.Decision{RetryAfter: time.Minute}); err != nil {
 		t.Fatal(err)
@@ -744,20 +734,20 @@ func TestCheckedDeploymentReplaced(t *testing.T) {
 	f.connectAgent()
 	next := *f.turn()
 	if err = f.q.DeferOrFinish(ctx, turn, p.DeploymentID, queue.Decision{Failure: "stale"}); !errors.Is(err, queue.ErrLost) {
-		t.Fatal(err)
+		t.Fatalf("DeferOrFinish with the old turn = %v, want ErrLost", err)
 	}
 	p, err = f.q.Pending(ctx, next)
 	if err != nil || p.Attempts != 1 {
-		t.Fatal(p, err)
+		t.Fatalf("Pending in the next turn = %+v, %v; want one attempt", p, err)
 	}
 	job, err := f.q.StartChecked(ctx, next, p.DeploymentID, "latest")
-	if err != nil || job.CommitSHA != "latest" {
-		t.Fatal(job, err)
+	if err != nil || job == nil || job.CommitSHA != "latest" {
+		t.Fatalf("StartChecked with the latest commit = %+v, %v; want a job for commit latest", job, err)
 	}
 	push("during", "latest", 0)
 	ds, err := f.st.ListDeployments(ctx, a.ID, 0, 5)
 	if err != nil || len(ds) != 2 || ds[0].CommitSHA != "latest" {
-		t.Fatal(ds, err)
+		t.Fatalf("deployments = %+v, %v; want two with the newest at commit latest", ds, err)
 	}
 }
 

@@ -1099,10 +1099,18 @@ func TestResumeAndPushConcurrently(t *testing.T) {
 		if pushErr != nil || resumeErr != nil || len(pushed) != 1 {
 			t.Fatalf("push %v (%d records), resume %v", pushErr, len(pushed), resumeErr)
 		}
-		var records int
-		if err := f.st.Pool().QueryRow(ctx, `SELECT count(*) FROM deployments WHERE delivery_id = $1`,
-			fmt.Sprintf("race-%d", i)).Scan(&records); err != nil || records != 1 {
-			t.Fatalf("%d records for one push (%v)", records, err)
+		list, err := f.st.ListDeployments(ctx, blog.ID, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records := 0
+		for _, d := range list {
+			if d.DeliveryID != nil && *d.DeliveryID == fmt.Sprintf("race-%d", i) {
+				records++
+			}
+		}
+		if records != 1 {
+			t.Fatalf("%d records for one push", records)
 		}
 		switch got := f.status(pushed[0].ID); got {
 		case store.StatusSkipped:

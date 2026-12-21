@@ -600,8 +600,9 @@ func TestOfflineTurnOrder(t *testing.T) {
 		}
 		f.releaseTurn(*turn, 30*time.Second)
 	}
+	// 같은 종류의 차례끼리는 순서를 정하지 않으므로 종류의 순서와 종류마다 고른 앱만 비교한다.
 	want := []string{"verifying:settle", "down:offline", "gone:offline", "work:work", "check:check", "work:check"}
-	if !slices.Equal(order, want) {
+	if !slices.Equal(byPurpose(order), byPurpose(want)) {
 		t.Fatalf("turns = %v\nwant    %v", order, want)
 	}
 
@@ -618,12 +619,28 @@ func TestOfflineTurnOrder(t *testing.T) {
 		f.releaseTurn(*turn, time.Hour)
 	}
 	want = []string{"down:offline", "check:check", "verifying:check", "work:check"}
-	if !slices.Equal(order, want) {
+	if !slices.Equal(byPurpose(order), byPurpose(want)) {
 		t.Fatalf("turns after the check interval = %v\nwant %v", order, want)
 	}
 	if got := f.removal(gone); !got.Finished {
 		t.Fatalf("deleted app: %+v, want finished", got)
 	}
+}
+
+// byPurpose는 "앱:종류"로 적은 차례 목록에서 같은 종류가 이어지는 구간의 앱을 이름순으로 정렬한다.
+// 종류 사이의 순서는 그대로 두고, 같은 종류 안의 순서만 비교에서 뺀다.
+func byPurpose(order []string) []string {
+	out := slices.Clone(order)
+	purpose := func(s string) string { return s[strings.LastIndex(s, ":")+1:] }
+	for i := 0; i < len(out); {
+		j := i + 1
+		for j < len(out) && purpose(out[j]) == purpose(out[i]) {
+			j++
+		}
+		slices.Sort(out[i:j])
+		i = j
+	}
+	return out
 }
 
 // 삭제 중인 앱은 지운 것을 확인한 뒤에도 정리(이미지 저장소 삭제 등)가 끝날 때까지 offline 차례를 다시 잡는다.
@@ -1002,7 +1019,7 @@ func TestRetireExecSurvivesLostAgent(t *testing.T) {
 			} else {
 				ok, err := f.q.FinishCommand(t.Context(), f.machine(), id, "agent-1", queue.OutcomeUnknown, "timeout", nil)
 				if err != nil || !ok {
-					t.Fatal(ok, err)
+					t.Fatalf("FinishCommand of the proxy removal as unknown = %v, %v; want accepted", ok, err)
 				}
 			}
 			if open, err := f.q.CommandsOpen(t.Context(), turn); err != nil || !open {
@@ -1015,14 +1032,14 @@ func TestRetireExecSurvivesLostAgent(t *testing.T) {
 			}
 			pending, err := f.q.Unsettled(t.Context(), *next)
 			if err != nil || len(pending.OpenCalls) != 1 || pending.OpenCalls[0].Handle != "handle-1" {
-				t.Fatal(pending, err)
+				t.Fatalf("Unsettled = %+v, %v; want the open proxy removal with handle-1", pending, err)
 			}
 			if ok, err := f.q.SettleCommand(t.Context(), *next, id, nil); err != nil || !ok {
-				t.Fatal(ok, err)
+				t.Fatalf("SettleCommand of the proxy removal = %v, %v; want settled", ok, err)
 			}
 			f.releaseTurn(*next, 0)
 			if job := f.claim(); job == nil || job.Kind != store.KindRestore {
-				t.Fatal(job)
+				t.Fatalf("claim after settling = %+v, want the restore", job)
 			}
 		})
 	}
@@ -1049,16 +1066,19 @@ func TestExternalBuildDeadline(t *testing.T) {
 		turn := f.offlineTurn(app)
 		ids, starting, err := f.q.ExternalBuilds(ctx, turn)
 		if err != nil || starting != (id == "") || ids[job.DeploymentID] != id {
-			t.Fatal(ids, starting, err)
+			t.Fatalf("ExternalBuilds (build id %q) = %v, starting %t, %v; want deployment %d with that id", id, ids, starting, err, job.DeploymentID)
 		}
 		f.clock.Advance(time.Minute)
 		ids, starting, err = f.q.ExternalBuilds(ctx, turn)
 		if err != nil || starting || len(ids) > 0 {
-			t.Fatal("expired build still blocks deletion", ids, starting, err)
+			t.Fatalf("ExternalBuilds after the deadline (build id %q) = %v, starting %t, %v; want none blocking deletion", id, ids, starting, err)
 		}
 	}
 }
 
+// 보관 정책(plan의 결정): 삭제가 끝나면 그 앱의 끝난 점검 명령을 지운다. 삭제가 끝난 앱에는 점검 차례가 다시 오지 않아
+// PruneCheckCommands가 지울 기회가 없기 때문이다. 보관 여부는 공개 호출로 볼 수 없어 행을 센다.
+// 같은 이름으로 다시 만든 앱이 옛 앱 ID의 요청에 영향받지 않는지는 TestRemovalRequestsAreConditional이 본다.
 func TestFinishDeleteRemovesMaintenanceHistory(t *testing.T) {
 	f := newFixture(t)
 	_, owner := f.people()
@@ -1078,10 +1098,6 @@ func TestFinishDeleteRemovesMaintenanceHistory(t *testing.T) {
 	}
 	var count int
 	if err := f.st.Pool().QueryRow(ctx, "SELECT count(*) FROM commands WHERE app_id=$1 AND deployment_id IS NULL", app.ID).Scan(&count); err != nil || count != 0 {
-		t.Fatal(count, err)
-	}
-	f.userApp(app.Name, owner)
-	if ok, err := f.q.Grant(ctx, f.machine(), id, "agent-1", "handle-1", nil); err != nil || ok {
-		t.Fatal(ok, err)
+		t.Fatalf("%d maintenance commands of the deleted app remain (%v), want none", count, err)
 	}
 }

@@ -86,10 +86,14 @@ func TestStartNextReadsTheTimeoutsWhenTheDeploymentStarts(t *testing.T) {
 		t.Fatalf("job timeouts = %s and %s, want the values at the start (90s and 60s)", job.DeployTimeout, job.StopTimeout)
 	}
 	f.patchTimeouts("blog", ptr(1), ptr(1)) // 시작한 뒤
-	var deploySeconds, stopSeconds int
-	if err := f.st.Pool().QueryRow(ctx, `SELECT deploy_timeout_seconds, stop_timeout_seconds FROM deployments WHERE id = $1`,
-		job.DeploymentID).Scan(&deploySeconds, &stopSeconds); err != nil || deploySeconds != 90 || stopSeconds != 60 {
-		t.Fatalf("pinned %d and %d (%v), want 90 and 60", deploySeconds, stopSeconds, err)
+	f.finish(*job, deploy.Succeeded)
+	if err := f.q.Release(ctx, *job); err != nil {
+		t.Fatal(err)
+	}
+	// 다음 차례가 넘겨받는 서비스 중인 배포의 값도 시작할 때의 값이다.
+	next := f.turn()
+	if next == nil || next.ServingID != job.DeploymentID || next.ServingDeployTimeout != 90*time.Second || next.ServingStopTimeout != 60*time.Second {
+		t.Fatalf("turn = %+v, want the serving deployment %d with the values at its start (90s and 60s)", next, job.DeploymentID)
 	}
 }
 
@@ -144,10 +148,10 @@ func TestTakeoverAndSweepUseTheTimeoutsPinnedAtStart(t *testing.T) {
 	}
 }
 
-// 컨테이너는 그것을 만든 배포가 시작할 때 고정한 종료 대기로 멈춘다. A가 서비스 중일 때 B(120초)가 A를 교체하고, 서버가
-// B의 성공을 기록한 직후 죽어 A가 남는다. 운영자가 1초로 고친 뒤 시작한 C가 실패해도, 남은 A는 자기 값(30초)으로 지워지고
-// C의 1초가 A에 적용되지 않는다. B가 교체한 A를 멈추는 값(작업의 이전 컨테이너 값)도 A의 것이다.
-func TestEachContainerIsStoppedWithTheTimeoutOfItsOwnDeployment(t *testing.T) {
+// 큐는 컨테이너마다 그것을 만든 배포가 시작할 때 고정한 종료 대기를 작업(이전 컨테이너 값)과 정리 계획에 실어 준다.
+// A(30초)가 서비스 중일 때 B(120초)가 A를 교체하고, A의 컨테이너는 아직 정리되지 않았다. 운영자가 1초로 고친 뒤 시작한
+// C가 실패해도, 정리 계획은 A에 A의 30초를, C에 C의 1초를 싣는다. B가 교체한 A의 값(작업의 이전 컨테이너 값)도 A의 것이다.
+func TestQueueCarriesTheStopTimeoutOfEachContainersOwnDeployment(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")

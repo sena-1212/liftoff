@@ -19,13 +19,7 @@ func TestExternalBuildsDoNotUseAgentBuildSlots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	freeBuilds := func(want int) {
-		t.Helper()
-		if !f.query(`SELECT COALESCE(free_builds = $2, false) FROM machines WHERE id = $1`, f.machine(), want) {
-			t.Fatalf("free_builds is not %d", want)
-		}
-	}
-	start := func(q *queue.Queue, agentBuild bool) {
+	start := func(q *queue.Queue) {
 		t.Helper()
 		turn, err := q.ClaimTurn(ctx, workOnly)
 		if err != nil || turn == nil {
@@ -35,26 +29,28 @@ func TestExternalBuildsDoNotUseAgentBuildSlots(t *testing.T) {
 		if err != nil || job == nil {
 			t.Fatalf("StartNext = %+v, %v; want a job", job, err)
 		}
-		if !f.query(`SELECT agent_build = $2 FROM deployments WHERE id = $1`, job.DeploymentID, agentBuild) {
-			t.Fatalf("agent_build of the started deployment is not %t", agentBuild)
+	}
+	// agentCannotBuild는 에이전트 빌드 서버가 빌드 자리가 없어 대기 중인 배포의 차례를 잡지 못하는지 본다.
+	agentCannotBuild := func(why string) {
+		t.Helper()
+		if turn := f.claimWith(workOnly); turn != nil {
+			t.Fatalf("a server that builds on the agent claimed %+v %s", turn, why)
 		}
 	}
 
 	poll(0)
 	f.push(f.app("blog"))
-	if turn := f.claimWith(workOnly); turn != nil {
-		t.Fatalf("a server that builds on the agent claimed %+v without a build slot", turn)
-	}
-	start(external, false)
+	agentCannotBuild("without a build slot")
+	start(external) // 외부 빌드 서버는 자리를 보지 않는다
 	f.push(f.app("shop"))
 	poll(1)
-	freeBuilds(1) // 빌드 중인 blog를 빼지 않는다
-	start(external, false)
-	freeBuilds(1) // 예약하지 않는다
+	start(external) // 빌드 중인 blog를 자리에서 빼지 않았고, shop도 예약하지 않는다
 
+	// 그래서 에이전트 빌드 서버는 남은 한 자리로 wiki를 시작하고, 그 예약 때문에 docs는 시작하지 못한다.
 	f.push(f.app("wiki"))
-	start(f.q, true)
-	freeBuilds(0)
+	start(f.q)
+	f.push(f.app("docs"))
+	agentCannotBuild("after wiki reserved the only build slot")
 	poll(1)
-	freeBuilds(0)
+	agentCannotBuild("after a poll while wiki's build was not delivered yet")
 }
