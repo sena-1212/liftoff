@@ -15,11 +15,11 @@ const (
 	KindRollback     Kind = "rollback"
 	KindRedeploy     Kind = "redeploy"
 	KindDeployLatest Kind = "deploy_latest"
-	// KindRestore는 내린 앱을 풀 때 내리기 전에 서비스하던 기록의 이미지로 빌드 없이 다시 띄우는 기록이다.
+	// KindRestore는 일시 중지한 앱을 재개할 때 일시 중지 전에 서비스하던 기록의 이미지로 빌드 없이 다시 띄우는 기록이다.
 	KindRestore Kind = "restore"
 )
 
-// TakenDownSkipReason은 내린 앱이 받은 push를 건너뛴 기록에 남기는 이유다.
+// TakenDownSkipReason은 일시 중지한 앱이 받은 push를 건너뛴 기록에 남기는 이유다.
 const TakenDownSkipReason = "the app is taken down"
 
 // Status는 배포 기록의 상태다.
@@ -84,7 +84,7 @@ func (s *Store) SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appI
 // CreateAutoDeployments는 push의 저장소와 브랜치를 등록한 앱마다 대기 상태의 자동 배포를 만든다.
 // 그 앱에 아직 시작하지 않은 자동 배포·최신 배포·다시 배포가 있으면 건너뜀으로 바꾼다(마지막 하나만 대기).
 // 자동 배포가 멈춘 앱에는 건너뜀 상태의 기록을 만든다.
-// 관리자가 내린 앱에도 건너뜀 기록만 만들되 재개 후보로 표시하지 않는다. 풀어도 그때의 커밋은 배포되지 않는다.
+// 관리자가 일시 중지한 앱에도 건너뜀 기록만 만들되 자동 배포 재개 후보로 표시하지 않는다. 관리자가 재개해도 그때의 커밋은 배포되지 않는다.
 // 삭제를 요청한 앱은 push를 받지 않는다.
 // 맞는 앱이 없으면 빈 목록을 돌려주고 전달 ID만 남긴다: 그 전달은 나중에 다시 와도 배포를 만들지 않는다.
 // 이미 받은 전달 ID면 ErrDuplicateDelivery를 돌려준다. 전달 ID는 DeliveryRetention 동안 보관한다.

@@ -32,7 +32,7 @@ import (
 
 const (
 	webhookSecret = "e2e-secret"
-	// defaultOperatorToken은 시험 서버의 운영자 토큰이다. 토큰 교체 시험은 system.operatorToken을 바꾼다.
+	// defaultOperatorToken은 시험 서버의 운영 토큰이다. 토큰 교체 시험은 system.operatorToken을 바꾼다.
 	defaultOperatorToken = "e2e-operator-token"
 )
 
@@ -140,7 +140,7 @@ type system struct {
 	apps      []string
 	deliverN  int
 
-	// operatorToken은 서버를 띄울 때 LIFTOFF_OPERATOR_TOKEN으로 주고, api()·history()가 보내는 운영자 토큰이다.
+	// operatorToken은 서버를 띄울 때 LIFTOFF_OPERATOR_TOKEN으로 주고, api()·history()가 보내는 운영 토큰이다.
 	operatorToken string
 }
 
@@ -424,7 +424,7 @@ func (s *system) restartServer(srv *server, id string) {
 }
 
 // machineToken은 서버의 하위 명령으로 머신을 만들고(있으면 토큰만 바꾸고) 에이전트 토큰을 돌려준다.
-// 하위 명령은 운영자 토큰 없이 동작해야 하므로 LIFTOFF_OPERATOR_TOKEN을 뺀 환경으로 실행한다.
+// 하위 명령은 운영 토큰 없이 동작해야 하므로 LIFTOFF_OPERATOR_TOKEN을 뺀 환경으로 실행한다.
 func (s *system) machineToken(name string) string {
 	s.t.Helper()
 	cmd := exec.Command(filepath.Join(binaries(s.t), "liftoff-server"), "machine", "add", name)
@@ -730,13 +730,13 @@ func (s *system) cleanupApps() {
 	}
 }
 
-// api는 관리 API를 지금의 운영자 토큰으로 부른다.
+// api는 토큰 API를 지금의 운영 토큰으로 부른다.
 func (s *system) api(method, path string, body any) (int, map[string]any) {
 	s.t.Helper()
 	return s.apiAs(s.operatorToken, method, path, body)
 }
 
-// apiAs는 api와 같되 보낼 운영자 토큰을 고른다.
+// apiAs는 api와 같되 보낼 운영 토큰을 고른다.
 func (s *system) apiAs(operatorToken, method, path string, body any) (int, map[string]any) {
 	s.t.Helper()
 	var reader io.Reader

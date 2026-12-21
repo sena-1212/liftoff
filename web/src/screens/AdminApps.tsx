@@ -167,7 +167,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
     setDialog(kind);
   };
 
-  // 내리는 중이거나 내린 앱은 풀고, 그 밖의 앱은 내린다. 내리는 중에 풀거나 되돌리는 중에 내려도 마지막 요청대로 끝난다.
+  // 일시 중지하는 중이거나 일시 중지한 앱은 재개하고, 그 밖의 앱은 일시 중지한다. 일시 중지하는 중에 재개하거나 재개하는 중에 일시 중지해도 마지막 요청대로 끝난다.
   const isDown = app.state === 'taking_down' || app.state === 'down';
   const close = () => {
     setDialog(null);

@@ -27,7 +27,7 @@ func TestShutdownFinishesOrHandsOver(t *testing.T) {
 		s.restartServer(srv, "server-restarted-"+string(rune('a'+s.starts)))
 	}
 
-	// 빌드를 붙잡은 동안 종료 신호를 보내도 운영자 API에서 진행 중인 배포를 조회할 수 있다.
+	// 빌드를 붙잡은 동안 종료 신호를 보내도 토큰 API에서 진행 중인 배포를 조회할 수 있다.
 	startShutdown := func(id int64) {
 		t.Helper()
 		srv.proc.signal(syscall.SIGTERM)

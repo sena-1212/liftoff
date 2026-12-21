@@ -1,6 +1,8 @@
 # cloud-deploy-6-image-release
 
-`spec/cloud-deploy-6-image-release.md`를 구현하며 정한 것과 실측한 것이다. 운영자가 자기 컴퓨터에서 빌드해 올리면 운영 이미지가 스캔한 이미지라는 보장이 없다. 그래서 스캔한 이미지를 main-ci가 그대로 게시한다.
+> 이후 바뀜: 출시 방식과 이미지 보존은 `spec/app-version-out-of-iac.md`·`docs/operations.md`를 따른다.
+
+`spec/cloud-deploy-6-image-release.md`를 구현하며 정한 것과 실측한 것이다. 운영팀이 자기 컴퓨터에서 빌드해 올리면 운영 이미지가 스캔한 이미지라는 보장이 없다. 그래서 스캔한 이미지를 main-ci가 그대로 게시한다.
 
 끝난 작업이라 결정과 실측만 남겼다. 바뀌는 파일·작업 순서·테스트는 커밋 `fb74940`의 이 파일에 있다.
 

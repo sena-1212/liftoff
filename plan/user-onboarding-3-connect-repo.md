@@ -104,7 +104,7 @@
 | 돌아가는 화면은 둘뿐, 토큰은 암호문으로만 | `internal/api/login_test.go` |
 | 오류·지연·한도, 정한 시간 안에 끝남 | `internal/api/repositories_test.go`, `web/src/App.test.tsx` |
 | 키가 없거나 틀리면 시작하지 않음 | `cmd/liftoff-server/login_test.go` |
-| 기존 로그인·승인·운영자 API, 1단위의 토큰 기준 교체 | `make test`, `internal/api/login_test.go` |
+| 기존 로그인·승인·토큰 API, 1단위의 토큰 기준 교체 | `make test`, `internal/api/login_test.go` |
 | App 권한과 설정 | 개발용과 운영용 App의 설정 화면 |
 | 운영 주소에서 연결, 브랜치, 접근 끊기 | 7번 |
 

@@ -19,7 +19,7 @@ func TestRollbackToRetiredImageIsConflict(t *testing.T) {
 	}
 	releaseTurn(t, q, turn)
 	before := dbSnapshot(t, dsn)
-	status, _, raw := sendManagement(t, srv, http.MethodPost, "/apps/blog/rollbacks", `{"deployment_id":1}`, "Bearer "+testOperatorToken)
+	status, _, raw := sendTokenAPI(t, srv, http.MethodPost, "/apps/blog/rollbacks", `{"deployment_id":1}`, "Bearer "+testOperatorToken)
 	var body map[string]any
 	json.Unmarshal(raw, &body)
 	if status != http.StatusConflict || errorCode(body) != "image_not_retained" {
@@ -63,7 +63,7 @@ func TestAgentPollPassesCapacity(t *testing.T) {
 	var observe string // 받은 조회 명령의 ID
 	poll := func(body string) []string {
 		t.Helper()
-		status, _, raw := sendManagement(t, srv, http.MethodPost, "/agent/v1/poll", body, "Bearer "+agentToken)
+		status, _, raw := sendTokenAPI(t, srv, http.MethodPost, "/agent/v1/poll", body, "Bearer "+agentToken)
 		var resp struct {
 			Commands []struct {
 				ID   string `json:"id"`

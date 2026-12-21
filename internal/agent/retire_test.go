@@ -101,7 +101,7 @@ func retireResult(t *testing.T, server *fakeServer, id string) protocol.RetireRe
 	return res
 }
 
-// 내린 앱의 retire는 경로와 그 앱의 컨테이너만 지우고 이미지와 네트워크는 남긴다. 삭제하는 앱의 retire는 이미지와
+// 일시 중지한 앱의 retire는 경로와 그 앱의 컨테이너만 지우고 이미지와 네트워크는 남긴다. 삭제하는 앱의 retire는 이미지와
 // 네트워크도 지운다. 이름이 같고 ID가 다른 앱과 다른 앱의 것은 어느 쪽에서도 남는다.
 func TestRetireRemovesTheAppByLabels(t *testing.T) {
 	for _, removeImages := range []bool{false, true} {

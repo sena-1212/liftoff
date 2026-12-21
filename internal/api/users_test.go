@@ -118,7 +118,7 @@ func TestExpiredSessions(t *testing.T) {
 	}
 }
 
-// 사용자 관리 API는 로그인하지 않았으면 401, 관리자가 아니면 승인된 사용자라도 403이다. 사용자 정보를 담지 않고 상태도 바꾸지 않는다.
+// 관리자 API는 로그인하지 않았으면 401, 관리자가 아니면 승인된 사용자라도 403이다. 사용자 정보를 담지 않고 상태도 바꾸지 않는다.
 // 가장 먼저 가입한 사용자도 설정에 없으면 관리자가 아니다.
 func TestUserAdminRequiresAdmin(t *testing.T) {
 	srv, gh, _ := newWebServer(t, withAdmins(1))
@@ -382,7 +382,7 @@ func TestCrossOriginRequestsAreRejected(t *testing.T) {
 	}
 }
 
-// 세션 쿠키로는 운영자 토큰 API를, 운영자 토큰으로는 사용자 관리 API를 쓸 수 없다.
+// 세션 쿠키로는 토큰 API를, 운영 토큰으로는 관리자 API를 쓸 수 없다.
 func TestSessionAndOperatorTokenAreSeparate(t *testing.T) {
 	srv, gh, _ := newWebServer(t, withAdmins(1))
 	admin := newBrowser(t)

@@ -292,7 +292,7 @@ func listen(addr, addrFile string) (net.Listener, error) {
 	return ln, nil
 }
 
-// operatorToken은 관리 API가 받는 운영자 토큰(LIFTOFF_OPERATOR_TOKEN)을 읽는다.
+// operatorToken은 토큰 API가 받는 운영 토큰(LIFTOFF_OPERATOR_TOKEN)을 읽는다.
 func operatorToken(getenv func(string) string) (string, error) {
 	return requiredToken(getenv, "LIFTOFF_OPERATOR_TOKEN")
 }

@@ -70,7 +70,7 @@ func TestConnectionTimeoutDefaults(t *testing.T) {
 	}
 }
 
-// 운영자가 정한 값은 그대로 둔다. 연결 문자열의 같은 이름 설정도, options=-c로 정한 값(연결 직후 0이 아닌 값)도
+// 운영팀이 정한 값은 그대로 둔다. 연결 문자열의 같은 이름 설정도, options=-c로 정한 값(연결 직후 0이 아닌 값)도
 // 서버 연결과 마이그레이션 연결 모두 그 값을 쓴다. ALTER ROLE/DATABASE ... SET으로 정한 값도 options와 같은 경로
 // (0이 아니면 두기)를 지난다.
 func TestConnectionTimeoutFromDatabaseURLWins(t *testing.T) {

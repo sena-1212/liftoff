@@ -5,27 +5,6 @@
 ## 업그레이드 순서
 일반적인 갱신에서는 Liftoff 서버를 모두 먼저 올리고 그다음 에이전트를 올린다. 에이전트가 새로 알리는 값과 서버가 새로 보내는 명령은 새 서버가 있어야 쓰인다. 에이전트는 모르는 명령을 실행하지 않고 실패로 답하므로, 새 기능은 서버와 에이전트를 모두 올린 뒤에 켠다.
 
-사용자 앱 배포를 처음 도입할 때는 에이전트를 먼저 올린다. 옛 에이전트는 서버가 보낸 포트를 무시해 `PORT`로 포트를 정하는 앱이 준비 확인에 실패할 수 있다. 모든 에이전트를 갱신한 뒤 GitHub App 개인 키와 웹훅 비밀값을 넣고 서버를 올린다.
-
-### 명령 수신 확인 도입
-서버에서 `LIFTOFF_COMMAND_SILENCE`를 바꿨다면 에이전트에도 같은 값을 설정한다(기본 20초). 에이전트는 결과를 전송하는 동안 명령 ID를 계속 보고하고, 전송에 성공하거나 포기하면 보고에서 빼고 이 기간 동안 같은 ID를 무시한다. 일시적 오류는 종료 중에도 총 30초까지 재시도한다.
-
-1. 호환 버전(A)으로 서버를 모두 교체하고 에이전트를 교체한다. A는 0015에서 기존 명령에 값을 채우지 않고 열을 추가하고, 0016에서 쓰기를 허용한 채 부분 인덱스를 만든다. A의 최초 전달에는 수신 확인 기한이 없다. A 이전 서버는 수신 확인을 기록하지 못하므로 기한을 쓰는 버전(B)과 함께 실행하지 않는다.
-2. 0016이 중단되면 원인을 해소하고 A를 다시 시작한다. 적용이 끝나지 않은 0016은 세션 잠금을 얻은 뒤 이전 시도가 남긴 인덱스를 자동으로 지우고 다시 만든다.
-3. B 배포 직전에 아래 쿼리로 기한 없이 전달된 건을 확인한다. 20초를 실제 서버의 `LIFTOFF_COMMAND_SILENCE`로 바꾼다. 0건이면 그런 건이 없거나 모두 침묵 한도를 넘었다. 남아 있으면 처리될 때까지 전환을 미루고 다시 조회한다.
-
-```sql
-SELECT count(*) FROM commands
-WHERE status = 'delivered' AND ack_deadline IS NULL
-  AND (reported_at IS NULL OR reported_at >= now() - interval '20 seconds');
-```
-
-4. B로 서버를 한 대씩 교체한다. 스키마는 A와 같아 마이그레이션이 없고, A와 B 서버가 같은 DB에서 함께 돌아도 된다. B는 명령을 넘길 때 수신 확인 기한(2초와 침묵 한도 절반 중 짧은 쪽)을 적고, 기한까지 에이전트가 알리지 않은 명령만 같은 ID로 다시 넘긴다. A도 기한이 있는 명령은 같은 규칙으로 처리한다.
-
-B는 기한 없이 전달된 건을 다시 넘기지 않는다. 그 건의 보고·실행 허락·결과는 그대로 받는다. 3의 조회를 건너뛰었거나 교체 중 A가 넘긴 명령의 응답이 유실되면, 그 명령은 침묵 한도 뒤 에이전트 유실로 판정돼 기존 복구 절차로 넘어간다. 명령이 두 번 실행되지는 않는다.
-
-B에서 되돌릴 때는 열과 인덱스를 유지하고 A 이미지로 한 대씩 복귀한다. Down 마이그레이션은 실행하지 않는다. 진행 중인 명령을 기다릴 필요가 없다. A는 B가 넘긴 기한 있는 명령을 기한 규칙으로, 자신이 넘긴 명령을 종전 방식으로 처리한다. 다시 B로 올릴 때는 3부터 반복한다. A보다 이전 이미지나 스키마로 되돌리기 전에는 기한이 있는 진행 건과 새 열을 사용하는 서버가 모두 없어야 한다.
-
 ## 이미지 출시와 롤백
 main에서 검사와 두 이미지 스캔이 모두 통과하면 main-ci가 서버·에이전트 이미지를 게시한다. 입력이 바뀌지 않은 이미지는 다시 게시하지 않는다. 출시는 이 이미지 가운데 하나를 골라 release 워크플로로 운영에 반영하는 것이고, `liftoff-infra` 커밋과 `terraform apply`, 서버 재부팅이 필요 없다. 운영 버전(이미지 다이제스트)은 Terraform 밖의 클라우드 설정 저장소(서버: GCP Parameter Manager, 에이전트: SSM 파라미터)에 있고, VM은 서비스가 시작될 때마다 그 값을 읽는다.
 
@@ -83,26 +62,26 @@ main에서 검사를 통과하면 main-ci가 그 커밋의 화면을 버킷의 `
 
 서버를 멈출 때는 강제 종료까지 `LIFTOFF_SHUTDOWN_GRACE`(기본 2분)보다 1분 이상 길게 기다린다(`docker stop -t 180`). 서버는 그 한도까지 진행 중인 배포를 기다린 뒤 남은 CodeBuild 빌드의 중지를 요청한다. 먼저 강제 종료되면 빌드가 제한 시간까지 돌며 비용이 나간다.
 
-배포 도중 서버나 에이전트가 재시작되면 Liftoff는 실제 트래픽 전환 여부를 확인해 배포 결과를 확정한다. 중단된 배포는 자동으로 다시 실행하지 않는다. 빌드 중에 중단된 배포는 실패로 남으므로 운영자가 다시 배포해야 한다. 중단된 빌드가 나중에 성공해도 그 결과를 사용하지 않는다.
+배포 도중 서버나 에이전트가 재시작되면 Liftoff는 실제 트래픽 전환 여부를 확인해 배포 결과를 확정한다. 중단된 배포는 자동으로 다시 실행하지 않는다. 빌드 중에 중단된 배포는 실패로 남으므로, 새 push가 없으면 운영팀이 토큰 API로 다시 배포해야 한다. 중단된 빌드가 나중에 성공해도 그 결과를 사용하지 않는다.
 
 AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이전트 빌드로 전환한다. 이때 ECR 정리는 멈춘다. 이미 게시한 이미지로도 롤백할 수 있도록 레지스트리 인증 파일 갱신은 유지한다.
 
 ## 등록 브랜치의 최신 버전 배포
-같은 이름으로 다시 만든 앱에 옛 요청이 적용되지 않게 하려면 `GET /apps/{name}`에서 받은 앱 `id`를 설정 변경·최신 배포·롤백·자동 배포 재개·다시 배포 요청에 `?id=42`처럼 붙인다(`POST /apps/blog/deployments?id=42`). 이름과 ID가 다르면 404 `app_not_found`이고, 생략하면 이름만으로 처리한다.
+같은 이름으로 다시 만든 앱에 옛 요청이 적용되지 않게 하려면 토큰 API `GET /apps/{name}`에서 받은 앱 `id`를 설정 변경·최신 배포·롤백·자동 배포 재개·다시 배포 요청에 `?id=42`처럼 붙인다(`POST /apps/blog/deployments?id=42`). 이름과 ID가 다르면 404 `app_not_found`이고, 생략하면 이름만으로 처리한다.
 
-웹훅 전달을 놓쳤다면 운영자 토큰으로 `POST /apps/{name}/deployments`를 호출한다. 빌드가 시작될 때의 브랜치 HEAD로 배포한다. 모든 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 설정해야 켜지고, 꺼도 이미 접수한 작업의 처리는 계속된다.
+웹훅 전달을 놓쳤다면 토큰 API `POST /apps/{name}/deployments`를 운영 토큰으로 호출한다. 빌드가 시작될 때의 브랜치 HEAD로 배포한다. 모든 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 설정해야 켜지고, 꺼도 이미 접수한 작업의 처리는 계속된다.
 
 배포가 실패했을 때 이력에 커밋 SHA가 있으면 그 기록을 다시 배포하고, 비어 있으면 최신 버전 배포를 다시 요청한다.
 
 자동 배포가 멈춘 앱도 최신 버전 배포를 접수하며 멈춤 상태를 유지한다. 자동 배포를 재개할 때, 보류된 마지막 push보다 뒤에 접수한 최신 버전 배포가 끝나지 않았거나 성공했으면 그 push는 배포하지 않는다. 이 판단은 재개할 때 확정되므로, 그 배포가 나중에 실패해도 push를 자동으로 다시 배포하지 않는다.
 
 ## 앱 일시 중지와 삭제
-스위치 `LIFTOFF_APP_REMOVAL_ENABLED`는 모든 서버·에이전트를 새 이미지로 바꾼 뒤 켠다(운영은 2026-12-20에 켬). 스위치를 꺼도 이미 접수한 일시 중지·삭제의 정리는 계속된다.
+스위치 `LIFTOFF_APP_REMOVAL_ENABLED`는 모든 서버·에이전트를 새 이미지로 바꾼 뒤 켠다(운영은 켜져 있다). 스위치를 꺼도 이미 접수한 일시 중지·삭제의 정리는 계속된다.
 
 되돌리기: 스위치를 켠 뒤에는 `0017` 이전 서버 이미지로 되돌리지 않는다. 이전 서버는 일시 중지한 앱을 점검으로 다시 살리고, 그 앱의 push도 배포할 수 있다. 문제가 있으면 스위치를 끈 채 앞으로 고쳐 배포한다. 삭제를 마친 이름을 다시 쓴 뒤에는 `0017`의 Down이 실패한다.
 
 오래 끝나지 않는 정리(일시 중지 중인데 계속 응답하는 앱, 끝나지 않는 삭제)는 아래로 찾는다. 서버 로그의 `app cleanup deferred`에 까닭이 적힌다. 간격은 연달아 실패할수록 늘어 최대 5분이다.
-- `app resources remain: ...`: 지운 뒤에도 남은 경로·컨테이너·이미지·네트워크다. 운영자가 앱 이미지에 직접 태그를 붙였거나 그 이미지로 라벨 없는 컨테이너를 띄워 두면 지우지 않고 남는다. 그 VM에서 태그나 컨테이너를 지운다.
+- `app resources remain: ...`: 지운 뒤에도 남은 경로·컨테이너·이미지·네트워크다. 운영팀이 앱 이미지에 직접 태그를 붙였거나 그 이미지로 라벨 없는 컨테이너를 띄워 두면 지우지 않고 남는다. 그 VM에서 태그나 컨테이너를 지운다.
 - `retire command ...: outcome unknown: ...`: 에이전트가 지우다 실패한 것이다. 예를 들어 `remove the app network`는 라벨 없는 조사용 컨테이너가 앱 네트워크에 붙어 있을 때 난다. 그 컨테이너를 네트워크에서 떼거나 지운다.
 - `waiting for earlier agent commands`: 같은 에이전트가 허락받은 명령의 결과를 아직 보내지 않은 것이다. 에이전트를 재시작하면 다음 차례에 이어 간다.
 
@@ -110,15 +89,13 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 SELECT id, name, taken_down_at, deleted_at, offline_at, wait_reason, retry_after, removal_attempts FROM apps
 WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < now() - interval '30 minutes')
    OR (taken_down_at IS NOT NULL AND offline_at IS NULL AND taken_down_at < now() - interval '30 minutes')
-   OR removal_attempts >= 10);  -- 내린 뒤 되살아난 경로를 다시 지우다 계속 실패하는 앱
+   OR removal_attempts >= 10);  -- 일시 중지한 뒤 되살아난 경로를 다시 지우다 계속 실패하는 앱
 ```
 
 ## 다시 배포
-`POST /apps/{name}/deployments/{id}/redeploy`는 끝난 기록의 커밋을 그대로 새로 빌드해 배포한다. 결과(성공·실패·건너뜀·취소)와 종류(롤백 포함)는 묻지 않고, 지금 서비스 중인 커밋이어도 건너뛰지 않는다. 사용자 앱도 브랜치 최신으로 바꾸지 않는다. 커밋이 비어 있는 기록(빌드 전에 끝난 최신 버전 배포)은 거절되므로 최신 버전 배포를 다시 요청한다.
+토큰 API `POST /apps/{name}/deployments/{id}/redeploy`는 끝난 기록의 커밋을 그대로 새로 빌드해 배포한다. 결과(성공·실패·건너뜀·취소)와 종류(롤백 포함)는 묻지 않고, 지금 서비스 중인 커밋이어도 건너뛰지 않는다. 사용자 앱도 브랜치 최신으로 바꾸지 않는다. 커밋이 비어 있는 기록(빌드 전에 끝난 최신 버전 배포)은 거절되므로 최신 버전 배포를 다시 요청한다.
 
 앞선 작업이 있으면 받아 대기시킨다. 대기는 push·최신 버전 배포와 함께 앱마다 하나이고, 가장 나중 요청만 남고 앞의 대기는 건너뜀이 된다. 롤백이 끝나지 않았으면 `rollback_unfinished`로 거절한다. 자동 배포가 멈춘 앱에서도 실행되고 멈춤은 그대로다.
-
-이 동작을 넣은 버전으로 서버를 바꾸거나 이전 버전으로 되돌릴 때는 옛 서버와 새 서버가 섞여 도는 동안 대기 기록이 둘 남지 않게 한다. 옛 서버는 대기 중인 다시 배포를 건너뛰지 못하고 다시 배포를 따로 대기시키지도 않아, 섞여 돌면 대기 기록이 둘 남을 수 있다(차례로 실행된다). 교체 전에 다시 배포 요청을 멈추고, 이력에 대기 중인 기록이 없는지 확인한 뒤 교체하고, 모든 서버가 같은 버전이 된 뒤 다시 배포를 연다. 스키마는 바뀌지 않아 되돌려도 새 이력·건너뜀·서비스 전환은 그대로 남는다. 서비스 버전을 되돌리려면 따로 롤백한다.
 
 ## GitHub 로그인
 로그인과 저장소 연결에 필요한 설정에는 GitHub App 개인 키와 웹훅 비밀값도 포함된다. 하나라도 없거나 형식이 틀리면 서버가 시작하지 않는다. 모든 서버 인스턴스에 같은 값을 넣는다.
@@ -129,7 +106,7 @@ WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < n
 - Setup URL은 `<화면의 주소>/apps/new`로 하고 `Redirect on update`를 켠다. 저장소를 고르거나 바꾼 사용자가 Liftoff로 돌아온다.
 - `Request user authorization (OAuth) during installation`은 끈다. 켜면 Setup URL을 쓸 수 없다.
 - Repository permissions는 Contents 읽기와 GitHub가 함께 켜는 Metadata 읽기만 둔다.
-- Webhook의 Active를 켜고 Push를 구독한다. 운영용 Webhook URL은 API 주소의 `https://api.mainship.cloud/webhooks/github-app`이다. 화면 주소(`app.mainship.cloud`)는 `/api/`만 서버로 보낸다. 기존 운영자 앱의 `/webhooks/github`는 그대로 둔다.
+- Webhook의 Active를 켜고 Push를 구독한다. 운영용 Webhook URL은 API 주소의 `https://api.mainship.cloud/webhooks/github-app`이다. 화면 주소(`app.mainship.cloud`)는 `/api/`만 서버로 보낸다. 기존 토큰으로 등록한 앱의 `/webhooks/github`는 그대로 둔다.
 - Optional features의 `User-to-server token expiration`을 켠다. 끄면 새어 나간 사용자 토큰이 만료되지 않는다.
 - 설치 범위는 `Any account`로 한다. `Only on this account`로 두면 다른 사람이 로그인할 수 없다.
 
@@ -138,12 +115,12 @@ WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < n
 권한을 더하면 이미 설치한 사용자가 GitHub에서 승인하기 전까지 그 설치에는 새 권한이 없다.
 
 ### 사용자 앱 배포 설정
-GitHub App에서 만든 RSA 개인 키의 PEM 전체를 base64 한 줄로 인코딩해 `LIFTOFF_GITHUB_APP_PRIVATE_KEY`에 넣는다. Webhook secret은 새로 만들어 GitHub App과 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`에 같은 값을 넣는다. 운영자 웹훅과 비밀값을 나누어 한쪽의 서명으로 다른 쪽에 요청할 수 없게 한다.
+GitHub App에서 만든 RSA 개인 키의 PEM 전체를 base64 한 줄로 인코딩해 `LIFTOFF_GITHUB_APP_PRIVATE_KEY`에 넣는다. Webhook secret은 새로 만들어 GitHub App과 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`에 같은 값을 넣는다. 저장소별 웹훅과 비밀값을 나누어 한쪽의 서명으로 다른 쪽에 요청할 수 없게 한다.
 
-사용자 한 명이 만들 수 있는 앱은 기본 3개다. `LIFTOFF_USER_APP_LIMIT`을 바꿀 때는 모든 서버에 같은 양의 정수를 넣는다. 상한을 낮춰도 이미 만든 앱은 유지된다.
+사용자 한 명이 만들 수 있는 앱 수 `LIFTOFF_USER_APP_LIMIT`을 바꿀 때는 모든 서버에 같은 양의 정수를 넣는다. 상한을 낮춰도 이미 만든 앱은 유지된다.
 
 ### 웹훅 비밀값 교체
-서버는 웹훅 서명을 현재 비밀값으로 확인하고, 맞지 않으면 이전 비밀값 하나로 다시 확인한다. 이전 비밀값은 운영자 웹훅이 `LIFTOFF_WEBHOOK_SECRET_PREVIOUS`, GitHub App 웹훅이 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS`다. 비워 두면 쓰지 않는다. 값이 있는데 앞뒤 공백이나 제어 문자가 있으면 서버가 시작하지 않는다.
+서버는 웹훅 서명을 현재 비밀값으로 확인하고, 맞지 않으면 이전 비밀값 하나로 다시 확인한다. 이전 비밀값은 저장소별 웹훅이 `LIFTOFF_WEBHOOK_SECRET_PREVIOUS`, GitHub App 웹훅이 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS`다. 비워 두면 쓰지 않는다. 값이 있는데 앞뒤 공백이나 제어 문자가 있으면 서버가 시작하지 않는다.
 
 GitHub는 비밀값을 하나만 가지므로 서버가 먼저 두 값을 모두 받게 한 뒤 GitHub 쪽을 바꾼다.
 1. 모든 서버에서 지금 값을 `_PREVIOUS`에, 새 값을 현재 변수에 넣고 다시 시작한다. 한 대라도 빠지면 그 서버는 교체 뒤의 웹훅을 거절한다.
@@ -177,7 +154,7 @@ smee --url '<채널 주소>' --path /webhooks/github-app --port 8080
 `127.0.0.1`로 열거나 Safari를 쓰면 쿠키가 맞지 않아 로그인되지 않을 수 있다. 개발 서버는 `/api`를 `127.0.0.1:8080`으로 넘기므로 서버의 주소를 바꿨다면 `web/vite.config.ts`도 맞춘다.
 
 ## 앱별 헬스체크 대기와 종료 대기
-앱마다 두 시간을 초 단위로 정할 수 있다. 등록할 때 정하거나 `PATCH /apps/{name}`로 바꾼다.
+앱마다 두 시간을 초 단위로 정할 수 있다. 토큰 API로 등록할 때 정하거나 `PATCH /apps/{name}`로 바꾼다. 사용자 API에는 이 설정이 없다.
 
 - 배포는 진행 중으로 바뀌는 순간의 두 값을 자기 기록에 고정한다. 종료 대기는 컨테이너마다 그것을 만든 배포의 값을 쓰므로, 바꾼 값은 그 뒤에 만든 컨테이너를 멈출 때부터 쓰인다. Kubernetes의 옛 pod와 ECS의 옛 task가 자기 정의의 종료 대기로 끝나는 것과 같다.
 - 값을 정하지 않은 앱은 에이전트의 설정을 따른다. 헬스체크 대기는 에이전트의 `LIFTOFF_DEPLOY_TIMEOUT`(기본 30초)이고, 종료 대기는 10초다. 앱에 값을 정하면 그 앱에서는 에이전트의 `LIFTOFF_DEPLOY_TIMEOUT`보다 앱의 값이 우선한다(정하지 않았을 때만 에이전트의 값을 쓰므로, 에이전트에 따로 정한 값이 있는 머신에서는 응답의 기본값(30)과 실제 대기가 다를 수 있다).
@@ -189,7 +166,7 @@ smee --url '<채널 주소>' --path /webhooks/github-app --port 8080
 `LIFTOFF_APP_MEMORY`를 낮추기 전에 머신마다 앱 컨테이너의 최대 메모리 사용량을 확인한다. `docker stats`는 그 순간의 값만 보여 주므로, 부하가 가장 컸던 때의 지표나 대표 부하에서 지켜본 최댓값을 본다. 한도가 최대 사용량에 가까우면 앱이 배포 직후 메모리 부족으로 종료되고 다시 시작되기를 되풀이할 수 있다. 바꾼 값은 앱의 다음 배포부터 걸린다.
 
 ### 앱 도메인
-에이전트를 처음 연결하기 전에 모든 서버 인스턴스에 같은 `LIFTOFF_APP_DOMAIN` 값을 설정한다. 운영 중 값을 바꾸거나 되돌릴 때는 모든 서버 인스턴스에 같은 값을 적용하고 이전 값으로 실행 중인 서버가 모두 내려간 뒤 앱마다 다시 배포한다. 각 앱의 `GET /apps/{name}` 응답에서 `host`가 변경한 설정과 일치하고, 그 주소가 재배포한 커밋 SHA로 응답하면 전환이 완료된 것이다.
+에이전트를 처음 연결하기 전에 모든 서버 인스턴스에 같은 `LIFTOFF_APP_DOMAIN` 값을 설정한다. 운영 중 값을 바꾸거나 되돌릴 때는 모든 서버 인스턴스에 같은 값을 적용하고 이전 값으로 실행 중인 서버가 모두 내려간 뒤 앱마다 다시 배포한다. 각 앱의 토큰 API `GET /apps/{name}` 응답에서 `host`가 변경한 설정과 일치하고, 그 주소가 재배포한 커밋 SHA로 응답하면 전환이 완료된 것이다.
 
 ### DB 연결 수
 서버 인스턴스 하나의 DB 연결 풀 상한은 기본 8이다. 바꾸려면 `LIFTOFF_DATABASE_URL`에 `pool_max_conns`를 붙인다(예: `...?sslmode=require&pool_max_conns=16`). 연결 예산은 다음을 맞춘다.
@@ -198,15 +175,18 @@ smee --url '<채널 주소>' --path /webhooks/github-app --port 8080
 
 Cloud SQL의 `max_connections` 기본값은 등급의 메모리로 정해지고(`db-f1-micro`는 25), 플래그로 바꿀 수 있다. 실제 값은 `SHOW max_connections;`, `SHOW superuser_reserved_connections;`, `SHOW reserved_connections;`(16부터)로 확인한다.
 
+### 명령 침묵 한도
+서버에서 `LIFTOFF_COMMAND_SILENCE`를 바꾸면 에이전트에도 같은 값을 설정한다. 에이전트는 결과 전송에 성공하거나 포기한 명령의 ID를 이 기간 동안 무시한다.
+
 ### 동시 실행 수
 서버 상한은 인스턴스별이다. 머신 하나에서 동시에 실행되는 명령 수의 전체 상한은 서버 수와 상관없이 에이전트의 `LIFTOFF_MAX_COMMANDS`가 지킨다.
 
 ## 서비스 중인 컨테이너 점검
-서버는 앱마다 하는 주기 점검(`LIFTOFF_PROXY_CHECK_INTERVAL`, 기본 `30s`)에서 프록시의 대상과 함께 서비스 중인 컨테이너의 상태를 읽는다. 컨테이너는 `unless-stopped` 재시작 정책으로 띄우지만, Docker 데몬이 비정상 종료되거나 누가 `docker stop`으로 멈추면 멈춘 채 남는다. 그동안 프록시는 대상을 그대로 갖고 502로 답한다.
+서버는 앱마다 하는 주기 점검(`LIFTOFF_PROXY_CHECK_INTERVAL`)에서 프록시의 대상과 함께 서비스 중인 컨테이너의 상태를 읽는다. 컨테이너는 `unless-stopped` 재시작 정책으로 띄우지만, Docker 데몬이 비정상 종료되거나 누가 `docker stop`으로 멈추면 멈춘 채 남는다. 그동안 프록시는 대상을 그대로 갖고 502로 답한다.
 
 자동 재시작은 기본으로 꺼져 있고, 모든 서버에 `LIFTOFF_CONTAINER_RESTART_ENABLED=true`를 설정하면 켜진다. 꺼도 컨테이너 상태는 계속 관측한다.
 
-`GET /apps/{name}`의 컨테이너 상태에 따라 이렇게 한다.
+토큰 API `GET /apps/{name}`의 컨테이너 상태에 따라 이렇게 한다.
 - `stopped`: 자동 재시작이 켜져 있고 프록시의 대상이 그 컨테이너일 때만 서버가 다시 시작한다(앱마다 1분에 한 번). 대상이 다르거나 조회하지 못하면, 또는 대기 중인 배포·롤백이 있으면 시작하지 않는다.
 - `missing`: 새로 만들지 않는다. 다시 배포하거나 롤백한다.
 - `dead`: Docker가 지우다 실패한 컨테이너다. `docker rm`으로 정리한 뒤 다시 배포하거나 롤백한다.

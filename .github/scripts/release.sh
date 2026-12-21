@@ -311,7 +311,7 @@ log "다이제스트: $digest"
 # 2. Deployment를 만들고 진행 중으로 둔다. 이 뒤의 모든 실패는 Deployment에 실패로 남는다.
 create_deployment
 
-# 옮기기 전 태그 값을 상태 설명·로그·요약에 남긴다. 일부만 옮겨진 채 실패해도 운영자가 원래 값으로 되돌릴 수 있다.
+# 옮기기 전 태그 값을 상태 설명·로그·요약에 남긴다. 일부만 옮겨진 채 실패해도 운영팀이 원래 값으로 되돌릴 수 있다.
 old_production=$(tag_digest production)
 old_previous=$(tag_digest previous)
 log "태그 지금 값: production=${old_production:-없음} previous=${old_previous:-없음}"

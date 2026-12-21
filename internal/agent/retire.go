@@ -90,7 +90,7 @@ func (w *appWork) stopOthers(ctx context.Context, appID int64, except string) er
 	return nil
 }
 
-// retire는 관리자가 내렸거나 주인이 삭제하는 앱을 머신에서 치운다. 프록시 경로를 먼저 지워 주소가 더는 그 앱으로 가지 않게
+// retire는 관리자가 일시 중지했거나 주인이 삭제하는 앱을 머신에서 치운다. 프록시 경로를 먼저 지워 주소가 더는 그 앱으로 가지 않게
 // 하고, 앱의 컨테이너를 라벨(앱 ID와 앱 이름)로 찾아 모두 멈추고 지운다. 삭제하는 앱이면(RemoveImages) 이미지와 앱
 // 네트워크도 지운다. 끝에 남은 것을 다시 읽어 알린다. DryRun이면 지우지 않고 읽기만 한다.
 //

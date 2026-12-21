@@ -49,7 +49,7 @@ func readRegistryAuth(path, ref string) (auth, anonymousReason string, err error
 		return "", "LIFTOFF_REGISTRY_CONFIG is unset", nil
 	}
 	// 호스트가 갱신한 config.json을 쓰기 위해 받을 때마다 다시 연다.
-	data, err := os.ReadFile(path) // #nosec G304 -- 운영자가 이미지 받기용으로 지정한 경로다.
+	data, err := os.ReadFile(path) // #nosec G304 -- 운영팀이 이미지 받기용으로 지정한 경로다.
 	if errors.Is(err, os.ErrNotExist) {
 		return "", "registry config file is missing", nil
 	}

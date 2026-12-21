@@ -31,7 +31,7 @@ const (
 	sha2       = "2222222222222222222222222222222222222222"
 	zeroSHA    = "0000000000000000000000000000000000000000"
 
-	// testOperatorToken은 시험 서버의 운영자 토큰이다. postJSON과 get이 관리 경로에 보낸다.
+	// testOperatorToken은 시험 서버의 운영 토큰이다. postJSON과 get이 토큰 API 경로에 보낸다.
 	testOperatorToken = "test-operator-token"
 )
 
@@ -91,7 +91,7 @@ func errorCode(body map[string]any) string {
 	return code
 }
 
-// postJSON은 관리 경로에 운영자 토큰과 함께 JSON 본문을 보낸다.
+// postJSON은 토큰 API 경로에 운영 토큰과 함께 JSON 본문을 보낸다.
 func postJSON(t *testing.T, url, body string) (int, map[string]any) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
@@ -100,7 +100,7 @@ func postJSON(t *testing.T, url, body string) (int, map[string]any) {
 	return do(t, req)
 }
 
-// get은 관리 경로를 운영자 토큰과 함께 조회한다.
+// get은 토큰 API 경로를 운영 토큰과 함께 조회한다.
 func get(t *testing.T, url string) (int, map[string]any) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, url, nil)
@@ -439,8 +439,8 @@ func TestWebhookRequiresDeliveryID(t *testing.T) {
 	}
 }
 
-// managementRoutes는 운영자 토큰을 요구하는 관리 경로 7개다. 본문은 토큰이 맞으면 처리될 만한 값이다.
-var managementRoutes = []struct {
+// tokenRoutes는 운영 토큰을 요구하는 토큰 API 경로 8개다. 본문은 토큰이 맞으면 처리될 만한 값이다.
+var tokenRoutes = []struct {
 	name, method, path, body string
 }{
 	{"create app", http.MethodPost, "/apps", fmt.Sprintf(`{"name":"other","repo_url":%q,"branch":"main"}`, repoURL)},
@@ -480,7 +480,7 @@ func TestDeployLatestAPIWhilePaused(t *testing.T) {
 	auth := "Bearer " + testOperatorToken
 
 	before := dbSnapshot(t, dsn)
-	status, _, raw := sendManagement(t, srv, http.MethodPost, path, "", auth)
+	status, _, raw := sendTokenAPI(t, srv, http.MethodPost, path, "", auth)
 	var rejected map[string]any
 	if err := json.Unmarshal(raw, &rejected); err != nil || status != http.StatusConflict || errorCode(rejected) != "rollback_unfinished" {
 		t.Fatalf("deploy latest during rollback = %d %s", status, raw)
@@ -490,7 +490,7 @@ func TestDeployLatestAPIWhilePaused(t *testing.T) {
 	}
 
 	finishNext(t, q, deploy.Result{Outcome: deploy.Succeeded})
-	status, _, raw = sendManagement(t, srv, http.MethodPost, path, "", auth)
+	status, _, raw = sendTokenAPI(t, srv, http.MethodPost, path, "", auth)
 	var accepted struct {
 		DeploymentID int64 `json:"deployment_id"`
 		Paused       bool  `json:"auto_deploy_paused"`
@@ -741,7 +741,7 @@ func TestActionRejections(t *testing.T) {
 		t.Helper()
 		for _, r := range rows {
 			before := dbSnapshot(t, dsn)
-			status, _, raw := sendManagement(t, srv, http.MethodPost, r.path, r.body, "Bearer "+testOperatorToken)
+			status, _, raw := sendTokenAPI(t, srv, http.MethodPost, r.path, r.body, "Bearer "+testOperatorToken)
 			var body map[string]any
 			if err := json.Unmarshal(raw, &body); err != nil || status != r.status || errorCode(body) != r.code {
 				t.Errorf("%s: %d %s, want %d %s", r.name, status, raw, r.status, r.code)
@@ -773,8 +773,8 @@ func TestActionRejections(t *testing.T) {
 	})
 }
 
-// sendManagement는 관리 경로에 auth를 Authorization 헤더로 보낸다(빈 값이면 헤더 없음). 응답 헤더도 돌려준다.
-func sendManagement(t *testing.T, srv *httptest.Server, method, path, body, auth string) (int, http.Header, []byte) {
+// sendTokenAPI는 토큰 API 경로에 auth를 Authorization 헤더로 보낸다(빈 값이면 헤더 없음). 응답 헤더도 돌려준다.
+func sendTokenAPI(t *testing.T, srv *httptest.Server, method, path, body, auth string) (int, http.Header, []byte) {
 	t.Helper()
 	req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -888,11 +888,11 @@ func serveTwo(t *testing.T, srv *httptest.Server, q *queue.Queue) *queue.Turn {
 	return turn
 }
 
-// 요구 2·3·4: 관리 경로 7개는 토큰이 없거나, Bearer 형식이 아니거나, 틀리거나, 에이전트 토큰이면 401과
+// 요구 2·3·4: 토큰 API 경로 7개는 토큰이 없거나, Bearer 형식이 아니거나, 틀리거나, 에이전트 토큰이면 401과
 // WWW-Authenticate: Bearer, error.code=invalid_operator_token으로 답하고 앱 정보를 담지 않는다.
-func TestManagementRoutesRequireOperatorToken(t *testing.T) {
+func TestTokenRoutesRequireOperatorToken(t *testing.T) {
 	srv, _, agentToken := newAuthServer(t)
-	for _, route := range managementRoutes {
+	for _, route := range tokenRoutes {
 		for authName, auth := range map[string]string{
 			"no token":    "",
 			"not bearer":  "Token " + testOperatorToken,
@@ -900,7 +900,7 @@ func TestManagementRoutesRequireOperatorToken(t *testing.T) {
 			"agent token": "Bearer " + agentToken,
 		} {
 			t.Run(route.name+"/"+authName, func(t *testing.T) {
-				status, header, raw := sendManagement(t, srv, route.method, route.path, route.body, auth)
+				status, header, raw := sendTokenAPI(t, srv, route.method, route.path, route.body, auth)
 				if status != http.StatusUnauthorized || header.Get("WWW-Authenticate") != "Bearer" {
 					t.Fatalf("status = %d, WWW-Authenticate = %q, body = %s; want 401 with Bearer", status, header.Get("WWW-Authenticate"), raw)
 				}
@@ -942,7 +942,7 @@ func dbSnapshot(t *testing.T, dsn string) string {
 	return out.String()
 }
 
-// actionSetup은 쓰기 경로마다, 올바른 운영자 토큰이면 실제로 성공하고 DB를 바꾸도록 newAuthServer의 데이터(대기 중인
+// actionSetup은 쓰기 경로마다, 올바른 운영 토큰이면 실제로 성공하고 DB를 바꾸도록 newAuthServer의 데이터(대기 중인
 // 자동 배포 1)를 진행시킨다. 동작끼리 전제를 깨뜨릴 수 있어(롤백은 자동 배포를 멈춘다) 동작마다 서버를 따로 만든다.
 var actionSetup = map[string]func(t *testing.T, srv *httptest.Server, st *store.Store){
 	"create app":    nil,
@@ -970,10 +970,10 @@ var actionSetup = map[string]func(t *testing.T, srv *httptest.Server, st *store.
 }
 
 // 요구 3: 인증에 실패한 쓰기 요청은 아무것도 바꾸지 않는다. 쓰기 경로마다 올바른 토큰이면 성공하고 DB를 바꾸는
-// 상태를 만들어, 같은 요청이 토큰 없음·Basic·틀린 토큰·에이전트 토큰이면 401이고 DB가 그대로인 것(a)과 운영자
+// 상태를 만들어, 같은 요청이 토큰 없음·Basic·틀린 토큰·에이전트 토큰이면 401이고 DB가 그대로인 것(a)과 운영
 // 토큰이면 2xx이고 DB가 바뀌는 것(b)을 함께 확인한다.
 func TestFailedOperatorAuthChangesNothing(t *testing.T) {
-	for _, route := range managementRoutes {
+	for _, route := range tokenRoutes {
 		if route.method == http.MethodGet {
 			continue
 		}
@@ -986,14 +986,14 @@ func TestFailedOperatorAuthChangesNothing(t *testing.T) {
 			}
 			before := dbSnapshot(t, dsn)
 			for _, auth := range []string{"", "Basic " + testOperatorToken, "Bearer wrong", "Bearer " + agentToken} {
-				if status, _, raw := sendManagement(t, srv, route.method, route.path, route.body, auth); status != http.StatusUnauthorized {
+				if status, _, raw := sendTokenAPI(t, srv, route.method, route.path, route.body, auth); status != http.StatusUnauthorized {
 					t.Fatalf("with %q: status = %d, body = %s, want 401", auth, status, raw)
 				}
 			}
 			if after := dbSnapshot(t, dsn); after != before {
 				t.Fatalf("rejected requests changed the database\nbefore:\n%s\nafter:\n%s", before, after)
 			}
-			status, _, raw := sendManagement(t, srv, route.method, route.path, route.body, "Bearer "+testOperatorToken)
+			status, _, raw := sendTokenAPI(t, srv, route.method, route.path, route.body, "Bearer "+testOperatorToken)
 			if status < 200 || status > 299 {
 				t.Fatalf("with the operator token: status = %d, body = %s, want 2xx", status, raw)
 			}
@@ -1004,8 +1004,8 @@ func TestFailedOperatorAuthChangesNothing(t *testing.T) {
 	}
 }
 
-// 요구 4: 에이전트 API는 에이전트 토큰으로만 검사한다. 운영자 토큰만 담으면 401이고, 에이전트 토큰이면
-// 운영자 토큰 없이 poll·grant·result를 한다.
+// 요구 4: 에이전트 API는 에이전트 토큰으로만 검사한다. 운영 토큰만 담으면 401이고, 에이전트 토큰이면
+// 운영 토큰 없이 poll·grant·result를 한다.
 func TestAgentAPIIgnoresOperatorToken(t *testing.T) {
 	srv, _, agentToken := newAuthServer(t)
 	const commandID = "00000000-0000-4000-8000-000000000000"
@@ -1020,19 +1020,19 @@ func TestAgentAPIIgnoresOperatorToken(t *testing.T) {
 		"result": `{"instance_id":"i-1","outcome":"ok"}`,
 	}
 	for name, path := range paths {
-		status, _, raw := sendManagement(t, srv, http.MethodPost, path, bodies[name], "Bearer "+testOperatorToken)
+		status, _, raw := sendTokenAPI(t, srv, http.MethodPost, path, bodies[name], "Bearer "+testOperatorToken)
 		var body map[string]any
 		json.Unmarshal(raw, &body)
 		if status != http.StatusUnauthorized || errorCode(body) != "invalid_agent_token" {
 			t.Errorf("%s with the operator token: %d %s, want 401 invalid_agent_token", name, status, raw)
 		}
-		if status, _, raw := sendManagement(t, srv, http.MethodPost, path, bodies[name], "Bearer "+agentToken); status != http.StatusOK {
+		if status, _, raw := sendTokenAPI(t, srv, http.MethodPost, path, bodies[name], "Bearer "+agentToken); status != http.StatusOK {
 			t.Errorf("%s with the agent token: %d %s, want 200", name, status, raw)
 		}
 	}
 }
 
-// 요구 4: 웹훅은 서명으로만 검사한다. 운영자 토큰 없이도 서명이 맞으면 접수하고, 서명을 빼고 운영자 토큰만
+// 요구 4: 웹훅은 서명으로만 검사한다. 운영 토큰 없이도 서명이 맞으면 접수하고, 서명을 빼고 운영 토큰만
 // 보내면 401 invalid_signature다. /healthz는 토큰 없이 200이다.
 func TestWebhookAndHealthIgnoreOperatorToken(t *testing.T) {
 	srv := newServer(t)

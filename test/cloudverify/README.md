@@ -1,12 +1,14 @@
 # cloudverify
 
-Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·앱 간 격리를 확인하는 검증용 HTTP 앱이다. 표준 라이브러리만 쓰고, Liftoff가 저장소 루트의 `Dockerfile`로 빌드한다. 경로는 고정이고, 운영자가 고치는 값은 `app.json`의 이름·헬스 지연·포트와 `probe.json`의 B 주소뿐이다.
+Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·앱 간 격리를 확인하는 검증용 HTTP 앱이다. 표준 라이브러리만 쓰고, Liftoff가 저장소 루트의 `Dockerfile`로 빌드한다. 경로는 고정이고, 운영팀이 고치는 값은 `app.json`의 이름·헬스 지연·포트와 `probe.json`의 B 주소뿐이다.
 
 ## 두 계정 저장소에 넣기
 1. GitHub 계정 두 개에 각각 빈 저장소를 만든다(예: A 계정 `app-a`, B 계정 `app-b`).
 2. 이 폴더의 내용(폴더 자체가 아니라 안의 파일)을 각 저장소 **루트**에 복사해 push한다. `go.mod`, `main.go`, `Dockerfile`, `app.json`, `probe.json`, `.dockerignore`, `buildspec.yml`이 루트에 있어야 한다.
 3. 저장소마다 `app.json`의 `name`을 다르게 고쳐 어느 앱이 응답했는지 보이게 한다(`app-a`, `app-b`).
-4. Liftoff에 두 앱 모두 **`port: 8080`**으로 등록한다(등록 기본 포트는 80이라 꼭 넣는다). 헬스체크 경로는 기본값 `/up`을 그대로 쓴다. `app.json`의 `port`를 바꿨으면 그 값으로 등록한다.
+4. Liftoff에 두 앱을 만든다. 포트는 `app.json`의 `port`(기본 8080)와 같게, 헬스체크 경로는 `/up`으로 한다.
+   - 화면에서 만들면 헬스체크 경로의 기본값 `/`를 `/up`으로 바꾼다. `/`는 `health_delay_ms`와 상관없이 200이라 지연을 시험할 수 없다.
+   - 토큰 API `POST /apps`로 등록하면 `port`를 꼭 넣고(기본 80), 저장소에 `/webhooks/github` 웹훅(Content type `application/json`, Secret은 서버의 `LIFTOFF_WEBHOOK_SECRET`, push 이벤트)을 건다.
 
 `app.json`은 `name`, `port`(기본 8080), `health_delay_ms`(기본 0)만 받는다. 모르는 필드(예: 예전의 `health_path`, `health_delay` 같은 오타)가 있으면 앱이 시작하지 않고 로그에 사유를 남긴다.
 
@@ -46,7 +48,7 @@ Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·�
 빌드 로그에도 항목마다 `buildprobe: <이름> = <결과> …` 한 줄과 마지막 `buildprobe: 판정 = 통과 (배포 <ID>)` 줄이 나온다. 판정 줄이 없거나 배포 ID가 다르면 통과가 아니다. 결과가 나빠도 빌드는 성공하므로 빌드 성공을 통과로 읽지 않는다.
 
 ## 헬스체크를 늦게 통과하는 커밋 만들기
-`app.json`의 `health_delay_ms`를 `15000`(15초)으로 고쳐 push한다. 새 컨테이너가 시작하고 15초 동안 `/up`이 503이므로, Liftoff가 헬스체크를 기다리는 동안 기존 커밋이 계속 응답해야 한다. 전환 뒤에는 `/`의 `sha`가 새 커밋이다. 기본 배포 대기는 30초다. 더 긴 지연을 시험하려면 먼저 `PATCH /apps/{name}`에서 `deploy_timeout_seconds`를 지연보다 여유 있게 늘린다. 헬스체크 지연을 되돌릴 때는 `0`으로 고친다.
+`app.json`의 `health_delay_ms`를 `15000`(15초)으로 고쳐 push한다. 새 컨테이너가 시작하고 15초 동안 `/up`이 503이므로, Liftoff가 헬스체크를 기다리는 동안 기존 커밋이 계속 응답해야 한다. 전환 뒤에는 `/`의 `sha`가 새 커밋이다. 기본 배포 대기는 30초다. 더 긴 지연을 시험하려면 먼저 토큰 API `PATCH /apps/{name}`에서 `deploy_timeout_seconds`를 지연보다 여유 있게 늘린다. 헬스체크 지연을 되돌릴 때는 `0`으로 고친다.
 
 ## 배포 전환 전·직후 만들기
 전환 전을 보려면 위의 헬스체크 지연을 사용한다. 새 컨테이너가 헬스체크를 기다리고 `/`가 기존 배포 ID를 돌려줄 때 서버나 에이전트를 멈춘다.
@@ -72,7 +74,7 @@ Liftoff을 실제 클라우드 VM에 올려 보며 배포·주소·무중단·�
    curl -s -o /dev/null -w '%{http_code}\n' http://169.254.169.254/latest/meta-data/
    ```
 5. **대상 대조.** `runtime.results`의 `b` 결과에 적힌 `target`이 1에서 응답을 확인한 B의 `IP:8080`과 같은지 본다. 다르면(오타, 다른 IP·포트) 그 `차단`은 B 격리를 뜻하지 않는다.
-6. **배포 ID 대조.** 운영자 API의 배포 이력에서 A의 이번 배포 ID를 확인하고, `build.deployment`와 `/`의 `deployment`를 각각 그 값과 비교한다(두 값을 서로 비교하지 않는다. 이전 이미지가 계속 응답하면 두 값이 이전 ID로 같을 수 있다).
+6. **배포 ID 대조.** 토큰 API의 배포 이력에서 A의 이번 배포 ID를 확인하고, `build.deployment`와 `/`의 `deployment`를 각각 그 값과 비교한다(두 값을 서로 비교하지 않는다. 이전 이미지가 계속 응답하면 두 값이 이전 ID로 같을 수 있다).
 
 **통과 조건:** `build.verdict`와 `runtime.verdict`가 모두 `통과`이고 1·3·4·5·6의 대조가 모두 맞아야 A의 격리 검증을 통과한다. 하나라도 `실패`이거나 대조가 하나라도 맞지 않으면 통과가 아니다. 빌드 단계는 아래 시험 빌드의 기대 결과까지 맞아야 통과다.
 

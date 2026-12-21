@@ -16,7 +16,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
-// patchJSON은 관리 경로에 운영자 토큰과 함께 PATCH 요청을 보낸다.
+// patchJSON은 토큰 API 경로에 운영 토큰과 함께 PATCH 요청을 보낸다.
 func patchJSON(t *testing.T, url, body string) (int, map[string]any) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPatch, url, strings.NewReader(body))

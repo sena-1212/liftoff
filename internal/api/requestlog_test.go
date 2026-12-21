@@ -305,7 +305,7 @@ func TestRequestIDFromHeader(t *testing.T) {
 	}
 }
 
-// 요구 6: 운영자 토큰은 성공한 요청과 인증에 실패한 요청의 로그 어디에도 남지 않는다. 인증에 실패한 요청은
+// 요구 6: 운영 토큰은 성공한 요청과 인증에 실패한 요청의 로그 어디에도 남지 않는다. 인증에 실패한 요청은
 // 응답의 X-Request-Id로 상태 401의 요청 로그를 찾을 수 있다.
 func TestRequestLogOmitsOperatorToken(t *testing.T) {
 	const token = "operator-token-in-log-test"

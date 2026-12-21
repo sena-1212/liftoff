@@ -140,7 +140,7 @@ func userApp(name string, owner int64) store.UserApp {
 	return store.UserApp{NewApp: newApp(name), OwnerID: owner, RepoID: 5, InstallationID: 7, FullName: "o/r"}
 }
 
-// setApp은 앱 행의 내림·삭제 열을 직접 적는다. 그 열을 적는 접수와 Runner는 queue와 remote에 있다.
+// setApp은 앱 행의 일시 중지·삭제 열을 직접 적는다. 그 열을 적는 접수와 Runner는 queue와 remote에 있다.
 func setApp(t *testing.T, st *store.Store, appID int64, set string, args ...any) {
 	t.Helper()
 	tag, err := st.Pool().Exec(t.Context(), `UPDATE apps SET `+set+` WHERE id = $1`, append([]any{appID}, args...)...)
@@ -171,7 +171,7 @@ func finishDeletion(t *testing.T, st *store.Store, appID int64, name string) {
 }
 
 // 삭제가 끝나기 전에는 누구도 그 이름을 쓰지 못한다. 끝난 뒤 7일 동안은 삭제한 주인만 쓰고, 그 뒤에는 누구나 쓴다.
-// 삭제 완료와 다른 주인·운영자의 생성이 겹쳐도 같다.
+// 삭제 완료와 다른 주인·토큰 API의 생성이 겹쳐도 같다.
 func TestAppNameReservation(t *testing.T) {
 	st, dsn := storetest.New(t)
 	clock := storetest.Freeze(st)
@@ -328,7 +328,7 @@ func TestUserAppLimitCountsUntilOffline(t *testing.T) {
 	list("two")
 }
 
-// 사용자 앱의 상태와 관리자 목록: 운영자 앱과 삭제가 끝난 앱은 없고, 내린 앱만 고를 수 있다.
+// 사용자 앱의 상태와 관리자 목록: 토큰으로 등록한 앱과 삭제가 끝난 앱은 없고, 일시 중지한 앱만 고를 수 있다.
 func TestAppStatesAndAdminList(t *testing.T) {
 	st, _ := storetest.New(t)
 	clock := storetest.Freeze(st)
@@ -397,7 +397,7 @@ func TestAppStatesAndAdminList(t *testing.T) {
 		t.Fatalf("taken-down page 2 = %+v, %v", next, err)
 	}
 
-	// 주인은 자기 앱의 상태와 내림 이유를 본다.
+	// 주인은 자기 앱의 상태와 일시 중지 이유를 본다.
 	mine, err := st.UserAppByName(ctx, bob.ID, "down")
 	if err != nil || mine.State != store.AppDown || mine.Takedown == nil || mine.Takedown.Reason != "phishing" || mine.Serving {
 		t.Fatalf("owner's view of a taken-down app = %+v, %v", mine, err)
@@ -418,7 +418,7 @@ func TestAppStatesAndAdminList(t *testing.T) {
 	}
 }
 
-// 내린 앱의 push는 건너뜀으로만 남고 재개 후보가 되지 않는다. 삭제를 요청한 앱은 push와 접근 확인을 받지 않는다.
+// 일시 중지한 앱의 push는 건너뜀으로만 남고 자동 배포 재개 후보가 되지 않는다. 삭제를 요청한 앱은 push와 접근 확인을 받지 않는다.
 func TestPushAndAccessCheckSkipRemovedApps(t *testing.T) {
 	st, _ := storetest.New(t)
 	clock := storetest.Freeze(st)
@@ -445,7 +445,7 @@ func TestPushAndAccessCheckSkipRemovedApps(t *testing.T) {
 	if d.Status != store.StatusSkipped || d.FinishedAt == nil || d.FailureReason == nil || *d.FailureReason != store.TakenDownSkipReason {
 		t.Fatalf("push to a taken-down app = %+v, want skipped with the takedown reason", d)
 	}
-	// 이 push가 풀린 뒤 재개로 배포되지 않는 것은 queue의 TestTakenDownAppRefusesDeployments가 본다.
+	// 이 push가 관리자가 재개한 뒤 자동 배포 재개로 배포되지 않는 것은 queue의 TestTakenDownAppRefusesDeployments가 본다.
 	if created, err := st.CreateAutoDeployments(ctx, store.Push{DeliveryID: "d-2", RepoID: 6, Branch: "main", CommitSHA: "b"}); err != nil || len(created) != 0 {
 		t.Fatalf("push to an app being deleted = %+v, %v, want no record", created, err)
 	}

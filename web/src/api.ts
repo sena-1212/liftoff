@@ -159,14 +159,14 @@ export async function listBranches(fullName: string, signal?: AbortSignal): Prom
 export type DeploymentStatus =
   'queued' | 'running' | 'verifying' | 'succeeded' | 'failed' | 'skipped' | 'canceled';
 
-/** 앱의 서비스 상태. 내리기·풀기·삭제는 서버가 비동기로 처리해 중간 상태가 있다. */
+/** 앱의 서비스 상태. 일시 중지·재개·삭제는 서버가 비동기로 처리해 중간 상태가 있다. */
 export type AppState = 'active' | 'taking_down' | 'down' | 'restoring' | 'deleting';
 
 export interface App {
   /** 불변 ID. 같은 이름으로 다시 만든 앱과 구분한다. */
   id: number;
   state: AppState;
-  /** 관리자가 내린 앱이면 이유와 시각. */
+  /** 관리자가 일시 중지한 앱이면 이유와 시각. */
   takedown: { reason: string; at: string } | null;
   name: string;
   url: string;
@@ -235,7 +235,7 @@ export async function deleteApp(app: Pick<App, 'name' | 'id'>): Promise<App> {
 
 export interface AdminApp extends App {
   owner: { id: number; login: string };
-  /** 내리기·풀기가 바뀔 때마다 늘어난다. 보낸 값이 다르면 409다. */
+  /** 일시 중지·재개가 바뀔 때마다 늘어난다. 보낸 값이 다르면 409다. */
   version: number;
   takedown: { reason: string; at: string; by_login: string } | null;
 }

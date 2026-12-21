@@ -31,7 +31,7 @@ liftoff(PR 2)
 - [x] 4. **출시 권한.** GitHub OIDC의 `environment:production` sub만 받는 출시용 신원을 게시용(main sub)과 분리해 둔다.
   - GCP: WIF provider 조건이 main sub와 `environment:production` sub를 함께 받게 하고, 서비스 계정마다 자기 sub만 묶는다. 서비스 계정 `liftoff-releaser`: 파라미터 버전 추가, 서버 VM 조회, IAP 터널, OS Login 관리자(sudo), 서버 서비스 계정 사용, Artifact Registry 태그 변경.
   - AWS: 역할 `liftoff-release`: 에이전트 SSM 파라미터 읽기·쓰기, `AWS-RunShellScript`로 `liftoff-role=apps` 태그 VM에만 SendCommand와 결과 조회, EC2 조회, 에이전트 ECR 이미지 조회·태그 쓰기.
-  - 앱 VM에서 SendCommand가 실제로 도는지 먼저 확인한다(2026-12-19 운영자 프로필 AccessDenied). 인스턴스 역할 쪽이 막으면 plan을 고친다.
+  - 앱 VM에서 SendCommand가 실제로 도는지 먼저 확인한다(2026-12-19 운영팀 프로필 AccessDenied). 인스턴스 역할 쪽이 막으면 plan을 고친다.
   - 파일: `control-plane/gcp/publish.tf`, `control-plane/gcp/outputs.tf`, `app-runtime/aws/publish.tf`, `app-runtime/aws/outputs.tf`
   - 확인: plan, 적용 뒤 출시 신원으로 무해한 SendCommand(`true`)와 IAP SSH 접속이 성공한다.
 - [x] 5. **infra 문서와 적용.**
@@ -81,4 +81,4 @@ liftoff(PR 2)
 - 서버 태그 이동: gcloud `tags add`는 이미 있는 태그를 지우고 다시 만들어 `tags.delete`가 필요하다(2026-12-20 운영 출시에서 확인). 출시 계정은 writer라, 있는 태그는 Artifact Registry API PATCH(`tags.update`)로 가리키는 버전만 바꾼다.
 - 리뷰 기준(3라운드 반복 지적 뒤 설계 재검토로 정함): 외부 호출 하나가 실패해 일부만 반영되는 것은 허용하되 거짓 성공이 없고, 다시 실행으로 복구되고, 롤백 이미지가 남아야 한다. 서로 무관한 장애 둘이 겹치는 경우는 한계로 기록한다.
 - 구현은 infra(부팅·권한)를 Paseo Opus, liftoff 워크플로를 Sonnet 세션으로 했고, 리뷰는 Sol, 설계 재검토는 Fable·Astra. 브랜치 `feat/app-version-out-of-iac`.
-- 운영 검증(2026-12-20): 완료 기준 1~11·14 통과. 12는 재부팅한 서버와 꺼졌다 켠 앱 VM만 확인했고, 새로 만든 VM은 앱 VM이 1대라 교체하면 사용자 앱이 멈춰 사용자 승인으로 미검증으로 남겼다(앱 VM을 늘리거나 교체할 때 확인한다). 13은 빈 상태 `terraform plan`에 처음 값이 들어가고 없으면 검사가 실패하는 것만 봤고, 실제 빈 환경 부팅은 하지 않았다. 출시·롤백 10회 동안 운영 앱 1초 호출은 모두 200이었다. 태그 이동 권한 결함은 PR #58로 고쳤다. 운영자 계정의 SendCommand는 조직 정책(SCP)으로 AccessDenied지만 출시 역할은 된다.
+- 운영 검증(2026-12-20): 완료 기준 1~11·14 통과. 12는 재부팅한 서버와 꺼졌다 켠 앱 VM만 확인했고, 새로 만든 VM은 앱 VM이 1대라 교체하면 사용자 앱이 멈춰 사용자 승인으로 미검증으로 남겼다(앱 VM을 늘리거나 교체할 때 확인한다). 13은 빈 상태 `terraform plan`에 처음 값이 들어가고 없으면 검사가 실패하는 것만 봤고, 실제 빈 환경 부팅은 하지 않았다. 출시·롤백 10회 동안 운영 앱 1초 호출은 모두 200이었다. 태그 이동 권한 결함은 PR #58로 고쳤다. 운영팀 계정의 SendCommand는 조직 정책(SCP)으로 AccessDenied지만 출시 역할은 된다.

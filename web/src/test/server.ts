@@ -163,7 +163,7 @@ export class FakeServer {
       found.serving = false;
       found.takedown = { reason: reason.trim(), at: NOW, by_login: this.me?.login ?? '' };
     } else {
-      // 다시 띄울 버전이 있으면 끝날 때까지 `restoring`이고, 없으면 서비스 없이 바로 풀린다.
+      // 다시 띄울 버전이 있으면 끝날 때까지 `restoring`이고, 없으면 서비스 없이 바로 재개된다.
       found.state = found.last_deployment ? 'restoring' : 'active';
       found.serving = false;
       found.takedown = null;

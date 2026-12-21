@@ -365,9 +365,9 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 
 // serve는 잠근 앱의 서비스 중인 기록을 deploymentID로 적는다. 서비스 버전을 적는 경로(Finish, FinishVerifying)가 모두
 // 이것을 써서 복원 정보를 함께 맞춘다.
-//   - 내린 앱이면(전환을 보낸 뒤에 내려서 그 배포가 끝까지 간 경우) 풀 때 다시 띄울 기록을 이 기록으로 고치고, 지운 것을
-//     확인한 시각을 비워 다시 내리게 한다.
-//   - 내리지 않은 앱이면 복원할 것이 없다. 복원보다 다른 배포가 먼저 서비스됐으면 남은 복원 기록은 건너뜀으로 바꿔,
+//   - 일시 중지한 앱이면(전환을 보낸 뒤에 일시 중지해서 그 배포가 끝까지 간 경우) 재개할 때 다시 띄울 기록을 이 기록으로 고치고, 지운 것을
+//     확인한 시각을 비워 다시 일시 중지하게 한다.
+//   - 일시 중지하지 않은 앱이면 복원할 것이 없다. 복원보다 다른 배포가 먼저 서비스됐으면 남은 복원 기록은 건너뜀으로 바꿔,
 //     나중에 시작한 복원이 그 버전을 덮지 않게 한다.
 //
 // drainGrace가 0보다 크면 그동안 그 앱의 남은 컨테이너 정리를 미룬다(FinishVerifying 참고).
@@ -466,7 +466,7 @@ const (
 	CommandAbort    CommandKind = protocol.KindAbort    // 끝났는지 모르는 전환의 새 컨테이너를 멈춰 결과를 확정
 	CommandPrune    CommandKind = protocol.KindPrune    // 앱의 쓰지 않는 이미지 정리
 	CommandRestart  CommandKind = protocol.KindRestart  // 멈춘 채 남은 서비스 중인 컨테이너를 다시 시작
-	CommandRetire   CommandKind = protocol.KindRetire   // 내리거나 삭제하는 앱의 경로·컨테이너(삭제면 이미지·네트워크도) 정리
+	CommandRetire   CommandKind = protocol.KindRetire   // 일시 중지하거나 삭제하는 앱의 경로·컨테이너(삭제면 이미지·네트워크도) 정리
 )
 
 // NeedsGrant는 실행 직전에 서버의 허락을 받아야 하는 명령인지다. 무언가를 바꾸는 명령과, 무효가 된 채 빌드 자리를 잡지 않도록 빌드가 그렇다.

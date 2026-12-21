@@ -71,7 +71,7 @@ func TestRunnerOfflineReconcileAndRestore(t *testing.T) {
 			f.clock.Advance(retryDelay)
 			f.waitState(app, store.AppDown)
 			f.waitReleased(app)
-			// 내린 앱의 경로가 프록시에 다시 생겼다. 점검이 이를 찾아 지운다.
+			// 일시 중지한 앱의 경로가 프록시에 다시 생겼다. 점검이 이를 찾아 지운다.
 			f.agent.set(func(a *fakeAgent) { a.targets[app.Name] = "old"; a.startFails = true; a.imageMissing = missing })
 			f.clock.Advance(f.checkInterval)
 			f.eventually("the reappeared route is removed", func() bool {

@@ -97,7 +97,7 @@ func (f *fixture) commandDone(id string) {
 	}
 }
 
-// removal은 앱 행의 내림·삭제 열이다.
+// removal은 앱 행의 일시 중지·삭제 열이다.
 type removal struct {
 	Down, Deleting, Offline, Finished, Wanted bool
 	Version, Serving, RestoreID               int64
@@ -172,8 +172,8 @@ func (f *fixture) goOffline(app store.App) {
 	f.releaseTurn(turn, time.Hour)
 }
 
-// 기준 13: 같은 앱의 내리기와 삭제를 두 서버에 동시에 보내면 먼저 앱 행을 잠근 쪽만 결정되고 다른 쪽은 규칙대로 거절된다.
-// 삭제가 먼저면 풀기도 삭제를 멈추지 않는다.
+// 기준 13: 같은 앱의 일시 중지와 삭제를 두 서버에 동시에 보내면 먼저 앱 행을 잠근 쪽만 결정되고 다른 쪽은 규칙대로 거절된다.
+// 삭제가 먼저면 재개도 삭제를 멈추지 않는다.
 func TestTakeDownAndDeleteRace(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -214,8 +214,8 @@ func TestTakeDownAndDeleteRace(t *testing.T) {
 	}
 }
 
-// 기준 14, 24: 이미 처리된 내리기·풀기를 같은 version으로 다시 보내도 그 뒤에 처리된 요청의 결과를 되돌리지 않는다.
-// 남의 앱과 운영자 앱에는 닿지 않고, 같은 이름으로 다시 만든 앱에 옛 앱 ID의 요청이 닿지 않는다.
+// 기준 14, 24: 이미 처리된 일시 중지·재개를 같은 version으로 다시 보내도 그 뒤에 처리된 요청의 결과를 되돌리지 않는다.
+// 남의 앱과 토큰으로 등록한 앱에는 닿지 않고, 같은 이름으로 다시 만든 앱에 옛 앱 ID의 요청이 닿지 않는다.
 func TestRemovalRequestsAreConditional(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -229,7 +229,7 @@ func TestRemovalRequestsAreConditional(t *testing.T) {
 	if got := f.removal(app); !got.Down || got.Version != 1 || got.Reason != "abuse report" || got.RestoreID != first {
 		t.Fatalf("after the take down: %+v", got)
 	}
-	// 응답을 잃고 다시 보낸 내리기는 거절된다. 내린 앱을 지금 version으로 또 내리는 것도 거절된다.
+	// 응답을 잃고 다시 보낸 일시 중지는 거절된다. 일시 중지한 앱을 지금 version으로 또 일시 중지하는 것도 거절된다.
 	if err := f.q.TakeDown(ctx, app.ID, "again", admin.ID, 0); !errors.Is(err, queue.ErrStale) {
 		t.Fatalf("resent take down = %v, want ErrStale", err)
 	}
@@ -253,7 +253,7 @@ func TestRemovalRequestsAreConditional(t *testing.T) {
 	if restored.Down || restored.Version != 2 || restored.Reason != "" {
 		t.Fatalf("after the restore: %+v", restored)
 	}
-	// 풀린 뒤에 도착한 옛 내리기와 옛 풀기는 풀린 상태를 바꾸지 않는다. 내리지 않은 앱의 풀기도 거절된다.
+	// 재개한 뒤에 도착한 옛 일시 중지와 옛 재개는 재개한 상태를 바꾸지 않는다. 일시 중지하지 않은 앱의 재개도 거절된다.
 	for name, err := range map[string]error{
 		"resent take down":                         f.q.TakeDown(ctx, app.ID, "abuse report", admin.ID, 0),
 		"stale take down":                          f.q.TakeDown(ctx, app.ID, "abuse report", admin.ID, 1),
@@ -268,7 +268,7 @@ func TestRemovalRequestsAreConditional(t *testing.T) {
 		t.Fatalf("stale requests changed the app: %+v, want %+v", got, restored)
 	}
 
-	// 주인이 아닌 사용자의 삭제와 운영자 앱의 내리기·풀기·삭제는 없는 앱과 같다.
+	// 주인이 아닌 사용자의 삭제와 토큰으로 등록한 앱의 일시 중지·재개·삭제는 없는 앱과 같다.
 	for name, err := range map[string]error{
 		"delete by another user":       f.q.Delete(ctx, app.ID, admin.ID),
 		"take down of an operator app": f.q.TakeDown(ctx, operatorApp.ID, "abuse report", admin.ID, 0),
@@ -285,7 +285,7 @@ func TestRemovalRequestsAreConditional(t *testing.T) {
 	}
 
 	// 삭제가 끝난 뒤 같은 주인이 같은 이름으로 다시 만든다. 옛 앱 ID로 온 요청은 새 앱을 바꾸지 않는다.
-	f.finish(*f.claim(), deploy.Succeeded) // 풀 때 대기시킨 복원
+	f.finish(*f.claim(), deploy.Succeeded) // 재개할 때 대기시킨 복원
 	if err := f.q.Delete(ctx, app.ID, owner.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -329,8 +329,8 @@ func TestRemovalRequestsAreConditional(t *testing.T) {
 	}
 }
 
-// 기준 7, 8, 12: 내릴 때 대기 중이던 배포는 건너뛰고, 내린 동안의 네 가지 요청과 push는 배포를 시작하지 못한다.
-// 푼 뒤에는 내리기 전 버전의 복원만 대기하고, 내린 동안의 push는 재개로도 배포되지 않는다.
+// 기준 7, 8, 12: 일시 중지할 때 대기 중이던 배포는 건너뛰고, 일시 중지한 동안의 네 가지 요청과 push는 배포를 시작하지 못한다.
+// 재개한 뒤에는 일시 중지 전 버전의 복원만 대기하고, 일시 중지한 동안의 push는 자동 배포 재개로도 배포되지 않는다.
 func TestTakenDownAppRefusesDeployments(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -375,7 +375,7 @@ func TestTakenDownAppRefusesDeployments(t *testing.T) {
 	if got := f.removal(app); got.Down || !got.Wanted || got.Offline || got.RestoreID != first {
 		t.Fatalf("after the restore: %+v", got)
 	}
-	// 내린 동안의 push는 재개 후보가 아니다. 최신 커밋 배포로 재개해도 새 기록이 생기지 않는다.
+	// 일시 중지한 동안의 push는 자동 배포 재개 후보가 아니다. 최신 커밋 배포로 자동 배포를 재개해도 새 기록이 생기지 않는다.
 	if created, err := f.q.ResumeAutoDeploy(ctx, app.ID, true); err != nil || created != nil {
 		t.Fatalf("resume after the restore = %v, %v; want no deployment of the push received while taken down", created, err)
 	}
@@ -390,13 +390,13 @@ func TestTakenDownAppRefusesDeployments(t *testing.T) {
 	if job := f.claim(); job != nil {
 		t.Fatalf("claimed %+v, want nothing: pushes received while taken down are not deployed", job)
 	}
-	// 푼 뒤의 push는 평소처럼 대기한다.
+	// 재개한 뒤의 push는 평소처럼 대기한다.
 	if after := f.pushUser(app); len(after) != 1 || after[0].Status != store.StatusQueued {
 		t.Fatalf("push after the restore = %+v, want a queued record", after)
 	}
 }
 
-// 기준 7, 18: 빌드·시작 단계의 배포는 내리기와 삭제가 취소하고 세대를 올려 그 실행이 더는 명령을 만들지 못한다.
+// 기준 7, 18: 빌드·시작 단계의 배포는 일시 중지와 삭제가 취소하고 세대를 올려 그 실행이 더는 명령을 만들지 못한다.
 // 삭제 중인 앱은 네 가지 요청을 거절하고 push를 받지 않는다.
 func TestRemovalCancelsDeploymentBeforeSwitch(t *testing.T) {
 	for _, kind := range []string{"take down", "delete"} {
@@ -470,7 +470,7 @@ func TestRemovalCancelsDeploymentBeforeSwitch(t *testing.T) {
 	}
 }
 
-// 전환을 보낸 배포는 내린 뒤에도 그대로 두고 실제 결과로 끝낸다. 그 실행이 끝내면 그 버전이 풀 때 다시 띄울 버전이 되고,
+// 전환을 보낸 배포는 일시 중지한 뒤에도 그대로 두고 실제 결과로 끝낸다. 그 실행이 끝내면 그 버전이 재개할 때 다시 띄울 버전이 되고,
 // 서버가 멈췄으면 확정(settle)이 먼저 끝낸 뒤에 offline 차례가 온다.
 func TestTakeDownAfterSwitchSent(t *testing.T) {
 	type outcome struct {
@@ -527,7 +527,7 @@ func TestTakeDownAfterSwitchSent(t *testing.T) {
 			if got := f.removal(app); !got.Down || got.Serving != want || got.RestoreID != want || got.Wanted || got.Offline {
 				t.Fatalf("after the deployment ended: %+v, want serving and restore %d", got, want)
 			}
-			// 내린 앱은 점검 기한과 상관없이 offline 차례를 잡는다. 배포 자리만으로는 잡지 않는다.
+			// 일시 중지한 앱은 점검 기한과 상관없이 offline 차례를 잡는다. 배포 자리만으로는 잡지 않는다.
 			if turn := f.claimWith(workOnly); turn != nil {
 				t.Fatalf("claimed %+v with a work slot only", turn)
 			}
@@ -543,7 +543,7 @@ func TestTakeDownAfterSwitchSent(t *testing.T) {
 	}
 }
 
-// 차례는 확정, offline, 대기 중인 기록, 점검 순서로 잡는다. 내린 앱은 지운 것을 확인한 뒤에도 점검 주기마다 offline 차례로
+// 차례는 확정, offline, 대기 중인 기록, 점검 순서로 잡는다. 일시 중지한 앱은 지운 것을 확인한 뒤에도 점검 주기마다 offline 차례로
 // 다시 고르고, 일반 점검으로는 고르지 않는다. 삭제 중인 앱은 정리가 끝날 때까지 기한과 상관없이 고른다.
 func TestOfflineTurnOrder(t *testing.T) {
 	f := newTimedFixture(t)
@@ -606,7 +606,7 @@ func TestOfflineTurnOrder(t *testing.T) {
 		t.Fatalf("turns = %v\nwant    %v", order, want)
 	}
 
-	// 점검 주기가 지나면 내린 앱은 offline 차례로 다시 고른다(다시 맞추기). 삭제가 끝난 앱은 고르지 않는다.
+	// 점검 주기가 지나면 일시 중지한 앱은 offline 차례로 다시 고른다(다시 맞추기). 삭제가 끝난 앱은 고르지 않는다.
 	f.clock.Advance(31 * time.Second)
 	f.connectAgent()
 	order = nil
@@ -692,7 +692,7 @@ func TestDeletingAppKeepsOfflineTurnUntilFinished(t *testing.T) {
 	}
 }
 
-// 내리기 → 풀기 → 새 배포 성공 → 다시 내리기 → 풀기에서는 새 배포가 복원된다. 복원 원본의 이미지는 내린 동안 정리 대상이 아니다.
+// 일시 중지 → 재개 → 새 배포 성공 → 다시 일시 중지 → 재개에서는 새 배포가 복원된다. 복원 원본의 이미지는 일시 중지한 동안 정리 대상이 아니다.
 func TestRestoreUsesTheVersionServedBeforeEachTakeDown(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -707,7 +707,7 @@ func TestRestoreUsesTheVersionServedBeforeEachTakeDown(t *testing.T) {
 	if _, err := f.q.MarkOffline(ctx, turn); err != nil {
 		t.Fatal(err)
 	}
-	// 서비스 중인 기록이 없는 내린 앱도 풀 때 다시 띄울 이미지는 남긴다.
+	// 서비스 중인 기록이 없는 일시 중지한 앱도 재개할 때 다시 띄울 이미지는 남긴다.
 	keep, retired, err := f.q.PrunePlan(ctx, turn, 0)
 	if err != nil || !slices.Equal(keep, []string{image(first)}) || len(retired) != 0 {
 		t.Fatalf("PrunePlan of a taken-down app = keep %v, retired %v, %v; want the restore image kept", keep, retired, err)
@@ -734,7 +734,7 @@ func TestRestoreUsesTheVersionServedBeforeEachTakeDown(t *testing.T) {
 	}
 }
 
-// 풀었는데 복원이 끝나기 전에 다시 내리면 대기 중인 복원은 건너뛰고, 풀 때 다시 띄울 버전은 그대로다.
+// 재개했는데 복원이 끝나기 전에 다시 일시 중지하면 대기 중인 복원은 건너뛰고, 재개할 때 다시 띄울 버전은 그대로다.
 // 지우는 중에 풀리면 지운 것을 확인한 시각을 적지 않고, 대기 중인 복원이 그 뒤에 시작한다.
 func TestTakeDownAndRestoreInARow(t *testing.T) {
 	f := newFixture(t)
@@ -747,7 +747,7 @@ func TestTakeDownAndRestoreInARow(t *testing.T) {
 	if _, err := f.q.BeginOffline(ctx, turn); err != nil {
 		t.Fatal(err)
 	}
-	// 지우는 명령이 도는 동안 푼다.
+	// 지우는 명령이 도는 동안 재개한다.
 	restoreID := f.restore(app)
 	if job := f.claim(); job != nil {
 		t.Fatalf("claimed %+v while the offline turn is held", job)
@@ -763,7 +763,7 @@ func TestTakeDownAndRestoreInARow(t *testing.T) {
 		t.Fatalf("after the restore during the offline turn: %+v", got)
 	}
 
-	// 복원이 시작하기 전에 다시 내린다.
+	// 복원이 시작하기 전에 다시 일시 중지한다.
 	f.takeDown(app, admin)
 	if got := f.removal(app); !got.Down || got.Wanted || got.RestoreID != first {
 		t.Fatalf("after the second take down: %+v", got)
@@ -777,7 +777,7 @@ func TestTakeDownAndRestoreInARow(t *testing.T) {
 	if second == nil || job == nil || job.DeploymentID != *second || job.Image != image(first) {
 		t.Fatalf("claim = %+v, want a new restore of deployment %d", job, first)
 	}
-	// 복원이 도는 중에 다시 내리면(전환 전) 취소되고, 풀 때 다시 띄울 버전은 그대로다.
+	// 복원이 도는 중에 다시 일시 중지하면(전환 전) 취소되고, 재개할 때 다시 띄울 버전은 그대로다.
 	f.takeDown(app, admin)
 	if got := f.status(job.DeploymentID); got != store.StatusCanceled {
 		t.Fatalf("running restore is %s after the take down, want canceled", got)
@@ -787,7 +787,7 @@ func TestTakeDownAndRestoreInARow(t *testing.T) {
 	}
 }
 
-// 풀 때 내리기 전에 서비스하던 버전이 없던 앱은 배포 없이 풀린다.
+// 재개할 때 일시 중지 전에 서비스하던 버전이 없던 앱은 배포 없이 재개된다.
 func TestRestoreWithoutServedVersion(t *testing.T) {
 	f := newFixture(t)
 	admin, owner := f.people()
@@ -806,15 +806,15 @@ func TestRestoreWithoutServedVersion(t *testing.T) {
 	if turn := f.turn(); turn != nil {
 		t.Fatalf("claimed %+v, want nothing to do", turn)
 	}
-	// 푼 뒤의 push는 배포된다.
+	// 재개한 뒤의 push는 배포된다.
 	f.pushUser(app)
 	if job := f.claim(); job == nil || job.Kind != store.KindAuto {
 		t.Fatalf("claim = %+v, want the push after the restore", job)
 	}
 }
 
-// 풀기보다 다른 배포가 먼저 서비스되면 복원은 그 버전을 덮지 않는다: 복원이 실패한 뒤 push가 성공하면 복원할 것이 없고,
-// 전환을 보낸 채 내렸다 푼 배포가 성공하면 대기 중인 복원은 건너뛴다.
+// 재개보다 다른 배포가 먼저 서비스되면 복원은 그 버전을 덮지 않는다: 복원이 실패한 뒤 push가 성공하면 복원할 것이 없고,
+// 전환을 보낸 채 일시 중지했다 재개한 배포가 성공하면 대기 중인 복원은 건너뛴다.
 func TestRestoreDoesNotReplaceNewerDeployment(t *testing.T) {
 	t.Run("push succeeds after the restore failed", func(t *testing.T) {
 		f := newFixture(t)

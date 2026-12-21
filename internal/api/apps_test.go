@@ -200,7 +200,7 @@ func TestCreateAppRejectsTrailingData(t *testing.T) {
 	}
 }
 
-// 운영자 요청을 재전송해도 삭제하기 전에 읽은 ID로는 새 앱의 설정과 배포를 바꾸지 못한다.
+// 토큰 API 요청을 재전송해도 삭제하기 전에 읽은 ID로는 새 앱의 설정과 배포를 바꾸지 못한다.
 func TestOperatorAppID(t *testing.T) {
 	ctx := t.Context()
 	st, _ := storetest.New(t)
@@ -279,7 +279,7 @@ func TestOperatorAppID(t *testing.T) {
 	}
 }
 
-// finishDelete는 Runner가 하듯 삭제를 요청한 앱을 내리는 차례를 잡아, 경로와 컨테이너를 지운 것으로 적고 삭제를 끝낸다.
+// finishDelete는 Runner가 하듯 삭제를 요청한 앱을 일시 중지하는 차례를 잡아, 경로와 컨테이너를 지운 것으로 적고 삭제를 끝낸다.
 func finishDelete(t *testing.T, q *queue.Queue, appID int64) {
 	t.Helper()
 	ctx := t.Context()

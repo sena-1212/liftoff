@@ -16,7 +16,7 @@ export const adminAppsQuery = (filter: AdminAppFilter, page: number) =>
     queryKey: ['admin', 'apps', filter, page],
     queryFn: ({ signal }) => listAdminApps(filter, page, signal),
     placeholderData: keepPreviousData,
-    // 내리거나 되돌리는 중인 앱이 있으면 끝날 때까지 다시 읽는다.
+    // 일시 중지하거나 재개하는 중인 앱이 있으면 끝날 때까지 다시 읽는다.
     refetchInterval: (query) => pollInterval(query, isChanging(query.state.data?.apps)),
     refetchOnWindowFocus: isNotWaiting,
     refetchOnReconnect: isNotWaiting,

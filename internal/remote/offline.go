@@ -76,7 +76,7 @@ func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
 	return nil
 }
 
-// 내린 앱은 다음 점검에서도 중지를 요청한다. 빌드 조회 실패가 복원이나 점검을 미루지 않게 한다.
+// 일시 중지한 앱은 다음 점검에서도 중지를 요청한다. 빌드 조회 실패가 복원이나 점검을 미루지 않게 한다.
 func (r *Runner) stopAfterRetire(ctx context.Context, turn queue.Turn, state queue.Removal) error {
 	err := r.stopBuilds(ctx, turn)
 	if err != nil && !state.Deleting {
@@ -173,12 +173,12 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 	if err := r.stopAfterRetire(ctx, turn, state); err != nil || !state.Deleting {
 		return false, err
 	}
-	// 내리기를 보낸 사이 풀고 삭제했으면 삭제용 명령을 다시 보낸다.
+	// 일시 중지를 보낸 사이 재개하고 삭제했으면 삭제용 명령을 다시 보낸다.
 	if !p.RemoveImages {
 		return false, errors.New("delete requested during takedown retire; retrying with image removal")
 	}
 	if !result.Clean() {
-		// 외부 태그가 붙었거나 다른 컨테이너가 쓰는 이미지는 지우지 않고 남는다. 운영자가 찾을 수 있게 남은 것을 적는다.
+		// 외부 태그가 붙었거나 다른 컨테이너가 쓰는 이미지는 지우지 않고 남는다. 운영팀이 찾을 수 있게 남은 것을 적는다.
 		return false, remainError(result)
 	}
 	if r.Images != nil {

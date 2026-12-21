@@ -91,7 +91,7 @@ func scanApp(row pgx.Row) (App, error) {
 // AppNameReservation은 삭제가 끝난 앱의 이름을 같은 주인만 다시 쓸 수 있는 기간이다(spec의 제품 결정).
 const AppNameReservation = 7 * 24 * time.Hour
 
-// SQLAppDeployable은 앱 a가 배포를 받을 수 있는지다: 관리자가 내리지 않았고 주인이 삭제를 요청하지 않았다.
+// SQLAppDeployable은 앱 a가 배포를 받을 수 있는지다: 관리자가 일시 중지하지 않았고 주인이 삭제를 요청하지 않았다.
 // push 접수(CreateAutoDeployments)와 queue의 접수·시작이 같은 조건을 쓴다.
 const SQLAppDeployable = `(a.taken_down_at IS NULL AND a.deleted_at IS NULL)`
 
@@ -107,7 +107,7 @@ func LockAppName(ctx context.Context, tx pgx.Tx, name string) error {
 }
 
 // reserveAppName은 이름을 잠그고, 삭제가 끝난 지 AppNameReservation이 지나지 않은 같은 이름의 앱 가운데 주인이
-// 다른 것이 있으면 ErrAppNameTaken을 돌려준다. owner가 nil이면 운영자 앱이다(사용자 앱과는 언제나 주인이 다르다).
+// 다른 것이 있으면 ErrAppNameTaken을 돌려준다. owner가 nil이면 토큰으로 등록한 앱이다(사용자 앱과는 언제나 주인이 다르다).
 // 삭제가 끝나지 않은 같은 이름의 앱은 이름 인덱스(apps_name_key)가 막는다.
 func (s *Store) reserveAppName(ctx context.Context, tx pgx.Tx, name string, owner *int64) error {
 	if err := LockAppName(ctx, tx, name); err != nil {
@@ -178,22 +178,22 @@ func (s *Store) UpdateApp(ctx context.Context, name string, in AppUpdate) (App, 
 
 var ErrAppLimit = errors.New("store: app limit reached")
 
-// AppState는 앱의 내림·삭제가 어디까지 갔는지다. 화면과 API에 그대로 나간다.
+// AppState는 앱의 일시 중지·삭제가 어디까지 갔는지다. 화면과 API에 그대로 나간다.
 type AppState string
 
 const (
 	AppActive     AppState = "active"
-	AppTakingDown AppState = "taking_down" // 관리자가 내렸고 아직 주소나 컨테이너가 남아 있을 수 있다
-	AppDown       AppState = "down"        // 내린 앱의 경로와 컨테이너를 지운 것을 확인했다
-	AppRestoring  AppState = "restoring"   // 풀었고 내리기 전 버전을 다시 띄우는 중이다
+	AppTakingDown AppState = "taking_down" // 관리자가 일시 중지했고 아직 주소나 컨테이너가 남아 있을 수 있다
+	AppDown       AppState = "down"        // 일시 중지한 앱의 경로와 컨테이너를 지운 것을 확인했다
+	AppRestoring  AppState = "restoring"   // 재개했고 일시 중지 전 버전을 다시 띄우는 중이다
 	AppDeleting   AppState = "deleting"    // 주인이 삭제를 요청했고 정리가 끝나지 않았다
 )
 
-// Takedown은 관리자가 앱을 내린 기록이다.
+// Takedown은 관리자가 앱을 일시 중지한 기록이다.
 type Takedown struct {
 	Reason string
 	At     time.Time
-	// ByLogin은 내린 관리자의 GitHub 계정이다.
+	// ByLogin은 일시 중지한 관리자의 GitHub 계정이다.
 	ByLogin string
 }
 
@@ -201,11 +201,11 @@ type UserApp struct {
 	NewApp
 	ID, OwnerID, RepoID, InstallationID int64
 	FullName, AccessLostReason          string
-	// Serving은 서비스 중으로 보일지다. 내린 앱은 경로를 지우기 전에도 서비스 중이 아니다.
+	// Serving은 서비스 중으로 보일지다. 일시 중지한 앱은 경로를 지우기 전에도 서비스 중이 아니다.
 	Serving bool
 	Last    *Deployment
 	State   AppState
-	// Takedown은 내린 앱에만 있다.
+	// Takedown은 일시 중지한 앱에만 있다.
 	Takedown *Takedown
 	// CountsTowardLimit은 주인의 앱 수 상한에 드는지다. 삭제를 요청했어도 주소가 응답하지 않게 된 것을 확인하기 전에는 든다.
 	CountsTowardLimit bool
@@ -215,7 +215,7 @@ type UserApp struct {
 type AdminApp struct {
 	UserApp
 	OwnerLogin string
-	// Version은 내리기·풀기마다 오르는 값이다. 요청이 이 값을 함께 보내, 화면이 본 뒤에 바뀐 앱을 다시 바꾸지 않게 한다.
+	// Version은 일시 중지·재개마다 오르는 값이다. 요청이 이 값을 함께 보내, 화면이 본 뒤에 바뀐 앱을 다시 바꾸지 않게 한다.
 	Version int64
 }
 
@@ -328,21 +328,21 @@ func (s *Store) UserAppByName(ctx context.Context, owner int64, name string) (Us
 }
 
 // AdminAppByID는 사용자 앱을 ID로 찾는다. 요청을 처리한 뒤의 모습을 답하는 데 쓰므로 그 사이 삭제가 끝난 앱도 돌려준다.
-// 운영자 앱이거나 없으면 ErrNotFound다.
+// 토큰으로 등록한 앱이거나 없으면 ErrNotFound다.
 func (s *Store) AdminAppByID(ctx context.Context, id int64) (AdminApp, error) {
 	return scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.id=$1`, id))
 }
 
 // AdminAppFilter는 관리자 앱 목록의 조건이다.
 type AdminAppFilter struct {
-	// TakenDown이 true면 내린 앱만 고른다.
+	// TakenDown이 true면 일시 중지한 앱만 고른다.
 	TakenDown bool
 	Offset    int64
 	Limit     int
 }
 
 // ListAllUserApps는 모든 사용자의 앱 가운데 삭제가 끝나지 않은 것을 최근에 만든 순서로 Offset부터 Limit개, 조건에 맞는
-// 전체 수와 함께 돌려준다. 운영자 앱은 없다. 둘을 같은 스냅숏에서 읽어 목록과 수가 어긋나지 않는다(ListUsers와 같다).
+// 전체 수와 함께 돌려준다. 토큰으로 등록한 앱은 없다. 둘을 같은 스냅숏에서 읽어 목록과 수가 어긋나지 않는다(ListUsers와 같다).
 func (s *Store) ListAllUserApps(ctx context.Context, f AdminAppFilter) ([]AdminApp, int, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
