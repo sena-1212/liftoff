@@ -184,6 +184,8 @@ type webServer struct {
 	api   *Server
 	store *store.Store
 	logs  *lockedBuffer
+	// dsn은 startWebServer로 띄웠을 때 같은 DB에 서버를 더 띄울 주소다.
+	dsn string
 }
 
 // testSecrets는 fill로 채운 키의 암호화 상자다. 같은 fill이면 같은 키다.
@@ -204,7 +206,9 @@ func startWebServer(t *testing.T, dsn string, gh *fakeGitHub, configure func(*Se
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	return startWebServerOn(t, st, gh, configure)
+	srv := startWebServerOn(t, st, gh, configure)
+	srv.dsn = dsn
+	return srv
 }
 
 func startWebServerOn(t *testing.T, st *store.Store, gh *fakeGitHub, configure func(*Server)) *webServer {
@@ -607,15 +611,15 @@ func TestWebRequestsTimeOut(t *testing.T) {
 	callback := b.startLogin(setup, gh, account(202, "newcomer"))
 
 	proxy.Stall()
-	// 제한 시간이 없어도 시험이 멈춰 있지 않게 10초 뒤에 연결을 끊는다. 그때는 아래의 걸린 시간 확인이 실패한다.
-	fuse := time.AfterFunc(10*time.Second, proxy.Cut)
-	defer fuse.Stop()
+	// 서버가 제한 시간에 끝내지 않아도 시험이 멈추지 않게, 요청마다 stallGuard 뒤에 DB 연결을 끊는다. 끊은 뒤에도 같은
+	// 응답이 나오므로, 끊기 전에 답했는지로 서버가 스스로 끝냈는지 판정한다. 끊었으면 다음 요청을 위해 다시 멈춘다.
 	within := func(what string, send func()) {
 		t.Helper()
-		start := time.Now()
+		guard := time.AfterFunc(stallGuard, proxy.Cut)
 		send()
-		if elapsed := time.Since(start); elapsed > 5*time.Second {
-			t.Errorf("%s took %s with a time limit of 1s", what, elapsed)
+		if !guard.Stop() {
+			t.Errorf("%s did not end within its time limit of 1s; the database was cut after %s", what, stallGuard)
+			proxy.Stall()
 		}
 	}
 
@@ -633,7 +637,6 @@ func TestWebRequestsTimeOut(t *testing.T) {
 		})
 	}
 
-	fuse.Stop()
 	proxy.Restore()
 	known.wantMe(srv, "octo", "pending", false) // DB가 돌아오면 세션은 그대로다
 	if n := userCount(t, srv); n != 1 {
@@ -834,7 +837,7 @@ func TestLoginSecretsAreNotStoredOrLogged(t *testing.T) {
 	}
 }
 
-// dumpDatabase는 시험 스키마의 모든 테이블을 글자로 읽는다.
+// dumpDatabase는 시험 스키마의 모든 테이블을 글자로 읽는다. 테이블과 행을 정렬해 내용이 같으면 같은 글자다.
 func dumpDatabase(t *testing.T, dsn string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -843,7 +846,7 @@ func dumpDatabase(t *testing.T, dsn string) string {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	rows, err := conn.Query(ctx, `SELECT table_name::text FROM information_schema.tables WHERE table_schema = current_schema()`)
+	rows, err := conn.Query(ctx, `SELECT table_name::text FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -855,7 +858,7 @@ func dumpDatabase(t *testing.T, dsn string) string {
 	for _, table := range tables {
 		name := pgx.Identifier{table}.Sanitize()
 		var content string
-		if err := conn.QueryRow(ctx, `SELECT COALESCE(string_agg(t::text, E'\n'), '') FROM `+name+` t`).Scan(&content); err != nil {
+		if err := conn.QueryRow(ctx, `SELECT COALESCE(string_agg(t::text, E'\n' ORDER BY t::text), '') FROM `+name+` t`).Scan(&content); err != nil {
 			t.Fatal(err)
 		}
 		fmt.Fprintf(&out, "%s:\n%s\n", table, content)

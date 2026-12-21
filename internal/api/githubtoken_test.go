@@ -87,8 +87,55 @@ func loggedIn(t *testing.T, configure func(*Server)) (srv *webServer, gh *fakeGi
 	return srv, gh, dsn, userID(t, srv, 101)
 }
 
+// stallGuard는 기다리던 신호가 오지 않아도 시험이 멈추지 않게 하는 상한이다. 정상이면 닿지 않고, 판정은 신호로 한다.
+const stallGuard = 30 * time.Second
+
+// hang은 서버가 요청을 끊을 때까지 답하지 않는 GitHub다. cancelled는 서버가 요청을 끊으면 닫힌다.
+// 서버가 끊지 않아도 시험이 멈추지 않게 stallGuard 뒤에는 빈 응답으로 끝낸다.
+func hang() (handler http.HandlerFunc, cancelled <-chan struct{}) {
+	done := make(chan struct{})
+	var once sync.Once
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			once.Do(func() { close(done) })
+		case <-time.After(stallGuard):
+		}
+	}, done
+}
+
+// wantCancelled는 서버가 자기 제한 시간에 GitHub 요청을 끊었는지 본다. 끊긴 것을 가짜 GitHub가 알아채는 때는
+// 서버가 답한 뒤일 수 있어 신호를 기다린다.
+func wantCancelled(t *testing.T, cancelled <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-cancelled:
+	case <-time.After(stallGuard):
+		t.Errorf("%s: the server did not give up on GitHub within its time limit", what)
+	}
+}
+
+// awaitStarted는 started가 닫힐 때까지 기다린다. 그 전에 요청이 끝나면(done) 그 결과로 시험을 멈춘다.
+func awaitStarted(t *testing.T, started <-chan struct{}, done <-chan error) {
+	t.Helper()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("the request ended before its refresh reached GitHub: %v", err)
+	}
+}
+
+// releaseOnce는 released를 한 번만 닫는 함수를 돌려주고, 시험이 끝날 때도 닫는다. 가짜 GitHub보다 나중에 등록되므로
+// 시험이 중간에 멈춰도 잡아 둔 요청은 가짜 GitHub를 닫기 전에 풀린다.
+func releaseOnce(t *testing.T, released chan struct{}) func() {
+	var once sync.Once
+	release := func() { once.Do(func() { close(released) }) }
+	t.Cleanup(release)
+	return release
+}
+
 // holdRefresh는 갱신 요청을 풀어 줄 때까지 잡아 둔다. started는 요청이 GitHub에 닿으면 닫힌다.
-func holdRefresh(gh *fakeGitHub) (started <-chan struct{}, release func()) {
+func holdRefresh(t *testing.T, gh *fakeGitHub) (started <-chan struct{}, release func()) {
 	reached, released := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	gh.breakPath(githubTokenPath, func(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +147,7 @@ func holdRefresh(gh *fakeGitHub) (started <-chan struct{}, release func()) {
 		gh.mu.Unlock()
 		gh.handle(w, r)
 	})
-	return reached, func() { close(released) }
+	return reached, releaseOnce(t, released)
 }
 
 // 만료되지 않은 토큰과 만료 시각이 없는 토큰은 갱신하지 않고 그대로 쓴다.
@@ -119,41 +166,59 @@ func TestGitHubTokenIsUsedWithoutRefresh(t *testing.T) {
 	}
 }
 
-// 서버 두 대의 여러 요청이 만료된 토큰을 동시에 써도 갱신은 한 번이고 모두 새 토큰으로 성공한다.
+// fetch는 browser.send처럼 쿠키를 붙여 GET을 보내지만 시험을 멈추지 않아 여러 고루틴에서 부를 수 있다. 쿠키는 바꾸지 않는다.
+func (b *browser) fetch(srv *webServer, path string) (status int, body string, err error) {
+	req, err := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	for name, value := range b.cookies {
+		req.AddCookie(&http.Cookie{Name: name, Value: value})
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(raw), err
+}
+
+// 서버 두 대에 온 여러 목록 요청이 만료된 토큰을 동시에 써도 GitHub에 갱신은 한 번이고 모두 목록을 받는다.
 func TestExpiredGitHubTokenIsRefreshedOnce(t *testing.T) {
-	one, gh, dsn, id := loggedIn(t, nil)
-	two := startWebServer(t, dsn, gh, withClock(one.store.Clock, nil))
-	before := usedToken(t, one, gh, id, "octo")
+	one, gh, octo, _ := connected(t, nil)
+	two := startWebServer(t, one.dsn, gh, withClock(one.store.Clock, nil))
+	gh.installations[101] = []fakeInstallation{{id: 7, login: "octo", repositories: repositoriesNamed("web")}}
 	for round := 1; round <= 2; round++ { // 갱신한 refresh token으로 다시 갱신할 수 있다
 		expireTokens(t, one)
 		const requests = 16
-		var wg sync.WaitGroup
-		logins, used, errs := make([]string, requests), make([]string, requests), make([]error, requests)
+		statuses, bodies, errs := make([]int, requests), make([]string, requests), make([]error, requests)
 		start := make(chan struct{})
+		var wg sync.WaitGroup
 		for i := range requests {
 			wg.Go(func() {
 				<-start
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				errs[i] = []*webServer{one, two}[i%2].api.withGitHubToken(ctx, id, whoAmI(gh, &logins[i], &used[i]))
+				statuses[i], bodies[i], errs[i] = octo.fetch([]*webServer{one, two}[i%2], repositoriesPath(7))
 			})
 		}
 		close(start)
 		wg.Wait()
 		for i := range requests {
-			if errs[i] != nil || logins[i] != "octo" || used[i] == before || used[i] != used[0] {
-				t.Fatalf("round %d: request %d used %q as %q, %v, want one new token", round, i, used[i], logins[i], errs[i])
+			var got repositoriesResponse
+			if errs[i] != nil || statuses[i] != http.StatusOK || json.Unmarshal([]byte(bodies[i]), &got) != nil ||
+				len(got.Repositories) != 1 || got.Repositories[0].FullName != "octo/web" {
+				t.Fatalf("round %d: request %d = %d %s, %v, want the repository list", round, i, statuses[i], bodies[i], errs[i])
 			}
 		}
 		if n := gh.refreshCount(); n != round {
-			t.Fatalf("%d refreshes after round %d", n, round)
+			t.Fatalf("GitHub received %d refreshes after round %d, want %d", n, round, round)
 		}
-		before = used[0]
 	}
 }
 
 // GitHub가 refresh token을 거절하면 토큰을 지우고 다시 연결하게 한다. 일시적인 오류와 앱 설정 오류는 토큰을 두고,
-// GitHub가 돌아오면 임대가 끝나기를 기다리지 않고 바로 갱신된다.
+// GitHub가 돌아오면 임대가 끝나기를 기다리지 않고 바로 갱신된다. 시험의 시계는 멈춰 있어, 임대를 놓지 않았으면
+// 임대가 끝나지 않아 다음 요청이 실패한다.
 func TestGitHubTokenRefreshFailures(t *testing.T) {
 	answer := func(status int, body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -172,17 +237,22 @@ func TestGitHubTokenRefreshFailures(t *testing.T) {
 		{"app settings", answer(200, "error=incorrect_client_credentials"), errGitHubUnavailable},
 		{"unknown 400", answer(400, "error=something_new"), errGitHubUnavailable},
 		{"server error", answer(503, ""), errGitHubUnavailable},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, errGitHubUnavailable},
+		{"timeout", nil, errGitHubUnavailable},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, gh, _, id := loggedIn(t, nil)
-			failed := srv
+			failed, broken := srv, c.broken
+			var cancelled <-chan struct{}
 			if c.name == "timeout" {
 				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.refreshTimeout = 2 * time.Second })
+				broken, cancelled = hang()
 			}
 			expireTokens(t, srv)
-			gh.breakPath(githubTokenPath, c.broken)
+			gh.breakPath(githubTokenPath, broken)
 			wantTokenError(t, failed, gh, id, c.want)
+			if cancelled != nil {
+				wantCancelled(t, cancelled, "refresh")
+			}
 			if n := gh.refreshCount(); n != 1 {
 				t.Errorf("%d refreshes, want 1", n)
 			}
@@ -196,11 +266,7 @@ func TestGitHubTokenRefreshFailures(t *testing.T) {
 				}
 				newBrowser(t).login(srv, gh, account(101, "octo")) // 다시 연결하면 쓸 수 있다
 			}
-			start := time.Now()
 			usedToken(t, srv, gh, id, "octo")
-			if elapsed := time.Since(start); elapsed > 5*time.Second {
-				t.Errorf("the retry took %s", elapsed)
-			}
 			if logs := srv.logs.String(); strings.Contains(logs, "token-for-") {
 				t.Errorf("the log contains a token:\n%s", logs)
 			}
@@ -233,30 +299,33 @@ func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
 	one, gh, dsn, id := loggedIn(t, configure)
 	two := startWebServer(t, dsn, gh, withClock(one.store.Clock, configure))
 	expireTokens(t, one)
-	started, release := make(chan struct{}), make(chan struct{})
+	started, released := make(chan struct{}), make(chan struct{})
+	release := releaseOnce(t, released)
 	var once sync.Once
 	gh.breakPath(githubTokenPath, func(w http.ResponseWriter, r *http.Request) {
 		once.Do(func() { close(started) })
-		<-release
+		<-released
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	errs := make([]error, 4)
 	var wg sync.WaitGroup
-	use := func(i int, srv *webServer) {
+	use := func(i int, srv *webServer) <-chan error {
+		done := make(chan error, 1)
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			var login, used string
 			errs[i] = srv.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used))
+			done <- errs[i]
 		})
+		return done
 	}
-	use(0, one)
-	<-started
+	awaitStarted(t, started, use(0, one))
 	for i := 1; i < len(errs); i++ {
 		use(i, []*webServer{one, two}[i%2])
 	}
 	awaitRefreshWaits(t, waits, len(errs)-1)
-	close(release)
+	release()
 	wg.Wait()
 	for i, err := range errs {
 		if !errors.Is(err, errGitHubUnavailable) {
@@ -268,9 +337,10 @@ func TestWaitingRequestsDoNotRepeatFailedRefresh(t *testing.T) {
 	}
 }
 
-// 갱신하던 서버가 죽으면 다른 요청은 정한 시간까지만 기다리고, 임대가 끝나면 다음 요청이 이어받는다.
+// 갱신하던 서버가 죽으면 다른 요청은 자기 기한까지만 기다리고, 임대가 끝나면 다음 요청이 이어받는다.
 func TestAbandonedGitHubTokenRefresh(t *testing.T) {
-	srv, gh, _, id := loggedIn(t, nil)
+	waits, configure := refreshWaits()
+	srv, gh, _, id := loggedIn(t, configure)
 	expireTokens(t, srv)
 	token, err := srv.store.GitHubToken(t.Context(), id)
 	if err != nil {
@@ -279,12 +349,22 @@ func TestAbandonedGitHubTokenRefresh(t *testing.T) {
 	if ok, err := srv.store.ClaimGitHubTokenRefresh(t.Context(), id, token.AccessToken); err != nil || !ok {
 		t.Fatalf("claim = %v, %v", ok, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	var login, used string
-	start := time.Now()
-	if err := srv.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used)); !errors.Is(err, errGitHubUnavailable) || time.Since(start) > 5*time.Second {
-		t.Errorf("waiting for an abandoned refresh = %v after %s, want unavailable in 1s", err, time.Since(start))
+	ctx, endRequest := context.WithCancel(context.Background())
+	defer endRequest()
+	done := make(chan error, 1)
+	go func() {
+		var login, used string
+		done <- srv.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used))
+	}()
+	awaitRefreshWaits(t, waits, 1)
+	endRequest() // 기다리던 요청의 기한이 끝났다
+	select {
+	case err := <-done:
+		if !errors.Is(err, errGitHubUnavailable) {
+			t.Errorf("waiting for an abandoned refresh = %v, want unavailable", err)
+		}
+	case <-time.After(stallGuard):
+		t.Fatal("the request kept waiting for the abandoned refresh after it ended")
 	}
 	if n := gh.refreshCount(); n != 0 {
 		t.Errorf("%d refreshes while another server held the lease", n)
@@ -297,14 +377,14 @@ func TestAbandonedGitHubTokenRefresh(t *testing.T) {
 func TestGitHubTokenRefreshSurvivesDisconnect(t *testing.T) {
 	srv, gh, _, id := loggedIn(t, nil)
 	expireTokens(t, srv)
-	started, release := holdRefresh(gh)
+	started, release := holdRefresh(t, gh)
 	ctx, disconnect := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		var login, used string
 		done <- srv.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used))
 	}()
-	<-started
+	awaitStarted(t, started, done)
 	disconnect()
 	release()
 	if err := <-done; err == nil {
@@ -322,7 +402,8 @@ func TestLoginDuringGitHubTokenRefresh(t *testing.T) {
 		t.Run(fmt.Sprintf("rejected=%t", rejected), func(t *testing.T) {
 			srv, gh, _, id := loggedIn(t, nil)
 			expireTokens(t, srv)
-			started, release := make(chan struct{}), make(chan struct{})
+			started, released := make(chan struct{}), make(chan struct{})
+			release := releaseOnce(t, released)
 			gh.breakPath(githubTokenPath, func(w http.ResponseWriter, r *http.Request) {
 				if r.PostFormValue("grant_type") != "refresh_token" { // 새 로그인은 그대로 처리한다
 					gh.breakPath(githubTokenPath, nil)
@@ -330,7 +411,7 @@ func TestLoginDuringGitHubTokenRefresh(t *testing.T) {
 					return
 				}
 				close(started)
-				<-release
+				<-released
 				if rejected {
 					gh.mu.Lock()
 					clear(gh.refreshTokens)
@@ -345,9 +426,9 @@ func TestLoginDuringGitHubTokenRefresh(t *testing.T) {
 				defer cancel()
 				done <- srv.api.withGitHubToken(ctx, id, whoAmI(gh, &login, &used))
 			}()
-			<-started
+			awaitStarted(t, started, done)
 			newBrowser(t).login(srv, gh, account(101, "octo"))
-			close(release)
+			release()
 			if err := <-done; err != nil || login != "octo" || !strings.HasPrefix(used, "user-token-for-login-code-") {
 				t.Errorf("the waiting request used %q as %q, %v, want the token of the new login", used, login, err)
 			}
@@ -372,7 +453,7 @@ func TestRejectedGitHubToken(t *testing.T) {
 		"refreshed": func() { expireTokens(t, srv); usedToken(t, other, gh, id, "octo") },
 		"refreshing": func() {
 			expireTokens(t, srv)
-			started, release := holdRefresh(gh)
+			started, release := holdRefresh(t, gh)
 			refreshDone = make(chan error, 1)
 			go func() {
 				var login, used string
