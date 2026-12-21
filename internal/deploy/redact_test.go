@@ -16,15 +16,15 @@ func TestRedactBoundaries(t *testing.T) {
 		{"12-digit account ID", "account 123456789012 denied", "account [redacted] denied"},
 		{"11 and 13 digits are not account IDs", "build 12345678901 took 1234567890123", "build 12345678901 took 1234567890123"},
 		{"access key IDs", "AKIAIOSFODNN7EXAMPLE ASIAIOSFODNN7EXAMPLE", "[redacted] [redacted]"},
-		{"too short for an access key ID", "AKIAIOSFODNN7EXAMPL", "AKIAIOSFODNN7EXAMPL"},
-		{"GitHub tokens", "ghs_abcDEF123 github_pat_11ABC_def", "[redacted] [redacted]"},
+		{"too short for an access key ID", "AKIAIOSFODNN7EXAMPL", "AKIAIOSFODNN7EXAMPL"}, // gitleaks:allow 가리기 시험용 가짜 값
+		{"GitHub tokens", "ghs_abcDEF123 github_pat_11ABC_def", "[redacted] [redacted]"}, // gitleaks:allow 가리기 시험용 가짜 값
 		{"key=value secrets", "password=hunter2 token: abc Authorization: Bearer xyz LIFTOFF_AGENT_TOKEN=t0k", "[redacted] [redacted] [redacted] [redacted]"},
 		{"credentials in a URL", "git clone https://x-access-token:ghs@github.com/o/r", "git clone [redacted]github.com/o/r"},
 		{"private addresses", "dial 10.0.3.7:5432 127.0.0.1 192.168.1.20 172.16.0.1 172.31.255.9", "dial [redacted]:5432 [redacted] [redacted] [redacted] [redacted]"},
 		{"public and non-private addresses stay", "8.8.8.8 172.15.0.1 172.32.0.1", "8.8.8.8 172.15.0.1 172.32.0.1"},
 		{"version numbers stay", "npm@10.8.2 node@10.24.1 python 3.10.12 v127.0.1", "npm@10.8.2 node@10.24.1 python 3.10.12 v127.0.1"},
 		{"container names", "container liftoff-site-12 exited", "container [redacted] exited"},
-		{"private key block", "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nb", "a\n[redacted]\nb"},
+		{"private key block", "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nb", "a\n[redacted]\nb"}, // gitleaks:allow 가리기 시험용 가짜 값
 		{"unterminated private key", "x -----BEGIN PRIVATE KEY-----\nMIIE", "x [redacted]"},
 		{"NUL and invalid UTF-8 are dropped", "ok\x00\xffdone", "okdone"},
 	} {

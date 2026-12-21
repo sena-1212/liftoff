@@ -1,0 +1,4 @@
+# 가리기 시험(internal/deploy/redact_test.go)의 가짜 값이 처음 들어간 커밋. 지금 파일의 그 줄에는 gitleaks:allow가 있다.
+d79eb2c04367a209d33cf7146c2ecd0e95160cde:internal/deploy/redact_test.go:generic-api-key:19
+d79eb2c04367a209d33cf7146c2ecd0e95160cde:internal/deploy/redact_test.go:generic-api-key:20
+d79eb2c04367a209d33cf7146c2ecd0e95160cde:internal/deploy/redact_test.go:private-key:26
