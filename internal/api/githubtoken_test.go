@@ -91,6 +91,7 @@ func loggedIn(t *testing.T, configure func(*Server)) (srv *webServer, gh *fakeGi
 const stallGuard = 30 * time.Second
 
 // slowGitHub는 시험 기한(1~2초)이 지나고 기본 기한이 오기 전에 시간 초과와 구별되는 오류로 답한다.
+// 6초는 기본 설정에서 GitHub를 기다리는 갱신 8초(tokenRefreshTimeout 10초의 4/5)와 읽기 12초보다 짧아야 한다.
 // 취소를 언제 알아챘는지와 관계없이, 서버가 늦은 응답을 받아들였으면 오류 종류가 달라진다.
 func slowGitHub(w http.ResponseWriter, r *http.Request) {
 	select {

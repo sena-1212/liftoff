@@ -604,49 +604,52 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 // DB가 응답하지 않아도 화면의 요청은 제한 시간 안에 끝난다. 로그인 완료는 이유와 함께 화면으로, 다른 API는 500으로 답한다.
 func TestWebRequestsTimeOut(t *testing.T) {
 	setup, gh, dsn := newWebServer(t, nil)
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := u.Query()
-	q.Set("pool_max_conns", "1")
-	u.RawQuery = q.Encode()
-	srv := startWebServer(t, u.String(), gh, func(s *Server) { s.webTimeout = time.Second })
 	known, b := newBrowser(t), newBrowser(t)
 	known.login(setup, gh, account(101, "octo"))
 	callback := b.startLogin(setup, gh, account(202, "newcomer"))
 
-	// 유일한 DB 연결을 잡아 두었다가 기본 기한(15초) 전에 돌려준다. 시험 기한을 무시하면
-	// DB 작업이 성공하므로, 브라우저가 응답을 읽는 시각과 무관하게 응답만으로 구별된다.
-	withBusyDB := func(send func()) {
+	// 요청마다 별도 풀을 써서 앞 요청에서 끊은 연결이 다음 요청에 영향을 주지 않게 한다.
+	type target struct {
+		server *webServer
+		proxy  *storetest.Proxy
+	}
+	newTarget := func() target {
 		t.Helper()
-		conn, err := srv.store.Pool().Acquire(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		release := sync.OnceFunc(conn.Release)
-		defer release()
-		timer := time.AfterFunc(10*time.Second, release)
-		defer timer.Stop()
-		send()
+		st, proxy := storetest.OpenProxied(t, dsn)
+		srv := startWebServerOn(t, st, gh, func(s *Server) { s.webTimeout = time.Second })
+		return target{srv, proxy}
+	}
+	// 시험 기한(1초)이 지나고 기본 기한(15초) 전에 전송을 재개한다. 시험 기한을 무시하면 DB 작업이 성공해 응답이 달라진다.
+	send := func(dst target, client *browser, method, path string) webResponse {
+		t.Helper()
+		pause, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		dst.proxy.PauseUntil(pause.Done())
+		defer dst.proxy.Restore() // 먼저 연결을 끊어 기한이 지난 요청의 쓰기가 뒤늦게 실행되지 않게 한다.
+		return client.send(dst.server, method, path, nil)
 	}
 
-	withBusyDB(func() {
-		resp := b.send(srv, "GET", callback, nil)
-		if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || len(b.cookies) != 0 {
-			t.Errorf("callback = %d, Location %q, cookies %v, want login_error=server", resp.status, resp.header.Get("Location"), b.cookies)
+	// 로그인 완료는 방금 연 연결에서 쿼리가, 나머지는 그동안 쉬던 연결에서 ping이 멈추는 경우다.
+	requests := []struct {
+		method, path string
+		dst          target
+	}{
+		{"GET", "/api/me", newTarget()},
+		{"GET", "/api/admin/users", newTarget()},
+		{"POST", "/api/auth/logout", newTarget()},
+	}
+	resp := send(newTarget(), b, "GET", callback)
+	if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || len(b.cookies) != 0 {
+		t.Errorf("callback = %d, Location %q, cookies %v, want login_error=server", resp.status, resp.header.Get("Location"), b.cookies)
+	}
+	for _, req := range requests {
+		if resp := send(req.dst, known, req.method, req.path); resp.status != http.StatusInternalServerError || resp.errorCode() != "internal" {
+			t.Errorf("%s %s = %d %s, want 500 internal", req.method, req.path, resp.status, resp.raw)
 		}
-	})
-	for _, req := range [][2]string{{"GET", "/api/me"}, {"GET", "/api/admin/users"}, {"POST", "/api/auth/logout"}} {
-		withBusyDB(func() {
-			if resp := known.send(srv, req[0], req[1], nil); resp.status != http.StatusInternalServerError || resp.errorCode() != "internal" {
-				t.Errorf("%s %s = %d %s, want 500", req[0], req[1], resp.status, resp.raw)
-			}
-		})
 	}
 
-	known.wantMe(srv, "octo", "pending", false) // DB가 돌아오면 세션은 그대로다
-	if n := userCount(t, srv); n != 1 {
+	known.wantMe(setup, "octo", "pending", false) // DB가 돌아오면 세션은 그대로다
+	if n := userCount(t, setup); n != 1 {
 		t.Errorf("%d users, want only the one that existed", n)
 	}
 }
