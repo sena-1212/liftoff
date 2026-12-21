@@ -90,36 +90,21 @@ func loggedIn(t *testing.T, configure func(*Server)) (srv *webServer, gh *fakeGi
 // stallGuard는 기다리던 신호가 오지 않아도 시험이 멈추지 않게 하는 상한이다. 정상이면 닿지 않고, 판정은 신호로 한다.
 const stallGuard = 30 * time.Second
 
-// hang은 서버가 요청을 끊을 때까지 답하지 않는 GitHub다. cancelled는 서버가 요청을 끊은 시각을 한 번 받는다.
-// 서버가 끊지 않아도 시험이 멈추지 않게 stallGuard 뒤에는 빈 응답으로 끝낸다.
-func hang() (handler http.HandlerFunc, cancelled <-chan time.Time) {
-	at := make(chan time.Time, 1)
-	var once sync.Once
-	return func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-			once.Do(func() { at <- time.Now() })
-		case <-time.After(stallGuard):
-		}
-	}, at
-}
-
-// limitBetween은 시험에서 정한 기한과 정하지 않았을 때의 기본 기한의 가운데다. 이보다 먼저 끝났으면 시험에서 정한
-// 기한을 쓴 것이다. 양쪽에 같은 여유를 두어, 정한 기한을 쓰면 느린 기계에서도 넘지 않고 기본 기한을 쓰면 넘는다.
-func limitBetween(set, fallback time.Duration) time.Duration { return (set + fallback) / 2 }
-
-// wantCancelled는 서버가 start에서 within 안에 GitHub 요청을 끊었는지 본다. 끊긴 것을 가짜 GitHub가 알아채는 때는
-// 서버가 답한 뒤일 수 있어 신호를 기다린다.
-func wantCancelled(t *testing.T, cancelled <-chan time.Time, start time.Time, within time.Duration, what string) {
-	t.Helper()
+// slowGitHub는 시험 기한(1~2초)이 지나고 기본 기한이 오기 전에 시간 초과와 구별되는 오류로 답한다.
+// 취소를 언제 알아챘는지와 관계없이, 서버가 늦은 응답을 받아들였으면 오류 종류가 달라진다.
+func slowGitHub(w http.ResponseWriter, r *http.Request) {
 	select {
-	case at := <-cancelled:
-		if took := at.Sub(start); took > within {
-			t.Errorf("%s: the server gave up on GitHub after %s, want before %s with the time limit set by the test", what, took.Round(time.Millisecond), within)
-		}
-	case <-time.After(stallGuard):
-		t.Errorf("%s: the server did not give up on GitHub", what)
+	case <-r.Context().Done():
+		return
+	case <-time.After(6 * time.Second):
 	}
+	if r.URL.Path == githubTokenPath {
+		w.Header().Set("Content-Type", "application/x-www-form-urlencoded")
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, "error=bad_refresh_token")
+		return
+	}
+	w.WriteHeader(http.StatusTooManyRequests)
 }
 
 // awaitStarted는 started가 닫힐 때까지 기다린다. 그 전에 요청이 끝나면(done) 그 결과로 시험을 멈춘다.
@@ -244,24 +229,17 @@ func TestGitHubTokenRefreshFailures(t *testing.T) {
 		{"app settings", answer(200, "error=incorrect_client_credentials"), errGitHubUnavailable},
 		{"unknown 400", answer(400, "error=something_new"), errGitHubUnavailable},
 		{"server error", answer(503, ""), errGitHubUnavailable},
-		{"timeout", nil, errGitHubUnavailable},
+		{"timeout", slowGitHub, errGitHubUnavailable},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, gh, _, id := loggedIn(t, nil)
-			failed, broken := srv, c.broken
-			const refreshTimeout = 2 * time.Second
-			var cancelled <-chan time.Time
+			failed := srv
 			if c.name == "timeout" {
-				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.refreshTimeout = refreshTimeout })
-				broken, cancelled = hang()
+				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.refreshTimeout = 2 * time.Second })
 			}
 			expireTokens(t, srv)
-			gh.breakPath(githubTokenPath, broken)
-			start := time.Now()
+			gh.breakPath(githubTokenPath, c.broken)
 			wantTokenError(t, failed, gh, id, c.want)
-			if cancelled != nil {
-				wantCancelled(t, cancelled, start, limitBetween(refreshTimeout, tokenRefreshTimeout), "refresh")
-			}
 			if n := gh.refreshCount(); n != 1 {
 				t.Errorf("%d refreshes, want 1", n)
 			}

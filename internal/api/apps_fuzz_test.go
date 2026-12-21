@@ -71,10 +71,10 @@ func FuzzCreateApp(f *testing.F) {
 		status, resp := postJSON(t, srv.URL+"/apps", body)
 		switch {
 		case status == http.StatusBadRequest && errorCode(resp) == "invalid_request",
-			status == http.StatusRequestEntityTooLarge && errorCode(resp) == "payload_too_large":
+			len(body) > 1<<20 && status == http.StatusRequestEntityTooLarge && errorCode(resp) == "payload_too_large":
 			return
 		case status != http.StatusCreated:
-			t.Fatalf("POST /apps %q = %d %v, want 201, 400 or 413", body, status, resp)
+			t.Fatalf("POST /apps (%d bytes) = %d %v, want 201, 400 invalid_request or (only above 1 MiB) 413 payload_too_large", len(body), status, resp)
 		}
 		status, got := get(t, srv.URL+"/apps/"+url.PathEscape(name))
 		if status != http.StatusOK || got["name"] != name || got["repo_url"] != repoURL || got["branch"] != branch ||

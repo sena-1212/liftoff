@@ -604,42 +604,47 @@ func TestLoginFailuresChangeNothing(t *testing.T) {
 // DB가 응답하지 않아도 화면의 요청은 제한 시간 안에 끝난다. 로그인 완료는 이유와 함께 화면으로, 다른 API는 500으로 답한다.
 func TestWebRequestsTimeOut(t *testing.T) {
 	setup, gh, dsn := newWebServer(t, nil)
-	stalled, proxy := storetest.OpenProxied(t, dsn)
-	const webTimeout = time.Second
-	srv := startWebServerOn(t, stalled, gh, func(s *Server) { s.webTimeout = webTimeout })
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("pool_max_conns", "1")
+	u.RawQuery = q.Encode()
+	srv := startWebServer(t, u.String(), gh, func(s *Server) { s.webTimeout = time.Second })
 	known, b := newBrowser(t), newBrowser(t)
 	known.login(setup, gh, account(101, "octo"))
 	callback := b.startLogin(setup, gh, account(202, "newcomer"))
 
-	proxy.Stall()
-	// 요청마다 정한 기한과 기본 기한의 가운데에 DB 연결을 끊는다. 끊은 뒤에도 같은 응답이 나오므로, 끊기 전에 답했는지로
-	// 서버가 시험에서 정한 기한에 스스로 끝냈는지 판정한다. 기본 기한을 쓰거나 기한이 없으면 끊긴다. 끊었으면 다음 요청을 위해 다시 멈춘다.
-	guardAfter := limitBetween(webTimeout, webRequestTimeout)
-	within := func(what string, send func()) {
+	// 유일한 DB 연결을 잡아 두었다가 기본 기한(15초) 전에 돌려준다. 시험 기한을 무시하면
+	// DB 작업이 성공하므로, 브라우저가 응답을 읽는 시각과 무관하게 응답만으로 구별된다.
+	withBusyDB := func(send func()) {
 		t.Helper()
-		guard := time.AfterFunc(guardAfter, proxy.Cut)
-		send()
-		if !guard.Stop() {
-			t.Errorf("%s did not end within the time limit of %s set by the test; the database was cut after %s", what, webTimeout, guardAfter)
-			proxy.Stall()
+		conn, err := srv.store.Pool().Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
 		}
+		release := sync.OnceFunc(conn.Release)
+		defer release()
+		timer := time.AfterFunc(10*time.Second, release)
+		defer timer.Stop()
+		send()
 	}
 
-	within("callback", func() {
+	withBusyDB(func() {
 		resp := b.send(srv, "GET", callback, nil)
 		if resp.status != http.StatusSeeOther || resp.header.Get("Location") != testWebURL+"/?login_error=server" || len(b.cookies) != 0 {
 			t.Errorf("callback = %d, Location %q, cookies %v, want login_error=server", resp.status, resp.header.Get("Location"), b.cookies)
 		}
 	})
 	for _, req := range [][2]string{{"GET", "/api/me"}, {"GET", "/api/admin/users"}, {"POST", "/api/auth/logout"}} {
-		within(req[0]+" "+req[1], func() {
+		withBusyDB(func() {
 			if resp := known.send(srv, req[0], req[1], nil); resp.status != http.StatusInternalServerError || resp.errorCode() != "internal" {
 				t.Errorf("%s %s = %d %s, want 500", req[0], req[1], resp.status, resp.raw)
 			}
 		})
 	}
 
-	proxy.Restore()
 	known.wantMe(srv, "octo", "pending", false) // DB가 돌아오면 세션은 그대로다
 	if n := userCount(t, srv); n != 1 {
 		t.Errorf("%d users, want only the one that existed", n)
