@@ -31,7 +31,7 @@ e2e
 - `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-6-app-status.md`, `plan/queue-command-ack.md`
 
 ## 작업 순서
-- [ ] 1. **스키마와 사용자 한도.**
+- [x] 1. **스키마와 사용자 한도.**
   - `0021_app_status.sql`(열은 모두 NULL 허용)
     - `deployments`: `origin`, `reason_code`, `reason_detail jsonb`, `commit_message`, `build_started_at`, `build_finished_at`, `build_minutes`, `build_charge`(`charged`·`waived`), `build_charged_at`
     - `users`: `app_limit`, `build_concurrency`, `monthly_build_minutes`

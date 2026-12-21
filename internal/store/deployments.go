@@ -38,6 +38,7 @@ const (
 // Deployment는 배포 기록 한 건이다.
 type Deployment struct {
 	ID            int64
+	Origin        *string
 	AppID         int64
 	CommitSHA     string
 	Kind          Kind
@@ -53,12 +54,12 @@ type Deployment struct {
 	FinishedAt         *time.Time
 }
 
-const deploymentColumns = `id, app_id, commit_sha, kind, status, delivery_id,
+const deploymentColumns = `id, origin, app_id, commit_sha, kind, status, delivery_id,
 	failure_stage, failure_reason, waiting_reason, source_deployment_id, created_at, started_at, finished_at`
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
-	err := row.Scan(&d.ID, &d.AppID, &d.CommitSHA, &d.Kind, &d.Status, &d.DeliveryID,
+	err := row.Scan(&d.ID, &d.Origin, &d.AppID, &d.CommitSHA, &d.Kind, &d.Status, &d.DeliveryID,
 		&d.FailureStage, &d.FailureReason, &d.WaitingReason, &d.SourceDeploymentID, &d.CreatedAt, &d.StartedAt, &d.FinishedAt)
 	return d, err
 }
@@ -144,15 +145,15 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 		var row pgx.Row
 		if app.TakenDown {
 			row = tx.QueryRow(ctx, `
-				INSERT INTO deployments (app_id, commit_sha, kind, status, delivery_id, finished_at, failure_reason)
-				VALUES ($1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), $5)
+				INSERT INTO deployments (origin, app_id, commit_sha, kind, status, delivery_id, finished_at, failure_reason)
+				VALUES ('push', $1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), $5)
 				RETURNING `+deploymentColumns,
 				app.ID, push.CommitSHA, push.DeliveryID, s.Now(), TakenDownSkipReason)
 		} else if app.Paused {
 			// 멈춘 동안의 push는 빌드하지 않는다. 재개 때 고를 수 있게 표시해 둔다.
 			row = tx.QueryRow(ctx, `
-				INSERT INTO deployments (app_id, commit_sha, kind, status, delivery_id, finished_at, held_by_pause)
-				VALUES ($1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), true)
+				INSERT INTO deployments (origin, app_id, commit_sha, kind, status, delivery_id, finished_at, held_by_pause)
+				VALUES ('push', $1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), true)
 				RETURNING `+deploymentColumns,
 				app.ID, push.CommitSHA, push.DeliveryID, s.Now())
 		} else {
@@ -161,8 +162,8 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 				return nil, err
 			}
 			row = tx.QueryRow(ctx, `
-				INSERT INTO deployments (app_id, commit_sha, kind, status, delivery_id)
-				VALUES ($1, $2, 'auto', 'queued', $3)
+				INSERT INTO deployments (origin, app_id, commit_sha, kind, status, delivery_id)
+				VALUES ('push', $1, $2, 'auto', 'queued', $3)
 				RETURNING `+deploymentColumns,
 				app.ID, push.CommitSHA, push.DeliveryID)
 		}

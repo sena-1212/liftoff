@@ -269,7 +269,7 @@ func scanUserApp(row pgx.Row) (AdminApp, error) {
 }
 
 // CreateUserApp은 사용자 앱과 첫 배포를 만든다. 같은 이름의 앱이 있거나 그 이름이 다른 주인에게 예약돼 있으면
-// ErrAppNameTaken, 주인의 앱이 limit개 이상이면 ErrAppLimit이다. 같은 주인의 요청은 주인 행을 잠가 차례로 처리한다.
+// ErrAppNameTaken, 주인의 앱이 사용자별 상한(기본 limit) 이상이면 ErrAppLimit이다. 같은 주인의 요청은 주인 행을 잠가 차례로 처리한다.
 func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit int) (UserApp, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -282,11 +282,15 @@ func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit 
 	if err = tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, a.OwnerID).Scan(&a.OwnerID); err != nil {
 		return UserApp{}, err
 	}
+	limits, err := LimitsFor(ctx, tx, a.OwnerID, LimitDefaults{AppLimit: limit})
+	if err != nil {
+		return UserApp{}, err
+	}
 	var count int
 	if err = tx.QueryRow(ctx, `SELECT count(*) FROM apps a WHERE a.owner_id=$1 AND `+sqlCountsTowardLimit, a.OwnerID).Scan(&count); err != nil {
 		return UserApp{}, err
 	}
-	if count >= limit {
+	if count >= limits.AppLimit {
 		return UserApp{}, ErrAppLimit
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO apps (name,repo_url,repo_key,branch,health_path,port,machine_id,
@@ -299,8 +303,8 @@ func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit 
 	if err != nil {
 		return UserApp{}, err
 	}
-	d, err := scanDeployment(tx.QueryRow(ctx, `INSERT INTO deployments(app_id,commit_sha,kind,status)
- VALUES ($1,$2,'deploy_latest','queued') RETURNING `+deploymentColumns, a.ID, sha))
+	d, err := scanDeployment(tx.QueryRow(ctx, `INSERT INTO deployments(origin, app_id,commit_sha,kind,status)
+ VALUES ('app_create', $1,$2,'deploy_latest','queued') RETURNING `+deploymentColumns, a.ID, sha))
 	if err != nil {
 		return UserApp{}, err
 	}
