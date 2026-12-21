@@ -65,6 +65,16 @@
   margin-block: var(--spacing-4);
 }
 
+/* 빌드 시간과 가져오기 버튼. 좁으면 다음 줄로 내려간다. */
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing-2) var(--spacing-5);
+  margin-inline-start: auto;
+}
+
 /* 관리자가 적은 이유. 줄바꿈을 그대로 보인다. */
 .reason {
   white-space: pre-wrap;
@@ -233,6 +243,28 @@
 
 .label {
   color: var(--color-text-secondary);
+}
+
+a.deploy {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.deploy:focus-visible {
+  border-radius: var(--radius-inner);
+  outline: 2px solid var(--focus-outline-color);
+  outline-offset: 4px;
+}
+
+/* 요약을 누르면 상세로 간다는 표시. */
+a.deploy .label::after {
+  margin-left: var(--spacing-1);
+  content: "›" / "";
+}
+
+a.deploy:hover .label {
+  color: var(--color-text-primary);
+  text-decoration: underline;
 }
 
 /* 마지막 배포의 이유 요약. 결과 아래에 한 줄을 다 쓴다. */

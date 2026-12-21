@@ -2954,7 +2954,7 @@ describe('앱 화면', () => {
         last_deployment: deployment({ status: state, commit_sha: '2222222bbbb' }),
       });
       expect((await servingSection()).getByRole('link', { name: /^1111111/ })).toBeTruthy();
-      expect((await lastSection()).getByRole('link', { name: /^2222222/ })).toBeTruthy();
+      expect((await lastSection()).getByText(/^2222222/)).toBeTruthy();
     },
   );
 
@@ -2981,33 +2981,36 @@ describe('앱 화면', () => {
     expect(serving.getByRole('link', { name: /^3f9c1ab/ })).toBeTruthy();
   });
 
-  test.each([
-    ['push', 'push'],
-    ['app_create', '첫 배포'],
-    ['deploy_latest', '최신 커밋 배포'],
-    ['redeploy', '다시 배포'],
-    ['rollback', '롤백'],
-    ['auto_deploy_resume', '자동 배포 재개'],
-    ['restore', '관리자 재개'],
-  ] as const)('시작 방식 %s는 "%s"로 보이고, 결과·커밋·시각도 보인다', async (trigger, shown) => {
-    openApp({
+  test('마지막 배포는 결과와 이유 요약만 보이고, 누르면 그 배포의 상세로 간다', async () => {
+    const router = open('/');
+    const target = app('my-app', 'haneul-dev/my-app', 'main', {
       last_deployment: deployment({
-        trigger,
+        status: 'failed',
+        trigger: 'rollback',
         commit_sha: 'abcdef1234',
         commit_message: '배포한 커밋',
-        started_at: '2026-12-18T02:00:00Z',
-        finished_at: '2026-12-18T02:03:00Z',
+        created_at: '2026-12-18T02:00:00Z',
+        reason: { code: 'build_failed', detail: { output: 'npm ERR! missing script' } },
       }),
     });
+    server.apps = [target];
+    await act(() => router.navigate('/app/my-app'));
     const last = await lastSection();
-    expect(last.getByText('시작 방식').nextSibling?.textContent).toBe(shown);
-    expect(last.getByText('성공')).toBeTruthy();
-    expect(last.getByRole('link', { name: /^abcdef1/ })).toBeTruthy();
-    expect(last.getByText('배포한 커밋')).toBeTruthy();
-    expect(last.getByText(shownTime('2026-12-18T02:00:00Z'))).toBeTruthy();
-    expect(last.getByText(shownTime('2026-12-18T02:03:00Z'))).toBeTruthy();
-    expect(last.getByText('상태')).toBeTruthy();
-    expect(last.getByText('종료')).toBeTruthy();
+    for (const each of [
+      '실패',
+      '배포한 커밋',
+      'abcdef1',
+      '롤백',
+      shownTime('2026-12-18T02:00:00Z'),
+      '빌드에 실패했습니다',
+    ]) {
+      expect(last.getByText(each)).toBeTruthy();
+    }
+    expect(last.queryByText(/npm ERR!|빌드 로그|push해 주세요/)).toBeNull();
+    fireEvent.click(last.getByRole('link', { name: /배포한 커밋/ }));
+    await shownDetail();
+    expect(router.state.location.pathname).toBe(`/deployments/${target.last_deployment?.id}`);
+    expect(screen.getByText('npm ERR! missing script')).toBeTruthy();
   });
 
   test('커밋이 정해지기 전이면 "커밋 정하는 중"이 보인다', async () => {
@@ -3033,7 +3036,6 @@ describe('앱 화면', () => {
     openApp({ last_deployment: deployment({ status: state, reason: null }) });
     const last = await lastSection();
     expect(last.getByText(shown)).toBeTruthy();
-    expect(last.getByText('시작 방식')).toBeTruthy();
     expect(last.queryByText(/Liftoff|빌드|Dockerfile/)).toBeNull();
   });
 
@@ -3557,7 +3559,16 @@ describe('화면 검토 뒤 고친 것', () => {
     return { router, card };
   };
 
-  test.each(['마지막 배포', 'main', '서비스 중'])(
+  test('앱 카드의 마지막 배포 요약을 누르면 그 배포의 상세로 간다', async () => {
+    const { router, card } = await openList();
+    fireEvent.click(card.getByRole('link', { name: /^마지막 배포/ }));
+    await shownDetail();
+    expect(router.state.location.pathname).toBe(
+      `/deployments/${server.apps[0]?.last_deployment?.id}`,
+    );
+  });
+
+  test.each(['main', '서비스 중'])(
     '앱 카드의 "%s"처럼 빈 곳을 눌러도 앱 화면으로 간다',
     async (text) => {
       const { router, card } = await openList();
@@ -3644,6 +3655,18 @@ describe('배포 이력', () => {
     server.me = state && me(state);
     const router = open('/deployments');
     await waitFor(() => expect(router.state.location.pathname).toBe(path));
+  });
+
+  test('승인이 취소된 사용자도 자기 이력을 보고, 비어 있으면 만들러 가는 길은 없다', async () => {
+    server.me = me('revoked');
+    many(1);
+    open('/deployments');
+    await screen.findByRole('link', { name: '변경 1' });
+    server.apps = [];
+    cleanup();
+    open('/deployments');
+    await screen.findByText('아직 배포한 적이 없습니다');
+    expect(screen.queryByRole('link', { name: '저장소 가져오기' })).toBeNull();
   });
 
   test('행에는 상태와 소요 시간, 앱, 커밋, 상대 시각이 보이고, 서비스 중인 배포만 표시한다', async () => {
