@@ -41,6 +41,7 @@ func TestBuildCanFinishAfterGrantIsHeld(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := newFakeServer(true)
 		builder := &deploytest.FakeBuilder{}
+		var held bool
 		a := &Agent{Server: server, Builder: builder, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			testHooks: testHooks{Hold: func(_ context.Context, point string) {
 				if point == "build" {
@@ -50,10 +51,14 @@ func TestBuildCanFinishAfterGrantIsHeld(t *testing.T) {
 					// 작업 차례가 넘어가 새 요청을 거절하고 허락 제한 시간이 지나도 허락받은 빌드는 마쳐야 한다.
 					server.granted = false
 					time.Sleep(grantWindow + time.Second)
+					held = true
 				}
 			}},
 		}
 		a.execute(t.Context(), command(t, "cmd", protocol.KindBuild, deploy.BuildRequest{}))
+		if !held {
+			t.Fatal("the granted build was never held past the grant window")
+		}
 		if len(server.grants) != 1 || len(builder.Builds()) != 1 || server.results["cmd"].Outcome != protocol.OutcomeOK {
 			t.Fatalf("grants = %d, builds = %v, results = %v", len(server.grants), builder.Builds(), server.results)
 		}

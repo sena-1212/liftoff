@@ -116,14 +116,21 @@ func TestRunRejectsBadLoginConfig(t *testing.T) {
 // 로그인 시작은 설정한 클라이언트 ID와 웹 주소로 GitHub에 보내고, GitHub App 웹훅은 설정한 비밀값으로 서명한 요청을 받는다.
 // 이전 웹훅 비밀값 두 개는 비어 있어도, 맞는 값이 있어도 받아들이고, 값이 있으면 그 값으로 서명한 웹훅도 받는다.
 func TestRunAcceptsLoginConfig(t *testing.T) {
-	for _, previous := range []string{"", "old-secret"} {
-		t.Run("previous="+previous, func(t *testing.T) {
+	const oldApp, oldOperator = "old-app-secret", "old-operator-secret"
+	for _, tc := range []struct {
+		name, app, operator string
+		wantPrevious        int
+	}{
+		{"without previous secrets", "", "", http.StatusUnauthorized},
+		{"with previous secrets", oldApp, oldOperator, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			_, dsn := storetest.New(t)
 			addrFile := filepath.Join(t.TempDir(), "addr")
 			env := map[string]string{
 				"LIFTOFF_DATABASE_URL": dsn, "LIFTOFF_WEBHOOK_SECRET": "webhook-secret", "LIFTOFF_OPERATOR_TOKEN": secretToken,
 				"LIFTOFF_LISTEN_ADDR": "127.0.0.1:0", "LIFTOFF_LISTEN_ADDR_FILE": addrFile,
-				"LIFTOFF_WEBHOOK_SECRET_PREVIOUS": previous, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS": previous,
+				"LIFTOFF_WEBHOOK_SECRET_PREVIOUS": tc.operator, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS": tc.app,
 				// 시험을 돌리는 환경의 값이 끼어들지 않게, 이 시험이 보지 않는 선택 설정은 비워 기본값으로 둔다.
 				"LIFTOFF_BUILDER": "", "LIFTOFF_CLIENT_IP_HEADER": "", "LIFTOFF_APP_DOMAIN": "", "LIFTOFF_USER_APP_LIMIT": "",
 				"LIFTOFF_MAX_DEPLOYMENTS": "", "LIFTOFF_MAX_MAINTENANCE": "", "LIFTOFF_IMAGE_RETAIN": "", "LIFTOFF_IMAGE_PRUNE_INTERVAL": "",
@@ -149,32 +156,37 @@ func TestRunAcceptsLoginConfig(t *testing.T) {
 			if got, want := to.Query().Get("client_id"), loginEnv["LIFTOFF_GITHUB_CLIENT_ID"]; got != want {
 				t.Fatalf("login start sends client_id %q to GitHub, want %q", got, want)
 			}
-			if got, want := to.Query().Get("redirect_uri"), loginEnv["LIFTOFF_WEB_URL"]+"/"; !strings.HasPrefix(got, want) {
-				t.Fatalf("login start sends redirect_uri %q to GitHub, want one under %s", got, want)
+			if got, want := to.Query().Get("redirect_uri"), loginEnv["LIFTOFF_WEB_URL"]+"/api/auth/github/callback"; got != want {
+				t.Fatalf("login start sends redirect_uri %q to GitHub, want %q", got, want)
 			}
 
 			for _, c := range []struct {
-				secret string
-				want   int
+				path, signer, secret string
+				want                 int
 			}{
-				{loginEnv["LIFTOFF_GITHUB_APP_WEBHOOK_SECRET"], http.StatusOK},
-				{"old-secret", map[bool]int{true: http.StatusOK, false: http.StatusUnauthorized}[previous != ""]},
+				{"/webhooks/github-app", "current app", loginEnv["LIFTOFF_GITHUB_APP_WEBHOOK_SECRET"], http.StatusOK},
+				{"/webhooks/github-app", "previous app", oldApp, tc.wantPrevious},
+				{"/webhooks/github-app", "previous operator", oldOperator, http.StatusUnauthorized},
+				{"/webhooks/github", "previous operator", oldOperator, tc.wantPrevious},
+				{"/webhooks/github", "previous app", oldApp, http.StatusUnauthorized},
 			} {
-				body := []byte(`{"zen":"ok"}`)
-				req, err := http.NewRequest(http.MethodPost, base+"/webhooks/github-app", bytes.NewReader(body))
-				if err != nil {
-					t.Fatal(err)
-				}
-				req.Header.Set(webhook.HeaderEvent, "ping")
-				req.Header.Set(webhook.HeaderSignature, webhook.Sign([]byte(c.secret), body))
-				resp, err := client.Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				resp.Body.Close()
-				if resp.StatusCode != c.want {
-					t.Fatalf("app webhook signed with the %s secret = %d, want %d", map[bool]string{true: "current", false: "previous"}[c.secret != "old-secret"], resp.StatusCode, c.want)
-				}
+				t.Run(c.path+" signed by "+c.signer, func(t *testing.T) {
+					body := []byte(`{"zen":"ok"}`)
+					req, err := http.NewRequest(http.MethodPost, base+c.path, bytes.NewReader(body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set(webhook.HeaderEvent, "ping")
+					req.Header.Set(webhook.HeaderSignature, webhook.Sign([]byte(c.secret), body))
+					resp, err := client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp.Body.Close()
+					if resp.StatusCode != c.want {
+						t.Fatalf("%s signed with the %s secret = %d, want %d", c.path, c.signer, resp.StatusCode, c.want)
+					}
+				})
 			}
 		})
 	}

@@ -313,9 +313,9 @@ func TestRunnerPrunesRegistryAfterAgent(t *testing.T) {
 			app := f.app("blog")
 			var ids []int64
 			for range 3 {
+				before := len(images.got())
 				id := f.push(app)
 				ids = append(ids, id)
-				before := len(images.got())
 				f.eventually("the deployment serves and its images are pruned", func() bool {
 					return f.status(id) == "succeeded" && len(images.got()) > before
 				})

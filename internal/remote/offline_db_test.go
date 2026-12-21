@@ -214,13 +214,15 @@ func TestRunnerRestoreWaitsForStartedRetireAfterTakeover(t *testing.T) {
 	if err != nil || id == nil {
 		t.Fatal(id, err)
 	}
-	// 처음 차례는 retire가 끝나기를 기다리며 놓이지 않는다. 임대가 끝난 뒤 다음 차례가 넘겨받아 처리를 마치고 놓을 때까지 기다린다.
-	turns := f.turnsEnded(app)
+	// 임대 만료 뒤 새 차례가 이전 명령 때문에 복원을 미룬 것을 확인하고 retire를 끝낸다.
 	f.clock.Advance(time.Minute + time.Second)
-	f.eventually("the turn that took over is released", func() bool { return f.turnsEnded(app) > turns })
-	if got := f.status(*id); got != "queued" {
-		t.Fatalf("the restore is %s before the retire finished, want queued", got)
-	}
+	f.eventually("the restore waits for earlier agent commands after takeover", func() bool {
+		d := f.deployment(*id)
+		if d.Status != "queued" {
+			t.Fatalf("the restore is %s before the retire finished, want queued", d.Status)
+		}
+		return d.WaitingReason != nil && *d.WaitingReason == "waiting for earlier agent commands"
+	})
 	release()
 	f.eventually("retire closed", func() bool { open, err := q.CommandsOpen(ctx, queue.Turn{AppID: app.ID}); return err == nil && !open })
 	f.clock.Advance(retryDelay)

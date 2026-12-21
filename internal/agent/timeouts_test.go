@@ -123,15 +123,16 @@ func TestRemoveAndSweepPassTheStopTimeout(t *testing.T) {
 // 컨테이너를 지우는 호출은 종료 대기가 끝나기 전에 끊기지 않는다. 종료 대기가 다른 Docker 호출의 한도보다 길어도
 // 컨테이너는 종료 대기를 다 쓴 뒤에 지워진다.
 func TestRemoveTimeoutCoversTheStopTimeout(t *testing.T) {
+	const stopTimeout = 120 * time.Second
 	synctest.Test(t, func(t *testing.T) {
 		runtime := &stopRuntime{FakeRuntime: &deploytest.FakeRuntime{}, slow: true}
 		for _, id := range []int64{1, 2} {
 			runtime.Start(context.Background(), deploy.ContainerSpec{Name: deploy.ContainerName("blog", id), AppID: 7, AppName: "blog"})
 		}
 		server := newFakeServer(true,
-			command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: "liftoff-blog-1", AppName: "blog", StopTimeout: deploy.MaxStopTimeout}),
+			command(t, "c-remove", protocol.KindRemove, protocol.RemovePayload{Container: "liftoff-blog-1", AppName: "blog", StopTimeout: stopTimeout}),
 			command(t, "c-sweep", protocol.KindSweep, protocol.SweepPayload{AppID: 7, AppName: "blog",
-				Remove: []string{"liftoff-blog-2"}, StopTimeouts: map[string]time.Duration{"liftoff-blog-2": deploy.MaxStopTimeout}}),
+				Remove: []string{"liftoff-blog-2"}, StopTimeouts: map[string]time.Duration{"liftoff-blog-2": stopTimeout}}),
 		)
 		a := &Agent{
 			Server: server, Builder: &deploytest.FakeBuilder{}, Runtime: runtime, Containers: runtime, Proxy: &fakeProxy{targets: []string{"other"}},
@@ -144,7 +145,7 @@ func TestRemoveTimeoutCoversTheStopTimeout(t *testing.T) {
 		cut := slices.Clone(runtime.cut)
 		runtime.mu.Unlock()
 		if len(cut) != 0 {
-			t.Fatalf("removing %v was cut off before the stop timeout of %s ended", cut, deploy.MaxStopTimeout)
+			t.Fatalf("removing %v was cut off before the stop timeout of %s ended", cut, stopTimeout)
 		}
 		if got := server.results["c-remove"]; got.Outcome != protocol.OutcomeOK {
 			t.Fatalf("remove result = %+v, want ok", got)
