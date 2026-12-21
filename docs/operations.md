@@ -112,7 +112,7 @@ SELECT d.id, a.name, d.status, d.build_started_at, d.external_build_id, d.extern
 WHERE a.owner_id = <사용자 ID> AND d.build_started_at IS NOT NULL AND d.build_finished_at IS NULL;
 ```
 
-외부 빌드를 예약한 직후 서버가 강제로 꺼지면 빌드 ID 없이 예약만 남아, 그 자리는 `external_build_until`까지 잡힌다(종료 신호로 끄면 생기지 않는다). 그 사용자가 배포하지 못하면 위 쿼리로 확인하고, `build_concurrency`를 잠시 올렸다가 그 시각이 지나면 NULL로 되돌린다.
+외부 빌드를 예약한 직후 서버가 강제로 꺼지면 빌드 ID 없이 예약만 남아, 그 자리는 `external_build_until`까지 잡힌다(종료 신호로 끄면 생기지 않는다). 그 사용자가 배포하지 못하면 위 쿼리로 확인하고, `build_concurrency`를 잠시 올렸다가 그 시각이 지나면 원래 값으로(따로 준 값이 없었으면 NULL로) 되돌린다.
 
 한도를 처음 들이는 출시(마이그레이션 `0021`)는 새 서버가 시작할 때 마이그레이션을 적용하고, 서버를 모두 바꾼 뒤 에이전트를 바꾼다. 서버를 바꾸는 동안 옛 서버가 만든 배포 기록은 출처가 비어 있어 한도에 세지도 막지도 않는다. 에이전트를 바꾸기 전에는 옛 에이전트가 이유 코드와 빌드 시간을 보내지 않는다. 그래서 그 에이전트가 맡은 빌드 실패·컨테이너 시작 실패·준비 확인 실패가 모두 "Liftoff 서버 문제"로 보이고, 그 에이전트가 한 빌드는 성공해도 빌드 시간에 들지 않는다.
 
