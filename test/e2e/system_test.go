@@ -683,6 +683,15 @@ func (s *system) waitsForAgent(app string, id int64) bool {
 	return rec.Status == "queued" && rec.WaitingReason != nil && strings.Contains(*rec.WaitingReason, "is not connected")
 }
 
+// forSubtest는 같은 서버·에이전트를 쓰되 실패를 하위 시험 t에 알리는 사본이다. 사본으로 등록한 앱은 하위 시험이 끝날 때 정리한다.
+func (s *system) forSubtest(t *testing.T) *system {
+	c := *s
+	c.t = t
+	c.apps = nil
+	t.Cleanup(c.cleanupApps)
+	return &c
+}
+
 // cleanupApps는 시험이 만든 앱의 컨테이너, 프록시 서비스, 앱 네트워크, 이미지와 전환 호출의 결과 파일을 지운다.
 func (s *system) cleanupApps() {
 	proxy := s.proxyName()
@@ -863,19 +872,26 @@ func (s *system) record(app string, id int64) record {
 // waitStatus는 기록이 want 상태가 될 때까지 기다린다. 다른 끝난 상태가 되면 바로 실패한다.
 func (s *system) waitStatus(app string, id int64, want string, timeout time.Duration) record {
 	s.t.Helper()
-	var rec record
-	eventually(s.t, timeout, fmt.Sprintf("deployment %d to become %s", id, want), func() bool {
-		rec = s.record(app, id)
+	deadline := time.Now().Add(timeout)
+	for {
+		rec := s.record(app, id)
 		if rec.Status == want {
-			return true
+			return rec
 		}
 		switch rec.Status {
 		case "succeeded", "failed", "skipped", "canceled":
-			s.t.Fatalf("deployment %d became %s (failure %+v), want %s", id, rec.Status, rec.Failure, want)
+			s.t.Fatalf("deployment %d of %s became %s (failure %+v), want %s", id, app, rec.Status, rec.Failure, want)
 		}
-		return false
-	})
-	return rec
+		if time.Now().After(deadline) {
+			reason := ""
+			if rec.WaitingReason != nil {
+				reason = *rec.WaitingReason
+			}
+			s.t.Fatalf("timed out after %s waiting for deployment %d of %s to become %s; last status %q, waiting reason %q",
+				timeout, id, app, want, rec.Status, reason)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // containers는 앱의 컨테이너 이름을 돌려준다(멈춘 것 포함).

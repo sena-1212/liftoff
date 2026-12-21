@@ -5,7 +5,6 @@ package e2e
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -136,6 +135,38 @@ func (s *system) pushUserApp(sha string) hookResult {
 	return result
 }
 
+// ownerListsApp은 주인의 앱 목록(화면이 쓰는 API)에 그 이름의 앱이 있는지다.
+func (s *system) ownerListsApp(session, app string) bool {
+	s.t.Helper()
+	req, err := http.NewRequest(http.MethodGet, s.serverURL+"/api/apps", nil)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: "liftoff_session", Value: session})
+	resp, err := appClient.Do(req)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var list struct {
+		Apps []struct {
+			Name string `json:"name"`
+		} `json:"apps"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		s.t.Fatalf("GET /api/apps: %s", resp.Status)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		s.t.Fatal(err)
+	}
+	for _, a := range list.Apps {
+		if a.Name == app {
+			return true
+		}
+	}
+	return false
+}
+
 func TestRemoval(t *testing.T) {
 	repo := newRepo(t)
 	first := repo.commitApp(sampleConfig{})
@@ -176,12 +207,20 @@ func TestRemoval(t *testing.T) {
 	base := fmt.Sprintf("/api/admin/apps/%d", id)
 	down := s.webApp(admin, "POST", base+"/takedown", `{"reason":"test","version":0}`, 200)
 	eventually(t, deployWait, "app down", func() bool { return s.webApp(owner, "GET", "/api/apps/"+app, "", 200).State == store.AppDown })
-	offline := func() bool {
-		got, err := fetchApp(s.proxyBase(), s.appHost(app), "/")
-		return err == nil && got.Status == 404 && len(containers(t, app)) == 0
+	// remains는 앱 주소와 컨테이너 가운데 남은 것을 적는다. 비면 둘 다 없다.
+	remains := func() string {
+		var left []string
+		if got, err := fetchApp(s.proxyBase(), s.appHost(app), "/"); err != nil || got.Status != 404 {
+			left = append(left, fmt.Sprintf("address answered %+v (error %v)", got, err))
+		}
+		if got := containers(t, app); len(got) != 0 {
+			left = append(left, fmt.Sprintf("containers %v", got))
+		}
+		return strings.Join(left, "; ")
 	}
-	if !offline() {
-		t.Fatal("app still present after takedown")
+	offline := func() bool { return remains() == "" }
+	if left := remains(); left != "" {
+		t.Fatalf("app still present after takedown: %s", left)
 	}
 	s.wantImages(app, built)
 	next := repo.commit("while down")
@@ -211,9 +250,17 @@ func TestRemoval(t *testing.T) {
 
 	del := fmt.Sprintf("/api/apps/%s?id=%d", app, id)
 	s.webApp(owner, "DELETE", del, "", 202)
-	eventually(t, deployWait, "deletion finished", func() bool { _, err := s.st.AppByName(t.Context(), app); return errors.Is(err, store.ErrNotFound) })
-	if !offline() || len(labeledImages(t, app)) != 0 || docker(t, "network", "ls", "-q", "--filter", "label=dev.liftoff.app="+app) != "" {
-		t.Fatal("app resources remain")
+	// 삭제가 끝났는지는 주인이 보는 앱 목록에서 사라졌는지로 본다(삭제 중에는 목록에 삭제 중으로 남는다).
+	eventually(t, deployWait, "the deleted app to leave the owner's list", func() bool { return !s.ownerListsApp(owner, app) })
+	left := remains()
+	if images := labeledImages(t, app); len(images) != 0 {
+		left += fmt.Sprintf("; images %v", images)
+	}
+	if networks := docker(t, "network", "ls", "-q", "--filter", "label=dev.liftoff.app="+app); networks != "" {
+		left += fmt.Sprintf("; networks %s", networks)
+	}
+	if left != "" {
+		t.Fatalf("app resources remain after the deletion finished: %s", strings.TrimPrefix(left, "; "))
 	}
 	if !slices.Contains(inspectContainer(t, s.proxyName()).networkNames(), otherNet) {
 		t.Fatal("proxy lost neighbor network")

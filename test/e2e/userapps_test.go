@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -137,16 +138,54 @@ func testUserApp(t *testing.T, custom bool) {
 		}
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	wait := func(want, sha string) {
-		rec := s.waitStatus(app, s.history(app)[0].ID, want, 90*time.Second)
+	// wait는 기록 id가 want로 끝나기를 기다리고, 그 뒤 앱이 sha로 응답하는지 본다.
+	wait := func(id int64, want, sha string) record {
+		t.Helper()
+		rec := s.waitStatus(app, id, want, 90*time.Second)
 		if got := requestApp(t, app+".localhost", "/version"); got.SHA != sha || got.Status != 200 {
 			t.Fatalf("%+v after %+v", got, rec)
 		}
+		return rec
 	}
-	wait("succeeded", first)
+	// 앱을 만들 때 생긴 첫 배포가 유일한 기록이다.
 	firstID := s.history(app)[0].ID
+	wait(firstID, "succeeded", first)
+	// userApp은 주인이 화면에서 보는 앱 상태다.
+	userApp := func() (lost bool, lastReason string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, s.serverURL+"/api/apps/"+app, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "liftoff_session", Value: session})
+		resp, err := appClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Access struct {
+				Lost bool `json:"lost"`
+			} `json:"access"`
+			Last *struct {
+				FailureReason *string `json:"failure_reason"`
+			} `json:"last_deployment"`
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/apps/%s: %s", app, resp.Status)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Last != nil && out.Last.FailureReason != nil {
+			lastReason = *out.Last.FailureReason
+		}
+		return out.Access.Lost, lastReason
+	}
 	var delivery int
-	push := func(sha string) {
+	// push는 서명된 push 알림을 보내고, 응답이 알려 준 새 배포 기록의 ID를 돌려준다.
+	push := func(sha string) int64 {
+		t.Helper()
 		delivery++
 		body := fmt.Sprintf(`{"ref":"refs/heads/main","after":%q,"repository":{"id":2},"installation":{"id":3}}`, sha)
 		req := httptest.NewRequest("POST", "/webhooks/github-app", strings.NewReader(body))
@@ -156,43 +195,60 @@ func testUserApp(t *testing.T, custom bool) {
 
 		w := httptest.NewRecorder()
 		server.Handler().ServeHTTP(w, req)
-		if w.Code != 202 {
-			t.Fatal(w.Body)
+		var accepted hookResult
+		if err := json.Unmarshal(w.Body.Bytes(), &accepted); w.Code != 202 || err != nil || len(accepted.DeploymentIDs) != 1 {
+			t.Fatalf("push %s: %d %s, want 202 with one deployment", sha, w.Code, w.Body)
 		}
+		return accepted.DeploymentIDs[0]
+	}
+	// blocked는 빌드 전 확인에서 막혀 실패한 기록이 빌드 없이 사유를 남겼는지 보고 그 사유를 돌려준다.
+	// 막힌 동안에도 serving이 계속 응답한다.
+	blocked := func(id int64, wantLost bool, serving string) string {
+		t.Helper()
+		rec := wait(id, "failed", serving)
+		if rec.Failure == nil || rec.Failure.Reason == "" {
+			t.Fatalf("blocked deployment %d = %+v, want a failure reason", id, rec)
+		}
+		if n := s.commandCount(id, "build"); n != 0 {
+			t.Fatalf("blocked deployment %d sent %d build commands, want none", id, n)
+		}
+		lost, lastReason := userApp()
+		if lost != wantLost || lastReason != rec.Failure.Reason {
+			t.Fatalf("owner sees access lost %t, last failure %q; want %t, %q", lost, lastReason, wantLost, rec.Failure.Reason)
+		}
+		return rec.Failure.Reason
 	}
 	if custom {
 		bad := repo.commitApp(sampleConfig{HealthFail: true})
 		head.Store(bad)
-		push(bad)
-		wait("failed", first)
+		wait(push(bad), "failed", first)
 		return
 	}
 	latest := repo.commit("latest")
 	head.Store(latest)
-	push(latest)
-	wait("succeeded", latest)
-	push(first)
-	wait("skipped", latest)
+	wait(push(latest), "succeeded", latest)
+	wait(push(first), "skipped", latest)
 	next := repo.commit("blocked")
 	head.Store(next)
+	// 주인의 승인이 취소되면 빌드하지 않고 실패한다. 저장소 접근은 그대로다.
 	if _, err = st.RevokeUser(ctx, user.ID, user.ID); err != nil {
 		t.Fatal(err)
 	}
-	push(next)
-	wait("failed", latest)
+	revokedReason := blocked(push(next), false, latest)
 	if _, err = st.ApproveUser(ctx, user.ID, user.ID); err != nil {
 		t.Fatal(err)
 	}
+	// 다시 승인돼도 GitHub App의 접근이 끊겼으면 빌드하지 않고, 다른 사유로 실패하며 접근 끊김이 보인다.
 	lost.Store(true)
-	push(next)
-	wait("failed", latest)
-	failedID := s.history(app)[0].ID
+	failedID := push(next)
+	if lostReason := blocked(failedID, true, latest); lostReason == revokedReason {
+		t.Fatalf("access lost and revoked approval share the reason %q", lostReason)
+	}
 	lost.Store(false)
 	// 브랜치가 앞서가도 실패한 배포의 커밋으로 다시 배포한다.
 	newer := repo.commit("newer")
 	head.Store(newer)
-	push(newer)
-	wait("succeeded", newer)
+	wait(push(newer), "succeeded", newer)
 	status, result := s.redeploy(app, failedID)
 	if status != http.StatusAccepted {
 		t.Fatal(status, result)

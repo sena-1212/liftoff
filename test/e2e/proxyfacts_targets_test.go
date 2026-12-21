@@ -44,13 +44,22 @@ func (f *proxyFacts) startSwitch(deployTimeout time.Duration, containers ...stri
 	}
 	return func() deploy.SwitchObservation {
 		f.t.Helper()
-		f.waitExecDone(handle)
-		obs, err := driver.Observe(ctx, callID, handle, f.service)
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		return obs
+		return waitCallDone(f.t, ctx, driver, callID, handle, f.service)
 	}
+}
+
+// waitCallDone은 드라이버의 Observe로 전환 호출이 끝날 때까지 기다리고 끝난 뒤의 관찰을 돌려준다.
+func waitCallDone(t *testing.T, ctx context.Context, driver *kamalproxy.Driver, callID, handle, app string) deploy.SwitchObservation {
+	t.Helper()
+	var obs deploy.SwitchObservation
+	eventually(t, heldLimit, "switch call "+callID+" to finish", func() bool {
+		var err error
+		if obs, err = driver.Observe(ctx, callID, handle, app); err != nil {
+			t.Fatal(err)
+		}
+		return obs.Call != deploy.CallRunning && obs.Call != deploy.CallNotStarted
+	})
+	return obs
 }
 
 // wantTargets는 list --json에 나오는 대상이 containers와 같은지 순서와 상관없이 본다.

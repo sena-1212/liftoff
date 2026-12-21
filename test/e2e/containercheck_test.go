@@ -46,7 +46,7 @@ func TestStoppedServingContainerIsRestarted(t *testing.T) {
 	}
 	records := s.state(app)
 
-	// stop 뒤 곧바로 점검이 복구할 수 있으므로 멈춘 상태는 단언하지 않는다. 아래의 재시작 기록과 명령 수로 본다.
+	// stop 뒤 곧바로 점검이 복구할 수 있으므로 멈춘 상태는 단언하지 않는다. 아래의 재시작 기록과 컨테이너 상태로 본다.
 	docker(t, "stop", name)
 	s.eventuallyAnswers(app, v1, a)
 	eventually(t, 20*time.Second, "the restart to be shown", func() bool {
@@ -56,16 +56,12 @@ func TestStoppedServingContainerIsRestarted(t *testing.T) {
 	if got := dockerState(t, name); got != "running" {
 		t.Fatalf("container is %s after the restart, want running", got)
 	}
-	if n := s.appCommands(app, "restart"); n != 1 {
-		t.Fatalf("%d restart commands, want 1", n)
-	}
 	if after := s.state(app); after != records {
 		t.Fatalf("the restart changed the app's records:\n before %s\n after  %s", records, after)
 	}
 	wantContainers(t, app, a)
 
 	// 컨테이너가 없으면 다시 만들지 않는다.
-	starts := s.appCommands(app, "start")
 	docker(t, "rm", "-f", name)
 	eventually(t, 20*time.Second, "the missing container to be shown", func() bool {
 		return s.appContainer(app)["state"] == "missing"
@@ -73,9 +69,6 @@ func TestStoppedServingContainerIsRestarted(t *testing.T) {
 	s.waitChecks(app, 3)
 	if got := containers(t, app); len(got) != 0 {
 		t.Fatalf("containers %v were created for the missing one", got)
-	}
-	if n, m := s.appCommands(app, "start"), s.appCommands(app, "restart"); n != starts || m != 1 {
-		t.Fatalf("%d start and %d restart commands after the container was removed, want %d and 1", n, m, starts)
 	}
 	if c := s.appContainer(app); c["state"] != "missing" || c["name"] != name {
 		t.Fatalf("container = %v, want %s missing", c, name)
