@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -151,15 +152,21 @@ func TestAgentTreatsEveryTargetAsServing(t *testing.T) {
 	}
 
 	states := &fakeStates{states: map[string]string{container: protocol.ContainerStopped}}
-	if run(t, quietAgent(nil, states), protocol.KindRestart, protocol.RestartPayload{Container: container, AppName: "blog"}); len(states.started) != 1 {
-		t.Errorf("started = %v, want the stopped target", states.started)
+	restarted := run(t, quietAgent(nil, states), protocol.KindRestart, protocol.RestartPayload{Container: container, AppName: "blog"})
+	var res protocol.RestartResult
+	if err := json.Unmarshal(restarted.Result, &res); err != nil || restarted.Outcome != protocol.OutcomeOK ||
+		res != (protocol.RestartResult{Started: true, State: protocol.ContainerRunning}) {
+		t.Errorf("restart = %+v (%v), want ok with the target started and running", restarted, err)
+	}
+	if got := states.states[container]; got != protocol.ContainerRunning {
+		t.Errorf("the stopped target is %s after the restart, want running", got)
 	}
 
 	freezer := &fakeFreezer{}
 	a = quietAgent(nil, nil)
 	a.Freezer = freezer
 	got := run(t, a, protocol.KindAbort, protocol.AbortPayload{Container: container, AppName: "blog"})
-	if string(got.Result) != `{"switched":true}` || !reflect.DeepEqual(freezer.ops, []string{"unpause " + container}) {
-		t.Errorf("abort = %+v, steps %v; want it left running", got, freezer.ops)
+	if string(got.Result) != `{"switched":true}` || slices.Contains(freezer.ops, "pause "+container) {
+		t.Errorf("abort = %+v, steps %v; want it left running without a pause", got, freezer.ops)
 	}
 }

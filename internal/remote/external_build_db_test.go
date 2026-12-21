@@ -395,10 +395,16 @@ func TestRunnerSkipsRegistryPruneWhenAgentPruneIsNotDelivered(t *testing.T) {
 
 // 에이전트 정리 중에 차례를 잃었으면 낡은 keep으로 레지스트리를 정리하지 않는다.
 func TestRunnerSkipsRegistryPruneAfterLosingTheTurn(t *testing.T) {
-	f, images := startRunnerWithImages(t, true, func(*Runner) {})
+	f, images := startRunnerWithImages(t, true, func(r *Runner) {
+		// 임대 갱신(실제 시간으로 임대의 1/3)이 시험 중에 돌지 않게 한다. 갱신이 먼저 차례를 잃은 것을 알아채면
+		// 레지스트리 정리 직전의 확인을 거치지 않고 멈춰, 그 확인이 없어도 이 시험이 통과한다.
+		fixtureQueue(r).Lease = 30 * time.Minute
+	})
 	app := f.app("blog")
 	f.agent.mu.Lock()
-	f.agent.beforeGrant = func(cmd queue.Command) {
+	// 에이전트가 정리를 허락받아 실행한 뒤, 결과를 알리기 전에 차례가 넘어간다. 에이전트 정리는 성공으로 끝나므로
+	// 서버가 레지스트리를 정리하지 않는 것은 정리 직전에 차례를 다시 확인했기 때문이다.
+	f.agent.afterGrant = func(cmd queue.Command) {
 		if cmd.Kind != queue.CommandPrune {
 			return
 		}
@@ -414,10 +420,8 @@ func TestRunnerSkipsRegistryPruneAfterLosingTheTurn(t *testing.T) {
 	}
 	f.agent.mu.Unlock()
 	f.push(app)
-	f.eventually("the agent prune is refused", func() bool {
-		f.agent.mu.Lock()
-		defer f.agent.mu.Unlock()
-		return slices.ContainsFunc(f.agent.refused, func(cmd queue.Command) bool { return cmd.Kind == queue.CommandPrune })
+	f.eventually("the agent prune finishes after the turn was taken over", func() bool {
+		return len(f.agent.answeredOf(queue.CommandPrune, app.Name, queue.OutcomeOK)) == 1
 	})
 	f.waitReleased(app)
 	if got := images.got(); len(got) != 0 {

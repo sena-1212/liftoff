@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -109,6 +110,8 @@ func TestRetireRemovesTheAppByLabels(t *testing.T) {
 			StopTimeouts: map[string]time.Duration{"liftoff-blog-2": 45 * time.Second}}
 		server := newFakeServer(true)
 		a := retireAgent(server, runtime, proxy)
+		stops := &stopRuntime{FakeRuntime: runtime}
+		a.Runtime = stops
 		a.execute(t.Context(), command(t, "retire", protocol.KindRetire, payload))
 
 		res := retireResult(t, server, "retire")
@@ -122,8 +125,8 @@ func TestRetireRemovesTheAppByLabels(t *testing.T) {
 			t.Fatalf("remove images %t: removed routes %v, routes %v", removeImages, proxy.removed, proxy.routes)
 		}
 		// 컨테이너는 그 컨테이너에 정한 종료 대기로 멈춘다. 정하지 않은 것은 기본값(0으로 넘김)이다.
-		if got := runtime.StopTimeouts(); len(got) != 2 || !slices.Contains(got, 45*time.Second) || !slices.Contains(got, 0) {
-			t.Fatalf("remove images %t: stop timeouts = %v", removeImages, got)
+		if got, want := stops.stopTimeouts(), map[string]time.Duration{"liftoff-blog-1": 0, "liftoff-blog-2": 45 * time.Second}; !maps.Equal(got, want) {
+			t.Fatalf("remove images %t: stop timeouts by container = %v, want %v", removeImages, got, want)
 		}
 		images, _ := runtime.AppImages(t.Context(), 7, "blog")
 		networks, _ := runtime.AppNetworks(t.Context(), 7, "blog")
@@ -144,26 +147,59 @@ func TestRetireRemovesTheAppByLabels(t *testing.T) {
 	}
 }
 
-// 경로가 이미 없거나 일부만 지워진 상태에서 다시 실행해도 성공한다. DryRun은 아무것도 지우지 않고 남은 것만 알린다.
-func TestRetireIsRepeatableAndDryRunOnlyReads(t *testing.T) {
-	runtime, proxy := retireMachine()
-	payload := protocol.RetirePayload{AppID: 7, AppName: "blog", RemoveImages: true}
+// machineState는 retire가 지울 수 있는 것 전부다: 프록시의 경로, 컨테이너, retireMachine의 앱 7·8의 이미지와 네트워크.
+type machineState struct {
+	Routes     map[string][]string
+	Containers []string
+	Images     map[int64][]string
+	Networks   map[int64][]string
+}
 
-	dry := payload
-	dry.DryRun = true
+func machineSnapshot(t *testing.T, runtime *deploytest.FakeRuntime, proxy *routeProxy) machineState {
+	t.Helper()
+	proxy.mu.Lock()
+	routes := maps.Clone(proxy.routes)
+	proxy.mu.Unlock()
+	state := machineState{Routes: routes, Containers: slices.Sorted(maps.Keys(runtime.Containers())),
+		Images: map[int64][]string{}, Networks: map[int64][]string{}}
+	for _, id := range []int64{7, 8} {
+		images, err := runtime.AppImages(t.Context(), id, "blog")
+		if err != nil {
+			t.Fatal(err)
+		}
+		networks, err := runtime.AppNetworks(t.Context(), id, "blog")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.Images[id], state.Networks[id] = images, networks
+	}
+	return state
+}
+
+// DryRun은 아무것도 지우지 않고 남은 것만 알린다.
+func TestRetireDryRunOnlyReads(t *testing.T) {
+	runtime, proxy := retireMachine()
+	before := machineSnapshot(t, runtime, proxy)
+	dry := protocol.RetirePayload{AppID: 7, AppName: "blog", RemoveImages: true, DryRun: true}
 	server := newFakeServer(true)
 	retireAgent(server, runtime, proxy).execute(t.Context(), command(t, "dry", protocol.KindRetire, dry))
 	res := retireResult(t, server, "dry")
 	if !slices.Equal(res.Targets, []string{"liftoff-blog-2"}) || len(res.Containers) != 2 || len(res.Images) != 1 || len(res.Networks) != 1 {
 		t.Fatalf("dry run result = %+v, want everything listed", res)
 	}
-	if len(proxy.removed) != 0 || len(runtime.Containers()) != 4 {
-		t.Fatalf("dry run removed routes %v, containers left %v", proxy.removed, runtime.Containers())
+	if after := machineSnapshot(t, runtime, proxy); len(proxy.removed) != 0 || !reflect.DeepEqual(after, before) {
+		t.Fatalf("dry run changed the machine: removed routes %v\nbefore %+v\nafter  %+v", proxy.removed, before, after)
 	}
+}
+
+// 경로가 이미 없거나 일부만 지워진 상태에서 다시 실행해도 성공한다.
+func TestRetireIsRepeatable(t *testing.T) {
+	runtime, proxy := retireMachine()
+	payload := protocol.RetirePayload{AppID: 7, AppName: "blog", RemoveImages: true}
 
 	// 경로를 지우지 못하면 거기서 멈추고 결과를 모른다고 알린다. 컨테이너는 그대로다.
 	proxy.removeErr = errors.New("proxy is restarting")
-	server = newFakeServer(true)
+	server := newFakeServer(true)
 	retireAgent(server, runtime, proxy).execute(t.Context(), command(t, "first", protocol.KindRetire, payload))
 	if got := server.results["first"]; got.Outcome != protocol.OutcomeUnknown || !strings.Contains(got.Reason, "proxy is restarting") || len(runtime.Containers()) != 4 {
 		t.Fatalf("retire with a failing proxy = %+v, containers %v; want unknown and nothing removed", got, runtime.Containers())
@@ -185,12 +221,13 @@ func TestRetireIsRepeatableAndDryRunOnlyReads(t *testing.T) {
 
 // 허락받지 못한 retire와 허락 기한이 지난 retire는 아무것도 지우지 않는다. 이미지를 지울 수 없는 에이전트는 삭제하는 앱의
 // retire를 허락을 묻기 전에 실패로 답한다.
-// retireUntouched는 retireMachine의 blog 앱이 하나도 지워지지 않았는지 본다.
+// retireUntouched는 retireMachine에서 아무것도 지워지지 않았는지(경로, 컨테이너, 이미지, 네트워크) 본다.
 func retireUntouched(t *testing.T, runtime *deploytest.FakeRuntime, proxy *routeProxy) {
 	t.Helper()
-	images, _ := runtime.AppImages(t.Context(), 7, "blog")
-	if len(proxy.removed) != 0 || len(runtime.Containers()) != 4 || len(images) != 1 {
-		t.Fatalf("removed routes %v, containers %v, images %v; want nothing removed", proxy.removed, runtime.Containers(), images)
+	freshRuntime, freshProxy := retireMachine()
+	want := machineSnapshot(t, freshRuntime, freshProxy)
+	if got := machineSnapshot(t, runtime, proxy); len(proxy.removed) != 0 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("removed routes %v\nmachine %+v\nwant    %+v (nothing removed)", proxy.removed, got, want)
 	}
 }
 
