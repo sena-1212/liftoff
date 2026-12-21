@@ -132,5 +132,9 @@ e2e
 - 7. 기존 공용 부품(`AppStatus.tsx`·`AppFrame.tsx`)과 목록 스타일을 고쳐 썼다. 앱 생성의 빌드 시간 소진(429)도 앱 수 상한처럼 다시 읽게 `newAppQueries.ts`를 고쳤다. 새 조회는 `appDetailQueries.ts`에 두어 `queries.ts`는 바꾸지 않았다.
 - 시험 보강: CodeBuild 경로의 이유 시험을 `internal/remote`에서 로컬 Docker 경로와 같은 표로 돌리려고, SDK 가짜를 연결하는 `awsbuild.NewWithClients`를 `liftoff_test` 태그 파일에 둔다. 운영 빌드에는 없다. 가린 출력에서 `token: `이 가려져 레지스트리 인증 실패가 `build_failed`로 분류되던 것을 `deploy.BuildError`에서 고쳤다.
 - 로컬 리뷰 1라운드: Dockerfile 단계 실패 표시(`did not complete successfully: exit code`, `returned a non-zero code`)가 있으면 출력에 연결 오류 문구가 있어도 `build_failed`로 본다(단계가 디스크를 넘긴 경우 포함. CodeBuild는 빌드마다 새 환경이라 대부분 사용자 빌드 크기 탓이다). 에이전트는 서버 취소·retire로 멈춘 빌드만 세고 자기가 멈춰 끝난 빌드는 세지 않도록 명령 취소에 원인을 붙였다(`internal/agent/retire.go`). 사설 주소는 네 마디일 때만 가리고, 커밋 제목은 200자까지 남긴다.
-- 10. 운영 확인(2026-12-21, 서버·에이전트·화면 `5117917`, 운영팀 계정): Dockerfile을 깨뜨린 push는 `build_failed`(빌드 출력에 내부 정보 없음, 1분), 다시 배포도 같은 커밋으로 실패, 고친 커밋 push는 성공, 최신 커밋 배포는 `already_serving` 건너뜀(시간 안 셈). 사용자별 값으로 앱 수 2를 넣어 두 번째 앱을 만들고, 빌드 시간 상한 5분에서 두 앱을 함께 push하니 한 앱이 `wait_build_slot`으로 기다리다 `build_minutes_exhausted` 건너뜀이 되고 화면에 소진 안내와 초기화 시각이 보였다. 상한 20분에서는 먼저 push한 앱이 빌드를 마친 뒤 기다리던 앱이 빌드돼 둘 다 성공했다. 끝나고 사용자별 값을 지웠다. 같은 때 `plan/queue-command-ack.md` A-4 쿼리는 0건이었다.
-- `.gitleaksignore`: 가리기 시험의 가짜 비밀값이 처음 들어간 커밋을 secret-scan 예외로 둔다. 지금 파일의 그 줄에는 `gitleaks:allow`가 있다.
+- 10. 운영 확인(2026-12-21, 서버·에이전트·화면 `5117917`, 운영팀 계정). spec 검증 방법 38의 순서대로 확인했다.
+  - Dockerfile을 깨뜨린 push는 `build_failed`(1분)였고, 화면에 실패 이유와 내부 정보 없는 빌드 출력이 보였다. 다시 배포도 같은 커밋으로 실패했다.
+  - 고친 커밋 push는 성공했고, 최신 커밋 배포는 `already_serving` 건너뜀(시간 안 셈)이었다.
+  - 사용자별 값으로 앱 수 2를 넣어 두 번째 앱을 만들었다. 빌드 시간 상한 5분에서 두 앱을 함께 push하니 한 앱이 `wait_build_slot`으로 기다리다 `build_minutes_exhausted` 건너뜀이 됐고, 화면에 소진 안내와 초기화 시각이 보였다. 상한 20분에서는 먼저 push한 앱의 빌드가 끝난 뒤 기다리던 앱이 빌드돼 둘 다 성공했다. 끝나고 사용자별 값을 지웠다.
+  - 같은 때 `plan/queue-command-ack.md` A-4 쿼리는 0건이었다. 이어 돌린 `check-spec`은 완료 기준 1~37을 통과했다(`make test`, `make web-check`, `make lint`, 8의 `make e2e`). 38은 이 운영 확인으로 갈음한다.
+- `.gitleaksignore`는 PR #72에서 secret-scan이 가리기 시험의 가짜 비밀값을 잡아 더했다. 작업 순서 항목과는 관계없다.
