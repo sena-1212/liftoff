@@ -227,11 +227,10 @@ func TestOperatorAppID(t *testing.T) {
 	if err := q.Delete(ctx, old.ID, owner.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, "UPDATE apps SET offline_at=now(), delete_finished_at=now() WHERE id=$1", old.ID); err != nil {
-		t.Fatal(err)
-	}
+	finishDelete(t, agentQueue(t, st), old.ID)
 	next := create("blog")
 	other := create("shop")
+	// 공개 동작으로 멈추려면 롤백이 필요한데, 그러면 아래 끝의 정상 ID 확인(재개·배포·다시 배포·롤백)이 달라져 직접 적는다.
 	if _, err := st.Pool().Exec(ctx, "UPDATE apps SET auto_deploy_paused=true WHERE id=$1", next.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +276,25 @@ func TestOperatorAppID(t *testing.T) {
 		if status, body := postJSON(t, url+"/rollbacks"+query, fmt.Sprintf(`{"deployment_id":%d}`, next.Last.ID)); status != 409 || errorCode(body) != "never_served" {
 			t.Fatalf("rollback: %d %v", status, body)
 		}
+	}
+}
+
+// finishDelete는 Runner가 하듯 삭제를 요청한 앱을 내리는 차례를 잡아, 경로와 컨테이너를 지운 것으로 적고 삭제를 끝낸다.
+func finishDelete(t *testing.T, q *queue.Queue, appID int64) {
+	t.Helper()
+	ctx := t.Context()
+	turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Maintenance: true})
+	if err != nil || turn == nil || turn.AppID != appID || turn.Purpose != queue.PurposeOffline {
+		t.Fatalf("turn = %+v, %v, want the offline turn of app %d", turn, err, appID)
+	}
+	if _, err := q.BeginOffline(ctx, *turn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.MarkOffline(ctx, *turn); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.FinishDelete(ctx, *turn); err != nil {
+		t.Fatal(err)
 	}
 }
 

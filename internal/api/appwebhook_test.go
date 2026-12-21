@@ -1,7 +1,9 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +11,8 @@ import (
 	"github.com/sena-1212/liftoff/internal/webhook"
 )
 
+// 기준 9·10·12·25: GitHub App 웹훅은 서명이 맞고 연결된 저장소의 선택한 브랜치에 온 push만 그 사용자 앱에 배포를 만들고,
+// 같은 전달을 다른 서버에 다시 보내도 하나다. 서명이 없거나 틀리면 배포와 접근 상태를 바꾸지 않는다. 운영자 웹훅은 운영자 앱만 배포한다.
 func TestAppWebhook(t *testing.T) {
 	secret := []byte("app-test-secret")
 	config := func(s *Server) { s.AppWebhookSecret = secret }
@@ -38,46 +42,86 @@ func TestAppWebhook(t *testing.T) {
 		s.Config.Handler.ServeHTTP(w, req)
 		return w.Code
 	}
+	// wantHistory는 운영자 API로 읽은 두 앱의 배포 기록이 최신순으로 "커밋 상태"와 같은지 본다.
+	wantHistory := func(after string, wantOp, wantUser []string) {
+		t.Helper()
+		for _, c := range []struct {
+			name string
+			want []string
+		}{{op.Name, wantOp}, {app.Name, wantUser}} {
+			req := httptest.NewRequest("GET", "/apps/"+c.name+"/deployments", nil)
+			req.Header.Set("Authorization", "Bearer "+testOperator)
+			w := httptest.NewRecorder()
+			b.Config.Handler.ServeHTTP(w, req)
+			var history struct {
+				Deployments []struct {
+					CommitSHA string `json:"commit_sha"`
+					Status    string `json:"status"`
+				} `json:"deployments"`
+			}
+			err := json.Unmarshal(w.Body.Bytes(), &history)
+			got := []string{}
+			for _, d := range history.Deployments {
+				got = append(got, d.CommitSHA+" "+d.Status)
+			}
+			if w.Code != 200 || err != nil || !slices.Equal(got, c.want) {
+				t.Errorf("after %s: GET /apps/%s/deployments = %d %q (%v), want %q", after, c.name, w.Code, got, err, c.want)
+			}
+		}
+	}
 	const path = "/webhooks/github-app"
-	const push = `{"ref":"refs/heads/main","after":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repository":{"id":3,"clone_url":"https://github.com/o/new"},"installation":{"id":4}}`
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const push = `{"ref":"refs/heads/main","after":"` + sha + `","repository":{"id":3,"clone_url":"https://github.com/o/new"},"installation":{"id":4}}`
 	const event = `{"action":"removed","repositories_removed":[{"id":3}]}`
-	for _, sig := range []string{"", webhook.Sign(secret, []byte("other"))} {
-		if send(a, path, "push", "bad", push, sig) != 401 || send(a, path, "installation_repositories", "bad", event, sig) != 401 {
-			t.Fatal("signature")
+	none, first := []string{}, []string{"first queued"}
+	queued := []string{sha + " queued", "first skipped"} // 아직 시작하지 않은 자동 배포는 마지막 하나만 기다린다
+
+	for _, c := range []struct{ event, body string }{{"push", push}, {"installation_repositories", event}} {
+		for name, sig := range map[string]string{"no signature": "", "another secret": webhook.Sign(secret, []byte("other"))} {
+			if got := send(a, path, c.event, "bad", c.body, sig); got != 401 {
+				t.Errorf("%s with %s = %d, want 401", c.event, name, got)
+			}
 		}
 	}
-	if _, err = a.store.ClaimAccessCheck(ctx); err != store.ErrNotFound {
-		t.Fatal(err)
+	wantHistory("unsigned deliveries", none, first)
+	if c, err := a.store.ClaimAccessCheck(ctx); err != store.ErrNotFound {
+		t.Errorf("after unsigned deliveries: access check %+v, %v, want none", c, err)
 	}
-	for _, body := range []string{strings.Replace(push, "main", "dev", 1), strings.Replace(push, "heads", "tags", 1), strings.Replace(push, `"ref"`, `"deleted":true,"ref"`, 1), strings.Replace(push, `"id":3`, `"id":5`, 1)} {
-		if send(a, path, "push", webhook.Sign(secret, []byte(body)), body, webhook.Sign(secret, []byte(body))) != 200 {
-			t.Fatal(body)
+
+	for name, body := range map[string]string{
+		"another branch":     strings.Replace(push, "main", "dev", 1),
+		"tag":                strings.Replace(push, "heads", "tags", 1),
+		"deleted branch":     strings.Replace(push, `"ref"`, `"deleted":true,"ref"`, 1),
+		"another repository": strings.Replace(push, `"id":3`, `"id":5`, 1),
+	} {
+		if got := send(a, path, "push", webhook.Sign(secret, []byte(body)), body, webhook.Sign(secret, []byte(body))); got != 200 {
+			t.Errorf("push to %s = %d, want 200", name, got)
 		}
+		wantHistory("a push to "+name, none, first)
 	}
-	if send(a, path, "push", "same", push, webhook.Sign(secret, []byte(push))) != 202 {
-		t.Fatal("push")
+
+	if got := send(a, path, "push", "same", push, webhook.Sign(secret, []byte(push))); got != 202 {
+		t.Fatalf("push to the branch = %d, want 202", got)
 	}
+	wantHistory("a push to the branch", none, queued)
 	a.Close()
-	if send(b, path, "push", "same", push, webhook.Sign(secret, []byte(push))) != 200 {
-		t.Fatal("duplicate")
+	if got := send(b, path, "push", "same", push, webhook.Sign(secret, []byte(push))); got != 200 {
+		t.Errorf("the same delivery to the other server = %d, want 200", got)
 	}
-	if send(b, path, "installation_repositories", "check", event, webhook.Sign(secret, []byte(event))) != 202 {
-		t.Fatal("check")
+	wantHistory("the same delivery to the other server", none, queued)
+
+	if got := send(b, path, "installation_repositories", "check", event, webhook.Sign(secret, []byte(event))); got != 202 {
+		t.Fatalf("installation_repositories = %d, want 202", got)
 	}
-	c, err := b.store.ClaimAccessCheck(ctx)
-	if err != nil || c.AppID != app.ID || c.FullName != "o/r" {
-		t.Fatal(c, err)
+	if c, err := b.store.ClaimAccessCheck(ctx); err != nil || c.AppID != app.ID || c.FullName != "o/r" {
+		t.Errorf("access check after the repository was removed = %+v, %v, want app %d (o/r)", c, err, app.ID)
 	}
+
 	original := strings.Replace(push, "o/new", "o/r", 1)
-	if send(b, "/webhooks/github", "push", "same", original, webhook.Sign([]byte("webhook-secret"), []byte(original))) != 202 {
-		t.Fatal("operator")
+	if got := send(b, "/webhooks/github", "push", "same", original, webhook.Sign([]byte("webhook-secret"), []byte(original))); got != 202 {
+		t.Fatalf("operator webhook push = %d, want 202", got)
 	}
-	for id, n := range map[int64]int{op.ID: 1, app.ID: 2} {
-		ds, err := b.store.ListDeployments(ctx, id, 0, 10)
-		if err != nil || len(ds) != n || ds[0].Status != store.StatusQueued {
-			t.Fatal(ds, err)
-		}
-	}
+	wantHistory("an operator webhook push", []string{sha + " queued"}, queued)
 }
 
 func TestWebhookSecretRotation(t *testing.T) {

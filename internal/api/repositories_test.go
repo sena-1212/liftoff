@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -287,7 +288,7 @@ func TestGitHubReadFailures(t *testing.T) {
 	}{
 		{"server error", answer(500, nil), 503, unavailable, ""},
 		{"forbidden", answer(403, nil), 503, unavailable, ""},
-		{"hang", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, 503, unavailable, ""},
+		{"hang", slowGitHub, 503, unavailable, ""}, // 서버가 자기 제한 시간에 GitHub 요청을 끊고 답한다
 		{"retry-after", answer(403, map[string]string{"Retry-After": "90"}), 429, limited, "90"},
 		{"429", answer(429, nil), 429, limited, "60"},
 	} {
@@ -298,25 +299,22 @@ func TestGitHubReadFailures(t *testing.T) {
 				failed = startWebServerOn(t, srv.store, gh, func(s *Server) { s.githubTimeout = time.Second })
 			}
 			gh.installations[101] = []fakeInstallation{{id: 7, login: "octo", repositories: repositoriesNamed("web")}}
-			for _, target := range []struct {
-				path, githubPath string
-				calls            int
-			}{
-				{installationsPath, "/user/installations", 1},
-				{repositoriesPath(7), "/user/installations/7/repositories", 2}, // 설치를 먼저 확인한다
-				{branchesPath("octo/web"), "/repos/octo/web/branches", 1},
+			for _, target := range []struct{ path, githubPath string }{
+				{installationsPath, "/user/installations"},
+				{repositoriesPath(7), "/user/installations/7/repositories"},
+				{branchesPath("octo/web"), "/repos/octo/web/branches"},
 			} {
-				gh.breakPath(target.githubPath, c.broken)
-				before, start := gh.callCount(), time.Now()
+				var failures atomic.Int32 // 고장 낸 경로에 온 요청 수
+				gh.breakPath(target.githubPath, func(w http.ResponseWriter, r *http.Request) {
+					failures.Add(1)
+					c.broken(w, r)
+				})
 				resp := octo.wantError(failed, target.path, c.status, c.code)
 				if got := resp.header.Get("Retry-After"); got != c.retryAfter {
 					t.Errorf("%s: Retry-After = %q, want %q", target.path, got, c.retryAfter)
 				}
-				if n := gh.callCount() - before; n != target.calls {
-					t.Errorf("%s: GitHub was called %d times, want %d", target.path, n, target.calls)
-				}
-				if elapsed := time.Since(start); elapsed > 5*time.Second {
-					t.Errorf("%s: answered after %s", target.path, elapsed)
+				if n := failures.Load(); n != 1 {
+					t.Errorf("%s: the failing GitHub path %s was called %d times, want once", target.path, target.githubPath, n)
 				}
 				gh.breakPath(target.githubPath, nil)
 				if again := octo.send(srv, "GET", target.path, nil); again.status != http.StatusOK {
@@ -374,7 +372,7 @@ func TestGitHubReconnect(t *testing.T) {
 func TestGitHubReadFailsWhileRefreshing(t *testing.T) {
 	for name, broken := range map[string]http.HandlerFunc{
 		"server error": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) },
-		"hang":         func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+		"hang":         slowGitHub, // 서버가 갱신의 제한 시간에 GitHub 요청을 끊고 답한다
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, gh, octo, _ := connected(t, nil)
@@ -384,11 +382,7 @@ func TestGitHubReadFailsWhileRefreshing(t *testing.T) {
 			}
 			expireTokens(t, srv)
 			gh.breakPath(githubTokenPath, broken)
-			start := time.Now()
 			octo.wantError(failed, installationsPath, http.StatusServiceUnavailable, "github_unavailable")
-			if elapsed := time.Since(start); elapsed > 5*time.Second {
-				t.Errorf("answered after %s", elapsed)
-			}
 			gh.breakPath(githubTokenPath, nil)
 			if resp := octo.send(srv, "GET", installationsPath, nil); resp.status != http.StatusOK {
 				t.Errorf("after GitHub came back = %d %s", resp.status, resp.raw)

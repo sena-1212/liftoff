@@ -17,6 +17,7 @@ type Proxy struct {
 
 	mu       sync.Mutex
 	state    proxyState
+	resume   <-chan struct{}
 	conns    map[net.Conn]struct{}
 	rejected chan struct{}
 }
@@ -66,6 +67,13 @@ func (p *Proxy) Rejected() <-chan struct{} {
 // Stall은 연결을 열어 둔 채 아무것도 전달하지 않는다. 새 연결도 같다.
 func (p *Proxy) Stall() { p.set(proxyStalled, false) }
 
+// PauseUntil은 resume이 닫힐 때까지 양방향 전송을 보류한다. Stall과 달리 받은 내용을 그대로 이어 보낸다.
+func (p *Proxy) PauseUntil(resume <-chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.resume = resume
+}
+
 // Restore는 새 연결을 다시 전달한다. 멈췄던 연결은 내용을 잃었으므로 끊는다.
 func (p *Proxy) Restore() { p.set(proxyForward, true) }
 
@@ -73,6 +81,7 @@ func (p *Proxy) set(state proxyState, closeOpen bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.state = state
+	p.resume = nil
 	if state == proxyCut {
 		p.rejected = make(chan struct{})
 	}
@@ -135,7 +144,7 @@ func (p *Proxy) add(conns ...net.Conn) bool {
 	return true
 }
 
-// stallWriter는 프록시가 멈춘 동안 받은 것을 버린다.
+// stallWriter는 Stall 동안에는 받은 것을 버리고, PauseUntil 동안에는 전송을 기다린다.
 type stallWriter struct {
 	p   *Proxy
 	dst net.Conn
@@ -144,9 +153,13 @@ type stallWriter struct {
 func (w stallWriter) Write(b []byte) (int, error) {
 	w.p.mu.Lock()
 	stalled := w.p.state == proxyStalled
+	resume := w.p.resume
 	w.p.mu.Unlock()
 	if stalled {
 		return len(b), nil
+	}
+	if resume != nil {
+		<-resume
 	}
 	return w.dst.Write(b)
 }
