@@ -19,6 +19,8 @@ func TestRedactBoundaries(t *testing.T) {
 		{"too short for an access key ID", "AKIAIOSFODNN7EXAMPL", "AKIAIOSFODNN7EXAMPL"}, // gitleaks:allow 가리기 시험용 가짜 값
 		{"GitHub tokens", "ghs_abcDEF123 github_pat_11ABC_def", "[redacted] [redacted]"}, // gitleaks:allow 가리기 시험용 가짜 값
 		{"key=value secrets", "password=hunter2 token: abc Authorization: Bearer xyz LIFTOFF_AGENT_TOKEN=t0k", "[redacted] [redacted] [redacted] [redacted]"},
+		{"Basic and token schemes", "Authorization: Basic ZGVtbzpkZW1v authorization=token abc123", "[redacted] [redacted]"},
+		{"quoted keys and values", `{"password":"demo-secret","token": "t0k"} secret: 'x y'`, `{"[redacted],"[redacted]} [redacted] y'`},
 		{"credentials in a URL", "git clone https://x-access-token:ghs@github.com/o/r", "git clone [redacted]github.com/o/r"},
 		{"private addresses", "dial 10.0.3.7:5432 127.0.0.1 192.168.1.20 172.16.0.1 172.31.255.9", "dial [redacted]:5432 [redacted] [redacted] [redacted] [redacted]"},
 		{"public and non-private addresses stay", "8.8.8.8 172.15.0.1 172.32.0.1", "8.8.8.8 172.15.0.1 172.32.0.1"},

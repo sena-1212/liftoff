@@ -134,7 +134,13 @@ func TestUserHistoryAccess(t *testing.T) {
 	f.wantOK(f.admin, f.a, "POST", revokePath(f.ownerID), "", 200)
 	for _, path := range []string{list, detail} {
 		f.wantError(f.guest, f.a, "GET", path, "", 401, "not_logged_in")
-		f.wantOK(f.owner, f.b, "GET", path, "", 200)
+	}
+	// 완료 기준 15: 승인이 취소돼도 자기 배포 이력과 상세는 그대로 보인다.
+	if page := f.wantOK(f.owner, f.b, "GET", list, "", 200); field(page, "deployments", "0", "id") != float64(app.Last.ID) {
+		t.Fatal(page)
+	}
+	if d := f.wantOK(f.owner, f.b, "GET", detail, "", 200); d["id"] != float64(app.Last.ID) {
+		t.Fatal(d)
 	}
 	if _, err := f.a.store.Pool().Exec(t.Context(), `UPDATE users SET status='pending' WHERE id=$1`, f.ownerID); err != nil {
 		t.Fatal(err)

@@ -6,6 +6,7 @@
 서버
 - `internal/store/apps.go`, `internal/store/userdeployments.go`(새 파일), `internal/store/migrations/0022_deployments_app_status.sql`(새 파일), `internal/store/*_test.go`
 - `internal/api/api.go`, `internal/api/userhistory.go`(새 파일), `internal/api/*_test.go`, `internal/remote/reason_db_test.go`
+- `internal/deploy/redact.go`, `internal/deploy/redact_test.go`
 
 화면
 - `web/src/App.tsx`, `web/src/api.ts`, `web/src/deploymentText.ts`
@@ -34,7 +35,7 @@ e2e
     - `status`: `in_progress`(대기·배포 중·확인 중), `succeeded`, `failed`, `skipped`, `canceled`. 그 밖의 값은 400. 내 앱이 아닌 `app`은 빈 목록.
   - `GET /api/deployments/{id}`(`requireOwner`) → 항목(빌드 출력 포함) + `latest: boolean` + `serving_version`(기존 앱 API와 같은 모양, 없으면 `null`). 남의 것과 없는 것은 같은 404 본문.
   - 사용량·앱 목록·다시 배포는 기존 `GET /api/apps`, `GET /api/apps/{name}`, `POST /api/apps/{name}/deployments/{id}/redeploy`를 쓴다.
-  - 파일: `internal/api/api.go`, `internal/api/userhistory.go`, `internal/api/*_test.go`, `internal/remote/reason_db_test.go`
+  - 파일: `internal/api/api.go`, `internal/api/userhistory.go`, `internal/api/*_test.go`, `internal/remote/reason_db_test.go`, `internal/deploy/redact.go`, `internal/deploy/redact_test.go`
   - 확인: `make test PKG=./internal/api/` — 같은 DB의 서버 두 대를 번갈아 거른 목록을 넘겨도 같은 결과, 남의 배포 404와 없는 배포 404의 본문이 같음, 두 빌드 방식(`fakeAgent`, SDK 가짜 CodeBuild)의 시험용 비밀값 실패에서 목록·상세에 원문·`failure_reason`·내부 주소 없음
 - [x] 3. **공용 화면 부품.** 기존 화면 동작은 그대로 둔다.
   - `BuildUsage`를 한 줄("빌드 시간 130 / 200분 · 1월 1일 초기화", 가는 막대)로 바꾼다.
@@ -81,6 +82,7 @@ e2e
 ## 결정·메모
 - 새 테이블·열 없이 `deployments`와 `apps`를 읽는다. 조회는 앱별 `LATERAL`이고, 상태 필터용으로 `0022`의 `(app_id, status, id DESC)` 인덱스를 더했다(임시 데이터 앱 30개·9만 건에서 실패 필터 7.5ms→0.28ms, 전체 조회는 기존 `(app_id, id DESC)`). 인덱스는 `0016`·`0019`처럼 `CONCURRENTLY`로 만들어 배포 기록 쓰기를 막지 않는다. 인덱스만 더하므로 서버를 이전 이미지로 되돌려도 DB는 호환된다.
 - `userdeploy.go`는 고치지 않고 `userDeploymentResponse`·`publicReason`을 그대로 쓴다. 두 빌드 방식의 비밀값 가림 공통 시험이 `internal/remote/reason_db_test.go`에 있어 새 두 경로를 거기에 더했다.
+- PR 뒤 서버 재검토에서 기존 `deploy.Redact`가 `Authorization: Basic <값>`의 값과 따옴표 붙은 키(`"password":"..."`)를 남기는 것을 찾아 고쳤다. 응답 때 다시 가리므로 이미 저장된 출력과 앱 화면에도 적용된다.
 - 상세의 `serving_version`은 앱 화면과 같은 서비스 중 조건일 때만 준다(확인 중·일시 중지·삭제 중은 `null`).
 - 상세에서 "다시 배포"를 누르면 새 배포의 상세로 간다(그대로 두면 버튼만 사라져 결과가 안 보임). 시안의 버튼 아이콘과 "⋯" 메뉴는 담을 항목이 없어 넣지 않았다. 제목 줄 배치 때문에 `AppFrame.module.css`를 고쳤다.
 - 커서는 토큰 API 이력(`internal/api/history.go`)과 같은 배포 ID 기준이다. ID 순서가 만든 순서이고 서버 여러 대에서도 같다.
