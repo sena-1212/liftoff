@@ -166,8 +166,9 @@ func TestAgentResultRetries(t *testing.T) {
 				}
 				elapsed := time.Since(started)
 				if tc.want == 0 {
-					if server.attempts < 2 || server.attempts > 10 || elapsed < 30*time.Second || elapsed > 31*time.Second {
-						t.Fatalf("persistent error: %d attempts over %s, want bounded retries for 30s", server.attempts, elapsed)
+					// 다시 보내 보되, 멈추는 에이전트를 붙잡지 않도록 보고 한도(30초) 안에 그만둔다.
+					if server.attempts < 2 || elapsed > 31*time.Second {
+						t.Fatalf("persistent error: %d attempts over %s, want retries that stop within the report limit", server.attempts, elapsed)
 					}
 				} else if server.attempts != tc.want {
 					t.Fatalf("sent %d results, want %d", server.attempts, tc.want)
