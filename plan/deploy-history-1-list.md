@@ -60,7 +60,7 @@ e2e
 - [x] 6. **e2e.** 실제 Docker로 빌드 실패를 만든 뒤 목록·상세 응답(상세에만 가린 빌드 출력, `latest`)을, 고친 push 뒤 성공 배포의 `serving`을 확인한다.
   - 파일: `test/e2e/appstatus_test.go`
   - 확인: `make e2e RUN='TestAppStatus'`
-- [ ] 7. **전체 확인.**
+- [x] 7. **전체 확인.**
   - 파일: `plan/deploy-history-1-list.md`
   - 확인: `make test`, `make lint`, `make web-check`, 6의 `make e2e`, `check-spec`
 - [ ] 8. **운영 확인(사용자 승인).** 서버·화면 출시 뒤 운영 주소에서 운영팀 계정으로 spec 검증 방법의 운영 확인을 하고 결과를 결정·메모에 남긴다. 끝나면 1단위를 `완료`로 바꾼다.
