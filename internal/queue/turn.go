@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,7 +18,7 @@ import (
 const (
 	// 복원 재시도만 미룬다. 그동안 새 push가 성공하면 serve가 복원을 건너뛴다.
 	sqlDue          = `(d.status = 'queued' AND (d.restore_after IS NULL OR d.restore_after <= coalesce($3::timestamptz, now())))`
-	sqlHasQueued    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued')`
+	sqlHasQueued    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' AND d.reason_code IS DISTINCT FROM 'wait_build_slot')`
 	sqlHasRunning   = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'running')`
 	sqlHasVerifying = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'verifying')`
 	sqlHasActive    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status IN ('running', 'verifying'))`
@@ -26,13 +27,6 @@ const (
 	sqlNeedsBuild = `NOT (d.kind IN ('rollback', 'restore') AND COALESCE(d.image, '') <> '')`
 	// 일시 중지했거나 삭제를 요청한 앱이다. 배포를 시작하지 않고, 일반 점검(재등록·재시작·정리)도 하지 않는다.
 	sqlRemoved = `NOT ` + store.SQLAppDeployable
-	// 시작할 기록이 있는 앱. 일시 중지하거나 삭제한 앱에서는 아무것도 시작하지 않는다(startNext와 같은 조건).
-	sqlReadyWork = `(` + store.SQLAppDeployable + ` AND EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND ` + sqlDue + `))`
-	// startNext와 같은 순서로 첫 기록만 본다. 빌드하지 않는 기록은 빌드 자리가 없어도 시작할 수 있다.
-	sqlReadyAgentWork = `(` + store.SQLAppDeployable + ` AND COALESCE((
-		SELECT m.free_builds IS NULL OR m.free_builds > 0 OR NOT ` + sqlNeedsBuild + `
-		FROM deployments d WHERE d.app_id = a.id AND ` + sqlDue + ` ORDER BY d.id LIMIT 1
-	), false))`
 	// 허락받고 결과가 아직 없는 프록시 호출(전환, 재등록). 작업 차례가 비었는데 남아 있으면 그 호출을 시킨 실행이 멈춘 것이다.
 	// retire는 에이전트가 실행 중이면 컨테이너 정리까지 기다린다. 결과를 잃었거나 인스턴스가 바뀐 때만 exec를 조회한다.
 	sqlOpenCall = `c.status = 'started' AND (c.kind IN ('switch', 'register') OR
@@ -69,10 +63,9 @@ const (
 
 // readyWork는 앱 a(머신 m)에 지금 시작할 수 있는 기록이 있는지 묻는 조건이다. 외부에서 빌드하면 빌드 자리와 상관없다.
 func (q *Queue) readyWork() string {
-	if q.externalBuilds {
-		return sqlReadyWork
-	}
-	return sqlReadyAgentWork
+	return `(` + store.SQLAppDeployable + ` AND coalesce((SELECT
+ (` + strconv.FormatBool(q.externalBuilds) + ` OR coalesce(m.free_builds,1)>0 OR NOT ` + sqlNeedsBuild + `)
+ AND ` + q.slotCandidate() + ` FROM deployments d WHERE d.app_id=a.id AND ` + sqlDue + ` ORDER BY d.id LIMIT 1),false))`
 }
 
 // DefaultPruneInterval은 새로 끝난 기록이 없어도 앱의 이미지를 다시 정리하는 주기다.
@@ -168,16 +161,17 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 
 // startNext는 차례를 잡은 앱에서 가장 오래 기다린 기록을 진행 중으로 바꾼다. 대기 중인 기록이 없으면 nil이다.
 // 일시 중지하거나 삭제한 앱에서는 복원 기록을 포함해 아무것도 시작하지 않는다.
-func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha string) (*Job, error) {
+func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha, message string) (*Job, error) {
 	job := turn.Job()
+	var limited bool
 	// 롤백과 복원은 대상 기록이 서비스했던 이미지를 갖고 있다. 다른 종류는 대기 중일 때 이미지가 없다.
 	err := tx.QueryRow(ctx, `
 		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+sqlNeedsBuild+` THEN '' ELSE d.image END,
-		       a.repo_url, a.branch
+		       a.repo_url, a.branch, coalesce(d.origin <> 'token',false)
 		FROM deployments d JOIN apps a ON a.id = d.app_id
 		WHERE d.app_id = $1 AND a.generation=$2 AND `+sqlDue+` AND `+store.SQLAppDeployable+`
 		ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now()).Scan(&job.DeploymentID, &job.CommitSHA, &job.Kind, &job.Image,
-		&job.RepoURL, &job.Branch)
+		&job.RepoURL, &job.Branch, &limited)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -187,6 +181,12 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	if checkedID != 0 && job.DeploymentID != checkedID {
 		return nil, nil
 	}
+	if limited && turn.OwnerID != 0 && job.Image == "" {
+		ok, err := q.allowBuild(ctx, tx, turn, job.DeploymentID)
+		if err != nil || !ok {
+			return nil, err
+		}
+	}
 	if sha != "" {
 		job.CommitSHA = sha
 	}
@@ -195,13 +195,13 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	var deploySeconds, stopSeconds int
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments d
-		SET status = 'running', started_at = coalesce($5::timestamptz, now()), generation = $2, waiting_reason = NULL,
-		    agent_build = $3, commit_sha=$4,
+		SET status = 'running', reason_code = NULL, started_at = coalesce($5::timestamptz, now()), generation = $2, waiting_reason = NULL,
+		    build_started_at=CASE WHEN $8 THEN coalesce($5::timestamptz,statement_timestamp()) END,agent_build = $3, commit_sha=$4, commit_message=CASE WHEN $6 THEN nullif($7,'') ELSE d.commit_message END,
 		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
 		FROM apps a
 		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
 		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0)`,
-		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now()).Scan(&deploySeconds, &stopSeconds)
+		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now(), sha != "", message, job.Image == "").Scan(&deploySeconds, &stopSeconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
 	}
@@ -306,11 +306,11 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 // StartNext는 잡고 있는 차례로 가장 오래 기다린 기록을 진행 중으로 바꿔 돌려준다. 대기 중인 기록이 없거나
 // 그 앱에 확정할 것이 남아 있거나 필요한 빌드 자리가 없으면 nil이다. 차례를 잃었으면 ErrLost를 돌려준다.
 func (q *Queue) StartNext(ctx context.Context, turn Turn) (*Job, error) {
-	return q.StartChecked(ctx, turn, 0, "")
+	return q.StartChecked(ctx, turn, 0, "", "")
 }
 
 // StartChecked는 확인하는 동안 다음 배포가 바뀌었으면 아무것도 시작하지 않는다.
-func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sha string) (*Job, error) {
+func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sha, message string) (*Job, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	tx, err := q.pool.Begin(ctx)
@@ -331,9 +331,12 @@ func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sh
 	if !ready {
 		return nil, nil
 	}
-	job, err := q.startNext(ctx, tx, turn, checkedID, sha)
-	if err != nil || job == nil {
+	job, err := q.startNext(ctx, tx, turn, checkedID, sha, message)
+	if err != nil {
 		return nil, err
+	}
+	if job == nil {
+		return nil, tx.Commit(ctx)
 	}
 	// startNext는 sqlNeedsBuild로 이미지를 정하므로, 이미지가 비었으면 빌드하는 기록이다.
 	if job.Image == "" && !q.externalBuilds {
@@ -606,12 +609,12 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = $3, finished_at = coalesce($8::timestamptz, now()), failure_stage = $4, failure_reason = $5, waiting_reason = NULL,
+		SET status = $3, finished_at = coalesce($8::timestamptz, now()), failure_stage = $4, failure_reason = $5, reason_code = NULLIF($9,''), reason_detail = $10, waiting_reason = NULL,
 		    container = COALESCE(NULLIF($6, ''), container),
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
 		    keep_container = $7
 		WHERE id = $1 AND app_id = $2 AND status = 'verifying'`,
-		deploymentID, turn.AppID, string(status), stage, reason, containerColumn(res.Containers), res.KeepContainer, q.st.Now())
+		deploymentID, turn.AppID, string(status), stage, reason, containerColumn(res.Containers), res.KeepContainer, q.st.Now(), res.FailureCode(), res.Detail)
 	if err != nil {
 		return err
 	}
@@ -1017,6 +1020,8 @@ func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
 }
 
 type Decision struct {
+	Message      string
+	Code         deploy.ReasonCode
 	SHA, Failure string
 	Skip         bool
 	RetryAfter   time.Duration
@@ -1038,7 +1043,7 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 	var delay time.Duration
 	var waiting string
 	if d.RetryAfter > 0 {
-		tag, err := tx.Exec(ctx, `UPDATE deployments SET check_attempts=check_attempts+1
+		tag, err := tx.Exec(ctx, `UPDATE deployments SET check_attempts=check_attempts+1,reason_code='wait_github'
  WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID)
 		if err != nil {
 			return err
@@ -1049,9 +1054,10 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 		}
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE deployments SET status=CASE WHEN $3 THEN 'skipped' ELSE 'failed' END,
- commit_sha=COALESCE(NULLIF($4,''),commit_sha),failure_stage=CASE WHEN NOT $3 THEN 'check' END,
+ commit_sha=COALESCE(NULLIF($4,''),commit_sha),commit_message=CASE WHEN $4<>'' THEN nullif($8,'') ELSE commit_message END,failure_stage=CASE WHEN NOT $3 THEN 'check' END,
+ reason_code=CASE WHEN $3 THEN 'already_serving' ELSE coalesce(NULLIF($7,''),'liftoff') END,
  failure_reason=NULLIF($5,''),finished_at=coalesce($6::timestamptz, now()),waiting_reason=NULL
- WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID, d.Skip, d.SHA, d.Failure, q.st.Now())
+ WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID, d.Skip, d.SHA, d.Failure, q.st.Now(), d.Code, d.Message)
 		if err != nil {
 			return err
 		}

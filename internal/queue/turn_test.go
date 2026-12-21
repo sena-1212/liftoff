@@ -717,7 +717,7 @@ func TestCheckedDeploymentReplaced(t *testing.T) {
 		t.Fatalf("Pending = %+v, %v; want deployment %d of owner %d", p, err, a.Last.ID, u.ID)
 	}
 	push("next", "new", 1)
-	if job, err := f.q.StartChecked(ctx, turn, p.DeploymentID, "first"); err != nil || job != nil {
+	if job, err := f.q.StartChecked(ctx, turn, p.DeploymentID, "first", ""); err != nil || job != nil {
 		t.Fatalf("StartChecked after a newer push = %+v, %v; want nothing started", job, err)
 	}
 	p, err = f.q.Pending(ctx, turn)
@@ -740,7 +740,7 @@ func TestCheckedDeploymentReplaced(t *testing.T) {
 	if err != nil || p.Attempts != 1 {
 		t.Fatalf("Pending in the next turn = %+v, %v; want one attempt", p, err)
 	}
-	job, err := f.q.StartChecked(ctx, next, p.DeploymentID, "latest")
+	job, err := f.q.StartChecked(ctx, next, p.DeploymentID, "latest", "title")
 	if err != nil || job == nil || job.CommitSHA != "latest" {
 		t.Fatalf("StartChecked with the latest commit = %+v, %v; want a job for commit latest", job, err)
 	}

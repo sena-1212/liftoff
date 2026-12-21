@@ -256,6 +256,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	defer stopWork()
 
 	var wg sync.WaitGroup
+	if _, ok := r.Builder.(deploy.ExternalBuilder); ok {
+		wg.Go(func() { r.cleanInterrupted(ctx) })
+	}
 	for ctx.Err() == nil {
 		// 자리가 모두 차도 만료된 차례의 인계와 대기 사유 갱신은 계속한다.
 		r.housekeeping(ctx)
@@ -479,10 +482,8 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 
 	exec := For(r.Queue, job)
 	var builder deploy.Builder = exec
-	if external, ok := r.Builder.(deploy.ExternalBuilder); ok {
-		builder = trackedBuild{external, r.Queue, job}
-	} else if r.Builder != nil {
-		builder = r.Builder
+	if r.Builder != nil {
+		builder = trackedBuild{r.Builder, r.Queue, job}
 	}
 	res := deploy.Flow{Builder: builder, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
 	if res.Outcome != deploy.Unknown {
@@ -678,9 +679,6 @@ func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queu
 		}
 		switch {
 		case !r.RestartEnabled:
-		case turn.Purpose == queue.PurposeWork:
-			// 대기 중인 배포·롤백이 컨테이너를 바꾸거나 다시 서비스하므로 먼저다(허락도 같은 기준으로 거절한다).
-			log.Warn("the serving container is stopped; the queued deployment runs instead of a restart")
 		default:
 			return r.restartContainer(ctx, log, turn, exec, container)
 		}
@@ -956,6 +954,12 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			outcome.Outcome = deploy.Failed
 			outcome.Stage = deploy.StageSwitch
 			outcome.Reason = res.judgement.Reason
+			outcome.Code, outcome.Detail = res.judgement.Code, res.judgement.Detail
+			if outcome.Code == "" {
+				if original, err := Judge(*sw); err == nil && original.Verdict == deploy.SwitchFailed {
+					outcome.Code, outcome.Detail = original.Code, original.Detail
+				}
+			}
 			outcome.KeepContainer = res.judgement.KeepContainer
 		}
 	} else {
@@ -1144,7 +1148,7 @@ func (r *Runner) startNext(ctx context.Context, turn queue.Turn) (*queue.Job, bo
 		return nil, false, err
 	}
 	if p.Kind == store.KindRestore || r.Gate == nil {
-		job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, "")
+		job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, "", "")
 		return job, false, err
 	}
 	d, err := r.Gate.BeforeBuild(ctx, *p)
@@ -1155,6 +1159,6 @@ func (r *Runner) startNext(ctx context.Context, turn queue.Turn) (*queue.Job, bo
 		err = r.Queue.DeferOrFinish(ctx, turn, p.DeploymentID, d)
 		return nil, err == nil, err
 	}
-	job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, d.SHA)
+	job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, d.SHA, d.Message)
 	return job, false, err
 }

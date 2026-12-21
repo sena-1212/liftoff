@@ -31,9 +31,12 @@ export function useCreateApp() {
     onSuccess: () => client.invalidateQueries({ ...appsQuery, refetchType: 'all' }),
     onError: (error) => {
       // 결과를 모를 때도 목록을 다시 읽어 둔다. 만들어졌다면 첫 화면에 이미 보인다.
+      // 상한 때문에 거절됐으면 화면이 아는 앱 수와 빌드 시간이 예전 것이다.
+      const code = error instanceof ApiError ? error.code : undefined;
       if (
         isOutcomeUnknown(error) ||
-        (error instanceof ApiError && error.code === 'app_limit_reached')
+        code === 'app_limit_reached' ||
+        code === 'build_minutes_exhausted'
       ) {
         client.invalidateQueries(appsQuery);
       }

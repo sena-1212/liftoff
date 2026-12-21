@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 
@@ -69,7 +70,13 @@ func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
 
 // writeActionError는 요청을 거절한 까닭을 오류 응답으로 쓴다. 거절한 요청은 아무것도 바꾸지 않았다.
 func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, err error) {
+	var exhausted *store.ErrBuildMinutesExhausted
 	switch {
+	case errors.As(err, &exhausted):
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(exhausted.ResetAt.Sub(exhausted.Now).Seconds()))))
+		writeError(w, 429, "build_minutes_exhausted", "monthly build minutes exhausted")
+	case errors.Is(err, queue.ErrLatestDisabled):
+		writeError(w, 503, "deploy_latest_disabled", "latest deployments are disabled")
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, 404, "app_not_found", "no such app")
 	case errors.Is(err, queue.ErrTakenDown):

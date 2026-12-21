@@ -13,6 +13,7 @@ import (
 
 // 사용자의 요청(롤백, 재개, 다시 배포, 최신 배포)을 거절하는 까닭. 거절한 요청은 아무것도 바꾸지 않는다.
 var (
+	ErrLatestDisabled     = errors.New("queue: latest deployments disabled")
 	ErrDeploymentNotFound = errors.New("queue: the app has no such deployment")
 	ErrNeverServed        = errors.New("queue: the deployment has never served traffic")
 	ErrAlreadyServing     = errors.New("queue: the image of the deployment is serving now")
@@ -76,7 +77,9 @@ func lockAppRow(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error) 
 // AppCondition은 배포를 접수할 때 잠근 앱이 만족해야 하는 조건이다.
 // 이름으로 받은 요청은 그 이름이 여전히 같은 앱 ID를 가리켜야 한다.
 type AppCondition struct {
-	Name string
+	LatestDisabled bool
+	OwnerID        int64
+	Name           string
 }
 
 // lockDeployable은 앱 행을 잠그고 배포를 받을 수 있는 앱인지 본다. 일시 중지한 앱이면 ErrTakenDown, 삭제 중이면 ErrDeleting이다.
@@ -88,8 +91,13 @@ func lockDeployable(ctx context.Context, tx pgx.Tx, appID int64, conditions []Ap
 		return lockedApp{}, err
 	}
 	for _, condition := range conditions {
-		if app.name != condition.Name {
+		if app.name != condition.Name || (condition.OwnerID != 0 && (app.ownerID == nil || *app.ownerID != condition.OwnerID)) {
 			return lockedApp{}, store.ErrNotFound
+		}
+	}
+	for _, c := range conditions {
+		if c.LatestDisabled {
+			return lockedApp{}, ErrLatestDisabled
 		}
 	}
 	return app, app.blocked()
@@ -111,7 +119,8 @@ func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64, conditions
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := lockDeployable(ctx, tx, appID, conditions); err != nil {
+	origin, err := q.requestOrigin(ctx, tx, appID, conditions)
+	if err != nil {
 		return 0, false, err
 	}
 	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
@@ -125,9 +134,9 @@ func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64, conditions
 	var id int64
 	var paused bool
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO deployments (app_id, commit_sha, kind, status)
-		VALUES ($1, '', 'deploy_latest', 'queued')
-		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID).Scan(&id, &paused); err != nil {
+		INSERT INTO deployments (origin, app_id, commit_sha, kind, status)
+		VALUES ($2, $1, '', 'deploy_latest', 'queued')
+		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, origin).Scan(&id, &paused); err != nil {
 		return 0, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -228,8 +237,8 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 	// 여기부터는 접수다.
 	var rollbackID int64
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id, image)
-		VALUES ($1, $2, 'rollback', 'queued', $3, $4)
+		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id, image,commit_message)
+		VALUES ('token', $1, $2, 'rollback', 'queued', $3, $4,(select commit_message from deployments where id=$3))
 		RETURNING id`, appID, commitSHA, targetID, *image).Scan(&rollbackID); err != nil {
 		return 0, err
 	}
@@ -238,14 +247,14 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, held_by_pause = (kind = 'auto')
+		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, reason_code = 'rollback_superseded', held_by_pause = (kind = 'auto')
 		WHERE app_id = $1 AND status = 'queued' AND id <> $2`, appID, rollbackID, q.st.Now()); err != nil {
 		return 0, err
 	}
 	if hasActive {
 		tag, err := tx.Exec(ctx, `
 			UPDATE deployments
-			SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), canceled_by_id = $2, held_by_pause = (kind = 'auto')
+			SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), canceled_by_id = $2, reason_code = 'rollback_superseded', held_by_pause = (kind = 'auto')
 			WHERE id = $1 AND status = 'running'`, activeID, rollbackID, q.st.Now())
 		if err != nil {
 			return 0, err
@@ -260,8 +269,8 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 	// 롤백이 복원을 취소했어도 롤백 자체가 실패할 수 있다. 뒤에 복원을 남기고 성공하면 serve가 건너뛴다.
 	if app.restoreID != nil {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO deployments(app_id,commit_sha,kind,status,source_deployment_id,image)
-			SELECT a.id,d.commit_sha,'restore','queued',d.id,d.image
+			INSERT INTO deployments(origin, app_id,commit_sha,kind,status,source_deployment_id,image,commit_message)
+			SELECT 'system', a.id,d.commit_sha,'restore','queued',d.id,d.image,d.commit_message
 			FROM apps a JOIN deployments d ON d.id=a.restore_deployment_id
 			WHERE a.id=$1 AND a.restore_wanted`, appID); err != nil {
 			return 0, err
@@ -320,8 +329,8 @@ func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest 
 			}
 			var id int64
 			if err := tx.QueryRow(ctx, `
-				INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id)
-				VALUES ($1, $2, 'auto', 'queued', $3)
+				INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id)
+				VALUES ('token', $1, $2, 'auto', 'queued', $3)
 				RETURNING id`, appID, commitSHA, heldID).Scan(&id); err != nil {
 				return nil, err
 			}
@@ -353,7 +362,8 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := lockDeployable(ctx, tx, appID, conditions); err != nil {
+	origin, err := q.requestOrigin(ctx, tx, appID, conditions)
+	if err != nil {
 		return 0, false, err
 	}
 	var (
@@ -387,9 +397,9 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 		paused bool
 	)
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id)
-		VALUES ($1, $2, 'redeploy', 'queued', $3)
-		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, commitSHA, sourceID).Scan(&id, &paused); err != nil {
+		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id,commit_message)
+		VALUES ($4, $1, $2, 'redeploy', 'queued', $3,(select commit_message from deployments where id=$3))
+		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, commitSHA, sourceID, origin).Scan(&id, &paused); err != nil {
 		return 0, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -418,19 +428,19 @@ func lockUserApp(ctx context.Context, tx pgx.Tx, appID int64) (lockedApp, error)
 // 전환을 아직 허락하지 않은 진행 중 기록은 취소로 바꾼 뒤 세대를 올린다. Grant도 같은 앱 행을 잠근다. 재개 후보로는
 // 표시하지 않는다. 전환을 허락했거나 확인 중인 기록은 그대로 둔다. 결과를 모른 채 취소하면 서비스 버전을 잃으므로
 // 그 실행이나 확정(settle)이 실제 결과로 끝내고, 그 뒤에 일시 중지한다.
-func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, reason string) error {
+func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, reason, code string) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, failure_reason = $2
-		WHERE app_id = $1 AND status = 'queued'`, appID, reason, q.st.Now()); err != nil {
+		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL, failure_reason = $2, reason_code = $4
+		WHERE app_id = $1 AND status = 'queued'`, appID, reason, q.st.Now(), code); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE deployments d
-		SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), failure_reason = $2
+		SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), failure_reason = $2, reason_code = $4
 		WHERE d.app_id = $1 AND d.status = 'running'
 		  AND NOT EXISTS (SELECT 1 FROM commands c WHERE c.deployment_id = d.id AND c.kind = 'switch' AND c.granted_at IS NOT NULL)`,
-		appID, reason, q.st.Now())
+		appID, reason, q.st.Now(), code)
 	if err != nil {
 		return err
 	}
@@ -471,7 +481,7 @@ func (q *Queue) TakeDown(ctx context.Context, appID int64, reason string, by, ve
 		WHERE id = $1`, appID, reason, by, q.st.Now()); err != nil {
 		return err
 	}
-	if err := q.stopDeployments(ctx, tx, appID, store.TakenDownSkipReason); err != nil {
+	if err := q.stopDeployments(ctx, tx, appID, store.TakenDownSkipReason, "taken_down"); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -501,8 +511,8 @@ func (q *Queue) Restore(ctx context.Context, appID, version int64) (*int64, erro
 	if app.restoreID != nil {
 		var id int64
 		err := tx.QueryRow(ctx, `
-			INSERT INTO deployments (app_id, commit_sha, kind, status, source_deployment_id, image)
-			SELECT app_id, commit_sha, 'restore', 'queued', id, image FROM deployments
+			INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id, image,commit_message)
+			SELECT 'admin', app_id, commit_sha, 'restore', 'queued', id, image,commit_message FROM deployments
 			WHERE id = $1 AND app_id = $2 AND COALESCE(image, '') <> ''
 			RETURNING id`, *app.restoreID, appID).Scan(&id)
 		switch {
@@ -555,7 +565,7 @@ func (q *Queue) Delete(ctx context.Context, appID, ownerID int64) error {
 		WHERE id = $1`, appID, ownerID, q.st.Now()); err != nil {
 		return err
 	}
-	if err := q.stopDeployments(ctx, tx, appID, DeletedSkipReason); err != nil {
+	if err := q.stopDeployments(ctx, tx, appID, DeletedSkipReason, "deleting"); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

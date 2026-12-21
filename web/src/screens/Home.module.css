@@ -235,6 +235,34 @@
   color: var(--color-text-secondary);
 }
 
+/* 마지막 배포의 이유 요약. 결과 아래에 한 줄을 다 쓴다. */
+.why {
+  flex-basis: 100%;
+  color: var(--color-text-secondary);
+}
+
+.usage {
+  margin-top: var(--spacing-4);
+}
+
+.head h2 a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.head h2 a:hover {
+  text-decoration: underline;
+}
+
+/* 카드 전체를 누를 수 있다. 불러오는 동안의 자리 표시 카드는 누를 것이 없다. */
+article.card {
+  cursor: pointer;
+}
+
+article.card:hover {
+  border-color: var(--lift-icon);
+}
+
 .result {
   display: inline-flex;
   flex-wrap: wrap;

@@ -159,6 +159,59 @@ export async function listBranches(fullName: string, signal?: AbortSignal): Prom
 export type DeploymentStatus =
   'queued' | 'running' | 'verifying' | 'succeeded' | 'failed' | 'skipped' | 'canceled';
 
+/** 배포를 시작한 방식. */
+export type DeploymentTrigger =
+  | 'push'
+  | 'app_create'
+  | 'deploy_latest'
+  | 'redeploy'
+  | 'rollback'
+  | 'auto_deploy_resume'
+  | 'restore';
+
+/** 실패·취소·건너뜀·대기의 이유. 코드별 문구는 `deploymentText.ts`에서 고른다. */
+export interface Reason {
+  code: string;
+  detail?: {
+    /** 빌드 출력의 끝부분. 서버가 비밀값을 가린다. */
+    output?: string;
+    timeout_seconds?: number;
+    port?: number;
+    path?: string;
+    reset_at?: string;
+  };
+}
+
+export interface Deployment {
+  id: number;
+  trigger: DeploymentTrigger;
+  status: DeploymentStatus;
+  /** 커밋이 정해지기 전이면 비어 있다. */
+  commit_sha: string;
+  commit_message?: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  reason?: Reason | null;
+  redeployable: boolean;
+}
+
+export interface ServingVersion {
+  commit_sha: string;
+  commit_message?: string;
+  started_at?: string | null;
+}
+
+/** `checking`은 프록시 상태가 기록과 달라 서비스 중인지 확인하는 중이다. */
+export type ServiceState = 'serving' | 'checking' | 'none';
+
+/** 앱 주인의 이번 달 빌드 시간. */
+export interface Usage {
+  used_minutes: number;
+  limit_minutes: number;
+  reset_at: string;
+}
+
 /** 앱의 서비스 상태. 일시 중지·재개·삭제는 서버가 비동기로 처리해 중간 상태가 있다. */
 export type AppState = 'active' | 'taking_down' | 'down' | 'restoring' | 'deleting';
 
@@ -176,16 +229,21 @@ export interface App {
   health_path: string;
   /** 주소에서 응답하는 버전이 있는지. 마지막 배포의 결과와 따로 본다. */
   serving: boolean;
-  last_deployment: {
-    status: DeploymentStatus;
-    commit_sha: string;
-    created_at: string;
-    failure_reason?: string;
-  } | null;
+  serving_version: ServingVersion | null;
+  service_state: ServiceState;
+  last_deployment: Deployment | null;
   access: { lost: boolean; reason?: string; reconnect_url?: string };
 }
 
-export interface Apps {
+/** 사용자 화면이 앱과 함께 받는 값. */
+export interface DeployContext {
+  /** 서버에서 최신 커밋 배포를 쓸 수 있는지. */
+  deploy_latest_enabled: boolean;
+  /** 서버를 바꾸는 동안 이전 서버가 답하면 없다. */
+  usage?: Usage;
+}
+
+export interface Apps extends DeployContext {
   apps: App[];
   /** 만들 수 있는 앱 수. */
   limit: number;
@@ -215,8 +273,10 @@ export async function createApp(app: NewApp): Promise<App> {
   ).json();
 }
 
+export type AppDetail = App & DeployContext;
+
 /** 이름으로 내 앱 하나를 읽는다. 없으면 null이다. */
-export async function getApp(name: string, signal?: AbortSignal): Promise<App | null> {
+export async function getApp(name: string, signal?: AbortSignal): Promise<AppDetail | null> {
   try {
     return await (await request(`/api/apps/${encodeURIComponent(name)}`, { signal })).json();
   } catch (error) {
@@ -225,6 +285,21 @@ export async function getApp(name: string, signal?: AbortSignal): Promise<App | 
     }
     throw error;
   }
+}
+
+const deploymentsPath = (app: Pick<App, 'name'>) =>
+  `/api/apps/${encodeURIComponent(app.name)}/deployments`;
+
+/** 브랜치의 최신 커밋 배포를 요청한다. */
+export async function deployLatest(app: Pick<App, 'name' | 'id'>): Promise<void> {
+  await request(`${deploymentsPath(app)}?id=${app.id}`, { method: 'POST' });
+}
+
+/** 그 배포의 커밋을 다시 배포하도록 요청한다. */
+export async function redeploy(app: Pick<App, 'name' | 'id'>, deploymentId: number): Promise<void> {
+  await request(`${deploymentsPath(app)}/${deploymentId}/redeploy?id=${app.id}`, {
+    method: 'POST',
+  });
 }
 
 /** 앱을 삭제한다. 이름과 ID가 같은 앱을 가리키지 않으면 404다. */

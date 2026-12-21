@@ -14,13 +14,33 @@ import (
 )
 
 type trackedBuild struct {
-	builder deploy.ExternalBuilder
+	builder deploy.Builder
 	q       RunnerQueue
 	job     queue.Job
 }
 
 func (b trackedBuild) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
-	return b.builder.BuildTracked(ctx, req, b)
+	var result deploy.BuildResult
+	var err error
+	if external, ok := b.builder.(deploy.ExternalBuilder); ok {
+		result, err = external.BuildTracked(ctx, req, b)
+	} else {
+		started := time.Now()
+		result, err = b.builder.Build(ctx, req)
+		if result.Timing == nil {
+			result.Timing = &deploy.BuildTiming{StartedAt: started, FinishedAt: time.Now()}
+		}
+	}
+	var failure *deploy.Failure
+	if result.Timing != nil && err != nil && !errors.Is(err, context.Canceled) && (!errors.As(err, &failure) || failure.Code == "" || failure.Code == deploy.Liftoff) {
+		result.Timing.Waived = true
+	}
+	if result.Timing != nil {
+		if recordErr := b.q.CompleteBuild(context.WithoutCancel(ctx), req.DeploymentID, result.Timing); recordErr != nil {
+			return result, recordErr
+		}
+	}
+	return result, err
 }
 
 func (b trackedBuild) Reserve(ctx context.Context, within time.Duration) error {
@@ -49,6 +69,9 @@ func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
 	if err != nil {
 		return err
 	}
+	return r.stopExternal(ctx, ids, starting)
+}
+func (r *Runner) stopExternal(ctx context.Context, ids map[int64]string, starting bool) error {
 	builder, ok := r.Builder.(deploy.ExternalBuilder)
 	call, cancel := context.WithTimeout(ctx, r.pruneImagesWithin)
 	defer cancel()
@@ -57,7 +80,7 @@ func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
 		if !ok {
 			return errors.New("external builder unavailable")
 		}
-		done, err := builder.BuildFinished(call, id)
+		done, timing, err := builder.BuildFinished(call, id)
 		if err != nil {
 			return cleanupError("check external build", err)
 		}
@@ -66,7 +89,7 @@ func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
 				return cleanupError("stop external build", err)
 			}
 			waiting = true
-		} else if err := r.Queue.RecordBuild(ctx, dep, ""); err != nil {
+		} else if err := r.Queue.CompleteBuild(ctx, dep, timing); err != nil {
 			return err
 		}
 	}
@@ -198,4 +221,32 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 func remainError(r protocol.RetireResult) error {
 	return fmt.Errorf("app resources remain: targets=%v containers=%v images=%v networks=%v",
 		r.Targets, r.Containers, r.Images, r.Networks)
+}
+
+// 앱 차례와 별개로 중단된 외부 빌드를 회수한다. 에이전트가 오프라인이어도 동작한다.
+func (r *Runner) cleanInterrupted(ctx context.Context) {
+	ticker := time.NewTicker(retryDelay)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ids, err := r.Queue.InterruptedBuilds(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					r.Log.Error("read interrupted builds", "error", err)
+				}
+				continue
+			}
+			for dep, id := range ids {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := r.stopExternal(ctx, map[int64]string{dep: id}, false); err != nil {
+					r.Log.Debug("external build cleanup pending", "deployment", dep, "error", err)
+				}
+			}
+		}
+	}
 }

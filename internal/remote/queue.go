@@ -26,6 +26,8 @@ type RunnerQueue interface {
 	CommandsOpen(context.Context, queue.Turn) (bool, error)
 	ReserveBuild(context.Context, queue.Job, time.Duration) error
 	RecordBuild(context.Context, int64, string) error
+	CompleteBuild(context.Context, int64, *deploy.BuildTiming) error
+	InterruptedBuilds(context.Context) (map[int64]string, error)
 	ExternalBuilds(context.Context, queue.Turn) (map[int64]string, bool, error)
 
 	SetExternalBuilds(enabled bool)
@@ -42,7 +44,7 @@ type RunnerQueue interface {
 	StartNext(context.Context, queue.Turn) (*queue.Job, error)
 	Pending(context.Context, queue.Turn) (*queue.Pending, error)
 	DeferOrFinish(context.Context, queue.Turn, int64, queue.Decision) error
-	StartChecked(context.Context, queue.Turn, int64, string) (*queue.Job, error)
+	StartChecked(context.Context, queue.Turn, int64, string, string) (*queue.Job, error)
 	MarkVerifying(context.Context, queue.Job, string) error
 	StartSettled(context.Context, int64) (bool, error)
 	CanceledBy(context.Context, queue.Job) ([]queue.CanceledDeployment, error)

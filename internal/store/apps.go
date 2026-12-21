@@ -202,9 +202,10 @@ type UserApp struct {
 	ID, OwnerID, RepoID, InstallationID int64
 	FullName, AccessLostReason          string
 	// Serving은 서비스 중으로 보일지다. 일시 중지한 앱은 경로를 지우기 전에도 서비스 중이 아니다.
-	Serving bool
-	Last    *Deployment
-	State   AppState
+	Serving        bool
+	ServingVersion *Deployment
+	Last           *Deployment
+	State          AppState
 	// Takedown은 일시 중지한 앱에만 있다.
 	Takedown *Takedown
 	// CountsTowardLimit은 주인의 앱 수 상한에 드는지다. 삭제를 요청했어도 주소가 응답하지 않게 된 것을 확인하기 전에는 든다.
@@ -230,29 +231,34 @@ const (
 	// userAppSelect는 scanUserApp이 읽는 사용자 앱이다. 앱마다 마지막 배포를 함께 읽는다.
 	userAppSelect = `SELECT a.id,a.owner_id,a.name,a.repo_url,a.repo_key,a.branch,a.health_path,a.port,
  a.github_repo_id,a.github_installation_id,a.repo_full_name,COALESCE(a.access_lost_reason,''),
- a.serving_deployment_id IS NOT NULL AND NOT a.proxy_mismatch AND a.taken_down_at IS NULL,
+ a.serving_deployment_id IS NOT NULL AND NOT a.proxy_mismatch AND a.taken_down_at IS NULL AND a.deleted_at IS NULL AND NOT a.restore_wanted,
  ` + sqlAppState + `,` + sqlCountsTowardLimit + `,
  a.taken_down_at,COALESCE(a.takedown_reason,''),COALESCE(tb.github_login,''),o.github_login,a.removal_version,
- d.id,d.status,d.commit_sha,d.created_at,d.failure_reason
+ d.id,d.status,d.commit_sha,d.created_at,coalesce(d.kind,''),d.origin,d.source_deployment_id,
+ coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.reason_detail,d.waiting_reason,
+ v.id,coalesce(v.commit_sha,''),coalesce(v.commit_message,''),v.finished_at
  FROM apps a JOIN users o ON o.id=a.owner_id LEFT JOIN users tb ON tb.id=a.taken_down_by
+ LEFT JOIN deployments v ON v.id=a.serving_deployment_id
  LEFT JOIN LATERAL (SELECT * FROM deployments WHERE app_id=a.id ORDER BY id DESC LIMIT 1) d ON true`
 )
 
 func scanUserApp(row pgx.Row) (AdminApp, error) {
 	var (
-		a          AdminApp
-		downAt     *time.Time
-		downReason string
-		downBy     string
-		id         *int64
-		status     *Status
-		sha        *string
-		at         *time.Time
-		reason     *string
+		a             AdminApp
+		downAt        *time.Time
+		downReason    string
+		downBy        string
+		id            *int64
+		status        *Status
+		sha           *string
+		at            *time.Time
+		last, serving Deployment
+		servingID     *int64
 	)
 	err := row.Scan(&a.ID, &a.OwnerID, &a.Name, &a.RepoURL, &a.RepoKey, &a.Branch, &a.HealthPath, &a.Port,
 		&a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &a.State, &a.CountsTowardLimit,
-		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &reason)
+		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &last.Kind, &last.Origin, &last.SourceDeploymentID, &last.CommitMessage, &last.StartedAt, &last.FinishedAt, &last.ReasonCode, &last.ReasonDetail, &last.WaitingReason,
+		&servingID, &serving.CommitSHA, &serving.CommitMessage, &serving.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AdminApp{}, ErrNotFound
 	}
@@ -263,14 +269,29 @@ func scanUserApp(row pgx.Row) (AdminApp, error) {
 		a.Takedown = &Takedown{Reason: downReason, At: *downAt, ByLogin: downBy}
 	}
 	if id != nil {
-		a.Last = &Deployment{ID: *id, AppID: a.ID, Status: *status, CommitSHA: *sha, CreatedAt: *at, FailureReason: reason}
+		last.ID, last.AppID, last.Status, last.CommitSHA, last.CreatedAt = *id, a.ID, *status, *sha, *at
+		a.Last = &last
+	}
+	if servingID != nil && a.State == AppActive {
+		serving.ID = *servingID
+		a.ServingVersion = &serving
 	}
 	return a, nil
 }
 
 // CreateUserApp은 사용자 앱과 첫 배포를 만든다. 같은 이름의 앱이 있거나 그 이름이 다른 주인에게 예약돼 있으면
-// ErrAppNameTaken, 주인의 앱이 limit개 이상이면 ErrAppLimit이다. 같은 주인의 요청은 주인 행을 잠가 차례로 처리한다.
-func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit int) (UserApp, error) {
+// ErrAppNameTaken, 주인의 앱이 사용자별 상한(기본 limit) 이상이면 ErrAppLimit이다. 같은 주인의 요청은 주인 행을 잠가 차례로 처리한다.
+func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit int, messages ...string) (UserApp, error) {
+	defaults := DefaultLimits()
+	defaults.AppLimit = limit
+	var message string
+	if len(messages) > 0 {
+		message = messages[0]
+	}
+	return s.CreateUserAppWithLimits(ctx, a, sha, message, defaults)
+}
+
+func (s *Store) CreateUserAppWithLimits(ctx context.Context, a UserApp, sha, message string, defaults LimitDefaults) (UserApp, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return UserApp{}, err
@@ -279,14 +300,15 @@ func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit 
 	if err = s.reserveAppName(ctx, tx, a.Name, &a.OwnerID); err != nil {
 		return UserApp{}, err
 	}
-	if err = tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, a.OwnerID).Scan(&a.OwnerID); err != nil {
+	limits, err := s.CheckBuildBudget(ctx, tx, a.OwnerID, defaults)
+	if err != nil {
 		return UserApp{}, err
 	}
 	var count int
 	if err = tx.QueryRow(ctx, `SELECT count(*) FROM apps a WHERE a.owner_id=$1 AND `+sqlCountsTowardLimit, a.OwnerID).Scan(&count); err != nil {
 		return UserApp{}, err
 	}
-	if count >= limit {
+	if count >= limits.AppLimit {
 		return UserApp{}, ErrAppLimit
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO apps (name,repo_url,repo_key,branch,health_path,port,machine_id,
@@ -299,8 +321,8 @@ func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit 
 	if err != nil {
 		return UserApp{}, err
 	}
-	d, err := scanDeployment(tx.QueryRow(ctx, `INSERT INTO deployments(app_id,commit_sha,kind,status)
- VALUES ($1,$2,'deploy_latest','queued') RETURNING `+deploymentColumns, a.ID, sha))
+	d, err := scanDeployment(tx.QueryRow(ctx, `INSERT INTO deployments(origin, app_id,commit_sha,kind,status,commit_message)
+ VALUES ('app_create', $1,$2,'deploy_latest','queued',nullif($3,'')) RETURNING `+deploymentColumns, a.ID, sha, message))
 	if err != nil {
 		return UserApp{}, err
 	}
@@ -423,4 +445,38 @@ func (s *Store) SaveAccess(ctx context.Context, c AccessCheck, reason string) er
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+type AppUsage struct {
+	UsedMinutes  int       `json:"used_minutes"`
+	LimitMinutes int       `json:"limit_minutes"`
+	ResetAt      time.Time `json:"reset_at"`
+}
+
+// AppOverview는 배포와 한도, 사용량을 같은 스냅숏에서 읽는다. 이름을 비우면 전체 목록이다.
+func (s *Store) AppOverview(ctx context.Context, owner int64, name string, defaults LimitDefaults) ([]UserApp, LimitDefaults, AppUsage, error) {
+	var usage AppUsage
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, LimitDefaults{}, usage, err
+	}
+	defer tx.Rollback(ctx)
+	limits, err := LimitsFor(ctx, tx, owner, defaults)
+	if err != nil {
+		return nil, limits, usage, err
+	}
+	u, err := BuildUsage(ctx, tx, owner, s.Now())
+	if err != nil {
+		return nil, limits, usage, err
+	}
+	usage = AppUsage{u.UsedMinutes, limits.MonthlyBuildMinutes, u.ResetAt}
+	rows, err := tx.Query(ctx, userAppSelect+` WHERE a.owner_id=$1 AND a.delete_finished_at IS NULL AND ($2='' OR a.name=$2) ORDER BY a.id DESC`, owner, name)
+	if err != nil {
+		return nil, limits, usage, err
+	}
+	apps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UserApp, error) { a, err := scanUserApp(row); return a.UserApp, err })
+	if err == nil && name != "" && len(apps) == 0 {
+		err = ErrNotFound
+	}
+	return apps, limits, usage, err
 }

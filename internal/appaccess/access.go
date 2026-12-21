@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
@@ -111,28 +112,28 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 		return queue.Decision{}, err
 	}
 	if owner.EffectiveStatus(w.AdminIDs) != store.UserApproved {
-		return queue.Decision{Failure: "app owner is no longer approved"}, nil
+		return queue.Decision{Code: deploy.OwnerNotApproved, Failure: "app owner is no longer approved"}, nil
 	}
 	read, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	name, token, reason, err := w.check(ctx, read, p.AccessCheck)
 	if err == nil && reason != "" {
 		if reason == private {
-			return queue.Decision{Failure: "private repositories are not supported"}, nil
+			return queue.Decision{Code: deploy.RepoPrivate, Failure: "private repositories are not supported"}, nil
 		}
-		return queue.Decision{Failure: "repository access lost"}, nil
+		return queue.Decision{Code: deploy.AccessLost, Failure: "repository access lost"}, nil
 	}
 	if err == nil {
 		// 롤백과 다시 배포는 접수할 때 고른 커밋을 그대로 쓴다.
 		if p.Kind != store.KindAuto && p.Kind != store.KindDeployLatest {
 			return queue.Decision{}, nil
 		}
-		sha, branchErr := w.App.BranchHead(read, token, name, p.Branch)
+		sha, message, branchErr := w.App.BranchHead(read, token, name, p.Branch)
 		if branchErr == nil {
-			return queue.Decision{SHA: sha, Skip: sha == p.ServingSHA}, nil
+			return queue.Decision{SHA: sha, Message: message, Skip: sha == p.ServingSHA}, nil
 		}
 		if errors.Is(branchErr, github.ErrNotFound) {
-			return queue.Decision{Failure: "branch not found"}, nil
+			return queue.Decision{Code: deploy.BranchMissing, Failure: "branch not found"}, nil
 		}
 		if errors.Is(branchErr, github.ErrUnauthorized) {
 			w.log().ErrorContext(ctx, "GitHub App 설치 토큰 인증 실패")
@@ -143,7 +144,7 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 	const maxWait = time.Minute
 	delay := retryDelay(p.Attempts, err, maxWait)
 	if p.Attempts >= 4 || delay > maxWait {
-		return queue.Decision{Failure: "could not verify the deployment repository on GitHub"}, nil
+		return queue.Decision{Code: deploy.GitHubUnavailable, Failure: "could not verify the deployment repository on GitHub"}, nil
 	}
 	return queue.Decision{RetryAfter: delay}, nil
 }

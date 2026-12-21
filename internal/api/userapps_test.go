@@ -94,7 +94,7 @@ func newUserAppsFixture(t *testing.T, limit int) *userAppsFixture {
 		s.GitHubApp.Login = s.GitHubLogin
 		s.GitHubApp.PrivateKey = key
 		s.AdminGitHubIDs = []int64{1}
-		s.UserAppLimit = limit
+		s.Limits.AppLimit = limit
 	}
 	f.a, f.b = startWebServer(t, dsn, gh, configure), startWebServer(t, dsn, gh, configure)
 	return f

@@ -456,7 +456,13 @@ func TestMigrateAppRemoval(t *testing.T) {
 	if _, err := provider.DownTo(ctx, 16); err == nil {
 		t.Fatal("migrating down with a reused name succeeded, want an error")
 	}
-	if n, err := st.ListUserApps(ctx, userID); err != nil || len(n) != 1 {
-		t.Fatalf("apps after the failed down migration = %+v, %v, want the schema and data unchanged", n, err)
+	// 0018 이후는 따로 되돌려졌을 수 있어 최신 코드의 조회가 아니라 0017의 열과 행을 직접 본다.
+	var rows, removalColumns int
+	if err := st.Pool().QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM apps WHERE owner_id = $1 AND name = 'blog'),
+		       (SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'apps'
+		            AND column_name IN ('taken_down_at', 'deleted_at', 'delete_finished_at', 'removal_version'))`, userID).Scan(
+		&rows, &removalColumns); err != nil || rows != 2 || removalColumns != 4 {
+		t.Fatalf("after the failed down migration: %d apps named blog, %d removal columns, %v; want 2, 4 (0017 kept)", rows, removalColumns, err)
 	}
 }

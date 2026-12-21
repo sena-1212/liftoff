@@ -12,6 +12,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/secretbox"
+	"github.com/sena-1212/liftoff/internal/store"
 )
 
 // loginConfig는 화면에서 하는 로그인, GitHub 연결, 사용자 관리의 설정이다. 앱 수 상한과 이전 웹훅 시크릿은 생략할 수 있다.
@@ -19,7 +20,7 @@ type loginConfig struct {
 	app                   github.App
 	webhookSecret         string
 	previousWebhookSecret string
-	userAppLimit          int
+	limits                store.LimitDefaults
 	webURL                string
 	github                github.Login
 	secrets               *secretbox.Box
@@ -60,11 +61,21 @@ func readLoginConfig(getenv func(string) string) (loginConfig, error) {
 	if c.previousWebhookSecret, err = optionalToken(getenv, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS"); err != nil {
 		return loginConfig{}, err
 	}
-	c.userAppLimit = 3
-	if v := getenv("LIFTOFF_USER_APP_LIMIT"); v != "" {
-		c.userAppLimit, err = strconv.Atoi(v)
-		if err != nil || c.userAppLimit < 1 {
-			return loginConfig{}, errors.New("LIFTOFF_USER_APP_LIMIT must be a positive integer")
+	c.limits = store.DefaultLimits()
+	for _, setting := range []struct {
+		name   string
+		target *int
+	}{
+		{"LIFTOFF_USER_APP_LIMIT", &c.limits.AppLimit},
+		{"LIFTOFF_USER_BUILD_CONCURRENCY", &c.limits.BuildConcurrency},
+		{"LIFTOFF_USER_BUILD_MINUTES", &c.limits.MonthlyBuildMinutes},
+	} {
+		if v := getenv(setting.name); v != "" {
+			n, err := strconv.ParseInt(v, 10, 32)
+			if err != nil || n < 1 {
+				return loginConfig{}, errors.New(setting.name + " must be a positive integer")
+			}
+			*setting.target = int(n)
 		}
 	}
 	return c, nil

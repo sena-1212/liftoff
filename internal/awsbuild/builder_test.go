@@ -225,7 +225,7 @@ func TestBuildRetriesQueueAndPublishesDigest(t *testing.T) {
 		}
 		if in.SourceTypeOverride != cb.SourceTypeNoSource || aws.ToInt32(in.QueuedTimeoutInMinutesOverride) != 480 ||
 			aws.ToInt32(in.TimeoutInMinutesOverride) != 40 || spec.Env.Shell != "bash" ||
-			!slices.Equal(spec.Env.Exports, []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_RESULT"}) ||
+			!slices.Equal(spec.Env.Exports, []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}) ||
 			!slices.Equal(spec.Phases["build"].Commands, []string{buildScript}) ||
 			envValue(in, "LIFTOFF_REPO_URL") != testRequest.RepoURL {
 			t.Fatalf("unexpected build configuration: %+v", in.EnvironmentVariablesOverride)
@@ -318,10 +318,10 @@ func TestBuildStopsWhilePolling(t *testing.T) {
 func TestFailedBuildResults(t *testing.T) {
 	const (
 		kept = "docker build failed: npm ERR! 404 https://registry.npmjs.org/missing http://example.com/a?b=1 " +
-			"210987654321 arn:aws:s3:::public-bucket/file "
+			"[redacted] arn:aws:s3:::public-bucket/file "
 		wantOutput = kept + "https://[registry]/v2/ arn:aws:iam::[redacted]:role/build [redacted] [redacted]"
 	)
-	scriptOutput := kept + "https://" + testRegistry.host + "/v2/ arn:aws:iam::" + testRegistry.account + ":role/build " +
+	scriptOutput := strings.Replace(kept, "[redacted]", "210987654321", 1) + "https://" + testRegistry.host + "/v2/ arn:aws:iam::" + testRegistry.account + ":role/build " +
 		"AKIA" + strings.Repeat("A", 16) + " ASIA" + strings.Repeat("B", 16)
 	for _, tc := range []struct {
 		name      string
@@ -426,13 +426,13 @@ func TestStopBuild(t *testing.T) {
 		return cb.Build{BuildComplete: id == stopped}, nil
 	}}, fakeImages{})
 	ctx := t.Context()
-	if done, err := b.BuildFinished(ctx, "build"); err != nil || done {
+	if done, _, err := b.BuildFinished(ctx, "build"); err != nil || done {
 		t.Fatalf("running build: finished = %t, %v", done, err)
 	}
 	if err := b.StopBuild(ctx, "build"); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := b.BuildFinished(ctx, "build"); err != nil || !done {
+	if done, _, err := b.BuildFinished(ctx, "build"); err != nil || !done {
 		t.Fatalf("stopped build: finished = %t, %v", done, err)
 	}
 }
@@ -471,10 +471,10 @@ func (missingBuilds) BatchGetBuilds(context.Context, *codebuild.BatchGetBuildsIn
 }
 func TestMissingBuildIsFinished(t *testing.T) {
 	b := testBuilder(missingBuilds{}, fakeImages{})
-	if done, err := b.BuildFinished(t.Context(), "gone"); err != nil || !done {
+	if done, _, err := b.BuildFinished(t.Context(), "gone"); err != nil || !done {
 		t.Fatal(done, err)
 	}
-	if done, err := b.BuildFinished(t.Context(), "other"); err == nil || done {
+	if done, _, err := b.BuildFinished(t.Context(), "other"); err == nil || done {
 		t.Fatal(done, err)
 	}
 }
@@ -503,4 +503,30 @@ func TestPrepareRepositoryWithinReservation(t *testing.T) {
 			t.Fatalf("ECR request ended at %v, reservation ends %v: %v", time.Now(), tracker.until, err)
 		}
 	})
+}
+
+func TestBuildFailureDetail(t *testing.T) {
+	raw := "docker build failed: syntax error 123456789012.dkr.ecr.us-east-1.amazonaws.com AKIAAAAAAAAAAAAAAAAA 123456789012"
+	build := cb.Build{BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
+		{Name: aws.String("LIFTOFF_RESULT"), Value: aws.String("failed")},
+		{Name: aws.String("LIFTOFF_FAILURE_CODE"), Value: aws.String("build_failed")},
+		{Name: aws.String("LIFTOFF_FAILURE"), Value: aws.String(base64.StdEncoding.EncodeToString([]byte(raw)))},
+	}}
+	_, err := testBuilder(fakeBuilds{}, fakeImages{}).readResult(build, testRequest)
+	var f *deploy.Failure
+	if !errors.As(err, &f) || f.Code != deploy.BuildFailed || f.Detail == nil || f.Detail.Output != "syntax error [registry] [redacted] [redacted]" || strings.Contains(f.Reason, "123456789012") {
+		t.Fatalf("build failure = %+v", f)
+	}
+}
+
+func TestStoppedBuildExcludesQueueTime(t *testing.T) {
+	start := time.Date(2026, 1, 31, 14, 55, 0, 0, time.UTC)
+	end := start.Add(5*time.Minute + time.Second)
+	b := testBuilder(fakeBuilds{poll: func(context.Context, string) (cb.Build, error) {
+		return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeStopped, StartTime: &start, EndTime: &end, Phases: []cb.BuildPhase{{PhaseType: cb.BuildPhaseTypeQueued, StartTime: &start, EndTime: aws.Time(start.Add(4 * time.Minute))}}}, nil
+	}}, fakeImages{})
+	done, timing, err := b.BuildFinished(t.Context(), "build")
+	if err != nil || !done || timing.Minutes() != 2 || !timing.FinishedAt.Equal(end) {
+		t.Fatalf("stopped build = %v %+v %v", done, timing, err)
+	}
 }

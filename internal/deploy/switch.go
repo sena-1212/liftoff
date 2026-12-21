@@ -25,6 +25,7 @@ const (
 
 // SwitchObservation은 전환 호출과 프록시를 조회한 결과다.
 type SwitchObservation struct {
+	Code   ReasonCode
 	Call   CallState
 	Reason string // CallRejected일 때 프록시가 준 오류 문구
 	// ProxyInstance는 프록시 프로세스를 구별하는 값이다. 프록시가 재시작하면 바뀐다.
@@ -75,6 +76,8 @@ const (
 
 // Judgement는 판정과 그에 따른 처리다.
 type Judgement struct {
+	Code    ReasonCode
+	Detail  *ReasonDetail
 	Verdict Verdict
 	Reason  string
 	// KeepContainer가 true면 실패로 정했더라도 새 컨테이너를 지우면 안 된다.
@@ -122,7 +125,7 @@ func JudgeSwitch(grant SwitchGrant, obs SwitchObservation, now time.Time) Judgem
 	}
 	switch {
 	case obs.Call == CallRejected:
-		return Judgement{Verdict: SwitchFailed, Reason: obs.Reason}
+		return Judgement{Verdict: SwitchFailed, Reason: obs.Reason, Code: obs.Code}
 	case obs.Call == CallSucceeded:
 		// 프록시는 성공을 돌려줬는데 대상이 다르다. 그 뒤에 다른 것이 설치됐다는 뜻이라 이 전환은 남지 않았다.
 		return Judgement{Verdict: SwitchFailed, Reason: "proxy target is not the new container after the switch returned"}

@@ -65,9 +65,10 @@ var ErrAgentLost = errors.New("queue: the agent that took the command restarted 
 
 // Queue는 배포 기록과 명령을 다룬다. 여러 서버가 같은 DB로 함께 써도 된다.
 type Queue struct {
-	st    *store.Store
-	pool  *pgxpool.Pool
-	owner string
+	Limits store.LimitDefaults
+	st     *store.Store
+	pool   *pgxpool.Pool
+	owner  string
 	// Lease는 작업 차례의 임대 시간이다.
 	Lease time.Duration
 	// CommandSilence는 에이전트가 가져간 명령을 실행 중이라고 알리지 않아도 기다리는 시간이다.
@@ -90,7 +91,7 @@ type Queue struct {
 
 // New는 Queue를 만든다. owner는 이 서버 프로세스를 구별하는 값이며, 앱의 작업 차례를 잡을 때 적는다.
 func New(st *store.Store, owner string) *Queue {
-	return &Queue{pool: st.Pool(), st: st, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
+	return &Queue{Limits: store.DefaultLimits(), pool: st.Pool(), st: st, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
 		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry, Log: slog.Default(),
 		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout}
 }
@@ -240,7 +241,7 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'verifying', waiting_reason = 'the server that ran this deployment stopped responding'
+		SET status = 'verifying', build_charge=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_charge,'waived') END, reason_code = 'wait_liftoff', waiting_reason = 'the server that ran this deployment stopped responding'
 		WHERE app_id = $1 AND status = 'running'`, appID); err != nil {
 		return false, err
 	}
@@ -254,13 +255,20 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
+	if err := q.releaseInterrupted(ctx, q.pool, 0); err != nil {
+		return err
+	}
 	_, err := q.pool.Exec(ctx, `
 		UPDATE deployments d
-		SET waiting_reason = COALESCE(w.agent_reason, w.wait_reason)
+		SET waiting_reason = COALESCE(w.agent_reason, w.wait_reason),
+ reason_code = CASE WHEN w.agent_reason IS NOT NULL THEN 'wait_liftoff'
+ WHEN w.wait_reason = 'GitHub 확인 대기' THEN 'wait_github'
+ WHEN w.wait_reason IS NOT NULL THEN 'wait_liftoff'
+ WHEN d.reason_code='wait_build_slot' THEN d.reason_code END
 		FROM (
 			SELECT d2.id,
 			       CASE WHEN m.agent_seen_at > coalesce($2::timestamptz, now()) - make_interval(secs => $1) THEN NULL
-			            ELSE 'the agent of machine ' || m.name || ' is not connected' END AS agent_reason,
+			            ELSE 'the agent is not connected' END AS agent_reason,
 			       CASE WHEN `+sqlHasOpenRestart+` THEN 'waiting for the container restart result'
 			            ELSE a.wait_reason END AS wait_reason
 			FROM deployments d2
@@ -286,12 +294,12 @@ func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage,
 	defer cancel()
 	tag, err := q.pool.Exec(ctx, `
 		UPDATE deployments
-		SET completed_stage = $3,
+		SET completed_stage = $3, build_charge=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_charge,'waived') END,build_finished_at=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_finished_at,$7::timestamptz,now()) END,
 		    image = COALESCE(NULLIF($4, ''), image),
 		    container = COALESCE(NULLIF($5, ''), container),
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(stage), res.Image, containerColumn(res.Containers), res.CommitSHA)
+		job.DeploymentID, job.Generation, string(stage), res.Image, containerColumn(res.Containers), res.CommitSHA, q.st.Now())
 	if err != nil {
 		return err
 	}
@@ -336,19 +344,22 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = $3, finished_at = coalesce($10::timestamptz, now()), failure_stage = $4, failure_reason = $5,
+		SET status = $3, finished_at = coalesce($10::timestamptz, now()), failure_stage = $4, failure_reason = $5, reason_code = NULLIF($11,''), reason_detail = $12,
 		    image = COALESCE(NULLIF($6, ''), image),
 		    container = COALESCE(NULLIF($7, ''), container),
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
 		    keep_container = $8,
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $9)
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA, q.st.Now())
+		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA, q.st.Now(), res.FailureCode(), res.Detail)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrLost
+	}
+	if err := q.releaseInterrupted(ctx, tx, job.AppID); err != nil {
+		return err
 	}
 	if res.Outcome == deploy.Succeeded {
 		// 방금 전환했으므로 프록시의 대상은 이 기록의 컨테이너다.
@@ -387,7 +398,7 @@ func (q *Queue) serve(ctx context.Context, tx pgx.Tx, appID, deploymentID int64,
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'skipped', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL
+		SET status = 'skipped', reason_code = 'superseded', finished_at = coalesce($3::timestamptz, now()), waiting_reason = NULL
 		WHERE app_id = $1 AND kind = 'restore' AND status = 'queued' AND id <> $2`, appID, deploymentID, q.st.Now()); err != nil {
 		return err
 	}
@@ -423,7 +434,7 @@ func (q *Queue) MarkVerifying(ctx context.Context, job Job, reason string) error
 		return ErrLost
 	}
 	tag, err := tx.Exec(ctx, `
-		UPDATE deployments SET status = 'verifying', waiting_reason = $3
+		UPDATE deployments SET status = 'verifying', build_charge=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_charge,'waived') END, reason_code = 'wait_liftoff', waiting_reason = $3
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
 		job.DeploymentID, job.Generation, reason)
 	if err != nil {
@@ -449,7 +460,10 @@ func (q *Queue) bumpGeneration(ctx context.Context, tx pgx.Tx, appID int64) erro
 		UPDATE commands SET status = 'void', finished_at = coalesce($2::timestamptz, now())
 		WHERE app_id = $1 AND status IN ('pending', 'delivered')
 		  AND generation < (SELECT generation FROM apps WHERE id = $1)`, appID, q.st.Now())
-	return err
+	if err != nil {
+		return err
+	}
+	return q.releaseInterrupted(ctx, tx, appID)
 }
 
 // CommandKind는 에이전트에게 시키는 일의 종류다.
@@ -926,19 +940,41 @@ func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, i
 			return true, nil
 		}
 	}
-	tag, err := q.pool.Exec(ctx, `
-		UPDATE commands
-		SET status = 'finished', outcome = $4, reason = NULLIF($5, ''), result = $6, finished_at = coalesce($7::timestamptz, now())
-		WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3 AND status IN ('delivered', 'started')`,
-		commandID, machineID, instanceID, outcome, reason, result, q.st.Now())
+	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
-	if tag.RowsAffected() == 1 {
-		return true, nil
+	defer tx.Rollback(ctx)
+	// Grant 재시도와 겹쳐도 잠금 순서는 앱 → 명령이다.
+	var dep *int64
+	err = tx.QueryRow(ctx, `
+ WITH locked AS MATERIALIZED (
+    SELECT a.id FROM commands c JOIN apps a ON a.id=c.app_id
+    WHERE c.id=$1 AND c.kind='build' AND c.machine_id=$2 AND c.agent_instance_id=$3
+    FOR NO KEY UPDATE OF a
+ )
+ UPDATE commands SET status='finished',outcome=$4,reason=NULLIF($5,''),result=$6,finished_at=coalesce($7::timestamptz,now())
+ WHERE id=$1 AND machine_id=$2 AND agent_instance_id=$3 AND status IN ('delivered','started')
+   AND (kind<>'build' OR app_id IN (SELECT id FROM locked))
+ RETURNING CASE WHEN kind='build' AND granted_at IS NOT NULL THEN deployment_id END`,
+		commandID, machineID, instanceID, outcome, reason, result, q.st.Now()).Scan(&dep)
+	if err == nil {
+		if dep != nil {
+			var built protocol.BuildResult
+			if json.Unmarshal(result, &built) != nil || (outcome == OutcomeFailed && (built.Code == "" || built.Code == deploy.Liftoff)) {
+				built.Timing = nil
+			}
+			if err := q.completeBuild(ctx, tx, *dep, built.Timing); err != nil {
+				return false, err
+			}
+		}
+		return true, tx.Commit(ctx)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
 	}
 	var already bool
-	err = q.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT status = 'finished' AND agent_instance_id = $3
 		FROM commands WHERE id = $1 AND machine_id = $2`, commandID, machineID, instanceID).Scan(&already)
 	if errors.Is(err, pgx.ErrNoRows) {

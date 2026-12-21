@@ -21,9 +21,12 @@ type appWork struct {
 
 type workEntry struct {
 	appID  int64
-	cancel context.CancelFunc
+	cancel func()
 	done   chan struct{}
 }
+
+// errCommandCanceled는 서버의 취소나 retire가 그 명령만 멈췄다는 표시다. 에이전트가 멈춰서 끝난 것과 구분한다.
+var errCommandCanceled = errors.New("command canceled")
 
 // appOf는 명령의 내용에서 앱 ID를 읽는다. build와 start는 "AppID", 그 밖의 명령은 "app_id"로 싣는다.
 // 앱 ID를 싣지 않는 명령(전환, 삭제, 조회 등)이면 0이다.
@@ -47,13 +50,13 @@ func (w *appWork) begin(ctx context.Context, cmd protocol.CommandMessage) contex
 	if appID == 0 {
 		return ctx
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.entries == nil {
 		w.entries = map[string]*workEntry{}
 	}
-	w.entries[cmd.ID] = &workEntry{appID: appID, cancel: cancel, done: make(chan struct{})}
+	w.entries[cmd.ID] = &workEntry{appID: appID, cancel: func() { cancel(errCommandCanceled) }, done: make(chan struct{})}
 	return ctx
 }
 

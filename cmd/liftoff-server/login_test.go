@@ -310,8 +310,31 @@ func TestUserAppLimit(t *testing.T) {
 			return loginEnv[k]
 		})
 		want := map[string]int{"": 3, "7": 7}[v]
-		if err != nil || cfg.userAppLimit != want {
-			t.Fatalf("LIFTOFF_USER_APP_LIMIT=%q: limit %d, %v; want %d", v, cfg.userAppLimit, err, want)
+		if err != nil || cfg.limits.AppLimit != want {
+			t.Fatalf("LIFTOFF_USER_APP_LIMIT=%q: limit %d, %v; want %d", v, cfg.limits.AppLimit, err, want)
+		}
+	}
+}
+
+func TestUserBuildLimits(t *testing.T) {
+	for _, tc := range []struct {
+		concurrency, minutes string
+		wantC, wantM         int
+	}{
+		{"", "", 1, 200}, {"2", "41", 2, 41}, {"0", "1", 0, 0}, {"1", "-1", 0, 0}, {"bad", "", 0, 0},
+	} {
+		cfg, err := readLoginConfig(func(k string) string {
+			switch k {
+			case "LIFTOFF_USER_BUILD_CONCURRENCY":
+				return tc.concurrency
+			case "LIFTOFF_USER_BUILD_MINUTES":
+				return tc.minutes
+			default:
+				return loginEnv[k]
+			}
+		})
+		if (err != nil) != (tc.wantC == 0) || cfg.limits.BuildConcurrency != tc.wantC || cfg.limits.MonthlyBuildMinutes != tc.wantM {
+			t.Fatalf("limits=%+v err=%v for %+v", cfg.limits, err, tc)
 		}
 	}
 }

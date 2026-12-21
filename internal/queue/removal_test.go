@@ -39,7 +39,7 @@ func (f *fixture) userApp(name string, owner store.User) store.App {
 	created, err := f.st.CreateUserApp(context.Background(), store.UserApp{
 		NewApp:  store.NewApp{Name: name, RepoURL: "https://github.com/o/" + name, RepoKey: "github.com/o/" + name, Branch: "main", HealthPath: "/up", Port: 80},
 		OwnerID: owner.ID, RepoID: repo, InstallationID: 7, FullName: "o/" + name,
-	}, "first", 10)
+	}, "first", 10, "first title")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -824,6 +824,10 @@ func TestRestoreDoesNotReplaceNewerDeployment(t *testing.T) {
 		f.goOffline(app)
 		f.restore(app)
 		f.finish(*f.claim(), deploy.Failed)
+		retry, err := f.st.ListDeployments(t.Context(), app.ID, 0, 1)
+		if err != nil || len(retry) != 1 || retry[0].Kind != store.KindRestore || retry[0].Status != store.StatusQueued || retry[0].CommitMessage != "first title" {
+			t.Fatalf("restore retry = %+v, %v", retry, err)
+		}
 		if got := f.removal(app); !got.Wanted || got.RestoreID != first || got.Serving != 0 {
 			t.Fatalf("after the restore failed: %+v, want the restore still wanted", got)
 		}

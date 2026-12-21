@@ -147,6 +147,7 @@ func run(logger *slog.Logger) error {
 		serverID = hex.EncodeToString(random)
 	}
 	q := queue.New(st, serverID)
+	q.Limits = login.limits
 	q.Log = logger.With("component", "queue")
 	if q.Lease, err = envDuration("LIFTOFF_LEASE", q.Lease, time.Second); err != nil {
 		return err
@@ -167,7 +168,7 @@ func run(logger *slog.Logger) error {
 	apiServer.AppWebhookSecret = []byte(login.webhookSecret)
 	apiServer.PreviousWebhookSecret = []byte(previousWebhookSecret)
 	apiServer.PreviousAppWebhookSecret = []byte(login.previousWebhookSecret)
-	apiServer.UserAppLimit = login.userAppLimit
+	apiServer.Limits = login.limits
 	apiServer.Secrets = login.secrets
 	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	access := appaccess.Worker{Log: logger.With("component", "appaccess"), Store: st, App: apiServer.GitHubApp, AdminIDs: login.adminGitHubIDs}

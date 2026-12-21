@@ -165,6 +165,7 @@ func (p SwitchPayload) Request() deploy.SwitchRequest {
 // SwitchResult는 switch, register 명령의 결과이고, 전환 호출을 조회한 observe 명령의 결과다. 대상은 하나만 알릴 수 있다.
 // 필드 이름은 SwitchPayload처럼 옛 서버·에이전트가 쓰는 그대로다.
 type SwitchResult struct {
+	Code          deploy.ReasonCode `json:"code,omitempty"`
 	Call          deploy.CallState
 	Reason        string
 	ProxyInstance string
@@ -175,7 +176,7 @@ type SwitchResult struct {
 
 // NewSwitchResult는 조회 결과를 보낼 형식으로 바꾼다. 대상이 둘 이상이면 알릴 수 없으므로 읽지 못한 것으로 한다.
 func NewSwitchResult(obs deploy.SwitchObservation) SwitchResult {
-	res := SwitchResult{Call: obs.Call, Reason: obs.Reason, ProxyInstance: obs.ProxyInstance, CallProxy: obs.CallProxy}
+	res := SwitchResult{Code: obs.Code, Call: obs.Call, Reason: obs.Reason, ProxyInstance: obs.ProxyInstance, CallProxy: obs.CallProxy}
 	if obs.TargetKnown && len(obs.Targets) <= 1 {
 		res.TargetKnown = true
 		if len(obs.Targets) == 1 {
@@ -188,7 +189,7 @@ func NewSwitchResult(obs deploy.SwitchObservation) SwitchResult {
 // Observation은 받은 결과를 조회 결과로 바꾼다.
 func (r SwitchResult) Observation() deploy.SwitchObservation {
 	obs := deploy.SwitchObservation{
-		Call: r.Call, Reason: r.Reason, ProxyInstance: r.ProxyInstance, CallProxy: r.CallProxy, TargetKnown: r.TargetKnown,
+		Code: r.Code, Call: r.Call, Reason: r.Reason, ProxyInstance: r.ProxyInstance, CallProxy: r.CallProxy, TargetKnown: r.TargetKnown,
 	}
 	if r.Target != "" {
 		obs.Targets = []string{r.Target}
@@ -307,7 +308,8 @@ type AbortResult struct {
 
 // StartResult는 같은 이미지로 다시 실행할 수 없는 실패를 알린다.
 type StartResult struct {
-	ImageMissing bool `json:"image_missing,omitempty"`
+	Code         deploy.ReasonCode `json:"code,omitempty"`
+	ImageMissing bool              `json:"image_missing,omitempty"`
 }
 
 // BuildResult는 build 명령의 결과다.

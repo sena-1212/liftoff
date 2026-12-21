@@ -51,7 +51,7 @@ export function AppFrame({ me, title, titleRef, titleDescribedBy, children }: Ap
             <Link
               to="/"
               aria-current={
-                pathname === '/' ? 'page' : pathname.startsWith('/apps/') ? 'true' : undefined
+                pathname === '/' ? 'page' : /^\/apps?\//.test(pathname) ? 'true' : undefined
               }
             >
               Apps

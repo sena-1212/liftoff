@@ -73,6 +73,10 @@ func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (deploy.B
 		if decodeErr != nil {
 			return deploy.BuildResult{}, err
 		}
+		var failure *deploy.Failure
+		if errors.As(err, &failure) {
+			failure.Code, failure.Detail = result.Code, result.Detail
+		}
 		return result, err
 	}
 	if decodeErr != nil || result.Image == "" {
@@ -87,7 +91,7 @@ func (e *Executor) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	var failure *deploy.Failure
 	var result protocol.StartResult
 	if errors.As(err, &failure) && json.Unmarshal(cmd.Result, &result) == nil {
-		failure.Permanent = result.ImageMissing
+		failure.Permanent, failure.Code = result.ImageMissing, result.Code
 	}
 	return err
 }
@@ -126,7 +130,7 @@ func (e *Executor) Switch(ctx context.Context, req deploy.SwitchRequest) error {
 		// 전환은 됐지만 이전 대상이 드레인 중일 수 있다. 성공으로 돌아가면 흐름이 이전 컨테이너를 바로 지우므로 확인에 맡긴다.
 		return fmt.Errorf("switch command %s: traffic is switched but the previous target may still be draining", cmd.ID)
 	case judgement.Verdict == deploy.SwitchFailed:
-		return &deploy.Failure{Reason: judgement.Reason, KeepContainer: judgement.KeepContainer}
+		return &deploy.Failure{Reason: judgement.Reason, Code: judgement.Code, Detail: judgement.Detail, KeepContainer: judgement.KeepContainer}
 	default:
 		return fmt.Errorf("switch command %s: %s", cmd.ID, judgement.Reason)
 	}
@@ -150,7 +154,15 @@ func JudgeObserved(cmd queue.Command, obs deploy.SwitchObservation, now time.Tim
 	if err != nil {
 		return deploy.Judgement{}, err
 	}
-	return deploy.JudgeSwitch(grant, obs, now), nil
+	j := deploy.JudgeSwitch(grant, obs, now)
+	if j.Code == deploy.HealthFailed {
+		var payload protocol.SwitchPayload
+		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+			return deploy.Judgement{}, err
+		}
+		j.Detail = &deploy.ReasonDetail{Port: payload.Port, Path: payload.HealthPath}
+	}
+	return j, nil
 }
 
 // grantOf는 허락받은 프록시 호출의 판정 기준과 허락 때 에이전트가 알려 준 값을 읽는다.

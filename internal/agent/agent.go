@@ -270,8 +270,8 @@ func (a *Agent) perform(ctx context.Context, cmd protocol.CommandMessage) (resul
 	case protocol.KindStart:
 		skipped, err = a.start(ctx, cmd)
 		var failure *deploy.Failure
-		if errors.As(err, &failure) && failure.Permanent {
-			result = protocol.StartResult{ImageMissing: true}
+		if errors.As(err, &failure) && (failure.Permanent || failure.Code != "") {
+			result = protocol.StartResult{ImageMissing: failure.Permanent, Code: failure.Code}
 		}
 	case protocol.KindRemove:
 		skipped, err = a.remove(ctx, cmd)
@@ -310,9 +310,19 @@ func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result 
 		// 서버는 허락한 명령을 시작한 것으로 보므로, 결과를 보내 유실 판정까지 기다리지 않게 한다.
 		return nil, false, deploy.Failf("not started: agent is stopping")
 	}
+	started := time.Now()
 	built, err := a.Builder.Build(ctx, req)
-	if err != nil && (req.CommitSHA != "" || built.CommitSHA == "") {
-		return nil, false, err
+	built.Timing = &deploy.BuildTiming{StartedAt: started, FinishedAt: time.Now()}
+	var failure *deploy.Failure
+	if errors.As(err, &failure) {
+		built.Code, built.Detail = failure.Code, failure.Detail
+	}
+	if err != nil {
+		if req.CommitSHA != "" || failure == nil {
+			built.CommitSHA = ""
+		}
+		// 서버가 취소한 빌드(롤백·일시 중지·삭제)는 돈 만큼 세고, 에이전트가 멈춰서 끝난 빌드는 Liftoff 쪽이라 세지 않는다.
+		built.Timing.Waived = (built.Code == "" || built.Code == deploy.Liftoff) && !errors.Is(context.Cause(ctx), errCommandCanceled)
 	}
 	return built, false, err
 }
@@ -832,7 +842,8 @@ func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, 
 	case execErr != nil:
 		req.Outcome, req.Reason = protocol.OutcomeUnknown, execErr.Error()
 	}
-	if result != nil && req.Outcome != protocol.OutcomeUnknown {
+	_, build := result.(deploy.BuildResult)
+	if result != nil && (build || req.Outcome != protocol.OutcomeUnknown) {
 		req.Result, _ = json.Marshal(result)
 	}
 	log.Info("command finished", "outcome", req.Outcome, "reason", req.Reason)

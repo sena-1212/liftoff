@@ -1,13 +1,14 @@
 set -e
 set -o pipefail
 export LC_ALL=C
-unset LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT
+unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 fail() {
     LIFTOFF_RESULT=failed
+    export LIFTOFF_FAILURE_CODE="${2:-}"
     LIFTOFF_FAILURE=$(printf '%s' "$1" | base64 -w 0)
     export LIFTOFF_RESULT LIFTOFF_FAILURE
 }
@@ -28,11 +29,16 @@ failure_output() {
     fi
 }
 
-# 표준 오류가 소켓이면 /dev/stderr를 다시 열 수 없으므로 이미 열린 설명자에 쓴다.
+# 빌드 원문은 로그로 보내지 않는다.
 run() {
     local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
+    local timeout_code="" failure_code=""
+    if [[ "$what" == "docker build" ]]; then
+        timeout_code=build_timeout
+        failure_code=build_failed
+    fi
     shift 3
-    if timeout --kill-after=5s "$limit" "$@" 2>&1 | tee >(cat >&2) | tail -c 2001 > "$work/output"; then
+    if timeout --kill-after=5s "$limit" "$@" 2>&1 | tail -c 2001 > "$work/output"; then
         return 0
     else
         status=$?
@@ -46,9 +52,9 @@ run() {
     limit_us=$((10#${limit_us%%.*}${fraction:0:6}))
     # 137은 timeout의 강제 종료일 수도, 메모리 부족 등으로 먼저 죽은 것일 수도 있어 지난 시간으로 가린다.
     if [[ "$status" == 124 ]] || { [[ "$status" == 137 ]] && (( elapsed >= limit_us )); }; then
-        fail "$what timed out after $duration"
+        fail "$what timed out after $duration" "$timeout_code"
     else
-        fail "$what failed: $(failure_output)"
+        fail "$what failed: $(failure_output)" "$failure_code"
     fi
     return 1
 }
@@ -66,7 +72,7 @@ fetch_source() {
         --no-local --single-branch --no-recurse-submodules --origin origin --template= \
         --separate-git-dir "$work/git" --branch "$LIFTOFF_BRANCH" -- "$LIFTOFF_REPO_URL" "$work/src"; then
         if grep -Fq -- "Remote branch $LIFTOFF_BRANCH not found" "$work/output"; then
-            fail "branch \"$LIFTOFF_BRANCH\" not found on remote"
+            fail "branch \"$LIFTOFF_BRANCH\" not found on remote" branch_missing
         fi
         return 1
     fi
@@ -82,7 +88,7 @@ fetch_source() {
         fail "fetch repository timed out after 5m0s"
         return 1
     else
-        fail "branch \"$LIFTOFF_BRANCH\" not found on remote"
+        fail "branch \"$LIFTOFF_BRANCH\" not found on remote" branch_missing
         return 1
     fi
     local commit="${LIFTOFF_REQUEST_COMMIT:-$head}"
@@ -182,7 +188,7 @@ main() {
         check_link "$path" || return 0
     done
     if [[ ! -f "$work/src/Dockerfile" ]]; then
-        fail "Dockerfile not found at commit $LIFTOFF_COMMIT"
+        fail "Dockerfile not found at commit $LIFTOFF_COMMIT" dockerfile_missing
         return
     fi
 

@@ -90,7 +90,7 @@ func TestBuildWithoutDockerfileReportsCommit(t *testing.T) {
 
 	got, err := (&Builder{WorkDir: t.TempDir()}).Build(t.Context(), deploy.BuildRequest{RepoURL: repo, Branch: "main", AppName: "blog", DeploymentID: 1})
 	var failure *deploy.Failure
-	if !errors.As(err, &failure) || got.CommitSHA != sha || got.Image != "" {
+	if !errors.As(err, &failure) || failure.Code != deploy.DockerfileMissing || got.CommitSHA != sha || got.Image != "" {
 		t.Fatalf("build without Dockerfile = %+v, %v; want failure with commit %s", got, err, sha)
 	}
 }
@@ -168,7 +168,7 @@ esac`})
 				RepoURL: work, Branch: "main", CommitSHA: sha, AppName: "blog", AppID: id, DeploymentID: 1,
 			})
 			if err != nil || got.Image != "sha256:test" || got.CommitSHA != sha {
-				t.Fatalf("Build() = %q, %v", got, err)
+				t.Fatalf("Build() = %+v, %v", got, err)
 			}
 			data, err := os.ReadFile(argsPath)
 			if err != nil {
@@ -223,13 +223,13 @@ esac`})
 			})
 			if tc.wantErr == "" {
 				if err != nil || got.Image != tc.want || got.CommitSHA != sha {
-					t.Fatalf("Build() = %q, %v; want %q", got, err, tc.want)
+					t.Fatalf("Build() = %+v, %v; want %q", got, err, tc.want)
 				}
 				return
 			}
 			var failure *deploy.Failure
 			if err == nil || errors.As(err, &failure) || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("Build() = %q, %v; want an error with %q that is not a build failure", got, err, tc.wantErr)
+				t.Fatalf("Build() = %+v, %v; want an error with %q that is not a build failure", got, err, tc.wantErr)
 			}
 		})
 	}
@@ -281,4 +281,15 @@ func git(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func TestBuildFailureDetail(t *testing.T) {
+	isolateGit(t)
+	repo, sha := dockerfileRepo(t)
+	stubCommands(t, map[string]string{"docker": "echo 'syntax error 123456789012.dkr.ecr.us-east-1.amazonaws.com AKIAAAAAAAAAAAAAAAAA 123456789012'; exit 1"})
+	_, err := (&Builder{WorkDir: t.TempDir()}).Build(t.Context(), deploy.BuildRequest{RepoURL: repo, Branch: "main", CommitSHA: sha})
+	var f *deploy.Failure
+	if !errors.As(err, &f) || f.Code != deploy.BuildFailed || f.Detail == nil || f.Detail.Output != "syntax error [registry] [redacted] [redacted]" || strings.Contains(f.Reason, "123456789012") {
+		t.Fatalf("build failure = %+v", f)
+	}
 }

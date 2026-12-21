@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,21 +95,23 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 		if err != nil {
 			return result, b.failure(ctx, req, "could not read CodeBuild status for 10 minutes", err)
 		}
-		if tracker != nil {
-			if err := tracker.Record(ctx, ""); err != nil {
-				return result, errors.New("could not record build completion")
-			}
-		}
 		if queueExpired(build) {
+			if tracker != nil {
+				if err := tracker.Record(ctx, ""); err != nil {
+					return result, err
+				}
+			}
 			b.log.Info("CodeBuild queue timed out; starting again", "deployment_id", req.DeploymentID, "build_id", id)
 			continue
 		}
 		result, err = b.readResult(build, req)
+		result.Timing = buildTiming(build, err)
 		if err != nil {
 			return result, err
 		}
 		digest, err := b.imageDigest(ctx, repo, tag)
 		if err != nil {
+			result.Timing.Waived = true
 			return result, b.failure(ctx, req, "could not read ECR image digest", err)
 		}
 		result.Image = image + "@" + digest
@@ -132,7 +133,7 @@ func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.
 		"version": 0.2,
 		"env": map[string]any{
 			"shell":              "bash",
-			"exported-variables": []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_RESULT"},
+			"exported-variables": []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"},
 		},
 		"phases": map[string]any{"build": map[string]any{"commands": []string{buildScript}}},
 	})
@@ -318,9 +319,6 @@ func queueExpired(build cb.Build) bool {
 	})
 }
 
-// 사용자가 빌드 실패의 원인을 알 수 있게 레지스트리 호스트, 계정 번호, AWS 키 ID만 가린다.
-var awsKeyID = regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)
-
 func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	values := map[string]string{}
 	for _, v := range build.ExportedEnvironmentVariables {
@@ -338,14 +336,22 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 			}
 		case "failed":
 			if reason, err := base64.StdEncoding.DecodeString(values["LIFTOFF_FAILURE"]); err == nil && len(reason) > 0 && len(reason) <= 2200 {
-				b.log.Warn("CodeBuild script failed", "deployment_id", req.DeploymentID, "build_id", aws.ToString(build.Id), "reason", string(reason))
-				text := strings.ReplaceAll(strings.ToValidUTF8(string(reason), ""), b.registry.host, "[registry]")
-				text = strings.ReplaceAll(text, b.registry.account, "[redacted]")
-				return result, deploy.Failf("%s", awsKeyID.ReplaceAllString(text, "[redacted]"))
+				text := deploy.Redact(strings.ReplaceAll(string(reason), b.registry.host, "[registry]"))
+				b.log.Warn("CodeBuild script failed", "deployment_id", req.DeploymentID)
+				f := deploy.Failf("%s", text)
+				switch code := deploy.ReasonCode(values["LIFTOFF_FAILURE_CODE"]); code {
+				case deploy.BuildFailed:
+					return result, deploy.BuildError(strings.TrimPrefix(text, "docker build failed: "))
+				case deploy.BuildTimeout:
+					f.Code, f.Detail = code, &deploy.ReasonDetail{TimeoutSeconds: int(b.timeout.Seconds())}
+				case deploy.BranchMissing, deploy.DockerfileMissing:
+					f.Code = code
+				}
+				return result, f
 			}
 		}
 	}
-	b.log.Warn("CodeBuild did not return a build result", "deployment_id", req.DeploymentID, "build_id", aws.ToString(build.Id), "phases", build.Phases)
+	b.log.Warn("CodeBuild did not return a build result", "deployment_id", req.DeploymentID, "build_id", aws.ToString(build.Id))
 	phase, status := aws.ToString(build.CurrentPhase), build.BuildStatus
 	for i := len(build.Phases) - 1; i >= 0; i-- {
 		p := build.Phases[i]
@@ -371,16 +377,54 @@ func (b *Builder) StopBuild(ctx context.Context, id string) error {
 	return err
 }
 
-func (b *Builder) BuildFinished(ctx context.Context, id string) (bool, error) {
+func (b *Builder) BuildFinished(ctx context.Context, id string) (bool, *deploy.BuildTiming, error) {
 	out, err := b.builds.BatchGetBuilds(ctx, &codebuild.BatchGetBuildsInput{Ids: []string{id}})
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if out != nil && slices.Contains(out.BuildsNotFound, id) {
-		return true, nil
+		return true, nil, nil
 	}
 	if out == nil || len(out.Builds) != 1 || aws.ToString(out.Builds[0].Id) != id {
-		return false, errors.New("BatchGetBuilds returned no matching build")
+		return false, nil, errors.New("BatchGetBuilds returned no matching build")
 	}
-	return out.Builds[0].BuildComplete, nil
+	build := out.Builds[0]
+	if !build.BuildComplete {
+		return false, nil, nil
+	}
+	var failure error
+	if build.BuildStatus != cb.StatusTypeStopped {
+		_, failure = b.readResult(build, deploy.BuildRequest{})
+	}
+	return true, buildTiming(build, failure), nil
+}
+
+// QUEUED 시간은 사용자가 실행한 빌드에 들지 않는다. 서비스 시작 시각은 대기 전일 수도 있다.
+func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
+	t := &deploy.BuildTiming{StartedAt: aws.ToTime(build.StartTime), FinishedAt: aws.ToTime(build.EndTime)}
+	var failure *deploy.Failure
+	t.Waived = err != nil && (!errors.As(err, &failure) || failure.Code == "" || failure.Code == deploy.Liftoff)
+	for _, p := range build.Phases {
+		if p.PhaseType != cb.BuildPhaseTypeQueued {
+			continue
+		}
+		if p.StartTime != nil && p.EndTime != nil {
+			if t.StartedAt.IsZero() || p.EndTime.Before(*p.StartTime) {
+				t.Waived = true
+				continue
+			}
+			start := *p.StartTime
+			if t.StartedAt.After(start) {
+				start = t.StartedAt
+			}
+			if p.EndTime.After(start) {
+				t.StartedAt = t.StartedAt.Add(p.EndTime.Sub(start))
+			}
+		} else if p.DurationInSeconds != nil && !t.StartedAt.IsZero() {
+			t.StartedAt = t.StartedAt.Add(time.Duration(*p.DurationInSeconds) * time.Second)
+		} else {
+			t.Waived = true
+		}
+	}
+	return t
 }

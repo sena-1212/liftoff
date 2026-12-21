@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
 // Kind는 배포 기록의 종류다.
@@ -37,7 +38,11 @@ const (
 
 // Deployment는 배포 기록 한 건이다.
 type Deployment struct {
+	CommitMessage string
+	ReasonCode    deploy.ReasonCode
+	ReasonDetail  *deploy.ReasonDetail
 	ID            int64
+	Origin        *string
 	AppID         int64
 	CommitSHA     string
 	Kind          Kind
@@ -53,12 +58,12 @@ type Deployment struct {
 	FinishedAt         *time.Time
 }
 
-const deploymentColumns = `id, app_id, commit_sha, kind, status, delivery_id,
+const deploymentColumns = `id, origin, app_id, commit_sha, coalesce(commit_message,''), kind, status, delivery_id, coalesce(reason_code,''),reason_detail,
 	failure_stage, failure_reason, waiting_reason, source_deployment_id, created_at, started_at, finished_at`
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
-	err := row.Scan(&d.ID, &d.AppID, &d.CommitSHA, &d.Kind, &d.Status, &d.DeliveryID,
+	err := row.Scan(&d.ID, &d.Origin, &d.AppID, &d.CommitSHA, &d.CommitMessage, &d.Kind, &d.Status, &d.DeliveryID, &d.ReasonCode, &d.ReasonDetail,
 		&d.FailureStage, &d.FailureReason, &d.WaitingReason, &d.SourceDeploymentID, &d.CreatedAt, &d.StartedAt, &d.FinishedAt)
 	return d, err
 }
@@ -76,7 +81,7 @@ type Push struct {
 // 건너뜀으로 바꾼다. 이 셋은 앱마다 가장 나중에 대기로 들어온 하나만 남는다. 롤백은 따로 다룬다.
 func (s *Store) SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appID int64) error {
 	_, err := tx.Exec(ctx, `
-		UPDATE deployments SET status = 'skipped', finished_at = coalesce($2::timestamptz, now()), waiting_reason = NULL
+		UPDATE deployments SET status = 'skipped', reason_code = 'superseded', finished_at = coalesce($2::timestamptz, now()), waiting_reason = NULL
 		WHERE app_id = $1 AND kind IN ('auto', 'deploy_latest', 'redeploy') AND status = 'queued'`, appID, s.Now())
 	return err
 }
@@ -144,15 +149,15 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 		var row pgx.Row
 		if app.TakenDown {
 			row = tx.QueryRow(ctx, `
-				INSERT INTO deployments (app_id, commit_sha, kind, status, delivery_id, finished_at, failure_reason)
-				VALUES ($1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), $5)
+				INSERT INTO deployments (origin, app_id, commit_sha, kind, status, delivery_id, finished_at, failure_reason, reason_code)
+				VALUES ('push', $1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), $5, 'taken_down')
 				RETURNING `+deploymentColumns,
 				app.ID, push.CommitSHA, push.DeliveryID, s.Now(), TakenDownSkipReason)
 		} else if app.Paused {
 			// 멈춘 동안의 push는 빌드하지 않는다. 재개 때 고를 수 있게 표시해 둔다.
 			row = tx.QueryRow(ctx, `
-				INSERT INTO deployments (app_id, commit_sha, kind, status, delivery_id, finished_at, held_by_pause)
-				VALUES ($1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), true)
+				INSERT INTO deployments (origin, app_id, commit_sha, kind, status, delivery_id, finished_at, held_by_pause, reason_code)
+				VALUES ('push', $1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), true, 'auto_deploy_paused')
 				RETURNING `+deploymentColumns,
 				app.ID, push.CommitSHA, push.DeliveryID, s.Now())
 		} else {
@@ -161,8 +166,8 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 				return nil, err
 			}
 			row = tx.QueryRow(ctx, `
-				INSERT INTO deployments (app_id, commit_sha, kind, status, delivery_id)
-				VALUES ($1, $2, 'auto', 'queued', $3)
+				INSERT INTO deployments (origin, app_id, commit_sha, kind, status, delivery_id)
+				VALUES ('push', $1, $2, 'auto', 'queued', $3)
 				RETURNING `+deploymentColumns,
 				app.ID, push.CommitSHA, push.DeliveryID)
 		}

@@ -49,6 +49,11 @@ export const routes: RouteObject[] = [
         lazy: async () => ({ Component: (await loadNewApp()).NewApp }),
       },
       {
+        // `/apps/new`와 겹치지 않아야 `new`라는 앱도 열 수 있다.
+        path: '/app/:name',
+        lazy: async () => ({ Component: (await import('./screens/AppDetail')).AppDetail }),
+      },
+      {
         path: '/admin/users',
         // 관리자만 쓰므로 따로 받는다.
         lazy: async () => ({ Component: (await import('./screens/Users')).Users }),

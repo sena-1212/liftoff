@@ -121,7 +121,7 @@ func newAccessFixture(t *testing.T) *accessFixture {
 				fmt.Fprint(w, `{"commit":{"sha":"newer"}}`)
 				return
 			}
-			fmt.Fprint(w, `{"commit":{"sha":"latest"}}`)
+			fmt.Fprint(w, `{"commit":{"sha":"latest","commit":{"message":"latest title\nbody"}}}`)
 		default:
 			t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
 		}
@@ -378,7 +378,7 @@ func TestBeforeBuildRedeploy(t *testing.T) {
 			}
 			return *p, d, nil
 		}
-		job, err := q.StartChecked(ctx, *turn, p.DeploymentID, d.SHA)
+		job, err := q.StartChecked(ctx, *turn, p.DeploymentID, d.SHA, d.Message)
 		if err != nil || job == nil {
 			t.Fatalf("start: %v, %v", job, err)
 		}
@@ -438,6 +438,15 @@ func TestBeforeBuildRedeploy(t *testing.T) {
 			t.Fatal(err)
 		}
 		return d.Failure
+	}
+	records, err := fx.st.ListDeployments(ctx, first.AppID, 0, 3)
+	if err != nil || len(records) != 3 {
+		t.Fatalf("deployments = %+v, %v", records, err)
+	}
+	for _, record := range records {
+		if record.CommitMessage != "latest title" {
+			t.Fatalf("message = %q", record.CommitMessage)
+		}
 	}
 	lost := redeploy(pinned)
 	if _, d, job := check("remove"); job != nil || d.Failure == "" || d.Failure != failure(store.KindAuto, "remove") {

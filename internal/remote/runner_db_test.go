@@ -53,6 +53,7 @@ type fakeAgent struct {
 	restartUnknown bool
 	// loseSwitch가 참이면 전환을 허락받은 뒤 대상을 바꾸지 않고 결과를 unknown으로 알린다(전환 호출을 잃은 것).
 	loseSwitch bool
+	unhealthy  bool
 	// loseSwitchResult는 대상을 바꾼 뒤 전환 응답만 잃는다.
 	loseSwitchResult bool
 	drainTimeout     time.Duration
@@ -73,6 +74,14 @@ type fakeAgent struct {
 	gated []int64
 	// refused는 허락을 요청했지만 받지 못한 명령이다.
 	refused []queue.Command
+	// buildFailure가 있으면 빌드마다 불러, nil이 아닌 실패를 실제 에이전트처럼 코드·세부값과 함께 실패로 답한다.
+	buildFailure func(req deploy.BuildRequest) *deploy.Failure
+	// buildTiming이 있으면 빌드 결과에 그 실행 시각을 담는다(빌드 시간 세기).
+	buildTiming func() *deploy.BuildTiming
+	// startFailure가 있으면 컨테이너 시작을 그 실패로 답한다(실제 에이전트처럼 코드만 결과에 담는다).
+	startFailure *deploy.Failure
+	// proxyRejects가 있으면 프록시가 전환을 그 문구로 거절했다고 답한다. 준비 확인 실패가 아닌 프록시 오류다.
+	proxyRejects string
 }
 
 // set은 잠근 채로 fn을 불러 가짜 에이전트의 설정을 바꾼다. 시험이 에이전트가 도는 중에 동작을 바꿀 때 쓴다.
@@ -273,6 +282,9 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		if a.startFails || a.imageMissing {
 			outcome, reason = queue.OutcomeFailed, "start failed"
 			result = protocol.StartResult{ImageMissing: a.imageMissing}
+		} else if f := a.startFailure; f != nil {
+			outcome, reason = queue.OutcomeFailed, f.Reason
+			result = protocol.StartResult{Code: f.Code}
 		}
 		a.mu.Unlock()
 	case queue.CommandRetire:
@@ -313,7 +325,20 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		if req.CommitSHA == "" && req.AppName != "legacy" {
 			built.CommitSHA = fakeBranchHead
 		}
-		if req.AppName == "unbuildable" {
+		a.mu.Lock()
+		failWith, timing := a.buildFailure, a.buildTiming
+		a.mu.Unlock()
+		if timing != nil {
+			built.Timing = timing()
+		}
+		var failure *deploy.Failure
+		if failWith != nil {
+			failure = failWith(req)
+		}
+		if failure != nil {
+			outcome, reason = queue.OutcomeFailed, failure.Reason
+			built.Code, built.Detail = failure.Code, failure.Detail
+		} else if req.AppName == "unbuildable" {
 			outcome, reason = queue.OutcomeFailed, "docker build failed"
 		} else {
 			built.Image = "sha256:" + cmd.ID
@@ -326,9 +351,16 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		var req protocol.SwitchPayload
 		json.Unmarshal(cmd.Payload, &req)
 		a.mu.Lock()
-		if a.loseSwitch {
+		if a.loseSwitch || a.unhealthy {
 			a.mu.Unlock()
 			outcome, reason = queue.OutcomeUnknown, "switch call was not seen to finish"
+			break
+		}
+		if rejected := a.proxyRejects; rejected != "" && cmd.Kind == queue.CommandSwitch {
+			target := a.targets[req.AppName]
+			a.mu.Unlock()
+			result = protocol.SwitchResult{Call: deploy.CallRejected, Reason: rejected, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
+				TargetKnown: true, Target: target}
 			break
 		}
 		a.targets[req.AppName] = req.Container
@@ -361,12 +393,17 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		target := a.targets[req.AppName]
 		state, known := a.containers[req.InspectContainer]
 		targetKnown := !a.targetUnknown
+		unhealthy := a.unhealthy
 		call := a.removeCall
 		a.mu.Unlock()
 		if !targetKnown {
 			target = ""
 		}
 		res := protocol.ObserveResult{SwitchResult: protocol.SwitchResult{ProxyInstance: fakeProxy, TargetKnown: targetKnown, Target: target}}
+		if unhealthy && req.CallID != "" {
+			res.Call = deploy.CallRejected
+			res.Code = deploy.HealthFailed
+		}
 		if req.Handle == "remove-handle" {
 			// 정하지 않았으면 경로 삭제 exec가 결과 없이 끝난 것으로 답한다.
 			res.Call = cmp.Or(call, deploy.CallLost)
@@ -1089,4 +1126,52 @@ func (f *runnerFixture) expireUndelivered(app store.App, within time.Duration) {
 		return pending
 	})
 	f.clock.Advance(within + time.Microsecond)
+}
+
+func TestSettleHealthFailure(t *testing.T) {
+	f := startRunner(t, func(*Runner) {})
+	app := f.app("health")
+	f.agent.set(func(a *fakeAgent) { a.unhealthy = true })
+	id := f.push(app)
+	f.eventually("health rejection settled", func() bool { return f.deployment(id).Status == store.StatusFailed })
+	d := f.deployment(id)
+	if d.ReasonCode != deploy.HealthFailed || d.ReasonDetail == nil || d.ReasonDetail.Port != app.Port || d.ReasonDetail.Path != app.HealthPath {
+		t.Fatalf("settled failure = %+v", d)
+	}
+}
+
+func TestTwoRunnersMaintainAppWaitingForBuild(t *testing.T) {
+	f := startRunner(t, func(r *Runner) {})
+	ctx := t.Context()
+	app, owner, first := f.ownerApp()
+	f.eventually("serving", func() bool { return f.servingID(app) == first })
+	q := queue.New(f.st, "server-2")
+	stop, done := f.startServer(&Runner{Queue: q, RestartEnabled: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond, CheckInterval: f.checkInterval})
+	defer func() { stop(); <-done }()
+	f.agent.set(func(a *fakeAgent) { a.hold["busy"] = make(chan struct{}) })
+	defer f.agent.set(func(a *fakeAgent) { close(a.hold["busy"]); delete(a.hold, "busy") })
+	busy, err := f.st.CreateUserApp(ctx, store.UserApp{NewApp: store.NewApp{Name: "busy", Branch: "main", Port: 80}, OwnerID: owner, RepoID: 2, InstallationID: 2, FullName: "o/busy"}, "other", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.eventually("other build started", func() bool { return f.agent.building(busy.Last.ID) })
+	pending, _, err := q.RequestRedeploy(ctx, app.ID, first, queue.AppCondition{Name: app.Name, OwnerID: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.eventually("waiting for build slot", func() bool { return f.deployment(pending).ReasonCode == deploy.WaitBuildSlot })
+	name := deploy.ContainerName(app.Name, first)
+	f.agent.set(func(a *fakeAgent) { a.containers[name] = protocol.ContainerStopped })
+	f.eventually("serving container restarted", func() bool {
+		f.agent.mu.Lock()
+		defer f.agent.mu.Unlock()
+		return f.agent.containers[name] == protocol.ContainerRunning
+	})
+	if err := q.TakeDown(ctx, app.ID, "test", owner, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.waitState(app, store.AppDown)
+	if d := f.deployment(pending); d.Status != store.StatusSkipped || d.StartedAt != nil || d.ReasonCode != deploy.TakenDown {
+		t.Fatalf("waiting app = %+v", d)
+	}
 }
