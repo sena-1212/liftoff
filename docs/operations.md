@@ -69,7 +69,7 @@ AWS 빌드를 끌 때는 모든 서버에서 `LIFTOFF_BUILDER`를 비워 에이�
 ## 등록 브랜치의 최신 버전 배포
 같은 이름으로 다시 만든 앱에 옛 요청이 적용되지 않게 하려면 토큰 API `GET /apps/{name}`에서 받은 앱 `id`를 설정 변경·최신 배포·롤백·자동 배포 재개·다시 배포 요청에 `?id=42`처럼 붙인다(`POST /apps/blog/deployments?id=42`). 이름과 ID가 다르면 404 `app_not_found`이고, 생략하면 이름만으로 처리한다.
 
-웹훅 전달을 놓쳤다면 토큰 API `POST /apps/{name}/deployments`를 운영 토큰으로 호출한다. 빌드가 시작될 때의 브랜치 HEAD로 배포한다. 모든 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 설정해야 켜지고, 꺼도 이미 접수한 작업의 처리는 계속된다.
+웹훅 전달을 놓쳤다면 토큰 API `POST /apps/{name}/deployments`를 운영 토큰으로 호출한다. 빌드가 시작될 때의 브랜치 HEAD로 배포한다. 모든 서버에 `LIFTOFF_DEPLOY_LATEST_ENABLED=true`를 설정해야 켜지고, 꺼도 이미 접수한 작업의 처리는 계속된다. 사용자 화면의 "최신 커밋 배포"도 같은 설정을 따른다.
 
 배포가 실패했을 때 이력에 커밋 SHA가 있으면 그 기록을 다시 배포하고, 비어 있으면 최신 버전 배포를 다시 요청한다.
 
@@ -97,6 +97,25 @@ WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < n
 
 앞선 작업이 있으면 받아 대기시킨다. 대기는 push·최신 버전 배포와 함께 앱마다 하나이고, 가장 나중 요청만 남고 앞의 대기는 건너뜀이 된다. 롤백이 끝나지 않았으면 `rollback_unfinished`로 거절한다. 자동 배포가 멈춘 앱에서도 실행되고 멈춤은 그대로다.
 
+## 사용자별 한도
+앱 수 `LIFTOFF_USER_APP_LIMIT`, 동시 빌드 수 `LIFTOFF_USER_BUILD_CONCURRENCY`, 한 달 빌드 시간(분) `LIFTOFF_USER_BUILD_MINUTES`는 모든 서버에 같은 양의 정수를 넣는다. 한 사용자만 다르게 하려면 `users` 행의 같은 이름 열(`app_limit`, `build_concurrency`, `monthly_build_minutes`)에 넣고, NULL로 되돌리면 서버 값을 따른다. 상한을 낮춰도 이미 만든 앱과 이미 시작한 빌드는 그대로다.
+
+```sql
+SELECT id, github_login FROM users WHERE github_login = '<GitHub 로그인>';
+UPDATE users SET build_concurrency = 3, monthly_build_minutes = 1000 WHERE id = <사용자 ID>;
+UPDATE users SET app_limit = NULL, build_concurrency = NULL, monthly_build_minutes = NULL WHERE id = <사용자 ID>;
+-- 이번 달(한국 시간) 사용량과, 아직 끝나지 않은 빌드가 쥔 자리
+SELECT sum(d.build_minutes) FROM apps a JOIN deployments d ON d.app_id = a.id
+WHERE a.owner_id = <사용자 ID> AND d.build_charge = 'charged'
+  AND d.build_charged_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul';
+SELECT d.id, a.name, d.status, d.build_started_at, d.external_build_id FROM apps a JOIN deployments d ON d.app_id = a.id
+WHERE a.owner_id = <사용자 ID> AND d.build_started_at IS NOT NULL AND d.build_finished_at IS NULL;
+```
+
+한도를 처음 들이는 출시(마이그레이션 `0021`)는 새 서버가 시작할 때 마이그레이션을 적용하고, 서버를 모두 바꾼 뒤 에이전트를 바꾼다. 서버를 바꾸는 동안 옛 서버가 만든 배포 기록은 출처가 비어 있어 한도에 세지도 막지도 않는다. 에이전트를 바꾸기 전에는 에이전트가 빌드한 배포의 실패가 이유 없이 "Liftoff 서버 문제"로 보이고 빌드 시간에 들지 않는다.
+
+되돌릴 때는 `0021`의 Down을 돌리지 않고 이전 이미지로만 되돌린다. 새 열은 NULL을 허용해 이전 서버가 그대로 쓰며, 그동안은 한도를 보지 않는다. 쌓인 사용량은 남아 다시 올리면 그대로 이어진다. Down은 사용량과 사용자별 한도를 지운다.
+
 ## GitHub 로그인
 로그인과 저장소 연결에 필요한 설정에는 GitHub App 개인 키와 웹훅 비밀값도 포함된다. 하나라도 없거나 형식이 틀리면 서버가 시작하지 않는다. 모든 서버 인스턴스에 같은 값을 넣는다.
 
@@ -116,8 +135,6 @@ WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < n
 
 ### 사용자 앱 배포 설정
 GitHub App에서 만든 RSA 개인 키의 PEM 전체를 base64 한 줄로 인코딩해 `LIFTOFF_GITHUB_APP_PRIVATE_KEY`에 넣는다. Webhook secret은 새로 만들어 GitHub App과 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET`에 같은 값을 넣는다. 저장소별 웹훅과 비밀값을 나누어 한쪽의 서명으로 다른 쪽에 요청할 수 없게 한다.
-
-사용자 한 명이 만들 수 있는 앱 수 `LIFTOFF_USER_APP_LIMIT`을 바꿀 때는 모든 서버에 같은 양의 정수를 넣는다. 상한을 낮춰도 이미 만든 앱은 유지된다.
 
 ### 웹훅 비밀값 교체
 서버는 웹훅 서명을 현재 비밀값으로 확인하고, 맞지 않으면 이전 비밀값 하나로 다시 확인한다. 이전 비밀값은 저장소별 웹훅이 `LIFTOFF_WEBHOOK_SECRET_PREVIOUS`, GitHub App 웹훅이 `LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS`다. 비워 두면 쓰지 않는다. 값이 있는데 앞뒤 공백이나 제어 문자가 있으면 서버가 시작하지 않는다.
