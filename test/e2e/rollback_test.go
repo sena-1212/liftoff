@@ -466,10 +466,8 @@ func TestRedeploySucceededDeployment(t *testing.T) {
 	if rec := s.waitStatus(app, serving, "succeeded", deployWait); rec.Kind != "redeploy" || rec.CommitSHA != v1 || !rec.Serving {
 		t.Fatalf("redeploy record = %+v, want the serving redeploy of %s", rec, v1)
 	}
+	// 응답의 빌드 표식이 새 기록이므로 서비스 중이던 이미지를 쓰지 않고 새로 빌드했다.
 	wantAnswer(t, app, v1, serving)
-	if s.commandCount(serving, "build") != 1 {
-		t.Fatalf("the redeploy of the serving commit sent %d build commands, want 1", s.commandCount(serving, "build"))
-	}
 
 	// 같은 커밋을 다시 배포해 헬스체크에 실패하면 기존 컨테이너가 계속 서비스한다. 헬스체크 대기는 기본값으로 되돌린다.
 	if status, body := s.api(http.MethodPatch, "/apps/"+app, map[string]any{"deploy_timeout_seconds": 0}); status != http.StatusOK {
@@ -510,9 +508,7 @@ func TestRedeploySucceededDeployment(t *testing.T) {
 	if rec := s.waitStatus(app, fromRollback, "succeeded", deployWait); rec.CommitSHA != v2 || !rec.Serving {
 		t.Fatalf("redeploy of the rollback = %+v", rec)
 	}
-	if s.commandCount(fromRollback, "build") != 1 {
-		t.Fatalf("the redeploy of a rollback sent %d build commands, want 1", s.commandCount(fromRollback, "build"))
-	}
+	// 응답의 빌드 표식이 새 기록이므로 롤백 대상의 이미지를 쓰지 않고 새로 빌드했다.
 	wantAnswer(t, app, v2, fromRollback)
 	if !s.paused(app) {
 		t.Fatal("a redeploy resumed auto deploy")

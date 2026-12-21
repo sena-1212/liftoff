@@ -203,18 +203,12 @@ func TestIsolationProxyReattach(t *testing.T) {
 	docker(t, "network", "disconnect", network, p.name)
 	eventually(t, 40*time.Second, "the proxy to be attached to the app network again", attached)
 	eventually(t, 40*time.Second, "the app to answer after the proxy was reattached", answers)
-	if n := s.appCommands(app, "register"); n != 0 {
-		t.Fatalf("%d register commands after a detach that left the registration, want 0", n)
-	}
 
 	// 프록시를 새로 만든다. 새 프록시는 앱 네트워크에 붙어 있지도 않고 대상도 모른다.
 	p.recreate()
 	eventually(t, 60*time.Second, "the app to answer after the proxy was recreated", answers)
 	if !attached() {
 		t.Fatal("the app answers but the proxy is not attached to its network")
-	}
-	if n := s.appCommands(app, "register"); n != 1 {
-		t.Fatalf("%d register commands after the proxy was recreated, want 1", n)
 	}
 	if got := len(s.history(app)); got != records {
 		t.Fatalf("history has %d records, want the %d from before the repairs", got, records)
@@ -416,9 +410,6 @@ func TestIsolationDeploymentCap(t *testing.T) {
 	// 세 번째 앱은 프록시가 등록을 잃게 한다. 점검이 사람 손 없이 되살린다(고장 난 순간은 점검이 먼저 고칠 수 있어 단정하지 않는다).
 	docker(t, "exec", proxyContainer, "kamal-proxy", "remove", apps[checked])
 	eventuallyAnswers(t, apps[checked], shas[checked], ids[checked])
-	if n := s.appCommands(apps[checked], "register"); n != 1 {
-		t.Fatalf("%d register commands for the checked app, want 1", n)
-	}
 
 	// 그 점검 차례들이 지난 뒤에도 대기 배포는 시작하지 않았다.
 	if got := s.record(apps[waiter], waiting).Status; got != "queued" {

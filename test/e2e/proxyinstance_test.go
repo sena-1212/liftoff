@@ -46,11 +46,7 @@ func TestProxyFactsCallRecordsTheProxyItRanIn(t *testing.T) {
 	if err := driver.StartSwitch(ctx, handle); err != nil {
 		t.Fatal(err)
 	}
-	f.waitExecDone(handle)
-	obs, err := driver.Observe(ctx, callID, handle, f.service)
-	if err != nil {
-		t.Fatal(err)
-	}
+	obs := waitCallDone(t, ctx, driver, callID, handle, f.service)
 	if obs.Call != deploy.CallSucceeded || !slices.Equal(obs.Targets, []string{a}) || obs.CallProxy != before || obs.ProxyInstance != before {
 		t.Fatalf("observation = %+v, want a succeeded call that ran in proxy %s", obs, before)
 	}

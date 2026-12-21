@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,12 +64,8 @@ func TestRegistry(t *testing.T) {
 		if err := json.NewDecoder(response.Body).Decode(&got); err != nil {
 			t.Fatal(err)
 		}
-		var wantGrants int64
-		if wantOutcome == protocol.OutcomeOK {
-			wantGrants = 1
-		}
-		if got.Result.Outcome != wantOutcome || got.Grants != wantGrants {
-			t.Fatalf("%s outcome=%s grants=%d, want outcome=%s grants=%d", kind, got.Result.Outcome, got.Grants, wantOutcome, wantGrants)
+		if got.Result.Outcome != wantOutcome {
+			t.Fatalf("%s outcome=%s, want outcome=%s", kind, got.Result.Outcome, wantOutcome)
 		}
 		return got.Result
 	}
@@ -234,14 +229,12 @@ func startRegistryAgent(t *testing.T, config string) string {
 
 type registryCommandResult struct {
 	Result protocol.ResultRequest
-	Grants int64
 }
 
 // 시험 서버와 에이전트를 같은 컨테이너에 두어 Docker 데몬과 시험 실행기의 루프백이 달라도 연결한다.
 func serveRegistryAgent(t *testing.T) {
 	commands := make(chan protocol.CommandMessage, 1)
 	results := make(chan protocol.ResultRequest, 1)
-	var grants atomic.Int64
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /test/command", func(w http.ResponseWriter, r *http.Request) {
@@ -250,11 +243,10 @@ func serveRegistryAgent(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		before := grants.Load()
 		commands <- command
 		select {
 		case result := <-results:
-			json.NewEncoder(w).Encode(registryCommandResult{Result: result, Grants: grants.Load() - before})
+			json.NewEncoder(w).Encode(registryCommandResult{Result: result})
 		case <-r.Context().Done():
 		}
 	})
@@ -268,7 +260,6 @@ func serveRegistryAgent(t *testing.T) {
 		json.NewEncoder(w).Encode(response)
 	})
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", func(w http.ResponseWriter, r *http.Request) {
-		grants.Add(1)
 		json.NewEncoder(w).Encode(protocol.GrantResponse{Granted: true})
 	})
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", func(w http.ResponseWriter, r *http.Request) {

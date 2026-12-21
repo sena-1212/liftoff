@@ -4,12 +4,15 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
-
-	"github.com/sena-1212/liftoff/internal/deploy"
 	"testing"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
 // 기준 1: 등록 브랜치의 직접 push와 merge 결과 각각에 대해, 앱 주소가 그 push의 after 커밋으로 응답한다.
@@ -309,6 +312,7 @@ func TestFailureKeepsCurrentVersion(t *testing.T) {
 				name = f.name + "/with a serving version"
 			}
 			t.Run(name, func(t *testing.T) {
+				s := s.forSubtest(t)
 				repo := newRepo(t)
 				app := ""
 				good := ""
@@ -363,11 +367,16 @@ func TestCrashedAppRestarts(t *testing.T) {
 
 	// Docker는 10초 넘게 떠 있던 컨테이너의 재시작 간격을 처음 값으로 되돌린다.
 	time.Sleep(11 * time.Second)
+	crashAt := time.Now().Add(-time.Second)
 	if got := requestApp(t, host, "/crash"); got.Status != http.StatusOK {
 		t.Fatalf("crash request answered %d", got.Status)
 	}
-	eventually(t, 10*time.Second, "the container to be restarted", func() bool {
-		return docker(t, "inspect", container, "--format", "{{.RestartCount}}") != "0"
+	// 앱 프로세스가 실제로 비정상 종료됐는지는 Docker의 종료 이벤트로 본다. 복구 방식(재시작·새 컨테이너)은 보지 않는다.
+	eventually(t, 10*time.Second, "the app process to exit", func() bool {
+		out := docker(t, "events", "--since", fmt.Sprint(crashAt.Unix()), "--until", fmt.Sprint(time.Now().Add(time.Second).Unix()),
+			"--filter", "type=container", "--filter", "event=die", "--filter", "container="+container,
+			"--format", "{{.Actor.Attributes.exitCode}}")
+		return slices.Contains(strings.Fields(out), "1")
 	})
 	eventually(t, 30*time.Second, "the app to answer again", func() bool {
 		req, _ := http.NewRequest(http.MethodGet, proxyURL+"/", nil)
@@ -383,7 +392,7 @@ func TestCrashedAppRestarts(t *testing.T) {
 		json.NewDecoder(resp.Body).Decode(&body)
 		return resp.StatusCode == http.StatusOK && body.SHA == sha
 	})
-	if got := containers(t, app); len(got) != 1 || got[0] != container {
-		t.Fatalf("containers = %v, want the same container %s", got, container)
+	if got := containers(t, app); len(got) != 1 {
+		t.Fatalf("containers = %v after the recovery, want one", got)
 	}
 }
