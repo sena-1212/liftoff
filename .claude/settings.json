@@ -11,7 +11,8 @@
       "Bash(gh api *merge*)",
       "Edit(/.claude/hooks/**)",
       "Edit(/.claude/settings*.json)",
-      "Edit(/scripts/check.sh)"
+      "Edit(/scripts/check.sh)",
+      "Bash(git stash clear*)"
     ]
   },
   "hooks": {
