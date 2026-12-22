@@ -26,7 +26,7 @@ CI와 문서
 - `Makefile` — `web-dev`, `web-check`
 - `docs/operations.md` — GitHub App 만들기, 로그인 설정, 로컬에서 화면 띄우기
 - `docs/design.md` — 화면과 API를 한 주소에 둔다는 결정
-- `plan/user-onboarding-1-signup-approval.md`, `units/user-onboarding.md`
+- `plan/user-onboarding-1-signup-approval.md`, `intent/user-onboarding.md`
 
 ## 작업 순서
 - [x] 1. **사용자와 세션 저장.**
@@ -75,7 +75,7 @@ CI와 문서
   - GitHub 계정은 관리자용과 일반 사용자용 두 개가 필요하다. 브라우저 프로필을 나눠 동시에 로그인한다.
   - 브라우저에서 가입 → 대기 → 승인 → 첫 화면 → 승인 취소 → 로그아웃을 확인한다.
   - 새 컨텍스트에서 코드 리뷰를 받고, PR은 초안으로 올려 머지는 사용자가 정한다.
-  - 파일: `plan/user-onboarding-1-signup-approval.md`, `units/user-onboarding.md`
+  - 파일: `plan/user-onboarding-1-signup-approval.md`, `intent/user-onboarding.md`
   - 확인: `check-spec`, PR CI
 
 ## 테스트

@@ -18,7 +18,7 @@ e2e
 - `test/e2e/appstatus_test.go`
 
 문서
-- `units/deploy-history.md`, `plan/deploy-history-1-list.md`
+- `intent/deploy-history.md`, `plan/deploy-history-1-list.md`
 
 ## 작업 순서
 - [x] 1. **배포 이력 조회(store).**
@@ -64,7 +64,7 @@ e2e
   - 파일: `plan/deploy-history-1-list.md`
   - 확인: `make test`, `make lint`, `make web-check`, 6의 `make e2e`, `check-spec`
 - [x] 8. **운영 확인(사용자 승인).** 서버·화면 출시 뒤 운영 주소에서 운영팀 계정으로 spec 검증 방법의 운영 확인을 하고 결과를 결정·메모에 남긴다. 끝나면 1단위를 `완료`로 바꾼다.
-  - 파일: `units/deploy-history.md`, `plan/deploy-history-1-list.md`
+  - 파일: `intent/deploy-history.md`, `plan/deploy-history-1-list.md`
   - 확인: 운영 확인 결과와 `check-spec` 통과
 
 ## 테스트

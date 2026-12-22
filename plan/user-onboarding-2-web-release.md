@@ -18,7 +18,7 @@ PR은 `liftoff-infra`와 `liftoff`에 하나씩이다. `liftoff-infra` 브랜치
 - `.github/workflows/main-ci.yml` — `publish-web` job
 - `.github/workflows/web-release.yml`(새 파일) — 공개와 되돌리기
 - `docs/operations.md`, `docs/design.md`
-- `plan/user-onboarding-2-web-release.md`, `units/user-onboarding.md`
+- `plan/user-onboarding-2-web-release.md`, `intent/user-onboarding.md`
 
 ## 작업 순서
 - [x] 1. **화면 주소 만들기.** Cloud Connector가 Tunnel 주소에서 함께 되는지 여기서 먼저 확인한다.
@@ -68,7 +68,7 @@ PR은 `liftoff-infra`와 `liftoff`에 하나씩이다. `liftoff-infra` 브랜치
   3. Cloud SQL → 서버 VM 순서로 켠다. 서버가 시작하면서 DB 마이그레이션 0012를 적용한다. 정상 동작을 확인하고 `liftoff-infra` PR을 머지한다.
   4. `web-release`로 새 커밋 공개 → `40abfcd`로 되돌리기 → 다시 공개. 없는 커밋은 실패하는지 본다.
   5. 아래 시험을 마치고 `production`·`previous` 이미지 태그를 옮긴 뒤, 켠 것을 다시 끄고 단위를 완료로 바꾼다.
-  - 파일: `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `plan/user-onboarding-2-web-release.md`, `units/user-onboarding.md`
+  - 파일: `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `plan/user-onboarding-2-web-release.md`, `intent/user-onboarding.md`
   - 확인: 아래 표 전체(`결정·메모`의 남은 확인 세 가지는 빼고), `check-spec`
 
 ## 테스트

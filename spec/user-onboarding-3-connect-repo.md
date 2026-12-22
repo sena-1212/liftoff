@@ -1,4 +1,4 @@
-상위: intent/user-onboarding.md, units/user-onboarding.md
+상위: intent/user-onboarding.md
 
 # user-onboarding-3-connect-repo
 

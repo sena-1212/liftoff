@@ -37,7 +37,7 @@ e2e
 - `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
 
 문서
-- `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-5-app-removal.md`
+- `docs/design.md`, `docs/operations.md`, `intent/user-onboarding.md`, `plan/user-onboarding-5-app-removal.md`
 
 `liftoff-infra`(별도 PR 둘)
 - `liftoff-infra/app-runtime/aws/server_access.tf` — 서버 역할에 `ecr:DeleteRepository`(첫 PR)
@@ -198,8 +198,8 @@ e2e
     3. 모든 서버와 에이전트가 새 이미지인지 확인한 뒤 `liftoff-infra` 둘째 PR과 apply로 `LIFTOFF_APP_REMOVAL_ENABLED=true`를 켠다.
     4. 화면을 공개한다(스위치보다 먼저 공개하면 그 사이 버튼이 404를 낸다).
     5. 운영 주소에서 운영팀 계정의 시험 앱으로 확인한다: 일시 중지 → 일시 중지한 동안 push → 재개(이전 커밋 응답) → 삭제 → 주소 404, 컨테이너 없음, ECR 저장소 없음.
-    6. 전체 시험과 운영 확인 뒤 `check-spec`을 돌리고, 통과하면 `units/user-onboarding.md`의 5단위를 `완료`로 바꾼다.
-  - 파일: `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-5-app-removal.md`, `liftoff-infra/app-runtime/aws/server_access.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/docs/`
+    6. 전체 시험과 운영 확인 뒤 `check-spec`을 돌리고, 통과하면 `intent/user-onboarding.md`의 5단위를 `완료`로 바꾼다.
+  - 파일: `docs/design.md`, `docs/operations.md`, `intent/user-onboarding.md`, `plan/user-onboarding-5-app-removal.md`, `liftoff-infra/app-runtime/aws/server_access.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/docs/`
   - 확인: `make test`, `make lint`, `make web-check`, `make e2e` 전체, 위의 운영 확인, `check-spec`
 
 ## 테스트

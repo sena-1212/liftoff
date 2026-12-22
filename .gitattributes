@@ -1,1 +1,3 @@
 .githooks/* text eol=lf
+.claude/hooks/*.sh text eol=lf
+scripts/check.sh text eol=lf

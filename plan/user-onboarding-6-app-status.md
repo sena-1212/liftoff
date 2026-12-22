@@ -29,7 +29,7 @@ e2e
 - `test/e2e/appstatus_test.go`(새 파일), `test/e2e/userapps_test.go`
 
 문서
-- `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-6-app-status.md`, `plan/queue-command-ack.md`
+- `docs/design.md`, `docs/operations.md`, `intent/user-onboarding.md`, `plan/user-onboarding-6-app-status.md`, `plan/queue-command-ack.md`
 
 기타
 - `.gitleaksignore`
@@ -100,7 +100,7 @@ e2e
   - 파일: `docs/design.md`, `docs/operations.md`
   - 확인: `make test`, `make lint`, `make web-check` 전체와 8의 `make e2e`, `check-spec`
 - [x] 10. **운영 확인(사용자 승인).** 출시 뒤 spec 검증 방법 38의 순서로 확인하고, 운영 DB를 켠 김에 `plan/queue-command-ack.md` A-4 쿼리를 돌려 0건이면 그 항목을 체크한다. 끝나면 `check-spec`을 다시 돌리고 통과하면 6단위를 `완료`로 바꾼다.
-  - 파일: `plan/user-onboarding-6-app-status.md`, `plan/queue-command-ack.md`, `units/user-onboarding.md`
+  - 파일: `plan/user-onboarding-6-app-status.md`, `plan/queue-command-ack.md`, `intent/user-onboarding.md`
   - 확인: 38의 순서 결과와 A-4 결과를 결정·메모에 남기고 `check-spec` 통과
 
 ## 테스트
