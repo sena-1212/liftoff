@@ -3306,6 +3306,7 @@ describe('배포 요청', () => {
     const before = openApp();
     const isBusy = () => {
       const shown = latestButton() as HTMLButtonElement | null;
+      expect(shown).not.toBeNull();
       return shown?.ariaDisabled === 'true' || shown?.disabled === true;
     };
     server.override.set(`POST /api/apps/my-app/deployments`, () => new Promise(() => undefined));
@@ -3942,16 +3943,21 @@ describe('배포 이력', () => {
   });
 
   test.each([
-    ['앱 목록을 읽지 못해도', () => server.fail('GET /api/apps', 500)],
-    ['고른 앱이 삭제됐어도', () => undefined],
-  ])('%s 앱 선택 상자는 기본 문구 대신 "앱"을 보인다', async (_, arrange) => {
+    [
+      '앱 목록을 읽지 못해도',
+      () => server.fail('GET /api/apps', 500),
+      () =>
+        waitFor(() =>
+          expect(server.requests.some((r) => r.startsWith('GET /api/apps'))).toBe(true),
+        ),
+    ],
+    ['고른 앱이 삭제됐어도', () => undefined, () => screen.findByText(/^앱 \d+개의 배포$/)],
+  ])('%s 앱 선택 상자는 기본 문구 대신 "앱"을 보인다', async (_, arrange, settled) => {
     many(1);
     arrange();
     open('/deployments?app=4242');
     const picker = await screen.findByRole('combobox', { name: /^앱/ });
-    await waitFor(() =>
-      expect(server.requests.some((r) => r.startsWith('GET /api/apps'))).toBe(true),
-    );
+    await settled();
     expect(picker.textContent).toBe('앱');
   });
 
