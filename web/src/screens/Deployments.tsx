@@ -1,17 +1,24 @@
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
-import { Selector } from '@astryxdesign/core/Selector';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { MouseEvent, ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
-import type { Apps, DeploymentFilter, DeploymentFilterStatus, HistoryDeployment, Me } from '../api';
+import type {
+  Apps,
+  DeploymentFilter,
+  DeploymentFilterStatus,
+  DeploymentStatus,
+  HistoryDeployment,
+  Me,
+} from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { BuildUsage } from '../components/BuildUsage';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
+import { Select } from '../components/Select';
 import { StatusText } from '../components/StatusText';
 import {
   commitSummary,
@@ -37,13 +44,21 @@ export function SignedIn({ children }: { children: (me: Me) => ReactNode }) {
   return me.data ? children(me.data) : <Loading />;
 }
 
-const STATUS_FILTER: Record<DeploymentFilterStatus, string> = {
-  in_progress: '진행 중',
-  succeeded: '성공',
-  failed: '실패',
-  skipped: '건너뜀',
-  canceled: '취소',
+const STATUS_FILTER: Record<
+  DeploymentFilterStatus,
+  { label: string; tone: (typeof STATUS)[DeploymentStatus]['tone'] }
+> = {
+  in_progress: { label: '진행 중', tone: 'waiting' },
+  succeeded: { label: '성공', tone: 'ok' },
+  failed: { label: '실패', tone: 'error' },
+  skipped: { label: '건너뜀', tone: 'off' },
+  canceled: { label: '취소', tone: 'off' },
 };
+
+/** 상태 선택지 앞의 색 점. 목록의 상태 표시와 같은 색이다. 톤이 없으면 빈 동그라미다. */
+function Dot({ tone }: { tone?: string }) {
+  return <span className={css.dot} data-tone={tone} aria-hidden="true" />;
+}
 const ALL = 'all';
 
 /** `/deployments`. 거른 조건은 주소의 `app`과 `status`다. */
@@ -80,11 +95,17 @@ function History({ me }: { me: Me }) {
     >
       <title>배포 이력 | Liftoff</title>
       <div className={css.filters}>
-        <Selector
+        <Select
           label="앱"
           isLabelHidden
-          size="sm"
+          width="100%"
+          // 주소의 앱이 목록에 없으면(목록을 읽지 못했거나 삭제된 앱) 기본 문구 대신 이것을 보인다.
           placeholder="앱"
+          startIcon={
+            <span className={css.filterIcon}>
+              <Icon name="app" />
+            </span>
+          }
           value={String(filter.app ?? ALL)}
           onChange={(value) => choose('app', value)}
           options={[
@@ -92,15 +113,19 @@ function History({ me }: { me: Me }) {
             ...(apps.data?.apps.map((app) => ({ value: String(app.id), label: app.name })) ?? []),
           ]}
         />
-        <Selector
+        <Select
           label="상태"
           isLabelHidden
-          size="sm"
+          width="100%"
           value={filter.status ?? ALL}
           onChange={(value) => choose('status', value)}
           options={[
-            { value: ALL, label: '상태 전체' },
-            ...Object.entries(STATUS_FILTER).map(([value, label]) => ({ value, label })),
+            { value: ALL, label: '상태 전체', icon: <Dot /> },
+            ...Object.entries(STATUS_FILTER).map(([value, { label, tone }]) => ({
+              value,
+              label,
+              icon: <Dot tone={tone} />,
+            })),
           ]}
         />
       </div>

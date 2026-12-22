@@ -2913,6 +2913,27 @@ describe('앱 화면', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe(path));
   });
 
+  test('앱을 읽는 동안 연 계정 메뉴는 앱을 받은 뒤에도 열려 있고 초점도 그대로다', async () => {
+    const target = app('my-app', 'haneul-dev/my-app');
+    server.apps = [target];
+    let reply = () => {};
+    server.override.set(
+      'GET /api/apps/my-app',
+      () =>
+        new Promise((resolve) => {
+          reply = () => resolve({ status: 200, body: { ...target, deploy_latest_enabled: true } });
+        }),
+    );
+    open('/app/my-app');
+    await click('계정 메뉴');
+    const logout = await screen.findByRole('menuitem', { name: '로그아웃' });
+    logout.focus();
+    reply();
+    await lastSection();
+    expect(screen.getByRole('menuitem', { name: '로그아웃' })).toBe(logout);
+    expect(document.activeElement).toBe(logout);
+  });
+
   test('서비스 중인 버전의 커밋 링크·메시지 첫 줄·시작 시각을 보인다', async () => {
     openApp({
       serving_version: {
@@ -2979,6 +3000,20 @@ describe('앱 화면', () => {
     const serving = await servingSection();
     expect(serving.getByText('서비스 상태를 확인하는 중')).toBeTruthy();
     expect(serving.getByRole('link', { name: /^3f9c1ab/ })).toBeTruthy();
+  });
+
+  test('이력 보기를 누르면 이 앱으로 거른 배포 이력으로 가고, 배포한 적 없는 앱에는 없다', async () => {
+    const router = open('/');
+    const target = app('my-app', 'haneul-dev/my-app', 'main', { last_deployment: deployment() });
+    const fresh = app('fresh', 'haneul-dev/fresh', 'main', { last_deployment: null });
+    server.apps = [target, fresh];
+    await act(() => router.navigate('/app/fresh'));
+    await lastSection();
+    expect(screen.queryByRole('link', { name: '이력 보기' })).toBeNull();
+    await act(() => router.navigate('/app/my-app'));
+    fireEvent.click(await screen.findByRole('link', { name: '이력 보기' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/deployments'));
+    expect(new URLSearchParams(router.state.location.search).get('app')).toBe(String(target.id));
   });
 
   test('마지막 배포는 결과와 이유 요약만 보이고, 누르면 그 배포의 상세로 간다', async () => {
@@ -3278,6 +3313,24 @@ describe('배포 요청', () => {
     await screen.findByText('배포를 요청했습니다.');
     expect(server.requests).toContain(`POST /api/apps/my-app/deployments?id=${id}`);
     await (await lastSection()).findByText('대기 중');
+  });
+
+  test('같은 이름으로 다시 만든 앱에는 앞 앱에 보낸 요청을 기다리는 표시가 남지 않는다', async () => {
+    vi.useFakeTimers();
+    const before = openApp();
+    const isBusy = () => {
+      const shown = latestButton() as HTMLButtonElement | null;
+      expect(shown).not.toBeNull();
+      return shown?.ariaDisabled === 'true' || shown?.disabled === true;
+    };
+    server.override.set(`POST /api/apps/my-app/deployments`, () => new Promise(() => undefined));
+    await click('최신 커밋 배포');
+    await waitFor(() => expect(isBusy()).toBe(true));
+    const again = app('my-app', 'haneul-dev/my-app');
+    expect(again.id).not.toBe(before.id);
+    server.apps = [again];
+    await advance(10_000);
+    await waitFor(() => expect(isBusy()).toBe(false));
   });
 
   test('다시 배포는 화면에 보인 마지막 배포의 ID로 요청한다', async () => {
@@ -3901,6 +3954,25 @@ describe('배포 이력', () => {
     many(1);
     open('/deployments?app=x&status=done');
     await screen.findByRole('link', { name: '변경 1' });
+  });
+
+  test.each([
+    [
+      '앱 목록을 읽지 못해도',
+      () => server.fail('GET /api/apps', 500),
+      () =>
+        waitFor(() =>
+          expect(server.requests.some((r) => r.startsWith('GET /api/apps'))).toBe(true),
+        ),
+    ],
+    ['고른 앱이 삭제됐어도', () => undefined, () => screen.findByText(/^앱 \d+개의 배포$/)],
+  ])('%s 앱 선택 상자는 기본 문구 대신 "앱"을 보인다', async (_, arrange, settled) => {
+    many(1);
+    arrange();
+    open('/deployments?app=4242');
+    const picker = await screen.findByRole('combobox', { name: /^앱/ });
+    await settled();
+    expect(picker.textContent).toBe('앱');
   });
 
   test('불러오지 못하면 다시 시도할 수 있고, 다시 읽지 못하면 보던 목록을 둔다', async () => {

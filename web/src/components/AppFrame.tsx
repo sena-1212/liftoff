@@ -25,7 +25,7 @@ interface AppFrameProps {
   above?: ReactNode;
   /** 제목 오른쪽에 붙는 상태. */
   beside?: ReactNode;
-  /** 제목 아래의 설명 한 줄. */
+  /** 제목 아래의 설명 한 줄. 글이 아닌 목록 등도 넣을 수 있다. */
   below?: ReactNode;
   /** 제목 줄의 오른쪽 끝. */
   aside?: ReactNode;
@@ -80,8 +80,14 @@ export function AppFrame({
               Apps
             </Link>
             <NavLink to="/deployments">Deployments</NavLink>
-            {me.admin && <NavLink to="/admin/users">Users</NavLink>}
-            {me.admin && <NavLink to="/admin/apps">User Apps</NavLink>}
+            {/* 관리자 메뉴는 내 메뉴 뒤에 선으로 나눠 둔다. */}
+            {me.admin && (
+              <>
+                <span className={css.divider} aria-hidden="true" />
+                <NavLink to="/admin/users">Users</NavLink>
+                <NavLink to="/admin/apps">User Apps</NavLink>
+              </>
+            )}
           </nav>
         )}
       </header>
@@ -94,7 +100,7 @@ export function AppFrame({
                 {heading}
                 {beside}
               </div>
-              {below && <p className={css.below}>{below}</p>}
+              {below && <div className={css.below}>{below}</div>}
             </div>
             {aside && <div className={css.aside}>{aside}</div>}
           </div>
