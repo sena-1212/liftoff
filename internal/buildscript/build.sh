@@ -1,3 +1,4 @@
+# 외부 빌더의 build 단계 스크립트 중 클라우드와 무관한 부분이다. 클라우드별 어댑터(buildscript.Build) 뒤에 붙어 실행된다.
 set -e
 set -o pipefail
 export LC_ALL=C
@@ -91,7 +92,7 @@ failure_output() {
     fi
 }
 
-# 명령을 제한 시간 안에서 실행한다. 빌드 원문은 작업 출력(CloudWatch)으로 내보내지 않는다.
+# 명령을 제한 시간 안에서 실행한다. 빌드 원문은 빌더의 작업 출력으로 내보내지 않는다.
 run() {
     local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
     local timeout_code="" failure_code="" outcome="" code="" shipped="" summary
@@ -234,14 +235,6 @@ check_link() {
     fi
 }
 
-# Git과 BuildKit의 원격 소스 요청도 자격 증명 주소에 닿지 않게 한다.
-credential_access() {
-    if ! iptables -w 5 "$1" OUTPUT -d 169.254.170.2 -j DROP; then
-        fail "could not change CodeBuild credential access"
-        return 1
-    fi
-}
-
 # 순간 오류를 넘기도록 세 번까지 시도한다.
 retry_login() {
     local delay
@@ -254,9 +247,8 @@ retry_login() {
 
 hub_login() {
     local hub_token
-    if ! hub_token=$(aws ssm get-parameter --name "$LIFTOFF_DOCKERHUB_TOKEN_PARAMETER" --with-decryption \
-        --query Parameter.Value --output text 2>/dev/null) || [[ -z "$hub_token" ]]; then
-        hub_error="Docker Hub 인증 실패: SSM에서 토큰을 읽지 못했습니다"
+    if ! hub_token=$(read_hub_token) || [[ -z "$hub_token" ]]; then
+        hub_error="Docker Hub 인증 실패: ${secret_store_name}에서 토큰을 읽지 못했습니다"
         return 1
     fi
     remember_login "$LIFTOFF_DOCKERHUB_USERNAME" "$hub_token"
@@ -267,19 +259,19 @@ hub_login() {
     fi
 }
 
-ecr_login() {
+registry_login() {
     local password
-    password=$(aws ecr get-login-password --region "$AWS_REGION" 2>/dev/null) || return 1
-    remember_login AWS "$password"
+    password=$(read_registry_password) || return 1
+    remember_login "$registry_user" "$password"
     printf '%s\n' "$password" |
-        "${docker_ecr[@]}" login --username AWS --password-stdin "$LIFTOFF_REGISTRY_HOST" >/dev/null 2>&1
+        "${docker_registry[@]}" login --username "$registry_user" --password-stdin "$LIFTOFF_REGISTRY_HOST" >/dev/null 2>&1
 }
 
 main() {
     # DOCKER-USER를 실제로 거칠 때만 내부 빌드를 허용한다.
     if ! iptables -w 5 -C FORWARD -j DOCKER-USER ||
        ! iptables -w 5 -I DOCKER-USER -d 169.254.169.254 -j DROP ||
-       ! iptables -w 5 -I DOCKER-USER -d 169.254.170.2 -j DROP ||
+       ! block_build_credentials ||
        ! iptables -w 5 -I INPUT -i docker0 -m conntrack --ctstate NEW -j DROP ||
        ! iptables -w 5 -I OUTPUT -d 169.254.169.254 -j DROP ||
        ! iptables -w 5 -I OUTPUT -p tcp --dport 2375 -m addrtype --dst-type LOCAL -j DROP; then
@@ -299,11 +291,11 @@ main() {
     fi
 
     credential_access -D || return 0
-    mkdir "$work/hub" "$work/ecr"
+    mkdir "$work/hub" "$work/registry"
     # buildx가 빌드 밖에서 사용자 저장소에 git을 실행하지 않게 한다.
     local -a docker_hub=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/hub" DOCKER_BUILDKIT=1
         BUILDX_GIT_INFO=false docker)
-    local -a docker_ecr=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/ecr" docker)
+    local -a docker_registry=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/registry" docker)
     local -a secrets=()
     local hub_error
     if ! retry_login hub_login; then
@@ -322,11 +314,11 @@ main() {
         "$work/src" || return 0
 
     credential_access -D || return 0
-    if ! retry_login ecr_login; then
-        fail "ECR authentication failed"
+    if ! retry_login registry_login; then
+        fail "$registry_name authentication failed"
         return
     fi
-    run 600s 10m0s "docker push" "${docker_ecr[@]}" push "$LIFTOFF_IMAGE" || return 0
+    run 600s 10m0s "docker push" "${docker_registry[@]}" push "$LIFTOFF_IMAGE" || return 0
     export LIFTOFF_RESULT=succeeded
 }
 main

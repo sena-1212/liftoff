@@ -1,4 +1,4 @@
-// liftoff-buildlog은 외부 빌더(지금은 CodeBuild) 안에서 빌드 스크립트(internal/awsbuild/build.sh)가 쓰는 빌드 로그
+// liftoff-buildlog은 외부 빌더(지금은 CodeBuild) 안에서 빌드 스크립트(internal/buildscript/build.sh)가 쓰는 빌드 로그
 // 처리기다. main-ci가 작은 컨테이너 이미지로 게시하고, 빌더가 pre_build에서 받아 내용 해시를 확인한 뒤 실행한다.
 // GitHub Actions runner·Buildkite agent처럼 처리기가 명령을 실행하고, 전송은 빌드마다 하나 뜨는 serve가 맡는다.
 //

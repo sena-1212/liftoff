@@ -20,18 +20,24 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	cb "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
 	"github.com/aws/smithy-go"
+	"github.com/sena-1212/liftoff/internal/buildscript"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/gitref"
 )
 
+// startAdapter·buildAdapter는 공통 빌드 스크립트(internal/buildscript)가 부르는 AWS 부분이다.
+var (
+	//go:embed start_adapter.sh
+	startAdapter string
+	//go:embed build_adapter.sh
+	buildAdapter string
+)
+
 // startScript·buildScript·finishScript는 pre_build·build·post_build 단계의 명령이다. 로그를 끈 빌드는 build만 쓴다.
 var (
-	//go:embed start_logs.sh
-	startScript string
-	//go:embed build.sh
-	buildScript string
-	//go:embed finish_logs.sh
-	finishScript string
+	startScript  = buildscript.StartLogs(startAdapter)
+	buildScript  = buildscript.Build(buildAdapter)
+	finishScript = buildscript.FinishLogs()
 )
 
 const (
