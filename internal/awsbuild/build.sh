@@ -1,12 +1,15 @@
 set -e
 set -o pipefail
 export LC_ALL=C
-unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT
+unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF_FAILURE_CLASSIFIED
 
-# 로그 API 주소·토큰·로그 처리기 해시는 지역 변수로 옮기고 자식 환경에서 뺀다.
-log_url="${LIFTOFF_LOG_URL:-}" log_token="${LIFTOFF_LOG_TOKEN:-}" helper_sha="${LIFTOFF_LOG_HELPER_SHA256:-}"
+# 로그 API 주소가 있으면 로그를 켠 빌드다. 토큰을 받지 못했거나 처리기를 받지 못했어도(pre_build, start_logs.sh) 가리기
+# 전 출력은 남기지 않는다. 로그 설정은 자식 환경에서 뺀다.
+logs_wanted="${LIFTOFF_LOG_URL:+1}" log_dir="" helper="" log_stage=source
 unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_HELPER_SHA256
-logs_wanted="" log_dir="" helper="" log_stage=source
+if [[ -n "$logs_wanted" ]] && log_dir=$(cat -- "${TMPDIR:-/tmp}/liftoff-build-log" 2>/dev/null) && [[ -x "$log_dir/helper" ]]; then
+    helper=$log_dir/helper
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -62,65 +65,42 @@ fail() {
     export LIFTOFF_RESULT LIFTOFF_FAILURE
 }
 
-# 로그를 켠 빌드의 실패 출력이다. 로그 처리기가 끝까지 읽었으면 처리기가 가린 요약이고, 아니면(처리기를 받지 못함,
-# 도중에 끝남) 출력을 남기지 않는다. 가리기 전 출력은 빌더 밖(CodeBuild 기록 포함)으로 나가지 않는다.
-helper_output() {
-    if [[ -s "$work/result" ]]; then
-        printf ': %s' "$(tail -n +2 "$work/result")"
-    fi
-}
-
-# 실패 이유에 남길 출력(": <출력>")이다. 로그를 끈 빌드는 로그인 값을 가린 끝부분이다. 앞이 잘렸으면 ...를 붙인다.
-# run이 2001바이트까지 남겨 잘렸는지 알 수 있다. 잘린 자리의 깨진 UTF-8은 서버가 지운다.
+# 로그를 끈 빌드가 실패 이유에 남길 출력이다. 앞이 잘렸으면 ...를 붙인다. run이 2001바이트까지 남겨 잘렸는지 알 수 있다.
+# 잘린 자리의 깨진 UTF-8은 서버가 지운다.
 failure_output() {
     local text
-    if [[ -n "$logs_wanted" ]]; then
-        helper_output
-        return 0
-    fi
     text=$(tail -c 2000 "$work/output")
     text=$(redact_output "$text")
     text="${text#"${text%%[![:space:]]*}"}"
     text="${text%"${text##*[![:space:]]}"}"
     if [[ -z "$text" ]]; then
-        printf ': (no output)'
+        printf '(no output)'
     elif (( $(wc -c < "$work/output") > 2000 )); then
-        printf ': ...%s' "$text"
+        printf '...%s' "$text"
     else
-        printf ': %s' "$text"
+        printf '%s' "$text"
     fi
 }
 
-# 빌드 원문은 작업 출력(CloudWatch)으로 보내지 않는다. 로그를 켰으면 tee로 로그 처리기에도 넘긴다. 처리기가 멈추거나
-# 죽어도 tee가 계속 읽으므로 명령의 결과는 그대로다. 종료값은 명령의 것(PIPESTATUS[0])을 쓴다.
+# 빌드 원문은 로그로 보내지 않는다.
 run() {
     local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
-    local timeout_code="" failure_code="" logfd="" logpid="" sink=/dev/null
-    local -a statuses
+    local timeout_code="" failure_code="" summary
     if [[ "$what" == "docker build" ]]; then
         timeout_code=build_timeout
         failure_code=build_failed
     fi
     shift 3
-    rm -f -- "$work/result"
-    if [[ -n "$helper" ]]; then
-        exec {logfd}> >(exec "$helper" pipe --dir "$log_dir" --stage "$log_stage" --what "$what" --result "$work/result" > /dev/null 2>&1)
-        logpid=$! sink=/dev/fd/$logfd
-    else
-        exec {logfd}> /dev/null
-    fi
-    # 명령에는 처리기로 가는 fd를 넘기지 않는다. 명령이 남긴 프로세스가 쥐고 있어도 처리기가 입력 끝을 본다.
-    timeout --kill-after=5s "$limit" "$@" {logfd}>&- 2>&1 | tee --output-error=warn "$sink" 2>/dev/null | tail -c 2001 > "$work/output" &&
-        statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
-    exec {logfd}>&-
-    # 처리기가 끝까지 읽지 못했으면 이 명령의 남은 출력은 로그에 없다. 다음 번호를 건너뛰어 서버가 알게 한다.
-    if [[ -n "$logpid" ]] && ! wait "$logpid"; then
-        rm -f -- "$work/result"
-        : > "$log_dir/gap" 2>/dev/null || true
-    fi
-    status="${statuses[0]}"
-    if [[ "$status" == 0 ]]; then
+    if [[ -n "$logs_wanted" ]]; then
+        status=0
+        run_logged "$limit" "$what" "$@" || status=$?
+        if [[ "$status" == 0 ]]; then
+            return 0
+        fi
+    elif timeout --kill-after=5s "$limit" "$@" 2>&1 | tail -c 2001 > "$work/output"; then
         return 0
+    else
+        status=$?
     fi
     elapsed=$((${EPOCHREALTIME/./} - start))
     # "0.2s" 같은 제한 시간을 마이크로초로 바꾼다.
@@ -132,14 +112,52 @@ run() {
     # 137은 timeout의 강제 종료일 수도, 메모리 부족 등으로 먼저 죽은 것일 수도 있어 지난 시간으로 가린다.
     if [[ "$status" == 124 ]] || { [[ "$status" == 137 ]] && (( elapsed >= limit_us )); }; then
         fail "$what timed out after $duration" "$timeout_code"
+    elif [[ -z "$logs_wanted" ]]; then
+        fail "$what failed: $(failure_output)" "$failure_code"
+    elif [[ -s "$work/result" ]]; then
+        # 로그 처리기가 원문 끝부분으로 분류한 코드(비어 있으면 Docker·빌드 머신 문제)와 가린 요약을 쓴다.
+        [[ -z "$failure_code" ]] || failure_code=$(head -n 1 "$work/result")
+        summary=$(tail -n +2 "$work/result")
+        fail "$what failed${summary:+: $summary}" "$failure_code"
+        export LIFTOFF_FAILURE_CLASSIFIED=1
     else
-        # 로그 처리기가 원문으로 분류했으면 그 코드를 쓴다(비어 있으면 Docker·빌드 머신 문제).
-        if [[ -n "$failure_code" && -s "$work/result" ]]; then
-            failure_code=$(head -n 1 "$work/result")
-        fi
-        fail "$what failed$(failure_output)" "$failure_code"
+        # 처리기가 없거나 도중에 끝나 분류하지 못했다. Liftoff 쪽 문제로 보아(면제) 출력 없이 남긴다.
+        fail "$what failed"
     fi
     return 1
+}
+
+# 로그를 켠 빌드의 명령 실행이다. 원문은 작업 출력(CloudWatch)으로 보내지 않고 tee로 로그 처리기에 넘긴다. 처리기가
+# 죽어도 tee가 계속 읽고, 처리기 안에서 가리기가 멈춰도 처리기가 입력은 계속 읽으므로 명령은 그대로 돈다. 명령이 끝난 뒤
+# 처리기는 곧 끝나고, 10초 안에 끝나지 않으면 죽인다. 종료값은 명령의 것(PIPESTATUS[0])이다.
+run_logged() {
+    local limit="$1" what="$2" logfd logpid="" sink=/dev/null deadline
+    local -a statuses
+    shift 2
+    rm -f -- "$work/result"
+    if [[ -n "$helper" ]]; then
+        exec {logfd}> >(exec "$helper" pipe --dir "$log_dir" --stage "$log_stage" --what "$what" --result "$work/result" > /dev/null 2>&1)
+        logpid=$! sink=/dev/fd/$logfd
+    else
+        exec {logfd}> /dev/null
+    fi
+    # 명령에는 처리기로 가는 fd를 넘기지 않는다. 명령이 남긴 프로세스가 쥐고 있어도 처리기가 입력 끝을 본다.
+    timeout --kill-after=5s "$limit" "$@" {logfd}>&- 2>&1 | tee --output-error=warn "$sink" 2>/dev/null | tail -c 2001 > "$work/output" &&
+        statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
+    exec {logfd}>&-
+    if [[ -n "$logpid" ]]; then
+        deadline=$((SECONDS + 10))
+        while kill -0 "$logpid" 2>/dev/null && (( SECONDS < deadline )); do
+            sleep 0.02
+        done
+        kill -KILL "$logpid" 2>/dev/null || true
+        # 처리기가 끝까지 읽지 못했으면 이 명령의 남은 출력은 로그에 없다. 다음 번호를 건너뛰어 서버가 알게 한다.
+        if ! wait "$logpid"; then
+            rm -f -- "$work/result"
+            : > "$log_dir/gap" 2>/dev/null || true
+        fi
+    fi
+    return "${statuses[0]}"
 }
 
 # Git 설정과 작업 트리를 분리해 저장소의 필터·훅을 바깥에서 쓰지 않는다.
@@ -311,26 +329,4 @@ main() {
     run 600s 10m0s "docker push" "${docker_ecr[@]}" push "$LIFTOFF_IMAGE" || return 0
     export LIFTOFF_RESULT=succeeded
 }
-
-# 로그 처리기를 받는다. 일시적 오류는 curl이 다시 시도하고, 기다림은 모두 합쳐 약 1분으로 묶는다.
-download_helper() {
-    curl --fail --silent --connect-timeout 5 --max-time 15 --retry 3 --retry-max-time 45 \
-        -H @"$log_dir/header" -o "$log_dir/helper" "$log_url/helper" > /dev/null 2>&1
-}
-
-# 로그를 켠 빌드는 서버에서 로그 처리기(cmd/liftoff-buildlog)를 받아 SHA-256을 확인한다. 받지 못하거나 다르면 로그
-# 없이 빌드하고, 실패 이유에는 출력을 남기지 않는다(helper_output). 로그 폴더는 post_build(finish_logs.sh)가 지운다.
-start_logs() {
-    local sum
-    [[ -n "$log_url" && -n "$log_token" && -n "$helper_sha" ]] || return 0
-    logs_wanted=1
-    log_dir=$(mktemp -d) && printf '%s\n' "$log_dir" > "${TMPDIR:-/tmp}/liftoff-build-log" &&
-        (umask 077 && printf '%s' "$log_url" > "$log_dir/url" && printf '%s' "$log_token" > "$log_dir/token" &&
-            printf 'Authorization: Bearer %s\n' "$log_token" > "$log_dir/header" && : > "$log_dir/secrets" &&
-            { [[ -z "${LIFTOFF_REGISTRY_HOST:-}" ]] || printf 'registry\0%s\0' "$LIFTOFF_REGISTRY_HOST" >> "$log_dir/secrets"; }) &&
-        download_helper && sum=$(sha256sum "$log_dir/helper") && [[ "${sum%% *}" == "$helper_sha" ]] && chmod 700 "$log_dir/helper" ||
-        { [[ -z "$log_dir" ]] || rm -f -- "$log_dir/helper"; return 0; }
-    helper=$log_dir/helper
-}
-start_logs
 main

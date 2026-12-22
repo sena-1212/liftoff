@@ -3,7 +3,10 @@ package awsbuild
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -111,17 +114,19 @@ func TestBuildPassesLogToken(t *testing.T) {
 	})
 }
 
-// 로그를 켜지 않았거나, 로그 처리기가 없거나, 토큰을 받지 못하면 로그 없이 빌드한다.
+// 공개 주소가 없으면(로그를 끔) 기존과 같은 빌드다: build 단계만 있고 로그 설정을 넘기지 않는다. 공개 주소가 있으면
+// 로그 처리기가 없거나 토큰을 받지 못해도 로그를 켠 빌드로 시작해(로그 주소만 넘김) 가리기 전 출력을 남기지 않는다.
 func TestBuildWithoutLogToken(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		opts    []Option
-		tracker deploy.BuildTracker
+		name     string
+		opts     []Option
+		tracker  deploy.BuildTracker
+		intended bool
 	}{
-		{"no public URL", []Option{WithLogHelper(testHelper)}, &logTracker{}},
-		{"no log helper", []Option{WithPublicURL(testPublicURL), WithLogHelper(nil)}, &logTracker{}},
-		{"token unavailable", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &logTracker{err: errors.New("database unavailable")}},
-		{"tracker without logs", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &slowReservation{}},
+		{"no public URL", []Option{WithLogHelper(testHelper)}, &logTracker{}, false},
+		{"no log helper", []Option{WithPublicURL(testPublicURL), WithLogHelper(nil)}, &logTracker{}, true},
+		{"token unavailable", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &logTracker{err: errors.New("database unavailable")}, true},
+		{"tracker without logs", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &slowReservation{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -141,12 +146,31 @@ func TestBuildWithoutLogToken(t *testing.T) {
 				if err != nil || got.CommitSHA != testSHA {
 					t.Fatalf("BuildTracked = %+v, %v", got, err)
 				}
-				for _, name := range []string{"LIFTOFF_LOG_URL", "LIFTOFF_LOG_TOKEN", "LIFTOFF_LOG_HELPER_SHA256"} {
-					for _, v := range input.EnvironmentVariablesOverride {
-						if aws.ToString(v.Name) == name {
-							t.Fatalf("build was given %s without a log token", name)
-						}
+				var logEnv []string
+				for _, v := range input.EnvironmentVariablesOverride {
+					if name := aws.ToString(v.Name); strings.HasPrefix(name, "LIFTOFF_LOG_") {
+						logEnv = append(logEnv, name+"="+aws.ToString(v.Value))
 					}
+				}
+				var spec struct {
+					Env struct {
+						ExportedVariables []string `json:"exported-variables"`
+					}
+					Phases map[string]any
+				}
+				if err := json.Unmarshal([]byte(aws.ToString(input.BuildspecOverride)), &spec); err != nil {
+					t.Fatal(err)
+				}
+				phases := slices.Sorted(maps.Keys(spec.Phases))
+				wantEnv, wantPhases := []string(nil), []string{"build"}
+				wantExported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
+				if tc.intended {
+					wantEnv, wantPhases = []string{"LIFTOFF_LOG_URL=" + testLogURL}, []string{"build", "post_build", "pre_build"}
+					wantExported = append(wantExported, "LIFTOFF_FAILURE_CLASSIFIED")
+				}
+				if !slices.Equal(logEnv, wantEnv) || !slices.Equal(phases, wantPhases) || !slices.Equal(spec.Env.ExportedVariables, wantExported) {
+					t.Fatalf("log settings %q, phases %q, exported %q; want %q, %q, %q", logEnv, phases, spec.Env.ExportedVariables,
+						wantEnv, wantPhases, wantExported)
 				}
 			})
 		})
@@ -168,17 +192,22 @@ func TestWithPublicURL(t *testing.T) {
 	}
 }
 
-// scriptFailure는 빌드 스크립트가 reason과 code로 실패한 CodeBuild 빌드다.
-func scriptFailure(code, reason string) cb.Build {
-	return cb.Build{BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
+// scriptFailure는 빌드 스크립트가 reason과 code로 실패한 CodeBuild 빌드다. classified는 LIFTOFF_FAILURE_CLASSIFIED다.
+func scriptFailure(code, reason string, classified ...string) cb.Build {
+	build := cb.Build{BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
 		{Name: aws.String("LIFTOFF_RESULT"), Value: aws.String("failed")},
 		{Name: aws.String("LIFTOFF_FAILURE_CODE"), Value: aws.String(code)},
 		{Name: aws.String("LIFTOFF_FAILURE"), Value: aws.String(base64.StdEncoding.EncodeToString([]byte(reason)))},
 	}}
+	for _, v := range classified {
+		build.ExportedEnvironmentVariables = append(build.ExportedEnvironmentVariables,
+			cb.ExportedEnvironmentVariable{Name: aws.String("LIFTOFF_FAILURE_CLASSIFIED"), Value: aws.String(v)})
+	}
+	return build
 }
 
-// 로그를 켠 빌드의 실패: 로그 처리기가 원문으로 분류해 코드를 정하고 가린 요약을 보낸다. 서버는 요약을 다시 가린다.
-// 처리기를 받지 못한 빌드는 출력 없이 실패 이유만 보낸다.
+// 로그를 켠 빌드의 실패: 로그 처리기가 원문으로 분류해 코드를 정하고 가린 요약을 보낸다. 서버는 그 코드를 쓰고 요약은
+// 다시 가린다. 처리기가 분류하지 못한 빌드는 출력 없이, 코드 없이(면제) 보낸다.
 func TestBuildFailureFromLogHelper(t *testing.T) {
 	for _, tc := range []struct {
 		name, code, reason string
@@ -187,13 +216,15 @@ func TestBuildFailureFromLogHelper(t *testing.T) {
 	}{
 		{"user failure", "build_failed", "docker build failed: step [redacted]\nERROR: exit code: 2", deploy.BuildFailed,
 			"docker build failed: step [redacted]\nERROR: exit code: 2", "step [redacted]\nERROR: exit code: 2"},
+		{"user failure whose summary looks like a platform problem", "build_failed", "docker build failed: connection refused [redacted] a non-zero code 1",
+			deploy.BuildFailed, "docker build failed: connection refused [redacted] a non-zero code 1", "connection refused [redacted] a non-zero code 1"},
 		{"platform problem behind a format rule", "", "docker build failed: [redacted] refused", "", "docker build failed: [redacted] refused", ""},
 		{"summary redacted again", "build_failed", "docker build failed: step token=abcdef", deploy.BuildFailed,
 			"docker build failed: step [redacted]", "step [redacted]"},
-		{"no log helper", "build_failed", "docker build failed", deploy.BuildFailed, "docker build failed", ""},
+		{"user failure without a summary", "build_failed", "docker build failed", deploy.BuildFailed, "docker build failed", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := testBuilder(fakeBuilds{}, fakeImages{}).readResult(scriptFailure(tc.code, tc.reason), testRequest)
+			_, err := testBuilder(fakeBuilds{}, fakeImages{}).readResult(scriptFailure(tc.code, tc.reason, "1"), testRequest)
 			var f *deploy.Failure
 			if !errors.As(err, &f) || f.Code != tc.wantCode || f.Reason != tc.wantReason {
 				t.Fatalf("failure = %+v, want code %q reason %q", f, tc.wantCode, tc.wantReason)
@@ -202,6 +233,12 @@ func TestBuildFailureFromLogHelper(t *testing.T) {
 				t.Fatalf("detail = %+v, want output %q", f.Detail, tc.output)
 			}
 		})
+	}
+	// 처리기가 없거나 도중에 끝나 분류하지 못한 실패는 Liftoff 쪽 실패로 면제한다.
+	_, err := testBuilder(fakeBuilds{}, fakeImages{}).readResult(scriptFailure("", "docker build failed"), testRequest)
+	var f *deploy.Failure
+	if !errors.As(err, &f) || f.Code != "" || buildTiming(cb.Build{}, err).Waived != true {
+		t.Fatalf("unclassified failure = %+v, want it exempt", f)
 	}
 }
 

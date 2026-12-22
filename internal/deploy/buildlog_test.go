@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
@@ -192,12 +193,39 @@ func TestLogStreamInvalidUTF8MakesProgress(t *testing.T) {
 	s := deploy.NewLogStream(deploy.Secrets{}, func(line string) { lines = append(lines, line) })
 	input := bytes.Repeat([]byte{0x80}, deploy.MaxLogLine+(8<<10)+1000)
 	s.Write(input)
-	if len(lines) != 1 {
-		t.Fatalf("got %d lines before the end of input, want 1", len(lines))
-	}
 	s.Write([]byte("ok\n"))
-	if lines[len(lines)-1] != "ok" {
-		t.Fatalf("last line = %q", lines[len(lines)-1])
+	// 잘못된 UTF-8은 지우므로 그 뒤의 줄만 남는다.
+	if len(lines) != 1 || lines[0] != "ok" {
+		t.Fatalf("lines = %q, want only %q", lines, "ok")
+	}
+}
+
+// 저장하는 줄에는 NUL과 잘못된 UTF-8이 없고, 그 바이트를 지워 다시 붙은 등록값과 개인 키 시작 표시도 가린다. Write 경계와
+// MaxLogLine 경계에 걸쳐도 같다.
+func TestLogStreamRemovedBytesDoNotRevealSecrets(t *testing.T) {
+	var secrets deploy.Secrets
+	secrets.Add("hunter2-secret")
+	pad := strings.Repeat("a ", (deploy.MaxLogLine-8)/2)
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+	}{
+		{"NUL", []string{"pw hunter2-\x00secret end\n"}},
+		{"invalid UTF-8", []string{"pw hunter2-\xff\xc3secret end\n"}},
+		{"across writes", []string{"pw hunter2-\xe2", "\x00secret end\n"}},
+		{"across the line split", []string{pad + "hunter2-\x00\x00secret" + strings.Repeat("b", 9<<10) + " end\n"}},
+		{"private key marker", []string{"-----BEGIN PRIVATE\x00 KEY-----\n", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n", "-----END PRIVATE KEY-----\nvisible end\n"}},
+	} {
+		lines, summary := streamLines(secrets, tc.chunks...)
+		all := strings.Join(lines, "\n")
+		for _, leaked := range []string{"hunter2", "secret", "MIIEvQ", "\x00", "\xff"} {
+			if strings.Contains(all, leaked) || strings.Contains(summary, leaked) {
+				t.Errorf("%s: %q left in lines %.200q or summary %.200q", tc.name, leaked, all[max(0, len(all)-200):], summary)
+			}
+		}
+		if !utf8.ValidString(all) || !strings.HasSuffix(all, " end") {
+			t.Errorf("%s: lines are not valid UTF-8 or lost the rest of the line: %.80q", tc.name, all[max(0, len(all)-80):])
+		}
 	}
 }
 

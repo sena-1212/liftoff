@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,7 +113,8 @@ func logDir(t *testing.T, serverURL string) string {
 	return dir
 }
 
-var fast = Options{Drain: 2 * time.Second, Flush: 3 * time.Second}
+// fast는 시험의 처리기 설정이다. flush는 실제와 같은 시간(재시도 간격 포함)을 쓴다. 다 보내면 바로 끝난다.
+var fast = Options{}
 
 func runPipe(t *testing.T, dir string, stage deploy.LogStage, what, input string) Result {
 	t.Helper()
@@ -167,24 +169,35 @@ func TestPipeMasksBeforeSending(t *testing.T) {
 	}
 }
 
-// 여러 줄 개인 키는 명령을 넘어 끝 표시까지 가린다. 키 시작이 든 조각을 잃어도 뒤 조각에 키 본문이 없다.
+// 여러 줄 개인 키는 명령을 넘어 끝 표시까지 가린다. 키 시작이 든 첫 조각을 잃어도 뒤 조각에 키 본문이 없다.
 func TestPipeKeyStateAcrossCommandsAndLostChunk(t *testing.T) {
 	srv := newLogServer(t)
 	dir := logDir(t, srv.URL)
-	// 시작 표시가 든 조각은 서버에 닿지 않는다(받았다고 답하고 버린다).
+	// 첫 명령의 조각(1번)은 서버에 닿지 않는다(받았다고 답하고 버린다).
+	var mu sync.Mutex
+	var dropped []byte
 	srv.setHook(func(w http.ResponseWriter, c protocol.LogChunk) bool {
-		if bytes.Contains(c.Body, []byte("BEGIN")) {
-			_ = json.NewEncoder(w).Encode(protocol.LogResponse{Accepted: true})
-			return true
+		if c.Seq != 1 {
+			return false
 		}
-		return false
+		mu.Lock()
+		dropped = c.Body
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(protocol.LogResponse{Accepted: true})
+		return true
 	})
 	runPipe(t, dir, deploy.LogStageBuild, "docker build", "before\n-----BEGIN PRIVATE KEY-----\nKEYBODYONE\n")
 	runPipe(t, dir, deploy.LogStageBuild, "docker push", "KEYBODYTWO\n-----END PRIVATE KEY-----\nafter\n")
 	flush(t, dir)
-	all := srv.allReceived()
-	if strings.Contains(all, "KEYBODY") || !strings.Contains(srv.text(), "after\n") {
-		t.Fatalf("received %q", all)
+	mu.Lock()
+	defer mu.Unlock()
+	if !bytes.Contains(dropped, []byte("before\n")) {
+		t.Fatalf("the first chunk = %q, want the one with the key start", dropped)
+	}
+	stored := srv.text()
+	if all := srv.allReceived(); strings.Contains(all, "KEYBODY") || strings.Contains(stored, "before") ||
+		!strings.Contains(stored, "==> docker push\n") || !strings.HasSuffix(stored, "after\n") {
+		t.Fatalf("received %q, stored %q", all, stored)
 	}
 }
 
@@ -230,7 +243,7 @@ func TestPipeBoundedWhileServerStalls(t *testing.T) {
 	line := strings.Repeat("x", 1023) + "\n"
 	input := strings.Repeat(line, 20<<10) // 20MiB
 	start := time.Now()
-	r, err := Pipe(t.Context(), dir, deploy.LogStageBuild, "docker build", strings.NewReader(input), Options{Drain: 100 * time.Millisecond})
+	r, err := Pipe(t.Context(), dir, deploy.LogStageBuild, "docker build", strings.NewReader(input), Options{})
 	if err != nil || time.Since(start) > 10*time.Second {
 		t.Fatalf("Pipe took %v: %v", time.Since(start), err)
 	}
@@ -270,10 +283,14 @@ func TestPipeClassifiesRawOutput(t *testing.T) {
 	}{
 		{"token=connection refused\n", ""},
 		{"connection refused\nERROR: process \"/bin/sh -c make\" did not complete successfully: exit code: 2\n", deploy.BuildFailed},
+		// 로컬 빌더처럼 원문의 마지막 2000바이트로만 분류한다.
+		{"connection refused\n" + strings.Repeat("y", 1981), ""},
+		{"connection refused\n" + strings.Repeat("y", 1982), deploy.BuildFailed},
+		{"connection refused\n" + strings.Repeat("y", 3000), deploy.BuildFailed},
 	} {
 		r := runPipe(t, dir, deploy.LogStageBuild, "docker build", tc.output)
 		if r.Code != tc.code || strings.Contains(r.Summary, "token=connection") {
-			t.Errorf("%q: result = %+v, want code %q", tc.output, r, tc.code)
+			t.Errorf("%.40q (%d bytes): result code %q, want %q", tc.output, len(tc.output), r.Code, tc.code)
 		}
 	}
 }
@@ -345,11 +362,11 @@ func TestPipeStopsWhenRejected(t *testing.T) {
 		return true
 	})
 	runPipe(t, dir, deploy.LogStageSource, "fetch repository", "one\n")
-	before := len(srv.allReceived())
 	runPipe(t, dir, deploy.LogStageBuild, "docker build", "two\n")
 	flush(t, dir)
-	if len(srv.allReceived()) != before {
-		t.Fatalf("sent after rejection: %q", srv.allReceived())
+	// 첫 조각이 거절된 뒤의 조각은 보내지 않는다.
+	if got := srv.allReceived(); !strings.Contains(got, "one\n") || strings.Contains(got, "two") {
+		t.Fatalf("received %q, want only the rejected first chunk", got)
 	}
 }
 
@@ -387,5 +404,107 @@ func TestFlushBounded(t *testing.T) {
 	_ = Flush(ctx, dir, Options{Flush: 2 * time.Second})
 	if d := time.Since(start); d > 4*time.Second {
 		t.Fatalf("flush took %v", d)
+	}
+}
+
+// waitReceived는 서버가 seq 번 조각을 받을 때까지(최대 10초) 기다린다.
+func (s *logServer) waitReceived(t *testing.T, seq int64) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		s.mu.Lock()
+		got := s.next > seq
+		s.mu.Unlock()
+		if got {
+			return
+		}
+	}
+	t.Fatalf("chunk %d did not arrive", seq)
+}
+
+// 상태를 적지 못하면(디스크 가득 참 등) 그 뒤 조각은 보내지 않고, 다음 명령은 번호를 다시 쓰지 않아 서버가 빠진 부분을
+// 알고 다음 명령의 로그를 저장한다.
+func TestPipeStateWriteFailure(t *testing.T) {
+	srv := newLogServer(t)
+	dir := logDir(t, srv.URL)
+	in, out := io.Pipe()
+	done := make(chan Result, 1)
+	go func() {
+		r, _ := Pipe(t.Context(), dir, deploy.LogStageBuild, "docker build", in, fast)
+		done <- r
+	}()
+	_, _ = out.Write([]byte("one\n"))
+	srv.waitReceived(t, 1)
+	// 상태 파일을 새로 쓰지 못하게 한다(새 내용을 쓰는 임시 파일 자리를 폴더로 막는다).
+	blocked := filepath.Join(dir, "state.new")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = out.Write([]byte("two\nERROR: process \"/bin/sh -c make\" did not complete successfully: exit code: 2\n"))
+	_ = out.Close()
+	r := <-done
+	if r.Code != deploy.BuildFailed || !strings.HasSuffix(r.Summary, "exit code: 2") {
+		t.Fatalf("result = %+v, want the failure classified and summarized as usual", r)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	runPipe(t, dir, deploy.LogStageBuild, "docker push", "three\n")
+	flush(t, dir)
+	got := srv.text()
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if !srv.gap || !srv.ended || !strings.Contains(got, "one\n") || !strings.Contains(got, "==> docker push\nthree\n") {
+		t.Fatalf("gap = %v, ended = %v, log %q", srv.gap, srv.ended, got)
+	}
+}
+
+// 가리는 쪽이 멈추면(디스크 쓰기가 멈춤 등) 명령 출력은 막히지 않고, 입력이 끝나면 기다리지 않고 원문으로 분류한 결과를
+// 돌려준다. 요약은 남기지 않고, 다음 명령은 번호를 건너뛰어 서버가 빠진 부분을 안다.
+func TestPipeDoesNotBlockWhenStalled(t *testing.T) {
+	srv := newLogServer(t)
+	dir := logDir(t, srv.URL)
+	opts := Options{Stall: 300 * time.Millisecond}
+	in, out := io.Pipe()
+	done := make(chan Result, 1)
+	go func() {
+		r, _ := Pipe(t.Context(), dir, deploy.LogStageBuild, "docker build", in, opts)
+		done <- r
+	}()
+	_, _ = out.Write([]byte("one\n"))
+	srv.waitReceived(t, 1)
+	// 상태 파일 쓰기가 끝나지 않게 한다(새 내용을 쓰는 임시 파일 자리를 읽는 쪽이 없는 FIFO로 바꾼다).
+	fifo := filepath.Join(dir, "state.new")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // 멈춘 쓰기를 푼다.
+		if f, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_, _ = io.Copy(io.Discard, f)
+			_ = f.Close()
+		}
+	})
+	start := time.Now()
+	line := strings.Repeat("x", 1023) + "\n"
+	for range 8 << 10 { // 8MiB, 받아 둘 수 있는 양보다 크다
+		if _, err := out.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _ = out.Write([]byte("ERROR: process \"/bin/sh -c make\" did not complete successfully: exit code: 2\n"))
+	_ = out.Close()
+	var r Result
+	select {
+	case r = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Pipe did not return while the masking side was stalled")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("writing the output and finishing took %v", d)
+	}
+	if r.Code != deploy.BuildFailed || r.Summary != "" {
+		t.Fatalf("result = %+v, want the raw classification and no summary", r)
+	}
+	if strings.Contains(srv.allReceived(), "exit code: 2") {
+		t.Fatal("output after the stall was sent")
 	}
 }

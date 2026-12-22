@@ -11,7 +11,7 @@
 //	         "basic" 사용자 비밀번호, "registry" 호스트
 //	state    다음 조각 번호, 개인 키 상태, 마지막 단계, 전송 중단 여부(JSON)
 //	gap      앞 명령의 로그 가지가 비정상으로 끝났다는 표시. 다음 번호를 하나 건너뛰어 서버가 빠진 부분을 안다.
-//	spool/   보내지 못한 조각(가린 뒤). 합계 MaxSpool을 넘으면 오래된 것부터 버린다.
+//	spool/   보내지 못한 조각(가린 뒤). 메모리 큐와 합쳐 MaxQueued를 넘으면 오래된 것부터 버린다.
 package logship
 
 import (
@@ -47,13 +47,17 @@ const (
 	attemptTimeout = 10 * time.Second
 	// rawTailBytes는 실패 분류에 쓰는 원문 끝부분의 크기다(로컬 빌더와 같다).
 	rawTailBytes = 2000
+	// 가리는 쪽이 stallLimit 동안 입력을 받지 못하면 멈춘 것으로 본다. 그동안 받아 둘 수 있는 입력은 handOffSlots×readBytes다.
+	stallLimit   = 5 * time.Second
+	handOffSlots = 16
+	readBytes    = 64 << 10
 )
 
 // Options는 처리기의 설정이다. 0이면 기본값을 쓴다. 시험만 시간을 줄인다.
 type Options struct {
 	Client *http.Client
-	// Drain은 명령이 끝난 뒤 남은 조각을 보내 보는 시간이다. 못 보낸 조각은 스풀에 두고 다음 명령이나 flush가 보낸다.
-	Drain time.Duration
+	// Stall은 가리는 쪽이 입력을 받지 못하면 멈춘 것으로 보는 시간이다(기본 stallLimit).
+	Stall time.Duration
 	// Flush는 post_build의 flush가 쓰는 전체 시간이다. 마지막 몇 초는 끝 표시에 남긴다.
 	Flush time.Duration
 }
@@ -62,8 +66,8 @@ func (o Options) withDefaults() Options {
 	if o.Client == nil {
 		o.Client = &http.Client{}
 	}
-	if o.Drain == 0 {
-		o.Drain = time.Second
+	if o.Stall == 0 {
+		o.Stall = stallLimit
 	}
 	if o.Flush == 0 {
 		o.Flush = 10 * time.Second
@@ -104,6 +108,8 @@ type shipper struct {
 	queued   int
 	notFound int
 	wake     chan struct{}
+	// broken은 상태 파일을 적지 못해 이 프로세스에서는 더 보내지 않는다는 뜻이다(번호를 다시 쓸 수 있다).
+	broken bool
 }
 
 func open(dir string, opts Options) (*shipper, error) {
@@ -175,6 +181,23 @@ func readSecrets(dir, token string) (deploy.Secrets, error) {
 func (s *shipper) saveState() error {
 	raw, _ := json.Marshal(s.st)
 	return writeFile(filepath.Join(s.dir, "state"), raw)
+}
+
+// advance는 상태를 next로 바꾸고 파일에 적는다. 적지 못하면 상태를 그대로 두고 이 프로세스의 전송을 멈춘다. 보내지 못한
+// 조각의 스풀 파일은 다음 명령이 보내도록 남기고, 다음 명령이 번호를 하나 건너뛰게 한다(적을 수 있으면). mu를 잡은 채 부른다.
+func (s *shipper) advance(next state) bool {
+	if s.broken {
+		return false
+	}
+	raw, _ := json.Marshal(next)
+	if err := writeFile(filepath.Join(s.dir, "state"), raw); err != nil {
+		s.broken = true
+		s.queue, s.queued = nil, 0
+		_ = writeFile(filepath.Join(s.dir, "gap"), nil)
+		return false
+	}
+	s.st = next
+	return true
 }
 
 // writeFile은 파일을 통째로 바꾼다. 도중에 죽어도 앞 내용이나 새 내용 둘 중 하나다.
@@ -351,13 +374,14 @@ func (s *shipper) waitIdle(ctx context.Context) {
 	}
 }
 
-// spool은 보내지 못한 조각을 스풀 파일에 쓴다. 쓰지 못한 조각은 버린다(번호가 건너뛰어 서버가 안다).
+// spool은 보내지 못한 조각을 스풀 파일에 쓴다. 도중에 끊겨도 잘린 조각이 남지 않게 통째로 바꾼다. 쓰지 못한 조각은
+// 버린다(번호가 건너뛰어 서버가 안다).
 func (s *shipper) spool() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.queue {
 		c := &s.queue[i]
-		if !c.spooled && os.WriteFile(filepath.Join(s.dir, "spool", spoolName(c.LogChunk)), c.Body, 0o600) == nil {
+		if !c.spooled && writeFile(filepath.Join(s.dir, "spool", spoolName(c.LogChunk)), c.Body) == nil {
 			c.spooled = true
 		}
 	}

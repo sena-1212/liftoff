@@ -14,7 +14,7 @@
 - `internal/protocol/protocol.go`, `internal/remote/queue.go`, `internal/remote/offline.go`
 
 CodeBuild 경로
-- `internal/awsbuild/build.sh`, `internal/awsbuild/finish_logs.sh`(새 파일), `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`
+- `internal/awsbuild/build.sh`, `internal/awsbuild/start_logs.sh`(새 파일), `internal/awsbuild/finish_logs.sh`(새 파일), `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`
 - `cmd/liftoff-buildlog/main.go`(새 파일), `internal/logship/`(새 폴더), `Dockerfile`
 
 서버 API·정리
@@ -199,12 +199,14 @@ e2e·문서
   - 두 빌더 모두 명령마다 `==> <명령>` 머리 줄을 로그에 쓴다(Render와 같은 방식). `git clone --quiet`처럼 조용한 명령만 있는 소스 단계도 로그가 비지 않는다. 실패 요약에는 넣지 않는다.
   - 로그 정리(`pruneLogsHourly`)는 기존 하루 정리(`pruneDaily`)와 따로 돈다. 기존 정리 시험의 가짜 저장소를 바꾸지 않기 위해서다.
 - **CodeBuild 로그는 빌더 안의 Go 로그 처리기가 가리고 보낸다(2026-12-22 사용자 결정).** 상태를 이어야 하는 로그 처리(개인 키 범위, 조각 경계, 유실, 재전송)를 bash로 하다가 리뷰 세 번 모두 같은 경로에서 꼭 고칠 것이 나왔다(규칙 두 벌의 어긋남, 가린 문구로 분류해 과금이 바뀜, 원문 실패 출력이 `LIFTOFF_FAILURE`로 CodeBuild 기록에 남음). GitHub Actions runner·Buildkite agent처럼 빌더 안의 에이전트 프로그램이 가림·전송을 맡는 일반 방식으로 바꿨다.
-  - 처리기 `cmd/liftoff-buildlog`(로직 `internal/logship`)는 서버 이미지에 linux/amd64로 들어 있다(infra `app-runtime/aws/build.tf`의 CodeBuild 이미지가 `amazonlinux-x86_64-standard:6.0`). 서버가 `GET /build/v1/helper`(로그 토큰)로 내주고 SHA-256을 환경 변수로 넘긴다. 빌드 스크립트는 시작할 때 받아 해시를 확인한다(curl `--fail --connect-timeout 5 --max-time 15 --retry 3 --retry-max-time 45`, 합쳐 약 1분).
-  - 명령마다 `tee --output-error=warn`으로 처리기에 넘긴다(`pipe`). 처리기는 에이전트와 같은 `deploy.LogStream`과 `deploy.Secrets`(로그인 값 `AddBasic`, 로그 토큰, `AddRegistry`)로 보내기 전에 가린다. 그래서 조각을 잃어도 뒤 조각에 키 본문이 없다. 조각은 줄 경계에서 끊고(256KiB·2초), 같은 seq로 다시 보내며, 보내지 못한 것은 4MiB까지 두고 오래된 것부터 버린다(seq 건너뜀). 명령 사이에 잇는 seq·개인 키 상태는 로그 폴더의 파일에 둔다. 처리기가 멈추거나 죽어도 tee가 계속 읽어 빌드는 그대로다.
-  - 실패 분류는 처리기가 원문 끝 2000B로 하고(`deploy.BuildError`), 요약은 `LogStream`이 가린 끝 2000B다. 빌드 스크립트는 코드와 가린 요약만 export한다. 서버는 요약을 다시 가리고 분류한다(플랫폼 문제 쪽으로만 바뀔 수 있다). 서버는 레지스트리 값을 따로 가리지 않는다(처리기가 보내기 전에 가리고, 서버는 형식 규칙을 적용한다).
+  - 처리기 `cmd/liftoff-buildlog`(로직 `internal/logship`)는 서버 이미지에 linux/amd64로 들어 있다(infra `app-runtime/aws/build.tf`의 CodeBuild 이미지가 `amazonlinux-x86_64-standard:6.0`). 서버가 `GET /build/v1/helper`(로그 토큰)로 내주고 SHA-256을 환경 변수로 넘긴다. buildspec의 `pre_build`(`start_logs.sh`)가 받아 해시를 확인한다(curl `--fail --connect-timeout 5 --max-time 15 --retry 3 --retry-max-time 45`, 합쳐 약 1분). 받는 시간이 빌드 사용량에 들지 않게 build 단계에서 뺐다(4차 리뷰).
+  - 명령마다 `tee --output-error=warn`으로 처리기에 넘긴다(`pipe`). 처리기는 에이전트와 같은 `deploy.LogStream`과 `deploy.Secrets`(로그인 값 `AddBasic`, 로그 토큰, `AddRegistry`)로 보내기 전에 가린다. 그래서 조각을 잃어도 뒤 조각에 키 본문이 없다. 조각은 줄 경계에서 끊고(256KiB·2초), 같은 seq로 다시 보내며, 보내지 못한 것은 4MiB까지 두고 오래된 것부터 버린다(seq 건너뜀). 명령 사이에 잇는 seq·개인 키 상태는 로그 폴더의 파일에 두고(임시 파일+rename, 스풀도 같다), 적지 못하면 그 명령의 남은 로그는 보내지 않고 다음 명령이 번호를 건너뛴다. 명령이 끝나면 기다리지 않고 못 보낸 조각을 스풀에 둔다(전에는 1초까지 보내 봤다. 명령마다 빌드 사용량이 늘어 4차 리뷰에서 뺐다). 처리기가 죽어도 tee가 계속 읽고, 처리기 안에서 가리기가 5초 넘게 멈추면 입력은 읽기만 해 명령을 막지 않는다. 명령이 끝난 뒤 처리기가 10초 안에 끝나지 않으면 빌드 스크립트가 죽인다.
+  - 실패 분류는 처리기가 정확히 원문 끝 2000B로 하고(`deploy.BuildError`, 로컬 빌더와 같다), 요약은 `LogStream`이 가린 끝 2000B다. 빌드 스크립트는 코드와 가린 요약만 export하고 `LIFTOFF_FAILURE_CLASSIFIED=1`을 붙인다. 서버는 그 코드를 그대로 쓰고 요약만 다시 가린다(가린 요약으로 다시 분류하면 사용자 실패가 플랫폼 실패로 바뀌는 경우가 있었다, 4차 리뷰). 표시가 없는 실패(로그를 끈 빌드)는 main처럼 서버가 분류한다. 서버는 레지스트리 값을 따로 가리지 않는다(처리기가 보내기 전에 가리고, 서버는 형식 규칙을 적용한다).
   - 남은 로그와 끝 표시는 post_build의 `helper flush`가 보낸다(10초 상한, 별도 셸이어도 된다). post_build 시간은 사용량에서 빼고, 시각이 없으면 `DurationInSeconds`, 그것도 없으면 면제한다. post_build 중 STOPPED가 된 빌드는 build 단계가 성공으로 끝났으면 export된 결과로 판정하고, 결과가 없거나 Liftoff 쪽 실패면 면제한다(사용자 실패만 과금).
-  - **받아들인 한계: 처리기를 받지 못한 빌드**(서버에 닿지 않음, 서버를 바꾸는 동안 해시 불일치)는 로그 없이 빌드하고 결과는 같다. 가리지 않은 출력은 어디에도 내보내지 않으므로, 실패 이유는 출력 없는 일반 문구이고 docker build 실패는 사용자 빌드 실패(`build_failed`)로 분류한다. 로그는 받지 못함으로 보인다. 조사한 CI 서비스들(GitHub Actions, Azure Pipelines, Buildkite, GitLab Runner, Cloud Build 등)도 로그를 최선 노력으로 다루고 가리지 않은 출력을 메타데이터로 내보내지 않는다.
-  - 로그를 끈 빌드(`LIFTOFF_PUBLIC_URL` 없음)는 main과 같다(로그인 값만 가린 끝부분을 실패 이유로 보내고 서버가 분류).
+  - **로그를 켠 빌드는 공개 주소로 정한다(4차 리뷰, 2026-12-22 결정).** 공개 주소가 있으면 토큰을 받지 못해도(DB 장애 등) 로그 주소를 넘겨 로그를 켠 빌드로 시작한다. 전에는 토큰이 없으면 main 경로로 돌아가 가리기 전 실패 출력이 `LIFTOFF_FAILURE`에 남았다(기준 11 위반).
+  - **처리기 없이 돈 빌드는 면제한다(4차 리뷰, 2026-12-22 결정).** 토큰 없음, 처리기 파일 없음, 받지 못함, 해시 불일치, 도중에 죽음·멈춤이면 로그 없이(또는 거기까지) 빌드하고 성공·실패는 같다. 가리지 않은 출력은 내보내지 않으므로 실패 이유는 출력 없는 일반 문구이고, 분류할 수 없으므로 Liftoff 쪽 실패(코드 없음, 면제)로 본다. 전에는 docker build 실패를 `build_failed`로 과금해 Docker 데몬 장애도 사용자에게 과금될 수 있었다(기준 16). 처리기를 버전별로 내주지 않는다. 로그는 받지 못함으로 보인다. 조사한 CI 서비스들(GitHub Actions, Azure Pipelines, Buildkite, GitLab Runner, Cloud Build 등)도 로그를 최선 노력으로 다루고 가리지 않은 출력을 메타데이터로 내보내지 않는다.
+  - 로그를 끈 빌드(`LIFTOFF_PUBLIC_URL` 없음)는 main과 같다: buildspec은 build 단계와 기존 export 네 개뿐이고, 명령 실행·실패 이유도 main의 코드 그대로다(로그인 값만 가린 끝부분을 보내고 서버가 분류). 이 설정에서는 가리기 전 출력이 남는 main의 한계도 그대로다. 운영은 언제나 공개 주소를 넣는다.
+  - **받아들인 한계.** 처리기 프로세스 자체가 멈추면(SIGSTOP 등) 명령 출력이 파이프 버퍼(64KiB)를 넘을 때 명령이 막힐 수 있다(처리기 안의 멈춤은 5초 뒤 입력만 읽는다). 디스크가 가득 차 상태와 빠짐 표시를 모두 쓰지 못하면 빠진 부분이 표시되지 않을 수 있다. `pre_build`·`post_build`는 로그를 끈 빌드에도 사용량 계산에서 빼지만 그 빌드에는 명령이 없어 거의 0초다.
   - 프로그램이 한 줄 비밀값을 스스로 두 줄로 나눠 출력하면 가리지 못한다(GitHub Actions·Buildkite와 같은 한계).
   - 이전 설계의 `build_log.sh`(gawk 필터·세그먼트 스풀), 서버의 `SafeOutput` 휴리스틱, 저장 로그로 요약을 바꾸던 `BuildLogTail`은 지웠다.
 - **e2e 중계기는 쿼리를 넘긴다.** 시험용 relay가 경로만 넘겨 로그 API의 `stage`·`seq`가 빠졌다. 실제 프록시처럼 `RequestURI`를 넘긴다. 표식을 내고 기다리는 빌드는 sampleapp의 `fail-after`로 만든다(이미지에 셸이 없다).

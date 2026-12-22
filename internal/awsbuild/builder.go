@@ -24,8 +24,10 @@ import (
 	"github.com/sena-1212/liftoff/internal/gitref"
 )
 
-// buildScript·finishScript는 build·post_build 단계의 명령이다.
+// startScript·buildScript·finishScript는 pre_build·build·post_build 단계의 명령이다. 로그를 끈 빌드는 build만 쓴다.
 var (
+	//go:embed start_logs.sh
+	startScript string
 	//go:embed build.sh
 	buildScript string
 	//go:embed finish_logs.sh
@@ -127,7 +129,8 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 	return result, ctx.Err()
 }
 
-// logToken은 빌드 로그를 보낼 토큰을 받는다. 로그를 끄거나 토큰을 받지 못하면 로그 없이 빌드한다.
+// logToken은 빌드 로그를 보낼 토큰을 받는다. 로그를 끄거나(공개 주소 없음) 처리기가 없거나 토큰을 받지 못하면 ""다.
+// 공개 주소가 있으면 토큰이 없어도 로그를 켠 빌드로 시작해 가리기 전 출력을 남기지 않는다(startInput).
 func (b *Builder) logToken(ctx context.Context, req deploy.BuildRequest, tracker deploy.BuildTracker) string {
 	logs, ok := tracker.(deploy.BuildLogTracker)
 	if b.logURL == "" || b.helperSHA == "" || !ok {
@@ -151,20 +154,22 @@ func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason s
 	return deploy.Failf("%s", reason)
 }
 
-// startInput은 StartBuild 요청을 만든다. logToken이 있으면 로그 주소, 로그 처리기의 SHA-256과 함께 넘긴다. 환경 변수라
-// BatchGetBuilds와 콘솔에 보이므로, 토큰은 이 시도의 로그에 덧붙이고 처리기를 받는 데만 쓸 수 있고 배포가 끝난 뒤 곧 만료된다.
+// startInput은 StartBuild 요청을 만든다. 로그를 끈 빌드(공개 주소 없음)는 build 단계만 있는 기존 요청이다. 로그를 켠 빌드는
+// 로그 주소를 넘기고, 처리기를 받는 pre_build와 로그를 마저 보내는 post_build를 더한다(둘 다 빌드 사용량에서 뺀다,
+// buildTiming). logToken이 있으면 토큰과 로그 처리기의 SHA-256도 넘긴다. 환경 변수라 BatchGetBuilds와 콘솔에 보이므로,
+// 토큰은 이 시도의 로그에 덧붙이고 처리기를 받는 데만 쓸 수 있고 배포가 끝난 뒤 곧 만료된다.
 func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*codebuild.StartBuildInput, string, error) {
+	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
+	phases := map[string]any{"build": map[string]any{"commands": []string{buildScript}}}
+	if b.logURL != "" {
+		exported = append(exported, "LIFTOFF_FAILURE_CLASSIFIED")
+		phases["pre_build"] = map[string]any{"commands": []string{startScript}}
+		phases["post_build"] = map[string]any{"commands": []string{finishScript}}
+	}
 	spec, err := json.Marshal(map[string]any{
 		"version": 0.2,
-		"env": map[string]any{
-			"shell":              "bash",
-			"exported-variables": []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"},
-		},
-		// 로그를 마저 보내는 대기는 post_build에서 해 빌드 사용량에서 뺀다(buildTiming).
-		"phases": map[string]any{
-			"build":      map[string]any{"commands": []string{buildScript}},
-			"post_build": map[string]any{"commands": []string{finishScript}},
-		},
+		"env":     map[string]any{"shell": "bash", "exported-variables": exported},
+		"phases":  phases,
 	})
 	if err != nil {
 		return nil, "", err
@@ -185,9 +190,11 @@ func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*
 		plainEnv("LIFTOFF_BUILD_SECONDS", strconv.FormatFloat(b.timeout.Seconds(), 'f', -1, 64)+"s"),
 		plainEnv("LIFTOFF_BUILD_DURATION", b.timeout.String()),
 	}
-	if logToken != "" {
-		env = append(env, plainEnv("LIFTOFF_LOG_URL", b.logURL), plainEnv("LIFTOFF_LOG_TOKEN", logToken),
-			plainEnv("LIFTOFF_LOG_HELPER_SHA256", b.helperSHA))
+	if b.logURL != "" {
+		env = append(env, plainEnv("LIFTOFF_LOG_URL", b.logURL))
+		if logToken != "" {
+			env = append(env, plainEnv("LIFTOFF_LOG_TOKEN", logToken), plainEnv("LIFTOFF_LOG_HELPER_SHA256", b.helperSHA))
+		}
 	}
 	return &codebuild.StartBuildInput{
 		ProjectName: aws.String(b.project), SourceTypeOverride: cb.SourceTypeNoSource,
@@ -380,14 +387,21 @@ func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToke
 				b.log.Warn("CodeBuild script failed", "deployment_id", req.DeploymentID)
 				code := deploy.ReasonCode(values["LIFTOFF_FAILURE_CODE"])
 				if code == deploy.BuildFailed {
-					// 로그를 켠 빌드는 로그 처리기가 원문으로 분류해 사용자 실패일 때만 이 코드를 보내고, 출력은 가린 요약이다.
-					// 서버는 받은 출력을 다시 가리고 분류한다(플랫폼 문제로만 바뀔 수 있다). 처리기를 받지 못한 빌드는 출력이 없다.
-					if string(reason) == dockerBuildFailed {
-						f := deploy.Failf("%s", dockerBuildFailed)
-						f.Code, f.Detail = code, &deploy.ReasonDetail{}
-						return result, f
+					if values["LIFTOFF_FAILURE_CLASSIFIED"] != "1" {
+						return result, secrets.BuildError(strings.TrimPrefix(string(reason), dockerBuildFailed+": "))
 					}
-					return result, secrets.BuildError(strings.TrimPrefix(string(reason), dockerBuildFailed+": "))
+					// 로그를 켠 빌드는 로그 처리기가 빌더 안에서 원문 끝부분으로 분류했고, 출력은 가린 요약이다. 가린 요약으로
+					// 다시 분류하면 결과가 바뀔 수 있으므로 코드는 그대로 두고 출력만 다시 가린다.
+					output := ""
+					if rest, ok := strings.CutPrefix(string(reason), dockerBuildFailed+": "); ok {
+						output = secrets.Redact(rest)
+					}
+					f := deploy.Failf("%s", dockerBuildFailed)
+					if output != "" {
+						f = deploy.Failf("%s: %s", dockerBuildFailed, output)
+					}
+					f.Code, f.Detail = code, &deploy.ReasonDetail{Output: output}
+					return result, f
 				}
 				f := deploy.Failf("%s", secrets.Redact(string(reason)))
 				switch code {
@@ -467,8 +481,9 @@ func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
 	var failure *deploy.Failure
 	t.Waived = err != nil && (!errors.As(err, &failure) || failure.Code == "" || failure.Code == deploy.Liftoff)
 	for _, p := range build.Phases {
-		// post_build는 빌드 로그를 마저 보내기만 한다. 로그 전송이 느려도 사용량이 늘지 않게 빼고, 시간을 모르면 면제한다.
-		if p.PhaseType == cb.BuildPhaseTypePostBuild {
+		// pre_build는 로그 처리기를 받기만 하고 post_build는 빌드 로그를 마저 보내기만 한다. 로그 서버가 느려도 사용량이
+		// 늘지 않게 빼고, 시간을 모르면 면제한다.
+		if p.PhaseType == cb.BuildPhaseTypePreBuild || p.PhaseType == cb.BuildPhaseTypePostBuild {
 			switch {
 			case p.StartTime != nil && p.EndTime != nil:
 				if p.EndTime.After(*p.StartTime) {

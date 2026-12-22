@@ -55,6 +55,17 @@ func TestKnownSecrets(t *testing.T) {
 	}
 }
 
+// 등록한 값 사이에 NUL이나 잘못된 UTF-8이 끼어도, 지운 뒤 다시 붙은 값은 가린다.
+func TestKnownSecretsSplitByRemovedBytes(t *testing.T) {
+	var secrets deploy.Secrets
+	secrets.Add("hunter2-secret")
+	for _, in := range []string{"hunter2-\x00secret", "hunter2-\xffsecret", "hun\x00ter2-sec\xc3ret", "\x00hunter2-secret\x00"} {
+		if got := secrets.Redact("pw " + in + " end"); got != "pw [redacted] end" {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}
+
 func TestOverlappingSecrets(t *testing.T) {
 	var secrets deploy.Secrets
 	for _, v := range []string{"abcdef", "abcdefg", "defghij", "ghp_fake/suffix", "aaaaaa"} {

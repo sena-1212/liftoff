@@ -44,7 +44,7 @@ var (
 )
 
 // LogStream은 빌드 출력 원문을 저장할 줄로 바꾼다. Write 경계에 걸친 ANSI 제어 문자·UTF-8 문자·미완성 줄을 이어 처리한다.
-//  1. ANSI 제어 문자를 지우고 \r을 줄바꿈으로 다룬다(\r\n은 한 줄바꿈).
+//  1. ANSI 제어 문자를 지우고 \r을 줄바꿈으로 다룬다(\r\n은 한 줄바꿈). 잘못된 UTF-8과 NUL은 값과 비교하기 전에 지운다.
 //  2. 줄 단위로 가린다. Secrets의 값과 Redact 형식 규칙을 쓰고, 여러 줄에 걸친 개인 키는 끝 표시까지 가린다.
 //  3. MaxLogLine을 넘는 줄을 나눈다.
 //
@@ -56,10 +56,14 @@ type LogStream struct {
 	margin  int
 	emit    func(string)
 
-	esc   escState
-	cr    bool
-	line  []byte
-	inKey bool
+	esc  escState
+	cr   bool
+	line []byte
+	// line 끝의 아직 끝나지 않은 UTF-8 문자: have는 받은 바이트 수, need는 남은 이어지는 바이트 수, lo·hi는 다음
+	// 이어지는 바이트의 범위다(utf8.Valid와 같은 규칙).
+	have, need int
+	lo, hi     byte
+	inKey      bool
 	// carry는 줄바꿈 없는 출력을 나눈 앞부분이 형식 규칙의 값으로 끝났다는 뜻이다. 뒷부분의 첫 공백 전까지 가린다.
 	carry bool
 	tail  logTail
@@ -121,6 +125,7 @@ func (l *LogStream) Write(p []byte) (int, error) {
 		}
 		switch c {
 		case 0x1b:
+			l.dropRune()
 			l.esc = escStart
 			l.cr = false
 		case '\r':
@@ -133,13 +138,61 @@ func (l *LogStream) Write(p []byte) (int, error) {
 			l.cr = false
 		default:
 			l.cr = false
-			l.line = append(l.line, c)
+			l.addByte(c)
 			if len(l.line) >= MaxLogLine+l.margin {
 				l.splitLong()
 			}
 		}
 	}
 	return len(p), nil
+}
+
+// addByte는 줄에 바이트 하나를 더한다. 잘못된 UTF-8(끝나지 않은 문자 포함)과 NUL은 버린다. 지운 자리의 앞뒤가 붙은
+// 값도 Secrets로 가려지도록 가리기 전에 지운다.
+func (l *LogStream) addByte(c byte) {
+	if l.need > 0 {
+		if c >= l.lo && c <= l.hi {
+			l.line = append(l.line, c)
+			l.have, l.need, l.lo, l.hi = l.have+1, l.need-1, 0x80, 0xbf
+			if l.need == 0 {
+				l.have = 0
+			}
+			return
+		}
+		l.dropRune()
+	}
+	need, lo, hi := 0, byte(0x80), byte(0xbf)
+	switch {
+	case c == 0:
+		return
+	case c < 0x80:
+		l.line = append(l.line, c)
+		return
+	case c >= 0xc2 && c <= 0xdf:
+		need = 1
+	case c == 0xe0:
+		need, lo = 2, 0xa0
+	case c == 0xed:
+		need, hi = 2, 0x9f
+	case c >= 0xe1 && c <= 0xef:
+		need = 2
+	case c == 0xf0:
+		need, lo = 3, 0x90
+	case c == 0xf4:
+		need, hi = 3, 0x8f
+	case c >= 0xf1 && c <= 0xf3:
+		need = 3
+	default:
+		return
+	}
+	l.line = append(l.line, c)
+	l.have, l.need, l.lo, l.hi = 1, need, lo, hi
+}
+
+// dropRune은 줄 끝의 끝나지 않은 UTF-8 문자를 버린다.
+func (l *LogStream) dropRune() {
+	l.line = l.line[:len(l.line)-l.have]
+	l.have, l.need = 0, 0
 }
 
 // skipEscape는 ANSI 제어 순서 안의 바이트면 true다. 끝나지 않은 제어 순서가 줄을 삼키지 않게 줄바꿈에서 끝낸다.
@@ -192,6 +245,7 @@ func (l *LogStream) Summary() string {
 }
 
 func (l *LogStream) endLine() {
+	l.dropRune()
 	l.process(l.line)
 	l.line = l.line[:0]
 	l.carry = false
@@ -215,7 +269,8 @@ func (l *LogStream) splitLong() {
 			cut, moved = next, true
 		}
 	}
-	cut = runeCut(l.line, cut)
+	// 끝나지 않은 문자는 다음 Write에서 이어지므로 뒷부분에 남긴다.
+	cut = runeCut(l.line, min(cut, len(l.line)-l.have))
 	piece := l.line[:cut]
 	carry = carry || (l.carry && !bytes.ContainsAny(piece, " \t"))
 	l.process(piece)
@@ -280,7 +335,7 @@ func (l *LogStream) needsRedact(raw []byte) bool {
 			return true
 		}
 	}
-	if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 || bytes.Contains(raw, keyMarker) {
+	if bytes.Contains(raw, keyMarker) {
 		return true
 	}
 	return mayMatchFormat(raw) && (registryHost.Match(raw) || credential.Match(raw))

@@ -1,9 +1,12 @@
 package awsbuild
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	cb "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -182,14 +186,92 @@ func hang(t *testing.T) func(http.ResponseWriter, *http.Request, logChunk) bool 
 type scriptLogRun struct {
 	raw                  string
 	result, code, reason string
+	classified           string
 	dir                  string
-	// buildElapsed는 build 단계 명령만, flushElapsed는 post_build 명령만 걸린 시간이다.
+	// buildElapsed는 build 단계(빌드 사용량에 드는 단계) 명령만, flushElapsed는 post_build 명령만 걸린 시간이다.
 	buildElapsed, flushElapsed time.Duration
 }
 
-// runLogScript는 docker build가 build 내용을 실행하는 빌드 스크립트를 CodeBuild처럼 돌린다. build 단계 명령과
-// post_build 명령은 서로 다른 셸이다. srv가 nil이면 로그를 끈 빌드다.
+// failure는 서버가 이 빌드의 내보낸 값을 읽어 정한 실패다.
+func (r scriptLogRun) failure(t *testing.T) *deploy.Failure {
+	t.Helper()
+	exported := map[string]string{"LIFTOFF_RESULT": r.result, "LIFTOFF_FAILURE_CODE": r.code,
+		"LIFTOFF_FAILURE_CLASSIFIED": r.classified, "LIFTOFF_FAILURE": base64.StdEncoding.EncodeToString([]byte(r.reason))}
+	build := cb.Build{BuildStatus: cb.StatusTypeSucceeded}
+	for name, value := range exported {
+		build.ExportedEnvironmentVariables = append(build.ExportedEnvironmentVariables, cb.ExportedEnvironmentVariable{Name: aws.String(name), Value: aws.String(value)})
+	}
+	_, err := testBuilder(fakeBuilds{}, fakeImages{}).readResult(build, testRequest)
+	var f *deploy.Failure
+	if !errors.As(err, &f) {
+		t.Fatalf("read result = %v, want a failure", err)
+	}
+	return f
+}
+
+// logMode는 빌드를 시작할 때의 로그 설정이다.
+type logMode int
+
+const (
+	logsOff     logMode = iota // 공개 주소 없음
+	logsOn                     // 토큰을 받음
+	logsNoToken                // 공개 주소는 있지만 토큰을 받지 못함
+)
+
+// codeBuildPhases는 startInput이 만든 buildspec의 단계별 명령과 로그 환경 변수다. 로그 주소는 시험용 서버로 바꾼다.
+func codeBuildPhases(t *testing.T, mode logMode, logURL string) (map[string]string, []string) {
+	t.Helper()
+	b := testBuilder(fakeBuilds{}, fakeImages{})
+	token := ""
+	if mode != logsOff {
+		binary, _ := helperBinary(t)
+		b = withOptions(t, b, WithPublicURL(testPublicURL), WithLogHelper(binary))
+	}
+	if mode == logsOn {
+		token = scriptLogToken
+	}
+	in, _, err := b.startInput(testRequest, "image", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Phases map[string]struct{ Commands []string }
+	}
+	if err := json.Unmarshal([]byte(aws.ToString(in.BuildspecOverride)), &spec); err != nil {
+		t.Fatal(err)
+	}
+	phases := map[string]string{}
+	for name, p := range spec.Phases {
+		if len(p.Commands) != 1 {
+			t.Fatalf("phase %s has %d commands", name, len(p.Commands))
+		}
+		phases[name] = p.Commands[0]
+	}
+	var env []string
+	for _, v := range in.EnvironmentVariablesOverride {
+		name, value := aws.ToString(v.Name), aws.ToString(v.Value)
+		if name == "LIFTOFF_LOG_URL" {
+			value = logURL
+		}
+		if strings.HasPrefix(name, "LIFTOFF_LOG_") {
+			env = append(env, name+"="+value)
+		}
+	}
+	return phases, env
+}
+
+// runLogScript는 docker build가 build 내용을 실행하는 빌드를 CodeBuild처럼 돌린다. startInput이 만든 buildspec의 단계
+// (pre_build, build, post_build)를 차례로 서로 다른 셸에서 실행한다. srv가 nil이면 로그를 끈 빌드다.
 func runLogScript(t *testing.T, srv *scriptLogServer, build string, env ...string) scriptLogRun {
+	t.Helper()
+	mode, logURL := logsOff, ""
+	if srv != nil {
+		mode, logURL = logsOn, srv.URL+"/build/v1"
+	}
+	return runLogScriptMode(t, mode, logURL, build, env...)
+}
+
+func runLogScriptMode(t *testing.T, mode logMode, logURL, build string, env ...string) scriptLogRun {
 	t.Helper()
 	repo := filepath.Join(t.TempDir(), "repo")
 	gitScriptTest(t, "", "init", "-q", "--initial-branch=main", repo)
@@ -213,36 +295,44 @@ esac
 `, 0o700)
 	envs := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "TMPDIR=" + dir, "LIFTOFF_REPO_URL=file://" + repo,
 		"LIFTOFF_BRANCH=main", "LIFTOFF_DOCKERHUB_USERNAME=tester", "LIFTOFF_BUILD_SECONDS=120s", "LIFTOFF_BUILD_DURATION=2m0s"}
-	if srv != nil {
-		_, sha := helperBinary(t)
-		envs = append(envs, "LIFTOFF_LOG_URL="+srv.URL+"/build/v1", "LIFTOFF_LOG_TOKEN="+scriptLogToken, "LIFTOFF_LOG_HELPER_SHA256="+sha)
-	}
-	envs = append(envs, env...)
+	phases, logEnv := codeBuildPhases(t, mode, logURL)
+	envs = append(append(envs, logEnv...), env...)
+	// 단계가 끝나지 않으면(빌드가 멈춤) 기다리지 않고 실패한다.
 	phase := func(script string) (string, time.Duration) {
-		cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "bash", "-c", script)
 		cmd.Env = envs
+		cmd.WaitDelay = 5 * time.Second
 		start := time.Now()
 		raw, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("script exited: %v\n%s", err, raw)
+			t.Fatalf("script exited after %s: %v\n%s", time.Since(start), err, raw)
 		}
 		return string(raw), time.Since(start)
 	}
-	raw, buildElapsed := phase(buildScript + `
-bash -c 'printf "\nRESULT:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_FAILURE_CODE:-}" "${LIFTOFF_FAILURE:-}"'
+	var preRaw, flushRaw string
+	var flushElapsed time.Duration
+	if script, ok := phases["pre_build"]; ok {
+		preRaw, _ = phase(script)
+	}
+	raw, buildElapsed := phase(phases["build"] + `
+bash -c 'printf "\nRESULT:%s:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_FAILURE_CODE:-}" "${LIFTOFF_FAILURE_CLASSIFIED:-}" "${LIFTOFF_FAILURE:-}"'
 `)
-	flushRaw, flushElapsed := phase(finishScript)
+	if script, ok := phases["post_build"]; ok {
+		flushRaw, flushElapsed = phase(script)
+	}
 	_, status, found := strings.Cut(raw, "\nRESULT:")
 	fields := strings.Split(strings.TrimSpace(status), ":")
-	if !found || len(fields) != 3 {
+	if !found || len(fields) != 4 {
 		t.Fatalf("no script result:\n%s", raw)
 	}
-	reason, err := base64.StdEncoding.DecodeString(fields[2])
+	reason, err := base64.StdEncoding.DecodeString(fields[3])
 	if err != nil {
 		t.Fatal(err)
 	}
-	return scriptLogRun{raw: raw + flushRaw, result: fields[0], code: fields[1], reason: string(reason), dir: dir,
-		buildElapsed: buildElapsed, flushElapsed: flushElapsed}
+	return scriptLogRun{raw: preRaw + raw + flushRaw, result: fields[0], code: fields[1], classified: fields[2], reason: string(reason),
+		dir: dir, buildElapsed: buildElapsed, flushElapsed: flushElapsed}
 }
 
 // marker는 표식을 낸 뒤 로그 서버가 그 표식을 받을 때까지(최대 10초) 기다리는 빌드 명령과, 기다린 결과 파일 이름이다.
@@ -327,9 +417,10 @@ exit 1`
 	}
 }
 
-// 로그 서버에 문제가 있어도 빌드 결과(성공·실패와 코드)는 로그를 끈 빌드와 같다. 로그 처리기를 받지 못하면(서버 닫힘·
-// 멈춤, 처리기 없음, 해시 불일치) 받은 파일을 실행하지 않고 로그 없이 빌드하며, 실패 이유에 출력을 남기지 않는다.
-// 처리기를 받은 뒤 로그 전송만 막히면 실패 요약은 로그를 끈 빌드와 같다.
+// 로그 서버에 문제가 있어도 빌드는 같은 시간 안에 끝난다. 로그 처리기를 받지 못하면(토큰 없음, 서버 닫힘·멈춤, 처리기
+// 없음, 해시 불일치) 받은 파일을 실행하지 않고 로그 없이 빌드하며, 실패 이유에 출력을 남기지 않고 분류하지 못한 실패로
+// 면제한다. 처리기를 받은 뒤 로그 전송만 막히면 결과(코드와 실패 요약)는 로그를 끈 빌드와 같다. 처리기를 받는 시간은
+// pre_build라 빌드 사용량에 들지 않는다.
 func TestBuildScriptLogServerFailures(t *testing.T) {
 	build := `echo 'step output'
 echo 'last error'
@@ -354,39 +445,45 @@ exit 1`
 	}
 	for _, tc := range []struct {
 		name  string
+		mode  logMode
 		setup func(t *testing.T, s *scriptLogServer)
 		// logs는 처리기를 받아 로그를 보내는 경우다. 아니면 출력 없는 실패 이유와 전송 없음을 본다.
-		logs  bool
-		bound time.Duration
+		logs bool
 	}{
-		{"closed", func(t *testing.T, s *scriptLogServer) { s.Close() }, false, 15 * time.Second},
-		{"helper missing", func(t *testing.T, s *scriptLogServer) { s.set(func(s *scriptLogServer) { s.helper = nil }) }, false, 15 * time.Second},
-		{"hash mismatch", func(t *testing.T, s *scriptLogServer) {
+		{"token unavailable", logsNoToken, func(*testing.T, *scriptLogServer) {}, false},
+		{"closed", logsOn, func(t *testing.T, s *scriptLogServer) { s.Close() }, false},
+		{"helper missing", logsOn, func(t *testing.T, s *scriptLogServer) { s.set(func(s *scriptLogServer) { s.helper = nil }) }, false},
+		{"hash mismatch", logsOn, func(t *testing.T, s *scriptLogServer) {
 			s.set(func(s *scriptLogServer) { s.helper = append(append([]byte(nil), s.helper...), 0) })
-		}, false, 15 * time.Second},
-		{"helper download stalls", func(t *testing.T, s *scriptLogServer) { s.set(func(s *scriptLogServer) { s.stall = true }) }, false, 75 * time.Second},
-		{"helper unavailable once", rejectOnce, true, 15 * time.Second},
-		{"logs hang", func(t *testing.T, s *scriptLogServer) { s.set(func(s *scriptLogServer) { s.hook = hang(t) }) }, true, 15 * time.Second},
-		{"logs rejected", func(t *testing.T, s *scriptLogServer) {
+		}, false},
+		{"helper download stalls", logsOn, func(t *testing.T, s *scriptLogServer) { s.set(func(s *scriptLogServer) { s.stall = true }) }, false},
+		{"helper unavailable once", logsOn, rejectOnce, true},
+		{"logs hang", logsOn, func(t *testing.T, s *scriptLogServer) { s.set(func(s *scriptLogServer) { s.hook = hang(t) }) }, true},
+		{"logs rejected", logsOn, func(t *testing.T, s *scriptLogServer) {
 			s.set(func(s *scriptLogServer) {
 				s.hook = func(w http.ResponseWriter, _ *http.Request, _ logChunk) bool {
 					http.Error(w, "no", http.StatusServiceUnavailable)
 					return true
 				}
 			})
-		}, true, 15 * time.Second},
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv := newScriptLogServer(t)
 			tc.setup(t, srv)
-			got := runLogScript(t, srv, build)
-			wantReason := "docker build failed"
+			got := runLogScriptMode(t, tc.mode, srv.URL+"/build/v1", build)
+			wantCode, wantReason := "", "docker build failed"
 			if tc.logs {
-				wantReason = want.reason
+				wantCode, wantReason = want.code, want.reason
 			}
-			if got.result != want.result || got.code != want.code || got.reason != wantReason {
-				t.Fatalf("result = %q %q %q, want %q %q %q", got.result, got.code, got.reason, want.result, want.code, wantReason)
+			if got.result != want.result || got.code != wantCode || got.reason != wantReason {
+				t.Fatalf("result = %q %q %q, want %q %q %q", got.result, got.code, got.reason, want.result, wantCode, wantReason)
+			}
+			if f, w := got.failure(t), want.failure(t); tc.logs && (f.Code != w.Code || f.Reason != w.Reason) {
+				t.Fatalf("failure = %+v, want %+v as without logs", f, w)
+			} else if !tc.logs && (f.Code != "" || f.Reason != "docker build failed") {
+				t.Fatalf("failure = %+v, want an unclassified failure without output", f)
 			}
 			if strings.Contains(got.raw, scriptLogToken) || strings.Contains(got.raw, "step output") {
 				t.Fatalf("script output leaked the build output or token:\n%s", got.raw)
@@ -400,9 +497,51 @@ exit 1`
 			if _, log := srv.log(); tc.name == "helper unavailable once" && !strings.Contains(log, "step output\n") {
 				t.Fatalf("log after a retried download = %q", log)
 			}
-			// 처리기를 받는 시간과 명령마다 남은 로그를 보내 보는 시간은 상한이 있고, 로그를 마저 보내는 대기는 post_build에서 한다.
-			if got.buildElapsed > want.buildElapsed+tc.bound || got.flushElapsed > 17*time.Second {
+			// build 단계는 로그를 끈 빌드와 거의 같은 시간이다. 로그를 마저 보내는 post_build는 상한이 있다.
+			if got.buildElapsed > want.buildElapsed+3*time.Second || got.flushElapsed > 17*time.Second {
 				t.Fatalf("build phase took %s (%s without logs), post_build %s", got.buildElapsed, want.buildElapsed, got.flushElapsed)
+			}
+		})
+	}
+}
+
+// 로그 처리기가 빌드 도중 죽거나 멈춰도 빌드는 이어지고 곧 끝난다. 분류하지 못한 실패로 면제하고 출력을 남기지 않으며,
+// 서버는 받지 못한 부분이 있다는 것을 안다.
+func TestBuildScriptHelperDiesOrStops(t *testing.T) {
+	build := `echo 'step output'
+sleep 0.5
+pkill -%s -f "^$dir/tmp[^ ]*/helper pipe .*--what docker build"
+sleep 0.2
+echo 'last error'
+exit 1`
+	want := runLogScript(t, nil, strings.ReplaceAll(build, "pkill -%s", ": "))
+	for _, tc := range []struct {
+		signal string
+		bound  time.Duration
+	}{
+		{"KILL", 3 * time.Second},
+		{"STOP", 13 * time.Second},
+	} {
+		t.Run(tc.signal, func(t *testing.T) {
+			t.Parallel()
+			srv := newScriptLogServer(t)
+			got := runLogScript(t, srv, strings.Replace(build, "%s", tc.signal, 1))
+			if got.result != "failed" || got.code != "" || got.reason != "docker build failed" {
+				t.Fatalf("result = %q %q %q, want an unclassified failure without output", got.result, got.code, got.reason)
+			}
+			if f := got.failure(t); f.Code != "" {
+				t.Fatalf("failure = %+v, want it exempt", f)
+			}
+			if got.buildElapsed > want.buildElapsed+tc.bound {
+				t.Fatalf("build phase took %s (%s without logs)", got.buildElapsed, want.buildElapsed)
+			}
+			chunks, log := srv.log()
+			srv.mu.Lock()
+			gap := srv.gap
+			srv.mu.Unlock()
+			if !gap || len(chunks) == 0 || !chunks[len(chunks)-1].end || !strings.Contains(log, "==> fetch repository\n") ||
+				strings.Contains(log, "last error") {
+				t.Fatalf("gap %v, %d chunks, log %q; want the earlier log, a gap and the end mark", gap, len(chunks), log)
 			}
 		})
 	}
@@ -537,7 +676,7 @@ func TestBuildScriptRedactsEncodedSecrets(t *testing.T) {
 	}
 }
 
-// 실패 분류는 빌더 안에서 원문으로 하고, CodeBuild에는 분류 코드와 가린 요약만 남긴다.
+// 실패 분류는 빌더 안에서 원문으로 하고, CodeBuild에는 분류 코드와 가린 요약만 남긴다. 서버는 그 코드를 그대로 쓴다.
 func TestBuildScriptClassifiesRawOutput(t *testing.T) {
 	for _, tc := range []struct {
 		output, code, reason string
@@ -545,11 +684,16 @@ func TestBuildScriptClassifiesRawOutput(t *testing.T) {
 		{"token=connection refused", "", "docker build failed: [redacted] refused"},
 		{"token=abcdef\nERROR: process \"/bin/sh -c make\" did not complete successfully: exit code: 2", "build_failed",
 			"docker build failed: [redacted]\nERROR: process \"/bin/sh -c make\" did not complete successfully: exit code: 2"},
+		// 가리면 사용자 단계 실패 표시가 지워지는 출력이다.
+		{"connection refused token=returned a non-zero code 1", "build_failed", "docker build failed: connection refused [redacted] a non-zero code 1"},
 	} {
 		srv := newScriptLogServer(t)
 		got := runLogScript(t, srv, "printf '%s\\n' '"+tc.output+"'\nexit 1")
 		if got.result != "failed" || got.code != tc.code || got.reason != tc.reason {
 			t.Errorf("%q: result %q, code %q, reason %q; want %q %q", tc.output, got.result, got.code, got.reason, tc.code, tc.reason)
+		}
+		if f := got.failure(t); string(f.Code) != tc.code || f.Reason != tc.reason {
+			t.Errorf("%q: server failure %+v, want code %q reason %q", tc.output, f, tc.code, tc.reason)
 		}
 	}
 }
@@ -599,7 +743,8 @@ exit 1`
 	}
 }
 
-// 로그를 마저 보내는 시간은 build 단계 밖(post_build)에서 쓰고 빌드 사용량에 넣지 않는다.
+// 로그를 마저 보내는 시간은 build 단계 밖(post_build)에서 쓰고, 명령이 끝날 때 남은 로그를 보내려고 기다리지 않는다.
+// 처리기를 받는 pre_build와 post_build는 빌드 사용량에 넣지 않는다.
 func TestBuildScriptFlushesLogsAfterBuildPhase(t *testing.T) {
 	build := `echo 'step output'
 exit 1`
@@ -607,17 +752,19 @@ exit 1`
 	srv := newScriptLogServer(t)
 	srv.set(func(s *scriptLogServer) { s.hook = hang(t) })
 	got := runLogScript(t, srv, build)
-	if got.buildElapsed > want.buildElapsed+5*time.Second {
+	// 명령 셋(저장소 받기, 체크아웃, docker build)이 끝날 때마다 로그를 보내려고 기다리지 않는다.
+	if got.buildElapsed > want.buildElapsed+time.Second {
 		t.Fatalf("build phase took %s with a hanging log server, %s without logs", got.buildElapsed, want.buildElapsed)
 	}
 
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	at := func(s int) *time.Time { v := start.Add(time.Duration(s) * time.Second); return &v }
-	timing := buildTiming(cb.Build{StartTime: at(0), EndTime: at(70), Phases: []cb.BuildPhase{
-		{PhaseType: cb.BuildPhaseTypeBuild, StartTime: at(2), EndTime: at(55)},
-		{PhaseType: cb.BuildPhaseTypePostBuild, StartTime: at(55), EndTime: at(70)},
+	timing := buildTiming(cb.Build{StartTime: at(0), EndTime: at(130), Phases: []cb.BuildPhase{
+		{PhaseType: cb.BuildPhaseTypePreBuild, StartTime: at(2), EndTime: at(62)},
+		{PhaseType: cb.BuildPhaseTypeBuild, StartTime: at(62), EndTime: at(115)},
+		{PhaseType: cb.BuildPhaseTypePostBuild, StartTime: at(115), EndTime: at(130)},
 	}}, nil)
 	if timing.Minutes() != 1 || !timing.FinishedAt.Equal(*at(55)) {
-		t.Fatalf("timing = %+v (%d minutes), want the log flush left out", timing, timing.Minutes())
+		t.Fatalf("timing = %+v (%d minutes), want the helper download and the log flush left out", timing, timing.Minutes())
 	}
 }
