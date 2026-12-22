@@ -7,7 +7,7 @@
 | `auto_merge` | `"off"` | 사람 없이 머지할 가장 높은 등급. `off` / `low` / `medium` |
 | `provider` | `"auto"` | 리뷰 모델 제공사. `auto`는 PR을 쓴 쪽과 다른 회사를 고른다. `openai` / `anthropic`으로 고정할 수 있다 |
 | `model` | `""` | 제공사가 하나로 정해졌을 때의 모델 이름 |
-| `openai_model` | `""` | OpenAI 모델 이름. 키를 둘 다 넣고 `auto`로 쓸 때 필요하다 |
+| `openai_model` | `""` | OpenAI 모델 이름. 비우면 기본 모델을 쓴다 |
 | `anthropic_model` | `""` | Anthropic 모델 이름. 없으면 Anthropic을 쓰지 않는다 |
 | `language` | `"Korean"` | 리뷰 글의 언어 |
 | `sensitive_paths` | `[]` | 항상 HIGH로 볼 경로 glob |

@@ -65,7 +65,7 @@ python3 -I <skill>/kit/review.py local REPO --base BASE --head HEAD --review-jso
 **6. 지적을 반영한다.** 작성 에이전트일 때 한다.
 - 수정: blocking과 suggestion을 수정 커밋으로 반영하고 REVIEW.md의 검사 명령을 다시 돌린다.
 - 재리뷰: 3단계로 돌아가되 바뀐 diff만 주고, 이미 낸 지적은 반복하지 않게 한다. 고쳐지지 않은 blocking은 새 `review.json`에도 남긴다.
-- GitHub 스레드: blocking 스레드가 열려 있으면 자동 머지되지 않는다. 다른 줄을 고쳐 해결했거나 틀린 지적이면 이유를 답글로 적고 resolve한다. 줄에 달지 못한 blocking이 있었던 PR은 사람이 확인하고 머지한다.
+- GitHub 스레드: blocking 스레드가 열려 있으면 자동 머지되지 않는다. 다른 줄을 고쳐 해결했거나 틀린 지적이면 이유를 답글로 적고 resolve한다. resolve만으로는 리뷰가 다시 돌지 않는다. 그 커밋의 판정이 🔴면 새 커밋을 올리거나 사람이 머지하고, 🔴가 아니면 워크플로를 다시 실행한다. 줄에 달지 못한 blocking이 있었던 PR은 사람이 확인하고 머지한다.
 
 아래 가운데 하나라도 맞으면 멈춘다.
 - blocking이 없다.

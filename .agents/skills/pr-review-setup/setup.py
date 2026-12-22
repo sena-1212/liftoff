@@ -125,7 +125,7 @@ def main():
     parser.add_argument("--provider", choices=("auto", "openai", "anthropic"),
                         help="review model vendor (default auto: the one that did not write the PR)")
     parser.add_argument("--model", help="model name when --provider names one vendor")
-    parser.add_argument("--openai-model", help="OpenAI model name, for auto with both keys")
+    parser.add_argument("--openai-model", help="OpenAI model name (a default is used without one)")
     parser.add_argument("--anthropic-model", help="Anthropic model name; Anthropic is not used without one")
     parser.add_argument("--language", help="language of the review text (default Korean)")
     parser.add_argument("--sensitive", action="append", metavar="GLOB",

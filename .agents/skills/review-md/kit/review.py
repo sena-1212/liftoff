@@ -43,7 +43,7 @@ DEFAULTS = {
     "auto_merge": "off",      # off | low | medium: highest risk grade merged without a person
     "provider": "auto",       # auto | openai | anthropic
     "model": "",              # model name when provider names one vendor
-    "openai_model": "",       # per-vendor names, needed when auto may pick either vendor
+    "openai_model": "",       # per-vendor names, used before model; OpenAI has a default, Anthropic does not
     "anthropic_model": "",
     "language": "Korean",
     "sensitive_paths": [],    # globs that are always HIGH in this repository
@@ -474,7 +474,8 @@ def validate_review(raw, files, *, allow_legacy=False, linked=(), cap=True):
 
     linked holds the numbers of the issues the PR closes; assessments of other issues are dropped.
     A finding goes on an added line. A blocking one may also go on an unchanged line of the diff, because
-    a bug made by deleting code has no added line to point at.
+    a bug made by deleting code has no added line to point at. Of the others only the worst per line is
+    kept, but every blocking one is: they are checked one by one, and one may turn out wrong.
     """
     rows = [(kind, (file["filename"], new)) for file in files
             for kind, _, new, _ in diff_rows(file.get("patch") or "")]
@@ -510,7 +511,7 @@ def validate_review(raw, files, *, allow_legacy=False, linked=(), cap=True):
     comments = raw.get("comments")
     if not isinstance(comments, list):
         raise ValueError("Review comments must be an array.")
-    anchored, unanchored_blockers = {}, []
+    anchored, blocking, unanchored_blockers = {}, [], []
     for comment in comments:
         path, line = comment.get("path"), comment.get("line")
         severity = comment.get("severity")
@@ -523,15 +524,19 @@ def validate_review(raw, files, *, allow_legacy=False, linked=(), cap=True):
                 if reason not in unanchored_blockers:
                     unanchored_blockers.append(reason)
             continue
-        anchor = (path, line)
-        prior = anchored.get(anchor)
-        if prior and SEVERITY_RANK.get(prior.get("severity"), 3) <= SEVERITY_RANK.get(severity, 3):
-            continue
         entry = {"path": path, "line": line, "body": cut_text(comment.get("body"), MAX_TEXT, "comments[].body")}
         if severity is not None:
             entry["severity"] = severity
-        anchored[anchor] = entry
-    review["comments"] = sorted(anchored.values(), key=lambda item: SEVERITY_RANK.get(item.get("severity"), 3))
+        if severity == "blocking":
+            if entry not in blocking:
+                blocking.append(entry)
+            continue
+        prior = anchored.get((path, line))
+        if not prior or SEVERITY_RANK.get(severity, 3) < SEVERITY_RANK.get(prior.get("severity"), 3):
+            anchored[path, line] = entry
+    blocked = {(item["path"], item["line"]) for item in blocking}
+    others = [item for anchor, item in anchored.items() if anchor not in blocked]
+    review["comments"] = blocking + sorted(others, key=lambda item: SEVERITY_RANK.get(item.get("severity"), 3))
     if cap:
         cap_findings(review)
     if unanchored_blockers:
@@ -628,7 +633,8 @@ def instructions(language, rereview=False):
         f"Keep intent, architecture and each comment body within {MAX_TEXT} characters; the rest is cut off. "
         "Use plain text without links or mentions. Report every actionable problem you find in the changed lines as "
         "an inline finding, at any severity: a later step checks the findings and leaves out the least severe. "
-        "Use added-line numbers on the new side, each tied to a line you can point at. When the same problem "
+        "Use added-line numbers on the new side, each tied to a line you can point at. For a blocking problem "
+        "caused by deleted code, use the nearest unchanged line shown in the diff. When the same problem "
         "repeats, report it once and name the other places. "
         "Do not report style, formatting or naming preferences. Use blocking for a concrete bug, security issue, "
         "or data loss; suggestion for a useful improvement; minor for a small non-blocking issue. "
@@ -953,8 +959,8 @@ def gate(risk, review, ci, config, *, awaiting_review=False, switch="on", capped
     if open_blockers is None:
         return False, "이전 지적의 스레드를 읽지 못함", "could not read the threads of earlier findings"
     if open_blockers:
-        return (False, f"해결되지 않은 이전 막는 지적 {open_blockers}건(고치거나 스레드를 resolve)",
-                f"{open_blockers} earlier blocking finding(s) still open: fix them or resolve the thread")
+        return (False, f"해결되지 않은 이전 막는 지적 {open_blockers}건(고치거나, 스레드를 resolve한 뒤 워크플로를 다시 실행)",
+                f"{open_blockers} earlier blocking finding(s) still open: fix them, or resolve the thread and rerun")
     if lineless_blockers:
         return (False, f"줄에 달지 못한 이전 막는 지적 {lineless_blockers}건(고쳐졌는지 사람이 확인)",
                 f"{lineless_blockers} earlier blocking finding(s) had no line in the diff: a person checks them")
@@ -1226,12 +1232,12 @@ def read_issues(repo, number):
 
 
 def blocking_threads(repo, number, ours):
-    """Read the threads of this workflow's blocking findings. Returns (open count, resolved places).
+    """Read the threads of this workflow's blocking findings. Returns (open count, resolved findings).
 
     Open means neither resolved nor outdated: whether a changed line fixed the finding is for the re-review
     to say, and a line nobody touched needs a fix or a resolved thread. The count is None when the threads
-    cannot be read in full. A resolved place is a (path, line) whose threads are all resolved: a blocking
-    finding that comes back there is posted again, or nobody would see why the review is red.
+    cannot be read in full. A resolved finding is a finding_key whose threads are all resolved: when it
+    comes back it is posted again, or nobody would see why the review is red.
     """
     try:
         found = graphql(repo, number, "reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved isOutdated "
@@ -1244,11 +1250,17 @@ def blocking_threads(repo, number, ours):
             if ((first.get("pullRequestReview") or {}).get("databaseId") not in ours
                     or SEVERITIES["blocking"] not in (first.get("body") or "")):
                 continue
-            (resolved if thread["isResolved"] else unresolved).add((thread.get("path"), thread.get("line")))
+            key = finding_key(thread.get("path"), thread.get("line"), first["body"])
+            (resolved if thread["isResolved"] else unresolved).add(key)
             count += not thread["isResolved"] and not thread["isOutdated"]
         return count, resolved - unresolved
     except GH_ERRORS:
         return None, set()
+
+
+def finding_key(path, line, body):
+    """What makes a posted finding the same one: its place and its text without the label and marks."""
+    return path, line, plain_md(body)[:1300]
 
 
 def lineless_findings(body):
@@ -1381,7 +1393,7 @@ def github_review(repo, number, expected_head, *, post, merge_if_ready=False, wa
     earlier = signals.get(marker + " model -->")  # the verdict already posted for this commit
     capped = not has_review and len(rounds) >= config["max_rounds"]
     has_key = any(env.get(variable) for variable in PROVIDERS.values())
-    review, source, already = None, "모델 리뷰 미설정 / Model review not configured", {}
+    review, source, earlier_findings = None, "모델 리뷰 미설정 / Model review not configured", []
     if capped:
         source = (f"리뷰 {config['max_rounds']}라운드 도달 · 사람이 접근 방식을 확인해 주세요 / "
                   f"{config['max_rounds']} review rounds reached · a person should check the approach")
@@ -1412,8 +1424,7 @@ def github_review(repo, number, expected_head, *, post, merge_if_ready=False, wa
                 source += (f" · ⚠️ REVIEW.md가 {MAX_RULES_BYTES // 1000}KB를 넘어 뒤쪽 {cut}바이트를 읽지 못함(응축 필요) / "
                            f"REVIEW.md is over {MAX_RULES_BYTES // 1000} KB: the last {cut} bytes were not read")
             if rereview:
-                already = {(item["path"], item["line"]): item["severity"] for item in rereview[2]
-                           if item["line"] is not None}
+                earlier_findings = rereview[2]
                 source += (f" · 재리뷰: 직전 리뷰 `{rereview[0][:7]}` 뒤의 변경을 모델에 알림 / "
                            f"re-review: the model was told what changed since `{rereview[0][:7]}`")
         except (HTTPError, URLError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -1456,17 +1467,18 @@ def github_review(repo, number, expected_head, *, post, merge_if_ready=False, wa
     if has_review or marker in posted:
         print("Review already posted for this diff.")
     else:
-        comments = [
-            {"path": comment["path"], "line": comment["line"], "side": "RIGHT",
-             "body": inline_body(comment)}
-            for comment in (review or {}).get("comments", [])
-            # Leave out what is already on the PR. A blocking finding is still posted when the line only had
-            # a lesser one until now, or when the earlier thread was resolved.
-            if (comment["path"], comment["line"]) not in already
-            or (comment.get("severity") == "blocking"
-                and (already[comment["path"], comment["line"]] != "blocking"
-                     or (comment["path"], comment["line"]) in resolved))
-        ]
+        # Leave out what is already on the PR: a lesser finding when its line has any, a blocking one only
+        # when the same finding is there and still open.
+        lines = {(item["path"], item["line"]) for item in earlier_findings}
+        shown = {(item["path"], item["line"], item["body"]) for item in earlier_findings
+                 if item["severity"] == "blocking"} - resolved
+        comments = []
+        for comment in (review or {}).get("comments", []):
+            path, line, text = comment["path"], comment["line"], inline_body(comment)
+            if (finding_key(path, line, text) in shown if comment.get("severity") == "blocking"
+                    else (path, line) in lines):
+                continue
+            comments.append({"path": path, "line": line, "side": "RIGHT", "body": text})
         gh(endpoint + "/reviews", method="POST", data={
             "commit_id": expected_head, "event": "COMMENT", "comments": comments,
             "body": marker + "\n" + (f"<!-- {MARKER}-signal {overall_signal(risk, review)} -->\n" if review else "") + body,
