@@ -2,6 +2,7 @@
 name: post-deploy-watch
 description: "배포 직후 서비스를 설정한 임계값으로 지켜보고, 같은 이상이 연속으로 확인되면 이전 버전으로 되돌린다. 장애를 기록해 REVIEW.md 갱신으로 넘긴다. '배포 후 확인', '카나리 확인', 'post-deploy watch'에 쓴다."
 license: MIT
+compatibility: "Python 3.11+. 배포한 서비스에 닿는 네트워크."
 ---
 
 # Post-deploy Watch
@@ -20,6 +21,7 @@ license: MIT
 - `rollback_command`: 이전 버전으로 되돌리는 명령 하나. 배포 플랫폼의 롤백 명령, 이전 버전 재배포, revert 커밋 푸시 가운데 저장소에 맞는 것.
 - `rollback_mode`: `auto`(기본. 이상이 확인되면 바로 되돌림) / `approve`(되돌리기를 준비하고 사람 승인).
 - `confirm`: 같은 이상이 몇 번 연속 확인돼야 경보로 볼지(기본 3).
+
 완료: 사용자가 임계값, `rollback_command`, `rollback_mode`를 직접 확인했다. 추측한 값이나 명령을 넣지 않는다.
 
 **2. 배포 전에 기준값을 잡는다.**
