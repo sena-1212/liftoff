@@ -44,7 +44,7 @@ PR에서 도는 CI가 없으면 자동 머지는 되지 않는다. 성공한 체
 python3 -I <skill>/setup.py TARGET --dry-run --auto-merge medium --provider auto --sensitive 'src/identity/**'
 ```
 고른 glob을 실제 파일에 대조한다. 출력의 `--sensitive` 줄에서 glob마다 맞는 파일 수를 보고, 들어가야 할 파일이 들어갔는지와 빠져야 할 파일이 빠졌는지를 둘 다 확인한다. 0개이거나 뜻한 것보다 넓으면 glob을 고치고 다시 본다.
-완료: `WRITE`·`KEEP` 줄, `Auto-merge:` 줄, `Sensitive paths` 줄, 나왔다면 `Warning:` 줄을 사용자에게 보였다.
+완료: `WRITE`·`KEEP` 줄, `Auto-merge:` 줄, `Sensitive paths` 줄, 나왔다면 `Warning:`과 `Note:` 줄을 사용자에게 보였다.
 
 **5. 설치한다.** `--dry-run`을 `--apply`로 바꿔 실행한다. 이미 다른 내용의 파일이 있으면 멈추므로 덮어쓰지 말고 차이를 보인다. 기존 PR 템플릿은 그대로 둔다.
 완료: 종료 코드 0, `Mode: apply`.
@@ -53,12 +53,13 @@ python3 -I <skill>/setup.py TARGET --dry-run --auto-merge medium --provider auto
 완료: `echo '{"tool_name":"Bash","tool_input":{"command":"gh pr create"},"cwd":"TARGET"}' | python3 -I TARGET/.github/pr-review/hook_pre_pr.py; echo $?`가 2를 낸다(아직 로컬 리뷰가 없으므로).
 
 **7. 사용자가 할 일을 안내한다.** 대신 하지 않는다.
+- 출력에 `Note: no REVIEW.md`가 나왔으면 `review-md` 스킬로 REVIEW.md를 만들자고 권한다. 없어도 리뷰는 돌지만 이 저장소의 규칙 없이 리뷰한다. 사용자가 원하면 만들고, 묻지 않고 만들지 않는다.
 - 설치한 파일과 REVIEW.md를 기본 브랜치에 올린다. 워크플로는 기본 브랜치에 있어야 돈다.
 - 시크릿: `gh secret set PR_REVIEW_OPENAI_API_KEY -R OWNER/REPO` 또는 `PR_REVIEW_ANTHROPIC_API_KEY`. Anthropic은 모델 이름이 있어야 쓰인다: 저장소 변수 `PR_REVIEW_ANTHROPIC_MODEL`(또는 `--anthropic-model`). 키를 둘 다 넣고 `auto`로 쓰면 제공사별 변수(`PR_REVIEW_OPENAI_MODEL`, `PR_REVIEW_ANTHROPIC_MODEL`)를 쓴다.
 - 나중에 등급을 올릴 때는 `--apply --update --auto-merge medium`처럼 다시 돌린다. 새 버전으로 바꿀 때는 아래 "갱신"을 따른다. `config.json`은 준 옵션만 바뀌고 워크플로와 kit 파일은 교체된다. 워크플로에서 저장소가 고정해 둔 액션 버전(Dependabot이 올린 것 등)은 그대로 둔다.
 - 자동 머지를 켰다면 1단계에서 본 두 가지를 알린다. 브랜치 보호가 승인 리뷰를 요구하면 머지가 막힌다. `GITHUB_TOKEN`으로 머지한 커밋은 `push` 워크플로를 시작하지 않으므로, 배포가 `push`에 걸려 있으면 배포 트리거를 바꿔야 한다.
 - 자동 머지를 급히 끄려면 저장소 변수 `PR_REVIEW_AUTO_MERGE=off`.
-- `config.json`에서 더 바꿀 수 있는 것: `skip_paths`(리뷰에서 뺄 경로), `skip_bots`(봇 PR 건너뛰기, 기본 켬), `skip_labels`, `skip_title_keywords`, `max_model_kb`(모델에 주는 입력 한도, 기본 100KB. 넘는 PR은 모델 리뷰 없이 사람에게 간다. 올리면 그만큼 큰 PR도 자동 머지 대상이 된다), `max_output_tokens`(모델 응답 상한, 기본 6000. 사고에 쓴 토큰도 여기에 든다. 워크플로 로그의 `Model review failed:` 줄에 `cut off`가 나오면 올린다), `model_timeout_sec`(모델 호출 한 번의 제한 시간, 기본 90초. 같은 줄에 `timed out`이 나오면 올리되 워크플로의 `timeout-minutes`보다 짧게 둔다), `verify_blocking`(막는 지적을 파일 전체와 대조해 한 번 더 확인, 기본 켬. 막는 지적이 있는 PR에서만 모델 호출이 하나 늘어난다). 에이전트가 봇 계정으로 PR을 올리는 저장소라면 `skip_bots`를 `false`로 둔다.
+- `config.json`에서 더 바꿀 수 있는 것: `skip_paths`(리뷰에서 뺄 경로), `skip_bots`(봇 PR 건너뛰기, 기본 켬), `skip_labels`, `skip_title_keywords`, `max_model_kb`(모델에 주는 입력 한도, 기본 100KB. 넘는 PR은 모델 리뷰 없이 사람에게 간다. 올리면 그만큼 큰 PR도 자동 머지 대상이 된다), `max_output_tokens`(모델 응답 상한, 기본 16000. 사고에 쓴 토큰도 여기에 든다. 워크플로 로그의 `Model review failed:` 줄에 `cut off`가 나오면 올린다), `model_timeout_sec`(모델 호출 한 번의 제한 시간, 기본 180초. 같은 줄에 `timed out`이 나오면 올리되 워크플로의 `timeout-minutes`보다 짧게 둔다), `verify_blocking`(막는 지적을 파일 전체와 대조해 한 번 더 확인, 기본 켬. 막는 지적이 있는 PR에서만 모델 호출이 하나 늘어난다). 에이전트가 봇 계정으로 PR을 올리는 저장소라면 `skip_bots`를 `false`로 둔다.
 완료: `gh secret list -R OWNER/REPO`에서 사용자가 이름을 확인했다.
 
 ## 갱신
@@ -66,7 +67,7 @@ python3 -I <skill>/setup.py TARGET --dry-run --auto-merge medium --provider auto
 이미 설치한 저장소를 새 버전으로 맞출 때는 1~7단계를 다시 하지 않고 이 순서만 따른다.
 
 1. 기본 브랜치를 최신으로 받고 새 브랜치를 만든다.
-2. 스킬과 kit을 함께 갱신한다. `npx skills update`가 이 스킬까지 새 버전으로 바꾸므로, 이어서 새 `setup.py`가 `.github/pr-review/`를 같은 버전으로 바꾼다. `config.json` 값과 워크플로의 액션 버전은 유지된다.
+2. 스킬과 kit을 함께 갱신한다. `npx skills update`가 이 스킬까지 새 버전으로 바꾸므로, 이어서 새 `setup.py`가 `.github/pr-review/`를 같은 버전으로 바꾼다. `config.json` 값과 워크플로의 액션 버전은 유지된다. 기본값이 바뀌어도 이미 적힌 값은 그대로이므로, `max_output_tokens`가 16000보다 작으면 사용자에게 올리자고 권한다. 사고를 많이 하는 모델은 답이 잘려 리뷰가 끝나지 않을 수 있다.
 ```bash
 npx skills update && python3 -I <skill>/setup.py TARGET --apply --update
 ```

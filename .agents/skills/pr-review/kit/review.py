@@ -56,14 +56,15 @@ DEFAULTS = {
     "split_lines": 200,
     "split_files": 10,
     "max_model_kb": 100,      # largest model input (kB); a bigger PR gets no model review and goes to a person
-    "max_output_tokens": 6000,  # cap on the model's answer, thinking included; a cut-off answer is no review
-    "model_timeout_sec": 90,    # how long one model call may take; keep it under the workflow's timeout-minutes
+    "max_output_tokens": 16000,  # cap on the model's answer, thinking included; a cut-off answer is no review
+    "model_timeout_sec": 180,   # how long one model call may take; keep it under the workflow's timeout-minutes
     "verify_blocking": True,    # check each blocking finding once more against the whole file (one more call)
 }
 AUTO_MERGE_LEVELS = ("off", "low", "medium")
 PROVIDERS = {"openai": "PR_REVIEW_OPENAI_API_KEY", "anthropic": "PR_REVIEW_ANTHROPIC_API_KEY"}
 OPENAI_DEFAULT_MODEL = "gpt-5.3-codex"  # pr-review-lite's default, checked 2026-12-04
 ANTHROPIC_VERSION = "2026-10-21"  # current value in the API versioning docs, checked 2026-12-05
+MAX_FINDINGS = 5          # inline findings shown per review, worst first
 MAX_RULES_BYTES = 20_000
 MAX_GUIDE_BYTES = 20_000  # CLAUDE.md, AGENTS.md and subfolder REVIEW.md files together
 MAX_ISSUE_BYTES = 4_000   # each linked issue body
@@ -454,8 +455,8 @@ def clean_walkthrough(raw, files):
     return result
 
 
-def validate_review(raw, files, *, allow_legacy=False, linked=()):
-    """Check a review JSON against the diff and keep at most five anchored findings.
+def validate_review(raw, files, *, allow_legacy=False, linked=(), limit=MAX_FINDINGS):
+    """Check a review JSON against the diff and keep the worst anchored findings, limit at most (None: all).
 
     linked holds the numbers of the issues the PR closes; assessments of other issues are dropped.
     """
@@ -515,7 +516,7 @@ def validate_review(raw, files, *, allow_legacy=False, linked=()):
         if severity is not None:
             entry["severity"] = severity
         anchored[anchor] = entry
-    review["comments"] = sorted(anchored.values(), key=lambda item: SEVERITY_RANK.get(item.get("severity"), 3))[:5]
+    review["comments"] = sorted(anchored.values(), key=lambda item: SEVERITY_RANK.get(item.get("severity"), 3))[:limit]
     if unanchored_blockers:
         review["unanchored_blockers"] = unanchored_blockers[:5]
     try:  # like the walkthrough below, shown to readers and never part of the verdict
@@ -605,10 +606,14 @@ def instructions(language, rereview=False):
         "reason_ko in Korean (up to 90 characters) and reason_en in English (up to 120 characters). "
         f"Write short intent and architecture details, the irreversible reason, inline comment bodies, "
         f"issue reasons and the walkthrough text in {language}. "
-        "Use plain text without links or mentions. Report up to five actionable inline findings, "
-        "using added-line numbers on the new side, each tied to a line you can point at. "
+        "Use plain text without links or mentions. Report every actionable problem you find in the changed lines as "
+        "an inline finding, at any severity: a later step checks the findings and shows only the worst ones. "
+        "Use added-line numbers on the new side, each tied to a line you can point at. When the same problem "
+        "repeats, report it once and name the other places. "
         "Do not report style, formatting or naming preferences. Use blocking for a concrete bug, security issue, "
         "or data loss; suggestion for a useful improvement; minor for a small non-blocking issue. "
+        "When review_md has a severity section, follow it to choose between these, and leave out what its "
+        "do-not-report section lists. Neither one hides or lowers a security issue or data loss. "
         "If nothing needs fixing, return an empty comments array. "
         "Include blockers first and distinguish confirmed findings from questions. "
         "walkthrough explains the change to a reader who has not opened the diff. summary: one or two "
@@ -661,23 +666,32 @@ def call_openai(key, model, system, context, post=http_json,
 def call_anthropic(key, model, system, context, post=http_json,
                    max_tokens=DEFAULTS["max_output_tokens"], timeout=DEFAULTS["model_timeout_sec"], schema=None):
     """Structured output through output_config.format. Forced tool_choice returns 400 on current
-    models (platform.claude.com/docs, define-tools and structured-outputs, checked 2026-12-05)."""
+    models (platform.claude.com/docs, define-tools and structured-outputs, checked 2026-12-05).
+    An answer that missed the schema is thrown away and asked for once more, and the JSON is read from
+    the last text block, as the model migration guide says (checked 2026-12-22)."""
     if not model:
         raise ValueError("Set the model for the anthropic provider (config anthropic_model or PR_REVIEW_ANTHROPIC_MODEL).")
-    result = post("https://api.anthropic.com/v1/messages",
-                  {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}, {
+    payload = {
         "model": model, "max_tokens": max_tokens, "system": system,
         "messages": [{"role": "user", "content": context}],
         "output_config": {"format": {"type": "json_schema", "schema": schema or REVIEW_SCHEMA}},
-    }, timeout=timeout)
-    if result.get("stop_reason") == "max_tokens":
+    }
+    for _ in range(2):
+        result = post("https://api.anthropic.com/v1/messages",
+                      {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}, payload, timeout=timeout)
+        stopped = result.get("stop_reason")
+        if stopped != "schema_enforcement_failed":
+            break
+    if stopped == "max_tokens":
         raise ValueError(f"Model response was cut off at {max_tokens} tokens (max_output_tokens in config.json).")
-    if result.get("stop_reason") == "refusal":
+    if stopped == "refusal":
         raise ValueError("Model response was refused.")
-    text = "".join(block.get("text", "") for block in result.get("content", []) if block.get("type") == "text")
-    if not text:
+    if stopped != "end_turn":
+        raise ValueError(f"Model response did not finish: {stopped}.")
+    texts = [block.get("text") for block in result.get("content", []) if block.get("type") == "text"]
+    if not texts or not texts[-1]:
         raise ValueError("Model response had no review.")
-    return json.loads(text)
+    return json.loads(texts[-1])
 
 
 CALLS = {"openai": call_openai, "anthropic": call_anthropic}
@@ -779,13 +793,16 @@ def model_review(pr, rules, config, env, calls=CALLS, rereview=None, read_text=N
     raw = calls[provider](env[PROVIDERS[provider]], model_name(provider, config, env),
                           instructions(language, marked), context,
                           max_tokens=config["max_output_tokens"], timeout=config["model_timeout_sec"])
-    review = validate_review(raw, files, linked=[item["number"] for item in pr.get("issues") or []])
+    review = validate_review(raw, files, linked=[item["number"] for item in pr.get("issues") or []], limit=None)
     if config["verify_blocking"] and read_text is not None:
         review["verification"] = verify_blocking(
             review, files, lambda system, text: calls[provider](
                 env[PROVIDERS[provider]], model_name(provider, config, env), system, text,
                 max_tokens=config["max_output_tokens"], timeout=config["model_timeout_sec"], schema=VERIFY_SCHEMA),
             language, read_text, config["max_model_kb"] * 1000)
+    # Cut after the check, so a finding it downgraded does not take the place of a real one.
+    review["more_findings"] = max(0, len(review["comments"]) - MAX_FINDINGS)
+    del review["comments"][MAX_FINDINGS:]
     if left_out:
         review["skipped_files"] = left_out
     return provider, review
@@ -1310,6 +1327,10 @@ def github_review(repo, number, expected_head, *, post, merge_if_ready=False, wa
             elif checked and checked["checked"]:
                 source += (f" · 막는 지적 {checked['checked']}건 검증, {checked['downgraded']}건 낮춤 / "
                            f"checked {checked['checked']} blocking, {checked['downgraded']} downgraded")
+            more = review.pop("more_findings", 0)
+            if more:
+                source += (f" · 심각한 순으로 {MAX_FINDINGS}건만 표시, {more}건 생략 / "
+                           f"the worst {MAX_FINDINGS} shown, {more} left out")
             if cut:
                 source += (f" · ⚠️ REVIEW.md가 {MAX_RULES_BYTES // 1000}KB를 넘어 뒤쪽 {cut}바이트를 읽지 못함(응축 필요) / "
                            f"REVIEW.md is over {MAX_RULES_BYTES // 1000} KB: the last {cut} bytes were not read")

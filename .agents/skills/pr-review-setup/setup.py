@@ -22,7 +22,7 @@ OPTIONAL = {".github/pull_request_template.md"}      # an existing one is kept, 
 # With auto-merge on, the job may merge: it needs write access and time to wait for CI.
 AUTO_MERGE = (
     ("  contents: read\n", "  contents: write\n"),
-    ("    timeout-minutes: 5\n", "    timeout-minutes: 30\n"),
+    ("    timeout-minutes: 15\n", "    timeout-minutes: 30\n"),
     (" --post\n", " --post --merge-if-ready --wait-ci 20\n"),
 )
 # Hooks run in the session's current directory, so the script is named from the project root. A
@@ -56,7 +56,7 @@ def config_bytes(args, existing=None):
     config = {"auto_merge": "off", "provider": "auto", "model": "", "openai_model": "", "anthropic_model": "",
               "language": "Korean", "sensitive_paths": [],
               "max_rounds": 3, "incident_days": 90, "split_lines": 200, "split_files": 10,
-              "max_model_kb": 100, "max_output_tokens": 6000, "model_timeout_sec": 90,
+              "max_model_kb": 100, "max_output_tokens": 16000, "model_timeout_sec": 180,
               "verify_blocking": True}
     if existing:
         loaded = json.loads(existing)
@@ -198,6 +198,9 @@ def main():
         print("Warning: no workflow in .github/workflows runs on pull_request. Auto-merge needs at least one "
               "successful check on the PR; without one every PR waits for a person. Add a CI workflow, or "
               "ignore this if another CI service reports checks on PRs.")
+    if not (root / "REVIEW.md").is_file():
+        print("Note: no REVIEW.md at the repository root. Reviews run without this repository's own rules. "
+              "Create it with the review-md skill.")
     print("Provider:", json.loads(new_config)["provider"])
     print("\n".join(sensitive_report(root, json.loads(new_config)["sensitive_paths"])))
     print("Secrets (set by the owner): PR_REVIEW_OPENAI_API_KEY and/or PR_REVIEW_ANTHROPIC_API_KEY")

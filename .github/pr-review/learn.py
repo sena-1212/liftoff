@@ -1,6 +1,7 @@
 """Build and condense REVIEW.md, write the PR history file, and check the reviewer against saved cases.
 
-REVIEW.md holds only rules and checks: that is all the review agent reads. PR history, risky paths
+REVIEW.md holds only what steers a review (severity, what not to report, rules, checks): that is all
+the review agent reads. PR history, risky paths
 and incidents go to .github/pr-review/history.md, which the risk score reads.
 
 Python 3.11+, standard library only. Run next to review.py.
@@ -19,16 +20,22 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import review as kit  # noqa: E402
 
+SEVERITY = "## 심각도 / Severity"
+SKIP = "## 보고하지 않을 것 / Do not report"
 RULES = "## 규칙 / Rules"
 CHECKS = "## 검사 / Checks"
 RISKY = kit.RISKY_HEADING
 HISTORY = "## 있었던 일 / History"
 KEPT = {
+    SEVERITY: "<!-- 이 저장소에서 무엇이 실패인지 적어요. 막을 것(blocking)과, 아무리 커도 minor인 것을 한 줄씩. -->",
+    SKIP: "<!-- CI가 이미 막는 것, 생성 파일처럼 지적하지 않을 것을 적어요. -->",
     RULES: "<!-- 저장소를 읽고 채워요. 한 줄에 규칙 하나: - **R-01** · `경로` · 지킬 것 · 확인 방법(명령 또는 파일:줄) · 근거(#PR 또는 장애 기록) -->",
     CHECKS: "<!-- CI 설정과 패키지 설정에서 찾은 검사 명령을 적어요. -->",
 }
 RULE_LINE = re.compile(r"^-\s+\*\*(R-\d+)\*\*\s+·\s+(.*)$")
-SECTION = {RULES: r"규칙|rules", CHECKS: r"검사|checks"}       # a hand-written "## Rules" counts too
+# The first pattern that matches a heading names its section, so a hand-written "## Rules" counts too.
+SECTION = {SEVERITY: r"심각도|severity", SKIP: r"보고하지 않|(?:do not|don't) report",
+           RULES: r"규칙|rules", CHECKS: r"검사|checks"}
 GENERATED = r"위험 경로|risky paths|있었던 일|history|근거|source"  # sections older versions wrote here
 SOFT_BYTES = 8_000  # 8 of the 10 real REVIEW.md files surveyed are under this (docs/pr-review-architecture.md, section 9)
 
@@ -41,19 +48,19 @@ def sections(text):
 
 def section_body(text, heading):
     for title, body in sections(text):
-        if re.search(SECTION[heading], title, re.IGNORECASE):
+        if next((key for key, words in SECTION.items() if re.search(words, title, re.IGNORECASE)), None) == heading:
             return body
     return None
 
 
 def foreign_sections(previous):
-    """Hand-written sections a rebuild would drop: neither rules, checks nor an old generated one."""
+    """Hand-written sections a rebuild would drop: none of SECTION, nor an old generated one."""
     known = "|".join([*SECTION.values(), GENERATED])
     return [title for title, body in sections(previous) if body and not re.search(known, title, re.IGNORECASE)]
 
 
 def kept_sections(previous):
-    """Keep the hand-written rules and checks when REVIEW.md is rebuilt."""
+    """Keep the hand-written sections when REVIEW.md is rebuilt."""
     kept = dict(KEPT)
     for heading in KEPT:
         kept[heading] = section_body(previous, heading) or KEPT[heading]
@@ -108,8 +115,57 @@ def read_reverts(repo_dir, days):
     return reverts
 
 
+FIX_SUBJECT = re.compile(r"\b(?:hot)?fix(?:e[sd])?\b|\bbug\b|\bregression\b|버그|오류|장애|회귀|고침", re.IGNORECASE)
+
+
+def read_fix_forwards(repo_dir, days, within=30):
+    """Commits that look like they repaired a recent change: candidates for a person to confirm.
+
+    A change whose title says fix counts when git blame shows that lines it replaced had been written at
+    most `within` days before. Only the first-parent history is read, so a fix made inside a PR before its
+    merge does not count. Docs, tests and files left out of the review are not looked at.
+    """
+    log = kit.git(repo_dir, "log", "--first-parent", f"--since={days}.days",
+                  "--format=%H%x00%ct%x00%cs%x00%s%x00%b%x1e")
+    found = []
+    for entry in log.decode("utf-8", "replace").split("\x1e"):
+        if not entry.strip():
+            continue
+        sha, stamp, day, subject, body = entry.strip("\n").split("\x00", 4)
+        if subject.startswith("Merge pull request"):   # GitHub puts the PR title in the body
+            subject = next((line for line in body.splitlines() if line.strip()), subject)
+        if not FIX_SUBJECT.search(subject) or subject.startswith("Revert"):
+            continue
+        try:
+            names = kit.git(repo_dir, "diff", "--name-only", "--diff-filter=M", "-z", f"{sha}^", sha)
+        except subprocess.CalledProcessError:   # the first commit, or the edge of a shallow clone
+            continue
+        paths, causes = [], {}
+        for path in filter(None, names.decode("utf-8", "replace").split("\0")):
+            if kit.skipped(path) or kit.presentation_or_tests(path.lower()):
+                continue
+            patch = kit.git(repo_dir, "diff", "-U0", f"{sha}^", sha, "--", path).decode("utf-8", "replace")
+            ranges = [f"-L{start},+{count or 1}" for start, count
+                      in re.findall(r"(?m)^@@ -(\d+)(?:,(\d+))? ", patch) if count != "0"]
+            if not ranges:
+                continue
+            blame = kit.git(repo_dir, "blame", "--porcelain", *ranges, f"{sha}^", "--", path)
+            for block in re.split(r"(?m)^(?=[0-9a-f]{40} )", blame.decode("utf-8", "replace")):
+                written = re.search(r"(?m)^committer-time (\d+)$", block)
+                if not written or re.search(r"(?m)^boundary$", block):
+                    continue
+                if 0 <= int(stamp) - int(written.group(1)) <= within * 86_400:
+                    causes[block[:40]] = re.search(r"(?m)^summary (.*)$", block).group(1)
+                    paths.append(path)
+        if causes:
+            found.append({"kind": "fix_forward", "sha": sha, "date": day, "subject": subject,
+                          "paths": list(dict.fromkeys(paths)),
+                          "repaired": [{"sha": cause, "subject": text} for cause, text in causes.items()]})
+    return found
+
+
 def review_text(previous=""):
-    """REVIEW.md: rules and checks only. Hand-written content is kept; older extra sections are dropped."""
+    """REVIEW.md: the KEPT sections only. Hand-written content is kept; older generated sections are dropped."""
     kept = kept_sections(previous)
     return "\n".join([
         "# REVIEW.md", "",
@@ -117,7 +173,7 @@ def review_text(previous=""):
         "규칙을 쓴 지적에 `[R-01]`처럼 ID를 붙여요. 코드를 봐도 알 수 없는 것만 짧게 적어요.",
         "Review rules for this repository. The review agent reads this file from the default branch "
         "and tags findings with rule IDs such as `[R-01]`.", "",
-        RULES, "", kept[RULES], "", CHECKS, "", kept[CHECKS],
+        "\n\n".join(f"{heading}\n\n{body}" for heading, body in kept.items()),
     ]) + "\n"
 
 
@@ -384,6 +440,11 @@ def main():
     feedback = actions.add_parser("feedback", help="list human review comments as rule candidates")
     feedback.add_argument("--repo", required=True)
     feedback.add_argument("--days", type=int, default=14)
+    outcomes = actions.add_parser("outcomes", help="list reverts and likely fix-forwards as rule and eval candidates")
+    outcomes.add_argument("--git", type=Path, required=True, help="local checkout with its full history")
+    outcomes.add_argument("--days", type=int, default=365)
+    outcomes.add_argument("--within", type=int, default=30,
+                          help="a fix counts when it replaced lines written at most this many days before")
     squeeze = actions.add_parser("condense", help="report size and rules that could be dropped")
     squeeze.add_argument("file", type=Path)
     squeeze.add_argument("--root", type=Path, default=Path("."), help="repository root for path checks")
@@ -418,7 +479,7 @@ def main():
             lost = foreign_sections(previous)
             if lost and not args.force:
                 sys.exit(f"{args.out} has hand-written sections a rebuild would drop: {', '.join(lost)}. "
-                         "REVIEW.md holds rules and checks only. Move them, or pass --force.")
+                         "REVIEW.md holds severity, do-not-report, rules and checks only. Move them, or pass --force.")
             if args.incident_days is None:
                 settings = args.out.resolve().parent / ".github/pr-review/config.json"
                 args.incident_days = (kit.load_config(settings)["incident_days"] if settings.is_file()
@@ -436,6 +497,12 @@ def main():
                 print("REVIEW.md가 20 KB를 넘어요. 리뷰 에이전트는 앞 20 KB만 읽어요. condense로 줄일 곳을 찾으세요.")
         elif args.action == "feedback":
             print(json.dumps(human_feedback(args.repo, args.days), ensure_ascii=False, indent=2))
+        elif args.action == "outcomes":
+            if kit.git(args.git, "rev-parse", "--is-shallow-repository").strip() == b"true":
+                print("이 클론은 이력이 잘려 있어요. git fetch --unshallow 뒤에 다시 돌리세요. / "
+                      "Shallow clone: older changes are missing. Run git fetch --unshallow first.", file=sys.stderr)
+            reverts = [{"kind": "revert", **item} for item in read_reverts(args.git, args.days)]
+            print(json.dumps(reverts + read_fix_forwards(args.git, args.days, args.within), ensure_ascii=False, indent=2))
         elif args.action == "condense":
             cited = citations(args.repo, args.days) if args.repo else None
             result = condense(args.file.read_text(encoding="utf-8"), lambda p: (args.root / p).exists(), cited)
