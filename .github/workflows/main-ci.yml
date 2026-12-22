@@ -137,7 +137,7 @@ jobs:
           overwrite: true
       # 취약점으로 검사가 실패해도 결과를 Code scanning에 올린다. 빌드가 실패해 SARIF가 없으면 건너뛴다.
       - if: ${{ !cancelled() && hashFiles(format('trivy-{0}.sarif', matrix.image)) != '' }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-${{ matrix.image }}.sarif
           category: trivy-${{ matrix.image }}
@@ -227,7 +227,7 @@ jobs:
           echo "::add-mask::${project%%/*}"
       - id: gcp
         if: matrix.image == 'server'
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ secrets.PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.PUBLISH_GCP_SERVICE_ACCOUNT }}
@@ -320,7 +320,7 @@ jobs:
           project=${SERVICE_ACCOUNT#*@}
           echo "::add-mask::${project%%.*}"
       - id: gcp
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ secrets.PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ env.SERVICE_ACCOUNT }}
