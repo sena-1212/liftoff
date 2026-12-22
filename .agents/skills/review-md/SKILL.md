@@ -2,6 +2,7 @@
 name: review-md
 description: "저장소의 리뷰 규칙 파일 REVIEW.md(심각도 기준, 보고하지 않을 것, 규칙, 검사)를 만들고, 머지된 PR·revert·장애 기록·사람 리뷰 코멘트로 갱신하고, 20 KB 안으로 응축한다. PR 이력 파일과 리뷰어 평가 세트도 다룬다. 'REVIEW.md 만들어', '리뷰 규칙 갱신', '리뷰 규칙 정리'에 쓴다."
 license: MIT
+compatibility: "Python 3.11+, git. PR 이력과 코멘트를 읽을 때는 로그인된 gh."
 ---
 
 # REVIEW.md
@@ -31,6 +32,7 @@ python3 -I <skill>/kit/learn.py build --repo OWNER/REPO --days 30 --git REPO_DIR
 - 코드를 봐도 알 수 없는 것만 적는다: 이 파일을 고쳤을 때 있었던 문제, 꼭 돌려야 하는 확인, 건드리면 안 되는 동작.
 - 린트·포맷·타입처럼 CI가 이미 막는 것은 적지 않는다.
 - 검사 칸에는 실제로 실행되는 명령만 적는다.
+
 완료: 네 칸이 찼고, 규칙마다 근거가 있고, 검사 명령을 한 번씩 실행해 봤다.
 
 **3. 사람의 리뷰에서 규칙 후보를 뽑는다.**
@@ -38,7 +40,11 @@ python3 -I <skill>/kit/learn.py build --repo OWNER/REPO --days 30 --git REPO_DIR
 python3 -I <skill>/kit/learn.py feedback --repo OWNER/REPO --days 14
 ```
 REVIEW.md를 처음 만들 때는 `--days 365`로 길게 읽는다. PR마다 API를 여러 번 부르므로 PR이 많으면 기간을 줄인다. 길게 읽는 것은 후보를 찾기 위해서다. 오래된 코멘트는 지금 코드에도 맞는지 확인하고, 규칙 수는 늘리지 않는다.
-사람이 남긴 글이 `kind`와 함께 나온다: 줄 코멘트(`inline`), AI 지적에 단 답글(`reply_to_bot`), 👎를 받은 AI 지적(`thumbs_down`), 리뷰 본문(`review`), PR 대화(`conversation`). 같은 내용이 두 번 이상 나왔으면 규칙 후보다. `reply_to_bot`과 `thumbs_down`은 AI 지적이 틀렸다는 신호이니 그 지적을 낳은 규칙을 고치거나 지울 후보로 본다. 후보마다 먼저 린트 규칙이나 테스트로 막을 수 있는지 본다. 막을 수 있으면 그 검사를 추가하자고 제안하고 REVIEW.md에는 넣지 않는다. 판단이 필요한 것만 규칙으로 쓴다.
+사람이 남긴 글이 `kind`와 함께 나온다: 줄 코멘트(`inline`), AI 지적에 단 답글(`reply_to_bot`), 👎를 받은 AI 지적(`thumbs_down`), 리뷰 본문(`review`), PR 대화(`conversation`). 
+- 같은 내용이 두 번 이상 나왔으면 규칙 후보다.
+- `reply_to_bot`과 `thumbs_down`은 AI 지적이 틀렸다는 신호다. 그 지적을 낳은 규칙을 고치거나 지울 후보로 본다.
+- 후보마다 먼저 린트 규칙이나 테스트로 막을 수 있는지 본다. 막을 수 있으면 그 검사를 추가하자고 제안하고 REVIEW.md에는 넣지 않는다. 판단이 필요한 것만 규칙으로 쓴다.
+
 완료: 후보마다 "검사로 옮김 / 규칙으로 추가 / 넣지 않음"과 이유.
 
 **4. 장애, 롤백, 뒤따른 수정을 반영한다.** 처음 만들 때는 지난 1년의 revert와, 최근 변경을 고친 것으로 보이는 수정(fix-forward)을 뽑는다. 전체 이력이 있는 클론이 필요하다.

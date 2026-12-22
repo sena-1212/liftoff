@@ -1,8 +1,8 @@
 """Build and condense REVIEW.md, write the PR history file, and check the reviewer against saved cases.
 
 REVIEW.md holds only what steers a review (severity, what not to report, rules, checks): that is all
-the review agent reads. PR history, risky paths
-and incidents go to .github/pr-review/history.md, which the risk score reads.
+the review agent reads. PR history, risky paths and incidents go to .github/pr-review/history.md, which
+the risk score reads.
 
 Python 3.11+, standard library only. Run next to review.py.
 The REVIEW.md layout follows pr-review-lite (MIT, github.com/jha0313/skills_repo).
@@ -423,7 +423,7 @@ def revert_ratio(repo_dir, days):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    build = actions.add_parser("build", help="write REVIEW.md (rules) and history.md (PRs, reverts, incidents)")
+    build = actions.add_parser("build", help="write REVIEW.md (how to review) and history.md (PRs, reverts, incidents)")
     inputs = build.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--repo", help="GitHub owner/repo; read-only")
     inputs.add_argument("--local-json", nargs="+", type=Path, help="saved PR snapshots")

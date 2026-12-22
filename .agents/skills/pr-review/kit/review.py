@@ -57,7 +57,7 @@ DEFAULTS = {
     "split_files": 10,
     "max_model_kb": 100,      # largest model input (kB); a bigger PR gets no model review and goes to a person
     "max_output_tokens": 16000,  # cap on the model's answer, thinking included; a cut-off answer is no review
-    "model_timeout_sec": 180,   # how long one model call may take; keep it under the workflow's timeout-minutes
+    "model_timeout_sec": 180,   # how long one model call may take; a review makes up to four (see pr-review-setup/references/config.md)
     "verify_blocking": True,    # check each blocking finding once more against the whole file (one more call)
 }
 AUTO_MERGE_LEVELS = ("off", "low", "medium")
@@ -109,7 +109,7 @@ SENSITIVE_FILES = (
     "*.tf", "*.tfvars", "*.hcl",
 )
 SENSITIVE_FOLDERS = (".circleci/", ".github/actions/")
-HISTORY_PATH = ".github/pr-review/history.md"  # written by learn.py; REVIEW.md holds rules only
+HISTORY_PATH = ".github/pr-review/history.md"  # written by learn.py; REVIEW.md holds no history
 RISKY_HEADING = "## 위험 경로 / Risky paths"
 INCIDENT_WORDS = ("장애", "incident", "revert", "rollback", "롤백")
 
@@ -473,13 +473,13 @@ def validate_review(raw, files, *, allow_legacy=False, linked=(), cap=True):
     """Check a review JSON against the diff, and with cap leave out what cap_findings does.
 
     linked holds the numbers of the issues the PR closes; assessments of other issues are dropped.
+    A finding goes on an added line. A blocking one may also go on an unchanged line of the diff, because
+    a bug made by deleting code has no added line to point at.
     """
-    allowed = {
-        (file["filename"], new)
-        for file in files
-        for kind, _, new, _ in diff_rows(file.get("patch") or "")
-        if kind == "add"
-    }
+    rows = [(kind, (file["filename"], new)) for file in files
+            for kind, _, new, _ in diff_rows(file.get("patch") or "")]
+    allowed = {anchor for kind, anchor in rows if kind == "add"}
+    allowed_blocking = allowed | {anchor for kind, anchor in rows if kind == "context"}
     review = {key: cut_text(raw.get(key), MAX_TEXT, key) for key in ("intent", "architecture")}
     legacy = allow_legacy and "assessments" not in raw
     if not legacy:
@@ -516,7 +516,8 @@ def validate_review(raw, files, *, allow_legacy=False, linked=(), cap=True):
         severity = comment.get("severity")
         if severity not in SEVERITIES and not (legacy and severity is None):
             raise ValueError("Unknown inline comment severity.")
-        if not isinstance(path, str) or type(line) is not int or (path, line) not in allowed:
+        if (not isinstance(path, str) or type(line) is not int
+                or (path, line) not in (allowed_blocking if severity == "blocking" else allowed)):
             if severity == "blocking":
                 reason = cut_text(comment.get("body"), MAX_TEXT, "comments[].body")
                 if reason not in unanchored_blockers:
@@ -658,7 +659,7 @@ def instructions(language, rereview=False):
     ) + (REREVIEW if rereview else "")
 
 
-def http_json(url, headers, payload, timeout=90):
+def http_json(url, headers, payload, timeout=DEFAULTS["model_timeout_sec"]):
     request = Request(url, data=json.dumps(payload).encode(),
                       headers={"Content-Type": "application/json", **headers})
     with urlopen(request, timeout=timeout) as response:
@@ -876,7 +877,8 @@ def verify_blocking(review, files, ask, language, read_text, limit):
         if verdict.get("real") is False:
             reason = cut_text(verdict.get("reason") or "-", 300, "reason")
             comment["severity"] = "suggestion"
-            comment["body"] = cut_text(f"{comment['body']} (검증 / Check: {reason})", MAX_TEXT, "comments[].body")
+            note = f" (검증 / Check: {reason})"      # the finding is shortened to make room, never the reason
+            comment["body"] = cut_text(comment["body"], MAX_TEXT - len(note), "comments[].body") + note
             result["downgraded"] += 1
     review["comments"].sort(key=lambda item: SEVERITY_RANK.get(item.get("severity"), 3))
     return result
@@ -926,13 +928,14 @@ def overall_signal(risk, review):
 
 
 def gate(risk, review, ci, config, *, awaiting_review=False, switch="on", capped=False, posted=None,
-         open_blockers=0):
+         open_blockers=0, lineless_blockers=0):
     """Decide auto-merge. Returns (allowed, reason_ko, reason_en). Every doubt goes to a person.
 
     posted is the verdict of a review already on the PR for this commit. A second run on the same
     commit uses it instead of asking the model again, so a rerun cannot turn a red review green.
-    open_blockers is how many blocking findings of earlier reviews are still open (open_blocking_threads),
-    None when that could not be read. It does not depend on the model finding them again.
+    open_blockers is how many blocking findings of earlier reviews are still open (blocking_threads),
+    None when that could not be read. lineless_blockers is how many had no line in the diff: they have no
+    thread to resolve, so a person checks them. Neither depends on the model finding them again.
     """
     level = config["auto_merge"]
     overall = posted or overall_signal(risk, review)
@@ -952,6 +955,9 @@ def gate(risk, review, ci, config, *, awaiting_review=False, switch="on", capped
     if open_blockers:
         return (False, f"해결되지 않은 이전 막는 지적 {open_blockers}건(고치거나 스레드를 resolve)",
                 f"{open_blockers} earlier blocking finding(s) still open: fix them or resolve the thread")
+    if lineless_blockers:
+        return (False, f"줄에 달지 못한 이전 막는 지적 {lineless_blockers}건(고쳐졌는지 사람이 확인)",
+                f"{lineless_blockers} earlier blocking finding(s) had no line in the diff: a person checks them")
     if level == "low" and risk["grade"] != "low":
         return False, "MEDIUM은 사람 확인", "medium risk needs a person"
     return True, "조건 충족", "all conditions met"
@@ -1084,6 +1090,9 @@ def review_md(risk, review, source, ci="unknown", *, awaiting_review=False, deci
     return "\n".join(lines)
 
 
+GH_ERRORS = (subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError)
+
+
 def gh(endpoint, *, paginate=False, method="GET", data=None):
     args = ["gh", "api", "--method", method, endpoint]
     if paginate:
@@ -1139,7 +1148,7 @@ def read_file(repo, path, ref):
         if not item.get("content") and item.get("sha"):
             item = gh(f"repos/{repo}/git/blobs/{item['sha']}")
         return base64.b64decode(item["content"]).decode("utf-8", errors="replace")
-    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError):
+    except GH_ERRORS:
         return None
 
 
@@ -1157,9 +1166,6 @@ def read_files(endpoint, pr):
     if len(files) != pr["changed_files"]:
         raise ValueError(f"PR #{pr['number']} changed-files listing is incomplete.")
     return files
-
-
-GH_ERRORS = (subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError)
 
 
 def clip(text, limit):
@@ -1219,26 +1225,36 @@ def read_issues(repo, number):
         return []
 
 
-def open_blocking_threads(repo, number, ours):
-    """Count this workflow's blocking findings whose thread is neither resolved nor outdated.
+def blocking_threads(repo, number, ours):
+    """Read the threads of this workflow's blocking findings. Returns (open count, resolved places).
 
-    Whether a changed line fixed the finding is for the re-review to say; a line nobody touched needs a
-    fix or a resolved thread. Returns None when the threads cannot be read in full.
+    Open means neither resolved nor outdated: whether a changed line fixed the finding is for the re-review
+    to say, and a line nobody touched needs a fix or a resolved thread. The count is None when the threads
+    cannot be read in full. A resolved place is a (path, line) whose threads are all resolved: a blocking
+    finding that comes back there is posted again, or nobody would see why the review is red.
     """
     try:
         found = graphql(repo, number, "reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved isOutdated "
-                        "comments(first:1){nodes{body pullRequestReview{databaseId}}}}}")["reviewThreads"]
+                        "path line comments(first:1){nodes{body pullRequestReview{databaseId}}}}}")["reviewThreads"]
         if (found.get("pageInfo") or {}).get("hasNextPage"):
-            return None
-        count = 0
+            return None, set()
+        count, resolved, unresolved = 0, set(), set()
         for thread in found["nodes"]:
             first = (thread["comments"]["nodes"] or [{}])[0]
-            count += (not thread["isResolved"] and not thread["isOutdated"]
-                      and (first.get("pullRequestReview") or {}).get("databaseId") in ours
-                      and SEVERITIES["blocking"] in (first.get("body") or ""))
-        return count
+            if ((first.get("pullRequestReview") or {}).get("databaseId") not in ours
+                    or SEVERITIES["blocking"] not in (first.get("body") or "")):
+                continue
+            (resolved if thread["isResolved"] else unresolved).add((thread.get("path"), thread.get("line")))
+            count += not thread["isResolved"] and not thread["isOutdated"]
+        return count, resolved - unresolved
     except GH_ERRORS:
-        return None
+        return None, set()
+
+
+def lineless_findings(body):
+    """The blocking findings a posted review only has in its text, because they had no line in the diff."""
+    label = re.escape(f"**{SEVERITIES['blocking']}** · ")
+    return [plain_md(line) for line in re.findall(rf"(?m)^{label}.+$", body)]
 
 
 def resolve_fixed_threads(repo, number, ours):
@@ -1306,10 +1322,9 @@ def since_last_review(repo, endpoint, pr, head, reviews, bodies=None):
             for item in gh(endpoint + "/comments?per_page=100", paginate=True)
             if item.get("pull_request_review_id") in ours
         ]
-        label = re.escape(f"**{SEVERITIES['blocking']}** · ")
-        findings += [{"path": None, "line": None, "severity": "blocking", "body": plain_md(line)}
-                     for line in re.findall(rf"(?m)^{label}.+$", (bodies or {}).get(prefix + previous + suffix, ""))]
-    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError):
+        findings += [{"path": None, "line": None, "severity": "blocking", "body": text}
+                     for text in lineless_findings((bodies or {}).get(prefix + previous + suffix, ""))]
+    except GH_ERRORS:
         return None
     return previous, delta, findings
 
@@ -1410,11 +1425,14 @@ def github_review(repo, number, expected_head, *, post, merge_if_ready=False, wa
     switch = "off" if (env.get("PR_REVIEW_AUTO_MERGE") or "").strip().lower() in SWITCH_OFF else "on"
 
     # Checked in code, so a finding the model does not repeat cannot slip through to a merge.
-    open_blockers = open_blocking_threads(repo, number, {review_id for _, review_id in ours}) if ours else 0
+    open_blockers, resolved = (blocking_threads(repo, number, {review_id for _, review_id in ours}) if ours
+                               else (0, set()))
+    lineless = len({text for earlier_body in bodies.values() for text in lineless_findings(earlier_body)})
 
     def decide(ci_now):
         result = gate(risk, review, ci_now, config, awaiting_review=awaiting_review, switch=switch,
-                      capped=capped, posted=earlier if has_review else None, open_blockers=open_blockers)
+                      capped=capped, posted=earlier if has_review else None, open_blockers=open_blockers,
+                      lineless_blockers=lineless)
         if result[0] and not merge_if_ready:
             return (False, "이 실행에는 머지 단계가 없음(설치를 setup.py --update로 갱신)",
                     "this run has no merge step (update the install with setup.py --update)")
@@ -1442,9 +1460,12 @@ def github_review(repo, number, expected_head, *, post, merge_if_ready=False, wa
             {"path": comment["path"], "line": comment["line"], "side": "RIGHT",
              "body": inline_body(comment)}
             for comment in (review or {}).get("comments", [])
-            # Leave out what is still open on the PR, unless the line only had a lesser finding until now.
+            # Leave out what is already on the PR. A blocking finding is still posted when the line only had
+            # a lesser one until now, or when the earlier thread was resolved.
             if (comment["path"], comment["line"]) not in already
-            or (comment.get("severity") == "blocking" and already[comment["path"], comment["line"]] != "blocking")
+            or (comment.get("severity") == "blocking"
+                and (already[comment["path"], comment["line"]] != "blocking"
+                     or (comment["path"], comment["line"]) in resolved))
         ]
         gh(endpoint + "/reviews", method="POST", data={
             "commit_id": expected_head, "event": "COMMENT", "comments": comments,
