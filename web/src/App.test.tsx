@@ -4737,4 +4737,79 @@ describe('배포 상세의 단계와 로그', () => {
     fireEvent.click(part('빌드').getByRole('button', { name: '다시 시도' }));
     await waitFor(() => expect(lineTexts('빌드')).toEqual(['1error: x']));
   });
+
+  test('열어 둔 사이에 보관 기간이 지나면 받았던 로그를 더 보이지도 복사하지도 않는다', async () => {
+    vi.useFakeTimers();
+    const last = failed('build_failed');
+    await openStages(last, FAILED_BUILD, (id) =>
+      server.log(id, 'build', ['error: kept'], { complete: true }),
+    );
+    await advance(100);
+    expect(lineTexts('빌드')).toEqual(['1error: kept']);
+    server.logs.set(last.id, { state: 'expired', missing: false, trimmed_before_line: null });
+    await advance(10_000);
+    expect(screen.getByText('로그 보관 기간(30일)이 지나 로그를 볼 수 없습니다.')).toBeTruthy();
+    expect(screen.queryByText('error: kept')).toBeNull();
+    expect(screen.queryByRole('button', { name: /로그 복사/ })).toBeNull();
+    expect(part('빌드').getByText('빌드에 실패했습니다')).toBeTruthy();
+  });
+
+  test('조각 끝의 빈 줄도 그대로 보이고 복사한다', async () => {
+    const writeText = clipboard();
+    await openStages(failed('build_failed'), FAILED_BUILD, (id) => {
+      server.log(id, 'build', ['a', '']);
+      server.log(id, 'build', ['c'], { complete: true });
+    });
+    await waitFor(() => expect(lineTexts('빌드')).toEqual(['1a', '2', '3c']));
+    fireEvent.click(part('빌드').getByRole('button', { name: '로그 복사' }));
+    await screen.findByText('로그를 복사했습니다.');
+    expect(writeText).toHaveBeenLastCalledWith('a\n\nc');
+  });
+
+  test('처음부터 로그를 불러오지 못해도 실패 이유를 보고 복사할 수 있다', async () => {
+    const writeText = clipboard();
+    const last = failed('build_failed');
+    server.fail(`GET /api/deployments/${last.id}/logs`, 500);
+    await openStages(last, FAILED_BUILD, (id) =>
+      server.log(id, 'build', ['error: x'], { complete: true }),
+    );
+    await waitFor(() => expect(part('빌드').getByText('빌드에 실패했습니다')).toBeTruthy());
+    expect(screen.getAllByText('빌드에 실패했습니다')).toHaveLength(1);
+    fireEvent.click(part('빌드').getByRole('button', { name: '실패 이유 복사' }));
+    await screen.findByText('실패 이유를 복사했습니다.');
+    expect(writeText.mock.calls[0]?.[0]).toContain('빌드에 실패했습니다');
+  });
+
+  test('첫 오류로 이동하면 원래 줄 번호가 이름에 있는 그 줄로 초점이 간다', async () => {
+    const lines = many(300);
+    lines[9] = 'npm ERR! first error';
+    await openStages(failed('build_failed'), FAILED_BUILD, (id) =>
+      server.log(id, 'build', lines, { complete: true }),
+    );
+    await waitFor(() => expect(lineTexts('빌드')).toContain('300line 300'));
+    fireEvent.click(part('빌드').getByRole('button', { name: '첫 오류로 이동' }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        part('빌드').getByRole('listitem', { name: '10번 줄: npm ERR! first error' }),
+      ),
+    );
+  });
+
+  test('진행 중에 접은 단계는 실패하면 한 번 펼치고, 다시 접으면 접어 둔다', async () => {
+    vi.useFakeTimers();
+    const last = running();
+    await openStages(last, RUNNING_BUILD, (id) => server.log(id, 'build', ['step 1']));
+    await advance(100);
+    fireEvent.click(header('빌드'));
+    expect(lineTexts('빌드')).toEqual([]);
+    server.log(last.id, 'build', ['error: boom'], { complete: true });
+    Object.assign(last, { status: 'failed', finished_at: NOW_AT });
+    server.stages.set(last.id, FAILED_BUILD);
+    await advance(10_000);
+    expect(header('빌드').getAttribute('aria-expanded')).toBe('true');
+    expect(lineTexts('빌드')).toEqual(['1step 1', '2error: boom']);
+    fireEvent.click(header('빌드'));
+    await advance(30_000);
+    expect(header('빌드').getAttribute('aria-expanded')).toBe('false');
+  });
 });

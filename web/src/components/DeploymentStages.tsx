@@ -1,7 +1,7 @@
 import { Button } from '@astryxdesign/core/Button';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { type ReactNode, useId, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useId, useMemo, useState } from 'react';
 import type { DeploymentDetail, DeploymentStage, LogChunk, LogSummary } from '../api';
 import { between, type ReasonText, STAGE, STAGE_STATUS } from '../deploymentText';
 import { buildLogQuery } from '../screens/deploymentsQueries';
@@ -21,7 +21,7 @@ function stageRows(chunks: LogChunk[]): Rows {
       const range = first - 1 === expected ? `${expected}` : `${expected}~${first - 1}`;
       rows[stage].push({ number: null, text: `${range}번 줄은 생략했습니다` });
     }
-    const lines = text.replace(/\n$/, '').split('\n');
+    const lines = text.split('\n');
     lines.forEach((line, index) => {
       rows[stage].push({ number: first + index, text: line });
     });
@@ -49,7 +49,13 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
   const client = useQueryClient();
   const isStored = logs.state === 'stored';
   const log = useQuery({ ...buildLogQuery(client, id), enabled: isStored });
-  const rows = useMemo(() => stageRows(log.data?.chunks ?? []), [log.data]);
+  // 읽어 둔 로그는 서버에 저장돼 있는 동안만 쓴다. 보관 기간이 지나면 보이지도 복사하지도 않고 버린다.
+  const chunks = isStored ? log.data?.chunks : undefined;
+  const rows = useMemo(() => stageRows(chunks ?? []), [chunks]);
+  const isExpired = logs.state === 'expired';
+  useEffect(() => {
+    if (isExpired) client.removeQueries({ queryKey: buildLogQuery(client, id).queryKey });
+  }, [client, id, isExpired]);
   const copy = useCopy('로그를');
 
   const failed = stages.find((stage) => stage.status === 'failed')?.name;
@@ -60,7 +66,9 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
     logs.state !== 'legacy' &&
     (!isStored ||
       failed === 'deploy' ||
-      (log.data !== undefined && !rows[failed].some((row) => isError(row.text))));
+      // 처음부터 읽지 못한 것도 오류 줄을 찾을 수 없는 것이다. 다시 읽는 동안에도 이유를 둔다.
+      ((log.data !== undefined || log.errorUpdatedAt > 0) &&
+        !rows[failed].some((row) => isError(row.text))));
   const banner = reason && (
     <Reason
       status={status}
@@ -180,8 +188,14 @@ function Stage({
   children: ReactNode;
 }) {
   const [isOpen, setOpen] = useState<boolean | null>(null);
+  const [seen, setSeen] = useState(status);
   // 저절로 펼친 단계는 끝나도 접지 않는다. 읽던 로그가 사라지지 않아야 한다.
   if (isOpen === null && (status === 'running' || status === 'failed')) setOpen(true);
+  // 진행 중에 접었어도 실패하면 한 번 펼친다.
+  if (seen !== status) {
+    setSeen(status);
+    if (status === 'failed') setOpen(true);
+  }
   const { label, tone } = STAGE_STATUS[status];
   const ran = status === 'succeeded' || status === 'failed' || status === 'canceled';
   const took = ran && started && finished ? between(started, finished) : null;

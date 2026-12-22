@@ -1,7 +1,15 @@
 import { Button } from '@astryxdesign/core/Button';
 import { useToast } from '@astryxdesign/core/Toast';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { type CSSProperties, useId, useLayoutEffect, useMemo, useRef } from 'react';
+import {
+  type CSSProperties,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import css from './DeploymentLog.module.css';
 
 // 뒤의 두 문구는 Dockerfile 단계가 실패했다는 표시다. 서버의 `deploy.BuildError`와 같다.
@@ -83,11 +91,16 @@ interface StageLogProps {
 export function StageLog({ rows, fromEnd, markErrors }: StageLogProps) {
   const copy = useCopy('로그를');
   const box = useRef<HTMLDivElement>(null);
+  // 함수가 바뀌면 모든 줄의 위치를 다시 계산하므로 줄이 같은 동안은 그대로 둔다.
+  const getItemKey = useCallback(
+    (index: number) => rows[index]?.number ?? `omitted-${index}`,
+    [rows],
+  );
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => box.current,
     estimateSize: () => LINE_HEIGHT,
-    getItemKey: (index) => rows[index]?.number ?? `omitted-${index}`,
+    getItemKey,
     overscan: 20,
     anchorTo: 'end',
     followOnAppend: true,
@@ -105,18 +118,25 @@ export function StageLog({ rows, fromEnd, markErrors }: StageLogProps) {
     () => (markErrors ? rows.findIndex((row) => row.number !== null && isError(row.text)) : -1),
     [rows, markErrors],
   );
+  // 옮겨 간 줄은 그려진 뒤에야 초점을 줄 수 있다.
+  const [focusing, setFocusing] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (focusing === null) return;
+    const row = box.current?.querySelector<HTMLElement>(`li[data-index="${focusing}"]`);
+    if (!row) return;
+    row.focus({ preventScroll: true });
+    setFocusing(null);
+  });
+  const showFirstError = () => {
+    virtualizer.scrollToIndex(firstError, { align: 'center' });
+    setFocusing(firstError);
+  };
   const items = virtualizer.getVirtualItems();
   const digits = String(rows.at(-1)?.number ?? 0).length;
   return (
     <div className={css.stage}>
       <div className={css.tools}>
-        {firstError >= 0 && (
-          <Button
-            label="첫 오류로 이동"
-            size="sm"
-            onClick={() => virtualizer.scrollToIndex(firstError, { align: 'center' })}
-          />
-        )}
+        {firstError >= 0 && <Button label="첫 오류로 이동" size="sm" onClick={showFirstError} />}
         <Button
           label="로그 복사"
           size="sm"
@@ -143,6 +163,11 @@ export function StageLog({ rows, fromEnd, markErrors }: StageLogProps) {
                 data-index={index}
                 aria-setsize={rows.length}
                 aria-posinset={index + 1}
+                // 첫 오류 줄은 초점을 받고, 원래 줄 번호를 함께 읽어 준다.
+                {...(index === firstError && {
+                  tabIndex: -1,
+                  'aria-label': `${number}번 줄: ${text}`,
+                })}
               >
                 {number === null ? (
                   <span className={css.omitted}>{text}</span>
