@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	et "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/sena-1212/liftoff/internal/awsbuild"
+	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
 // fakeCodeBuild는 CodeBuild SDK 가짜다. 시작한 빌드는 바로 끝나고 outcome의 결과를 알린다.
@@ -118,4 +119,9 @@ func TestUserAPIReasonsCodeBuild(t *testing.T) {
 			runReasonCase(t, c, codeBuilder(t, c.codebuild))
 		})
 	}
+}
+
+func TestStoredBuildSecretsCodeBuild(t *testing.T) {
+	raw := "docker build failed: x" + testAccount + "x " + base64Text(testAccount) + "\nlast error"
+	checkStoredBuildSecrets(t, codeBuilder(t, scriptFailure(raw, deploy.BuildFailed)), nil, testAccount)
 }

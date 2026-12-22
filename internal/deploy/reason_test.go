@@ -63,3 +63,15 @@ func TestBuildErrorSeparatesUserAndLiftoffFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildErrorUsesOriginalOutput(t *testing.T) {
+	var secrets deploy.Secrets
+	secrets.Add("returned a non-zero code")
+	f := secrets.BuildError("connection refused\nreturned a non-zero code 1")
+	if f.Code != deploy.BuildFailed || f.Detail == nil || f.Detail.Output != "connection refused\n[redacted] 1" || strings.Contains(f.Reason, "returned") {
+		t.Errorf("user failure = %+v", f)
+	}
+	if f := deploy.BuildError("token=connection refused"); f.Code != "" || f.Detail != nil || strings.Contains(f.Reason, "connection") {
+		t.Errorf("platform failure = %+v", f)
+	}
+}

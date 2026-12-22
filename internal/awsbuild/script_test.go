@@ -347,3 +347,45 @@ func gitScriptTest(t *testing.T, dir string, args ...string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
+
+func TestBuildScriptRedactsLoginValues(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitScriptTest(t, "", "init", "-q", "--initial-branch=main", repo)
+	writeScriptFile(t, repo, "Dockerfile", "FROM scratch\n", 0o600)
+	commitScriptTest(t, repo)
+	const hub = "fake+hub/value="
+	const ecr = "fake+ecr/pass="
+	variants := func(user, value string) []string {
+		return []string{value, base64.StdEncoding.EncodeToString([]byte(value)), base64.StdEncoding.EncodeToString([]byte(user + ":" + value))}
+	}
+	for _, stage := range []string{"build", "push"} {
+		t.Run(stage, func(t *testing.T) {
+			bin := t.TempDir()
+			writeScriptFile(t, bin, "iptables", "#!/bin/sh\nexit 0\n", 0700)
+			writeScriptFile(t, bin, "aws", "#!/bin/sh\ncase $1 in ssm) echo '"+hub+"';; ecr) echo '"+ecr+"';; esac\n", 0700)
+			values := variants("tester", hub)
+			if stage == "push" {
+				values = append(values, variants("AWS", ecr)...)
+			}
+			writeScriptFile(t, bin, "docker", `#!/bin/sh
+case "$1" in
+login) cat >/dev/null ;;
+`+stage+`) echo '`+strings.Join(values, " ")+`'
+echo 'last error'
+exit 1 ;;
+esac
+`, 0700)
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", buildScript+"\nprintf '%s' \"$LIFTOFF_FAILURE\"")
+			cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "LIFTOFF_REPO_URL=file://" + repo, "LIFTOFF_BRANCH=main", "LIFTOFF_DOCKERHUB_USERNAME=tester", "LIFTOFF_BUILD_SECONDS=60s", "LIFTOFF_BUILD_DURATION=1m0s"}
+			raw, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %s", err, raw)
+			}
+			reason, err := base64.StdEncoding.DecodeString(string(raw))
+			want := "docker " + stage + " failed: " + strings.TrimSpace(strings.Repeat("[redacted] ", len(values))) + "\nlast error"
+			if err != nil || string(reason) != want {
+				t.Fatalf("reason = %q (%v), want %q", reason, err, want)
+			}
+		})
+	}
+}

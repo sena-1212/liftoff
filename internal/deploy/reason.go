@@ -52,8 +52,7 @@ func (f *Failure) WithCode(code ReasonCode) *Failure {
 	return f
 }
 
-// liftoffProblems는 Docker 자체·빌드 머신·레지스트리 연결 실패의 문구다. 두 빌더가 이미 가린 출력을 넘기므로,
-// 찾는 문구는 가린 뒤에도 남는 부분만 쓴다("token: "은 가려진다).
+// liftoffProblems는 Docker 자체·빌드 머신·레지스트리 연결 실패의 문구다.
 var liftoffProblems = []string{"cannot connect to the docker daemon", "error during connect", "no space left on device", "failed to authorize", "failed to fetch oauth", "toomanyrequests", "tls handshake timeout", "connection refused", "failed to dial"}
 
 // userStepFailed는 Docker가 Dockerfile 단계(RUN 등)가 0이 아닌 종료 코드로 끝났을 때 붙이는 표시다(BuildKit, 옛 빌더).
@@ -62,11 +61,16 @@ var userStepFailed = []string{"did not complete successfully: exit code", "retur
 // BuildError는 Docker 자체와 레지스트리 연결 실패를 사용자 코드 실패에서 제외한다. Dockerfile 단계가 실패했다는
 // 표시가 있으면 그 단계가 낸 출력(예: 빌드 중 DB 연결 거부, 단계가 디스크를 넘김)과 상관없이 사용자 코드 실패다.
 func BuildError(output string) *Failure {
-	tail := Redact(output)
+	return Secrets{}.BuildError(output)
+}
+
+func (s Secrets) BuildError(output string) *Failure {
+	lower := strings.ToLower(output)
+	platform := !slices.ContainsFunc(userStepFailed, func(mark string) bool { return strings.Contains(lower, mark) }) &&
+		slices.ContainsFunc(liftoffProblems, func(problem string) bool { return strings.Contains(lower, problem) })
+	tail := s.Redact(output)
 	f := Failf("docker build failed: %s", tail)
-	lower := strings.ToLower(tail)
-	if !slices.ContainsFunc(userStepFailed, func(mark string) bool { return strings.Contains(lower, mark) }) &&
-		slices.ContainsFunc(liftoffProblems, func(problem string) bool { return strings.Contains(lower, problem) }) {
+	if platform {
 		return f
 	}
 	f.Code, f.Detail = BuildFailed, &ReasonDetail{Output: tail}

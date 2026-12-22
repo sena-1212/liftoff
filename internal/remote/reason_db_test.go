@@ -2,13 +2,17 @@ package remote
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/dockerrt"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -274,5 +278,61 @@ func TestUserAPISupersededRestore(t *testing.T) {
 	}
 	if field(got.body, "service_state") != "serving" || field(got.body, "serving_version", "commit_sha") != advancedHead {
 		t.Fatalf("serving = %s", got.raw)
+	}
+}
+
+func TestStoredBuildSecretsLocalDocker(t *testing.T) {
+	const token = "sample-agent-value"
+	bin := t.TempDir()
+	for name, body := range map[string]string{
+		"git": `for arg; do last="$arg"; done
+case " $* " in
+*" clone "*) mkdir -p "$last" && touch "$last/Dockerfile" ;;
+esac`,
+		"docker": "echo '" + token + " " + base64Text(token) + "'\necho 'last error'\nexit 1",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	b := &dockerrt.Builder{SecretEnv: map[string]string{"LIFTOFF_AGENT_TOKEN": token}}
+	checkStoredBuildSecrets(t, nil, func(req deploy.BuildRequest) *deploy.Failure {
+		_, err := b.Build(t.Context(), req)
+		var f *deploy.Failure
+		if !errors.As(err, &f) {
+			return deploy.Failf("expected docker failure, got %v", err)
+		}
+		return f
+	}, token)
+}
+
+func checkStoredBuildSecrets(t *testing.T, builder deploy.Builder, local func(deploy.BuildRequest) *deploy.Failure, value string) {
+	t.Helper()
+	f := startUserRunner(t, false, func(r *Runner) { r.Builder = builder })
+	f.agent.set(func(a *fakeAgent) { a.buildFailure = local })
+	owner, browser := f.user(1, "owner")
+	created := f.userApp(owner, "site")
+	id := created.Last.ID
+	f.eventually("build failed", func() bool { return f.deployment(id).Status == store.StatusFailed })
+	var reason, detail string
+	if err := f.st.Pool().QueryRow(t.Context(), `SELECT failure_reason,reason_detail::text FROM deployments WHERE id=$1`, id).Scan(&reason, &detail); err != nil {
+		t.Fatal(err)
+	}
+	check := func(where, text string, wantOutput bool) {
+		t.Helper()
+		if strings.Contains(text, value) || strings.Contains(text, base64Text(value)) || (wantOutput && !strings.Contains(text, "last error")) {
+			t.Errorf("%s: %s", where, text)
+		}
+	}
+	check("failure_reason", reason, true)
+	check("reason_detail", detail, true)
+	h := f.apiServer("api-1", f.st, nil)
+	for _, path := range []string{"/api/apps/site", "/api/apps", "/api/deployments", fmt.Sprintf("/api/deployments/%d", id)} {
+		got := browser.do(h, "GET", path, "")
+		if got.status != 200 {
+			t.Fatalf("%s: %d", path, got.status)
+		}
+		check(path, got.raw, path != "/api/deployments")
 	}
 }

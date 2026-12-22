@@ -1,6 +1,8 @@
 package deploy_test
 
 import (
+	"encoding/base64"
+	"net/url"
 	"testing"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -33,5 +35,54 @@ func TestRedactBoundaries(t *testing.T) {
 				t.Fatalf("Redact(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestKnownSecrets(t *testing.T) {
+	const value = "ab?cd> /+&"
+	var secrets deploy.Secrets
+	secrets.AddBasic("tester", value)
+	secrets.Add("")
+	secrets.Add("short")
+	secrets.Add("한글")
+	for _, v := range []string{value, url.QueryEscape(value), url.PathEscape(value),
+		base64.StdEncoding.EncodeToString([]byte(value)), base64.RawStdEncoding.EncodeToString([]byte(value)),
+		base64.URLEncoding.EncodeToString([]byte(value)), base64.RawURLEncoding.EncodeToString([]byte(value)),
+		base64.StdEncoding.EncodeToString([]byte("tester:" + value)), "한글"} {
+		if got := secrets.Redact(v + " short " + v + v); got != "[redacted] short [redacted][redacted]" {
+			t.Errorf("variant %q: %q", v, got)
+		}
+	}
+}
+
+func TestOverlappingSecrets(t *testing.T) {
+	var secrets deploy.Secrets
+	for _, v := range []string{"abcdef", "abcdefg", "defghij", "ghp_fake/suffix", "aaaaaa"} {
+		secrets.Add(v)
+	}
+	if got := secrets.Redact("abcdefghij aaaaaaa ghp_fake/suffix password=abc"); got != "[redacted] [redacted] [redacted] [redacted]" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestRedactAuthorization(t *testing.T) {
+	for _, in := range []string{"Authorization: Basic abc", "Authorization: Negotiate abc", "authorization:\tBearer abc", "Authorization: abc"} {
+		const rest = " next\nlast error\n\"token-types\":\"^6.0.0\""
+		// 단독 값 다음의 줄은 다른 헤더 값이 아니다.
+		if in == "Authorization: abc" {
+			if got := deploy.Redact(in + "\nlast error"); got != "[redacted]\nlast error" {
+				t.Errorf("got %q", got)
+			}
+			continue
+		}
+		got := deploy.Redact(in + rest)
+		if got != "[redacted]"+rest || deploy.Redact(got) != got {
+			t.Errorf("%q: got %q", in, got)
+		}
+	}
+	for _, in := range []string{"token:\nlast error", "Authorization: \r\nlast error", "password\n=abc"} {
+		if got := deploy.Redact(in); got != in {
+			t.Errorf("%q: got %q", in, got)
+		}
 	}
 }

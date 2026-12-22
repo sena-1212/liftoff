@@ -293,3 +293,56 @@ func TestBuildFailureDetail(t *testing.T) {
 		t.Fatalf("build failure = %+v", f)
 	}
 }
+
+func TestBuildClassifiesOriginalOutput(t *testing.T) {
+	isolateGit(t)
+	repo, _ := dockerfileRepo(t)
+	for _, tc := range []struct {
+		command, output string
+		code            deploy.ReasonCode
+	}{
+		{"git", "token=Remote branch main not found", deploy.BranchMissing},
+		{"docker", "token=connection refused", ""},
+		{"docker", "connection refused token=returned a non-zero code 1", deploy.BuildFailed},
+	} {
+		t.Run(tc.output, func(t *testing.T) {
+			stubCommands(t, map[string]string{tc.command: "echo '" + tc.output + "'\nexit 1"})
+			_, err := (&Builder{}).Build(t.Context(), deploy.BuildRequest{RepoURL: repo, Branch: "main"})
+			var f *deploy.Failure
+			if !errors.As(err, &f) || f.Code != tc.code || !strings.Contains(f.Reason, "[redacted]") {
+				t.Errorf("failure = %+v, want %q", f, tc.code)
+			}
+		})
+	}
+}
+
+func TestBuildSecretEnvironment(t *testing.T) {
+	isolateGit(t)
+	repo, _ := dockerfileRepo(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const value = "fake-agent-value"
+	t.Setenv("LIFTOFF_AGENT_TOKEN", value)
+	t.Setenv("LIFTOFF_OTHER", "keep")
+	t.Setenv("OTHER_SETTING", "also-keep")
+	violations := filepath.Join(t.TempDir(), "violations")
+	check := `if [ "${LIFTOFF_AGENT_TOKEN+x}" ] || [ "$LIFTOFF_OTHER" != keep ] || [ "$OTHER_SETTING" != also-keep ]; then
+echo "$0 $*" >> '` + violations + `'
+fi
+`
+	stubCommands(t, map[string]string{
+		"git":    check + "exec \"" + realGit + "\" \"$@\"",
+		"docker": check + "echo '" + value + "'\necho 'last error'\nexit 1",
+	})
+	b := Builder{SecretEnv: map[string]string{"LIFTOFF_AGENT_TOKEN": value}}
+	_, err = b.Build(t.Context(), deploy.BuildRequest{RepoURL: repo, Branch: "main"})
+	var f *deploy.Failure
+	if !errors.As(err, &f) || strings.Contains(f.Reason, value) || f.Detail == nil || f.Detail.Output != "[redacted]\nlast error" {
+		t.Errorf("build failure = %v", err)
+	}
+	if data, err := os.ReadFile(violations); !os.IsNotExist(err) {
+		t.Errorf("wrong child environment: %s (%v)", data, err)
+	}
+}

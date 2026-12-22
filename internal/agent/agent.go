@@ -128,9 +128,10 @@ type ImagePuller interface {
 
 // Agent는 명령을 가져와 실행한다.
 type Agent struct {
-	Server  Server
-	Builder deploy.Builder
-	Runtime deploy.Runtime
+	BuildSecrets deploy.Secrets
+	Server       Server
+	Builder      deploy.Builder
+	Runtime      deploy.Runtime
 	// Containers가 없으면 sweep 명령은 실패로 답한다.
 	Containers ContainerLister
 	// Freezer가 없으면 abort 명령은 실패로 답한다.
@@ -842,7 +843,16 @@ func (a *Agent) report(ctx context.Context, log *slog.Logger, commandID string, 
 	case execErr != nil:
 		req.Outcome, req.Reason = protocol.OutcomeUnknown, execErr.Error()
 	}
-	_, build := result.(deploy.BuildResult)
+	built, build := result.(deploy.BuildResult)
+	if build && execErr != nil {
+		req.Reason = a.BuildSecrets.Redact(req.Reason)
+		if built.Detail != nil {
+			detail := *built.Detail
+			detail.Output = a.BuildSecrets.Redact(detail.Output)
+			built.Detail = &detail
+			result = built
+		}
+	}
 	if result != nil && (build || req.Outcome != protocol.OutcomeUnknown) {
 		req.Result, _ = json.Marshal(result)
 	}
