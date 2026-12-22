@@ -5,11 +5,11 @@ go 1.27
 toolchain go1.27.5
 
 require (
-	github.com/aws/aws-sdk-go-v2 v1.50.0
+	github.com/aws/aws-sdk-go-v2 v1.51.1
 	github.com/aws/aws-sdk-go-v2/config v1.34.0
 	github.com/aws/aws-sdk-go-v2/service/codebuild v1.81.0
 	github.com/aws/aws-sdk-go-v2/service/ecr v1.72.0
-	github.com/aws/smithy-go v1.30.1
+	github.com/aws/smithy-go v1.31.2
 	github.com/containerd/errdefs v1.0.0
 	github.com/docker/go-units v0.5.0
 	github.com/jackc/pgx/v5 v5.13.0
