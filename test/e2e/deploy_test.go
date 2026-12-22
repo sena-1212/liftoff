@@ -296,36 +296,31 @@ func TestDrainFinishesRequestsDuringDeploy(t *testing.T) {
 	}
 }
 
-// 기준 8: 빌드 실패와 헬스체크 실패를 첫 배포와 기존 버전이 있는 배포에서 일으키고, Dockerfile 없음은 기존 버전이 있는
-// 배포에서 일으킨다. Dockerfile이 없을 때의 실패 사유는 dockerrt의 TestBuildWithoutDockerfileReportsCommit이 확인한다.
+// 기준 8: 빌드 실패, Dockerfile 없음, 헬스체크 실패를 첫 배포와 기존 버전이 있는 배포에서 일으킨다.
 func TestFailureKeepsCurrentVersion(t *testing.T) {
 	s := newSystem(t, systemOptions{deployTimeout: "4s"})
 
 	failures := []struct {
-		name         string
-		breakRepo    func(*gitRepo) string // 실패할 커밋을 만들고 SHA를 돌려준다
-		wantStage    string
-		existingOnly bool // 기존 버전이 있는 배포에서만 일으킨다
+		name      string
+		breakRepo func(*gitRepo) string // 실패할 커밋을 만들고 SHA를 돌려준다
+		wantStage string
 	}{
 		{"build fails", func(r *gitRepo) string {
 			r.commitApp(sampleConfig{})
 			r.write("Dockerfile", "FROM scratch\nCOPY does-not-exist /x\n")
 			return r.commit("broken Dockerfile")
-		}, "build", false},
+		}, "build"},
 		{"no Dockerfile", func(r *gitRepo) string {
 			r.commitApp(sampleConfig{})
 			r.remove("Dockerfile")
 			return r.commit("remove Dockerfile")
-		}, "build", true},
+		}, "build"},
 		{"health check fails", func(r *gitRepo) string {
 			return r.commitApp(sampleConfig{HealthFail: true})
-		}, "switch", false},
+		}, "switch"},
 	}
 	for _, f := range failures {
 		for _, existing := range []bool{false, true} {
-			if f.existingOnly && !existing {
-				continue
-			}
 			name := f.name + "/first deployment"
 			if existing {
 				name = f.name + "/with a serving version"
