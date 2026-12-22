@@ -19,6 +19,8 @@ import (
 
 // Builder는 git으로 저장소를 받아 docker build로 이미지를 만든다. deploy.Builder를 구현한다.
 type Builder struct {
+	// SecretEnv에 등록한 설정은 자식 환경에서 빼고 실패 출력에서도 가린다.
+	SecretEnv map[string]string
 	// CloneTimeout과 BuildTimeout을 넘기면 그 작업을 중단하고 빌드 단계 실패로 돌려준다.
 	// 멈춘 빌드가 그 앱의 작업 차례를 계속 잡지 않게 한다.
 	CloneTimeout time.Duration
@@ -170,6 +172,22 @@ func (b *Builder) queryTimeout() time.Duration {
 	return defaultQueryTimeout
 }
 
+func (b *Builder) Secrets() deploy.Secrets {
+	var secrets deploy.Secrets
+	for _, value := range b.SecretEnv {
+		secrets.Add(value)
+	}
+	return secrets
+}
+
+func (b *Builder) childEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		_, secret := b.SecretEnv[key]
+		return secret
+	})
+}
+
 // run은 명령을 제한 시간 안에서 실행한다. 명령이 실패하거나 시간을 넘기면 확실한 실패(deploy.Failure)로,
 // 호출한 쪽이 중단했으면 일반 오류로 돌려준다.
 func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, name string, args ...string) error {
@@ -177,7 +195,7 @@ func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, nam
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, name, args...) // #nosec G702 -- 실행 파일과 옵션은 코드에서 정하고, 값은 셸 없이 별도 인자로 넘긴다.
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(b.childEnv(), "GIT_TERMINAL_PROMPT=0")
 	var output outputTail
 	cmd.Stdout = &output
 	cmd.Stderr = &output
@@ -198,12 +216,13 @@ func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, nam
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		tail := deploy.Redact(output.String())
-		f := deploy.Failf("%s failed: %s", what, tail)
+		tail := output.String()
 		if what == "docker build" {
-			return deploy.BuildError(tail)
+			return b.Secrets().BuildError(tail)
 		}
-		if what == "fetch repository" && strings.Contains(tail, "Remote branch ") && strings.Contains(tail, " not found") {
+		missing := what == "fetch repository" && strings.Contains(tail, "Remote branch ") && strings.Contains(tail, " not found")
+		f := deploy.Failf("%s failed: %s", what, b.Secrets().Redact(tail))
+		if missing {
 			f.Code = deploy.BranchMissing
 		}
 		return f
@@ -217,6 +236,7 @@ func (b *Builder) query(ctx context.Context, name string, args ...string) ([]byt
 	ctx, cancel := context.WithTimeout(ctx, b.queryTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = b.childEnv()
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if err != nil && ctx.Err() != nil {

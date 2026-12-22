@@ -530,3 +530,25 @@ func TestStoppedBuildExcludesQueueTime(t *testing.T) {
 		t.Fatalf("stopped build = %v %+v %v", done, timing, err)
 	}
 }
+
+func TestCodeBuildClassifiesOriginalOutput(t *testing.T) {
+	for _, tc := range []struct {
+		output string
+		code   deploy.ReasonCode
+	}{
+		{"token=connection refused", ""},
+		{"connection refused token=returned a non-zero code 1", deploy.BuildFailed},
+	} {
+		raw := "docker build failed: " + tc.output + " " + base64.StdEncoding.EncodeToString([]byte(testRegistry.host)) + " x" + testRegistry.account + "x"
+		build := cb.Build{BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
+			{Name: aws.String("LIFTOFF_RESULT"), Value: aws.String("failed")},
+			{Name: aws.String("LIFTOFF_FAILURE_CODE"), Value: aws.String("build_failed")},
+			{Name: aws.String("LIFTOFF_FAILURE"), Value: aws.String(base64.StdEncoding.EncodeToString([]byte(raw)))},
+		}}
+		_, err := testBuilder(fakeBuilds{}, fakeImages{}).readResult(build, testRequest)
+		var f *deploy.Failure
+		if !errors.As(err, &f) || f.Code != tc.code || !strings.HasSuffix(f.Reason, "[registry] x[redacted]x") {
+			t.Errorf("%q: failure = %+v, want %q", tc.output, f, tc.code)
+		}
+	}
+}

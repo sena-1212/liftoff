@@ -78,7 +78,8 @@ func run(logger *slog.Logger) error {
 	if proxy.DrainTimeout, err = envDuration("LIFTOFF_DRAIN_TIMEOUT", proxy.DrainTimeout); err != nil {
 		return err
 	}
-	builder := &dockerrt.Builder{}
+	token := os.Getenv("LIFTOFF_AGENT_TOKEN")
+	builder := &dockerrt.Builder{SecretEnv: map[string]string{"LIFTOFF_AGENT_TOKEN": token}}
 	if builder.CloneTimeout, err = envDuration("LIFTOFF_CLONE_TIMEOUT", 0); err != nil {
 		return err
 	}
@@ -95,7 +96,8 @@ func run(logger *slog.Logger) error {
 	runtime.RegistryConfig = os.Getenv("LIFTOFF_REGISTRY_CONFIG")
 	runtime.AllowPrivilegeEscalation = os.Getenv("LIFTOFF_APP_ALLOW_PRIVILEGE_ESCALATION") == "true"
 	a := &agent.Agent{
-		Server:         agent.NewHTTPServer(serverURL, os.Getenv("LIFTOFF_AGENT_TOKEN")),
+		Server:         agent.NewHTTPServer(serverURL, token),
+		BuildSecrets:   builder.Secrets(),
 		Builder:        builder,
 		Runtime:        runtime,
 		Containers:     runtime,

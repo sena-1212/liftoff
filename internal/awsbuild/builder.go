@@ -336,12 +336,15 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 			}
 		case "failed":
 			if reason, err := base64.StdEncoding.DecodeString(values["LIFTOFF_FAILURE"]); err == nil && len(reason) > 0 && len(reason) <= 2200 {
-				text := deploy.Redact(strings.ReplaceAll(string(reason), b.registry.host, "[registry]"))
+				var secrets deploy.Secrets
+				secrets.AddRegistry(b.registry.host, b.registry.account)
 				b.log.Warn("CodeBuild script failed", "deployment_id", req.DeploymentID)
-				f := deploy.Failf("%s", text)
-				switch code := deploy.ReasonCode(values["LIFTOFF_FAILURE_CODE"]); code {
-				case deploy.BuildFailed:
-					return result, deploy.BuildError(strings.TrimPrefix(text, "docker build failed: "))
+				code := deploy.ReasonCode(values["LIFTOFF_FAILURE_CODE"])
+				if code == deploy.BuildFailed {
+					return result, secrets.BuildError(strings.TrimPrefix(string(reason), "docker build failed: "))
+				}
+				f := deploy.Failf("%s", secrets.Redact(string(reason)))
+				switch code {
 				case deploy.BuildTimeout:
 					f.Code, f.Detail = code, &deploy.ReasonDetail{TimeoutSeconds: int(b.timeout.Seconds())}
 				case deploy.BranchMissing, deploy.DockerfileMissing:

@@ -6,6 +6,44 @@ unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
+# main의 지역 배열에 로그인에 쓴 값만 모은다. 자식 환경에는 내보내지 않는다.
+remember_login() {
+    local user="$1" password="$2" value encoded
+    (( ${#password} >= 6 )) || return 0
+    secrets+=("$password")
+    for value in "$password" "$user:$password"; do
+        encoded=$(printf '%s' "$value" | base64 -w 0) || exit 1
+        secrets+=("$encoded" "${encoded%%=*}")
+        encoded="${encoded//+/-}"
+        encoded="${encoded//\//_}"
+        secrets+=("$encoded" "${encoded%%=*}")
+    done
+}
+
+# 원문에서 겹치는 값도 끝까지 가린다.
+redact_output() {
+    local text="$1" value rest prefix start end=0 i
+    local -a ends=()
+    for value in "${secrets[@]}"; do
+        rest="$text"
+        while [[ "$rest" == *"$value"* ]]; do
+            prefix="${rest%%"$value"*}"
+            start=$(( ${#text} - ${#rest} + ${#prefix} ))
+            if (( start + ${#value} > ${ends[start]:-0} )); then
+                ends[start]=$(( start + ${#value} ))
+            fi
+            rest="${text:start+1}"
+        done
+    done
+    for i in "${!ends[@]}"; do
+        if (( i >= end )); then
+            printf '%s[redacted]' "${text:end:i-end}"
+        fi
+        if (( ends[i] > end )); then end=${ends[i]}; fi
+    done
+    printf '%s' "${text:end}"
+}
+
 fail() {
     LIFTOFF_RESULT=failed
     export LIFTOFF_FAILURE_CODE="${2:-}"
@@ -18,6 +56,7 @@ fail() {
 failure_output() {
     local text
     text=$(tail -c 2000 "$work/output")
+    text=$(redact_output "$text")
     text="${text#"${text%%[![:space:]]*}"}"
     text="${text%"${text##*[![:space:]]}"}"
     if [[ -z "$text" ]]; then
@@ -158,6 +197,7 @@ hub_login() {
         hub_error="Docker Hub 인증 실패: SSM에서 토큰을 읽지 못했습니다"
         return 1
     fi
+    remember_login "$LIFTOFF_DOCKERHUB_USERNAME" "$hub_token"
     if ! printf '%s\n' "$hub_token" |
         "${docker_hub[@]}" login --username="$LIFTOFF_DOCKERHUB_USERNAME" --password-stdin >/dev/null 2>&1; then
         hub_error="Docker Hub 인증 실패: 로그인하지 못했습니다"
@@ -166,7 +206,10 @@ hub_login() {
 }
 
 ecr_login() {
-    aws ecr get-login-password --region "$AWS_REGION" 2>/dev/null |
+    local password
+    password=$(aws ecr get-login-password --region "$AWS_REGION" 2>/dev/null) || return 1
+    remember_login AWS "$password"
+    printf '%s\n' "$password" |
         "${docker_ecr[@]}" login --username AWS --password-stdin "$LIFTOFF_REGISTRY_HOST" >/dev/null 2>&1
 }
 
@@ -198,6 +241,7 @@ main() {
     local -a docker_hub=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/hub" DOCKER_BUILDKIT=1
         BUILDX_GIT_INFO=false docker)
     local -a docker_ecr=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/ecr" docker)
+    local -a secrets=()
     local hub_error
     if ! retry_login hub_login; then
         fail "$hub_error"

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -500,5 +501,22 @@ func TestStoppedBuildTimeCountsOnlyWhenTheServerCancels(t *testing.T) {
 				t.Fatalf("result = %+v, want timing with waived=%v", result, tc.waived)
 			}
 		})
+	}
+}
+
+func TestAgentRedactsBuildReport(t *testing.T) {
+	const value = "fake-agent-value"
+	for _, err := range []error{deploy.BuildError(value + "\nlast error"), errors.New(value + "\nlast error")} {
+		server := newFakeServer(true)
+		a := &Agent{Server: server, Builder: &deploytest.FakeBuilder{Err: err}, InstanceID: "agent-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		a.BuildSecrets.Add(value)
+		a.execute(t.Context(), command(t, "build", protocol.KindBuild, deploy.BuildRequest{}))
+		got := server.results["build"]
+		if strings.Contains(got.Reason+string(got.Result), value) || !strings.Contains(got.Reason, "last error") {
+			t.Errorf("report = %+v, result = %s", got, got.Result)
+		}
+		if got.Outcome == protocol.OutcomeFailed && !strings.Contains(string(got.Result), "last error") {
+			t.Errorf("missing detail: %s", got.Result)
+		}
 	}
 }
