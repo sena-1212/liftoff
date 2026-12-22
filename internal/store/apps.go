@@ -236,14 +236,15 @@ const (
  ` + sqlAppState + `,` + sqlCountsTowardLimit + `,
  a.taken_down_at,COALESCE(a.takedown_reason,''),COALESCE(tb.github_login,''),o.github_login,a.removal_version,
  d.id,d.status,d.commit_sha,d.created_at,coalesce(d.kind,''),d.origin,d.source_deployment_id,
- coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.reason_detail,d.waiting_reason,
+ coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.reason_detail,d.waiting_reason,d.logs_pruned_at,
  v.id,coalesce(v.commit_sha,''),coalesce(v.commit_message,''),v.finished_at
  FROM apps a JOIN users o ON o.id=a.owner_id LEFT JOIN users tb ON tb.id=a.taken_down_by
  LEFT JOIN deployments v ON v.id=a.serving_deployment_id
  LEFT JOIN LATERAL (SELECT * FROM deployments WHERE app_id=a.id ORDER BY id DESC LIMIT 1) d ON true`
 )
 
-func scanUserApp(row pgx.Row) (AdminApp, error) {
+// scanUserApp은 userAppSelect를 읽는다. 마지막 배포가 보관 기간이 지났으면 출력 끝부분을 내지 않는다.
+func (s *Store) scanUserApp(row pgx.Row) (AdminApp, error) {
 	var (
 		a             AdminApp
 		downAt        *time.Time
@@ -258,7 +259,7 @@ func scanUserApp(row pgx.Row) (AdminApp, error) {
 	)
 	err := row.Scan(&a.ID, &a.OwnerID, &a.Name, &a.RepoURL, &a.RepoKey, &a.Branch, &a.HealthPath, &a.Port,
 		&a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &a.State, &a.CountsTowardLimit,
-		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &last.Kind, &last.Origin, &last.SourceDeploymentID, &last.CommitMessage, &last.StartedAt, &last.FinishedAt, &last.ReasonCode, &last.ReasonDetail, &last.WaitingReason,
+		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &last.Kind, &last.Origin, &last.SourceDeploymentID, &last.CommitMessage, &last.StartedAt, &last.FinishedAt, &last.ReasonCode, &last.ReasonDetail, &last.WaitingReason, &last.LogsPrunedAt,
 		&servingID, &serving.CommitSHA, &serving.CommitMessage, &serving.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AdminApp{}, ErrNotFound
@@ -271,6 +272,7 @@ func scanUserApp(row pgx.Row) (AdminApp, error) {
 	}
 	if id != nil {
 		last.ID, last.AppID, last.Status, last.CommitSHA, last.CreatedAt = *id, a.ID, *status, *sha, *at
+		s.hideExpiredOutput(&last)
 		a.Last = &last
 	}
 	if servingID != nil && a.State == AppActive {
@@ -339,21 +341,21 @@ func (s *Store) ListUserApps(ctx context.Context, owner int64) ([]UserApp, error
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (UserApp, error) {
-		a, err := scanUserApp(row)
+		a, err := s.scanUserApp(row)
 		return a.UserApp, err
 	})
 }
 
 // UserAppByName은 주인의 앱 가운데 삭제가 끝나지 않은 것을 이름으로 찾는다. 없으면 ErrNotFound다.
 func (s *Store) UserAppByName(ctx context.Context, owner int64, name string) (UserApp, error) {
-	a, err := scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.owner_id=$1 AND a.name=$2 AND a.delete_finished_at IS NULL`, owner, name))
+	a, err := s.scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.owner_id=$1 AND a.name=$2 AND a.delete_finished_at IS NULL`, owner, name))
 	return a.UserApp, err
 }
 
 // AdminAppByID는 사용자 앱을 ID로 찾는다. 요청을 처리한 뒤의 모습을 답하는 데 쓰므로 그 사이 삭제가 끝난 앱도 돌려준다.
 // 토큰으로 등록한 앱이거나 없으면 ErrNotFound다.
 func (s *Store) AdminAppByID(ctx context.Context, id int64) (AdminApp, error) {
-	return scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.id=$1`, id))
+	return s.scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.id=$1`, id))
 }
 
 // AdminAppFilter는 관리자 앱 목록의 조건이다.
@@ -382,7 +384,7 @@ func (s *Store) ListAllUserApps(ctx context.Context, f AdminAppFilter) ([]AdminA
 	if err != nil {
 		return nil, 0, err
 	}
-	apps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (AdminApp, error) { return scanUserApp(row) })
+	apps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (AdminApp, error) { return s.scanUserApp(row) })
 	return apps, total, err
 }
 
@@ -475,7 +477,7 @@ func (s *Store) AppOverview(ctx context.Context, owner int64, name string, defau
 	if err != nil {
 		return nil, limits, usage, err
 	}
-	apps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UserApp, error) { a, err := scanUserApp(row); return a.UserApp, err })
+	apps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UserApp, error) { a, err := s.scanUserApp(row); return a.UserApp, err })
 	if err == nil && name != "" && len(apps) == 0 {
 		err = ErrNotFound
 	}

@@ -104,5 +104,7 @@ func (s *Server) getUserDeployment(w http.ResponseWriter, r *http.Request, u sto
 		userHistoryItem
 		Latest         bool            `json:"latest"`
 		ServingVersion *servingVersion `json:"serving_version"`
-	}{historyItem(d.UserDeployment), d.Latest, version})
+		Stages         []stageResponse `json:"stages"`
+		Logs           logsResponse    `json:"logs"`
+	}{historyItem(d.UserDeployment), d.Latest, version, deploymentStages(d), deploymentLogs(d)})
 }

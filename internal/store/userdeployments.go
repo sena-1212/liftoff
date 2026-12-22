@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -22,17 +23,24 @@ type UserDeploymentDetail struct {
 	UserDeployment
 	Latest         bool
 	ServingVersion *Deployment
+	// 아래는 진행 단계를 정하는 값이다. 빌드하지 않은 배포는 BuildStartedAt이 없다.
+	BuildStartedAt, BuildFinishedAt *time.Time
+	CompletedStage                  *string
+	// Log는 저장한 빌드 로그의 상태다. 이 기능 전에 만든 배포나 빌드하지 않은 배포는 nil이다.
+	Log *BuildLogState
+	// LogsExpired는 보관 기간이 지나 로그와 출력 끝부분을 보이지 않는다는 뜻이다.
+	LogsExpired bool
 }
 
 const userDeploymentColumns = `a.id,a.name,a.branch,a.repo_url,
 	(` + sqlServing + `) AND a.serving_deployment_id=d.id,
 	d.id,d.status,d.commit_sha,d.created_at,d.kind,d.origin,d.source_deployment_id,
-	coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.waiting_reason`
+	coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.waiting_reason,d.logs_pruned_at`
 
 func (d *UserDeployment) scanTargets() []any {
 	return []any{&d.AppID, &d.AppName, &d.Branch, &d.RepoURL, &d.Serving,
 		&d.ID, &d.Status, &d.CommitSHA, &d.CreatedAt, &d.Kind, &d.Origin, &d.SourceDeploymentID,
-		&d.CommitMessage, &d.StartedAt, &d.FinishedAt, &d.ReasonCode, &d.WaitingReason, &d.ReasonDetail}
+		&d.CommitMessage, &d.StartedAt, &d.FinishedAt, &d.ReasonCode, &d.WaitingReason, &d.LogsPrunedAt, &d.ReasonDetail}
 }
 
 // ListUserDeployments는 앱별로 (상태를 고르면 앱·상태별로) 최대 limit+1건만 모아 최신순으로 합친다.
@@ -82,25 +90,43 @@ func (s *Store) ListUserDeployments(ctx context.Context, owner int64, filter Use
 	return items, nil, nil
 }
 
-// GetUserDeployment는 이 배포보다 새 기록이 있는지와 현재 서비스 중인 버전을 같은 시점에 읽는다.
+// GetUserDeployment는 이 배포보다 새 기록이 있는지와 현재 서비스 중인 버전, 빌드 로그 상태를 같은 시점에 읽는다.
+// 보관 기간이 지난 배포의 출력 끝부분은 정리 전이라도 내지 않는다.
 func (s *Store) GetUserDeployment(ctx context.Context, owner, id int64) (UserDeploymentDetail, error) {
 	var d UserDeploymentDetail
 	var v Deployment
 	var servingID *int64
+	var hasLog bool
+	var log BuildLogState
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+userDeploymentColumns+`,d.reason_detail,
 			NOT EXISTS (SELECT 1 FROM deployments WHERE app_id=a.id AND id>d.id),
-			v.id,coalesce(v.commit_sha,''),coalesce(v.commit_message,''),v.finished_at
+			v.id,coalesce(v.commit_sha,''),coalesce(v.commit_message,''),v.finished_at,
+			d.build_started_at,d.build_finished_at,d.failure_stage,d.completed_stage,
+			l.deployment_id IS NOT NULL,l.build_stage_at,l.ended_seq IS NOT NULL,coalesce(l.gap,false),coalesce(l.trimmed_before_line,0)
 		FROM deployments d JOIN apps a ON a.id=d.app_id
 		LEFT JOIN deployments v ON v.id=a.serving_deployment_id AND `+sqlServing+`
+		LEFT JOIN build_logs l ON l.deployment_id=d.id
 		WHERE a.owner_id=$1 AND a.delete_finished_at IS NULL AND d.id=$2`, owner, id)
-	err := row.Scan(append(d.scanTargets(), &d.Latest, &servingID, &v.CommitSHA, &v.CommitMessage, &v.FinishedAt)...)
+	err := row.Scan(append(d.scanTargets(), &d.Latest, &servingID, &v.CommitSHA, &v.CommitMessage, &v.FinishedAt,
+		&d.BuildStartedAt, &d.BuildFinishedAt, &d.FailureStage, &d.CompletedStage,
+		&hasLog, &log.BuildStageAt, &log.Ended, &log.Gap, &log.TrimmedBeforeLine)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return UserDeploymentDetail{}, ErrNotFound
+	}
+	if err != nil {
+		return UserDeploymentDetail{}, err
 	}
 	if servingID != nil {
 		v.ID = *servingID
 		d.ServingVersion = &v
 	}
-	return d, err
+	if hasLog {
+		late := d.FinishedAt != nil && !s.clockNow().Before(d.FinishedAt.Add(LogLateWindow))
+		log.Missing = log.Gap || (late && !log.Ended)
+		d.Log = &log
+	}
+	d.LogsExpired = s.logsExpired(d.FinishedAt, d.LogsPrunedAt)
+	s.hideExpiredOutput(&d.Deployment)
+	return d, nil
 }

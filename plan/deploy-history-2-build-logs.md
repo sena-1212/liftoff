@@ -4,33 +4,33 @@
 
 ## 바뀌는 파일
 저장소·공통
-- `internal/store/migrations/0023_build_logs.sql`(새 파일), `internal/store/migrations/0024_build_logs_prune_index.sql`(새 파일), `internal/store/buildlogs.go`(새 파일), `internal/store/userdeployments.go`, `internal/store/*_test.go`
+- `internal/store/migrations/0023_build_logs.sql`(새 파일), `internal/store/migrations/0024_build_logs_prune_index.sql`(새 파일), `internal/store/buildlogs.go`(새 파일), `internal/store/userdeployments.go`, `internal/store/deployments.go`, `internal/store/apps.go`, `internal/store/*_test.go`
 - `internal/deploy/deploy.go`, `internal/deploy/buildlog.go`(새 파일), `internal/deploy/*_test.go`
 - `internal/queue/`
 
 로컬 Docker 경로
-- `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`, `internal/dockerrt/*_test.go`
+- `internal/dockerrt/builder.go`, `internal/dockerrt/*_test.go`
 - `internal/agent/buildlog.go`(새 파일), `internal/agent/agent.go`, `internal/agent/client.go`, `internal/agent/*_test.go`
-- `internal/protocol/protocol.go`, `internal/remote/remote.go`, `internal/remote/offline.go`, `internal/remote/*_test.go`
+- `internal/protocol/protocol.go`, `internal/remote/queue.go`, `internal/remote/offline.go`
 
 CodeBuild 경로
 - `internal/awsbuild/build.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`
 
 서버 API·정리
-- `internal/api/api.go`, `internal/api/agent.go`, `internal/api/buildlogs.go`(새 파일), `internal/api/userhistory.go`, `internal/api/userdeploy.go`, `internal/api/history.go`, `internal/api/*_test.go`
-- `cmd/liftoff-server/main.go`, `cmd/liftoff-server/prune.go`
+- `internal/api/api.go`, `internal/api/buildlogs.go`(새 파일), `internal/api/userhistory.go`, `internal/api/*_test.go`
+- `cmd/liftoff-server/main.go`, `cmd/liftoff-server/prune.go`, `cmd/liftoff-server/*_test.go`
 
 화면
 - `web/package.json`, `web/package-lock.json`, `web/src/api.ts`, `web/src/screens/deploymentsQueries.ts`, `web/src/screens/DeploymentDetail.tsx`, `web/src/screens/DeploymentDetail.module.css`
 - `web/src/components/DeploymentStages.tsx`(새 파일), `web/src/components/DeploymentStages.module.css`(새 파일), `web/src/components/DeploymentLog.tsx`, `web/src/components/DeploymentLog.module.css`
-- `web/src/test/server.ts`, `web/src/App.test.tsx`
+- `web/src/test/server.ts`, `web/src/test/setup.ts`, `web/src/App.test.tsx`, `web/src/deploymentText.ts`
 
 e2e·문서
-- `test/e2e/appstatus_test.go`
+- `test/e2e/appstatus_test.go`, `test/e2e/relay_test.go`, `test/e2e/testdata/sampleapp/main.go`
 - `docs/operations.md`, `units/deploy-history.md`, `plan/deploy-history-2-build-logs.md`
 
 ## 작업 순서
-- [ ] 1. **로그 저장(store).**
+- [x] 1. **로그 저장(store).**
   - `0023`에 다음을 더한다.
     - `build_logs`(배포당 한 행): `deployment_id`, `generation`, `token_hash`(유니크), `build_stage_at`, `next_seq`, `next_line`, `bytes`, `trimmed_before_line`, `in_key`, `ended_seq`(끝 표시로 받은 마지막 seq), `gap`(빠진 seq가 있었는지)
     - `build_log_chunks`: `deployment_id`, `seq`, `stage`, `first_line`, `line_count`, `body`
@@ -50,14 +50,14 @@ e2e·문서
     - `reason_detail.output`을 지운다.
     - `failure_stage='build'`인 기록의 `failure_reason`과 그 배포 `commands`의 `reason`에서 `failed: ` 뒤를 지우고, `result.detail.output`도 지운다.
     - `logs_pruned_at`을 적는다.
-  - 파일: `internal/store/migrations/0023_build_logs.sql`, `internal/store/migrations/0024_build_logs_prune_index.sql`, `internal/store/buildlogs.go`, `internal/store/userdeployments.go`, `internal/store/*_test.go`
+  - 파일: `internal/store/migrations/0023_build_logs.sql`, `internal/store/migrations/0024_build_logs_prune_index.sql`, `internal/store/buildlogs.go`, `internal/store/userdeployments.go`, `internal/store/deployments.go`, `internal/store/apps.go`, `internal/store/*_test.go`
   - 확인: `make test PKG=./internal/store/`. 다음을 본다.
     - 중복·늦은 조각과 앞 세대 조각을 버리고, 빠진 seq가 있으면 `gap`이 켜진다.
     - 4MB 경계(정확히·1바이트 초과·긴 줄)에서 줄 경계로 잘리고 원래 줄 번호가 남는다.
     - 다른 사용자·삭제 완료 앱이 없음으로 나온다.
     - 시각 고정으로 30일 직전·도달 때 정리 결과(사용량 불변, 두 연결 동시 정리)를 본다.
     - `0022→0024` 업그레이드를 본다.
-- [ ] 2. **로그 정리 규칙(deploy).**
+- [x] 2. **로그 정리 규칙(deploy).**
   - `BuildRequest.Log`(`json:"-"`, nil이면 버림)에 `BuildLog` 인터페이스(`Stage`, `Write`)를 둔다.
   - `LogStream`은 `Write` 경계에 걸친 ANSI·UTF-8·미완성 줄 상태를 잇는다. 순서는 다음과 같다.
     1. ANSI를 지우고 `\r`를 줄바꿈으로 바꾼다.
@@ -70,7 +70,7 @@ e2e·문서
     - 색 코드가 낀 값과 쓰기 경계·64KB 경계에 걸친 값을 가린다.
     - `BEGIN` 줄이 잘린 개인 키의 본문이 요약에 남지 않는다.
     - 2000B 넘는 한 줄을 처리한다.
-- [ ] 3. **로컬 Docker 경로.**
+- [x] 3. **로컬 Docker 경로.**
   - `dockerrt.Builder.run`은 원문을 지금의 분류용 끝부분과 `req.Log`에 함께 쓴다. `fetchSource` 앞에서 `Stage(source)`, Dockerfile 확인 앞에서 `Stage(build)`를 부른다. 실패 요약은 2의 요약을 쓴다.
   - 에이전트 `buildLogShipper`는 `LogStream`(에이전트 `BuildSecrets`)을 거친 줄을 모은다.
     - 256KB가 차거나 2초가 지나면 조각 하나를 보낸다. 단계가 바뀌면 조각을 끊는다.
@@ -80,12 +80,12 @@ e2e·문서
     - 404를 받으면 그 조각만 버리고, 연속 5번이면 그 빌드의 전송만 끈다.
   - 서버 처리기는 인증한 머신의 `build` 명령일 때만 받는다. 무효·옛 세대 명령에는 결과 처리기처럼 200 `accepted:false`로 답한다. 본문이 512KB를 넘으면 413이다. 받은 줄은 `LogStream`(형식 규칙)을 다시 거쳐 저장한다.
   - `remote.Executor.Build`는 빌드 명령을 만들 때 큐를 통해 `StartBuildLog`를 부른다.
-  - 파일: `internal/dockerrt/builder.go`, `internal/dockerrt/tail.go`, `internal/dockerrt/*_test.go`, `internal/agent/buildlog.go`, `internal/agent/agent.go`, `internal/agent/client.go`, `internal/agent/*_test.go`, `internal/protocol/protocol.go`, `internal/api/agent.go`, `internal/api/api.go`, `internal/api/buildlogs.go`, `internal/queue/`, `internal/remote/remote.go`, `internal/remote/*_test.go`
-  - 확인: `make test PKG='./internal/dockerrt/ ./internal/agent/ ./internal/api/ ./internal/remote/'`. 다음을 본다.
+  - 파일: `internal/dockerrt/builder.go`, `internal/dockerrt/*_test.go`, `internal/agent/buildlog.go`, `internal/agent/agent.go`, `internal/agent/client.go`, `internal/agent/*_test.go`, `internal/protocol/protocol.go`, `internal/api/api.go`, `internal/api/buildlogs.go`, `internal/api/*_test.go`, `internal/queue/`
+  - 확인: `make test PKG='./internal/dockerrt/ ./internal/agent/ ./internal/api/ ./internal/queue/'`. 다음을 본다.
     - 표식 줄을 내고 기다리는 시험 명령에서 끝나기 전 10초 안에 그 줄이 저장된다.
     - 로그 처리기를 막거나 끊어도 결과·취소·빌드 시간이 같다.
     - 에이전트 토큰과 경계에 걸친 값이 가려진다.
-- [ ] 4. **CodeBuild 경로.**
+- [x] 4. **CodeBuild 경로.**
   - 새 설정 `LIFTOFF_PUBLIC_URL`(모든 인스턴스 같은 https 주소)을 `awsbuild.New`에 넘긴다. 비어 있으면 CodeBuild 로그 전송을 끈다.
   - `trackedBuild`가 큐를 통해 `LogToken`을 구현한다. `BuildTracked`는 `startInput` 전에 부르고, `queueExpired` 뒤 다시 시작해도 seq·줄은 유지한다. `LIFTOFF_LOG_URL`·`LIFTOFF_LOG_TOKEN`을 넘기고 서버 `Secrets`에도 넣는다.
   - `build.sh`
@@ -99,14 +99,14 @@ e2e·문서
       - 출력은 `/dev/null`로 보낸다. `main`이 끝나기 전에 끝 표시를 보내고, 최대 15초 비운 뒤 종료시키고 `wait`한다.
     - 원문은 지금처럼 작업 stdout(CloudWatch)으로 나가지 않는다. 요약은 지금처럼 2200B 이하다.
   - 서버 처리기는 토큰 해시로 배포·세대를 찾는다. 그 뒤는 3과 같다.
-  - 파일: `internal/awsbuild/build.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`, `internal/remote/offline.go`, `internal/queue/`, `internal/api/buildlogs.go`, `internal/api/api.go`, `cmd/liftoff-server/main.go`, `internal/api/*_test.go`
-  - 확인: `make test PKG='./internal/awsbuild/ ./internal/api/ ./internal/remote/'`. build.sh 시험은 `httptest`를 `LIFTOFF_LOG_URL`로 넘겨 다음을 본다.
+  - 파일: `internal/awsbuild/build.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`, `internal/remote/offline.go`, `internal/remote/queue.go`, `internal/queue/`, `internal/api/buildlogs.go`, `internal/api/api.go`, `cmd/liftoff-server/main.go`, `internal/api/*_test.go`
+  - 확인: `make test PKG='./internal/awsbuild/ ./internal/api/ ./internal/queue/ ./internal/remote/'`. build.sh 시험은 `httptest`를 `LIFTOFF_LOG_URL`로 넘겨 다음을 본다.
     - 표식 줄이 끝나기 전에 도착한다.
     - 로그 서버를 끊거나 막아도 결과 변수와 종료가 같다.
     - 스크립트 stdout·stderr에 빌드 출력과 토큰이 없다.
     - 로그인 값·파생형·경계 조각이 없다.
     - 수십 MB 출력에서 빌드 시간이 로그 없을 때와 비슷하다.
-- [ ] 5. **사용자 API와 정리 실행.**
+- [x] 5. **사용자 API와 정리 실행.**
   - `GET /api/deployments/{id}`에 `stages`(`[{name, status, started_at, finished_at}]`)와 `logs`(`{state, missing, trimmed_before_line}`)를 더한다.
     - `state` 판정: 30일 지남이면 `expired`, 그렇지 않고 로그 행이 있으면 `stored`, 행이 없고 출력이 있으면 `legacy`, 그 밖은 `none`이다.
     - `missing`: 배포가 끝나고 2분이 지났는데 끝 표시가 없거나 `gap`이면 참이다.
@@ -119,31 +119,31 @@ e2e·문서
   - `GET /api/deployments/{id}/logs?after=` → `{generation, chunks, next, complete}`. 응답은 1MB까지이고 같은 404를 쓴다.
   - 30일이 된 배포는 정리 전이라도 사용자 API·토큰 API(`history.go`) 모두 출력·`failure_reason` 속 출력·로그를 내지 않는다.
   - 로그 정리는 1시간 간격으로 돈다(`prune.go`).
-  - 파일: `internal/api/userhistory.go`, `internal/api/userdeploy.go`, `internal/api/history.go`, `internal/api/buildlogs.go`, `internal/api/*_test.go`, `cmd/liftoff-server/prune.go`
-  - 확인: `make test PKG=./internal/api/`. 다음을 본다.
+  - 파일: `internal/api/userhistory.go`, `internal/api/buildlogs.go`, `internal/api/*_test.go`, `cmd/liftoff-server/main.go`, `cmd/liftoff-server/prune.go`, `cmd/liftoff-server/*_test.go`
+  - 확인: `make test PKG='./internal/api/ ./cmd/liftoff-server/'`. 다음을 본다.
     - 단계 상태 표: 재개·검사 실패·소스·빌드·시작 실패·취소·확인 중·경계 없음.
     - 같은 입력(받기 성공·빌드 실패)을 주면 두 빌더 경로의 `stages`·로그 응답 모양이 같다.
     - 조각을 두 서버에 번갈아·중복·늦게 보내도 읽은 값이 같다.
     - 404 경우들, 30일 도달, `legacy`·`missing`을 본다.
-- [ ] 6. **배포 상세 화면.**
+- [x] 6. **배포 상세 화면.**
   - `DeploymentStages`는 단계마다 astryx `Collapsible`을 두고, 머리에 상태와 소요 시간을 보인다.
     - 펼친 단계만 `DeploymentLog`를 그린다. `DeploymentLog`는 `@tanstack/react-virtual`로 보이는 줄만 그리고, 서버 줄 번호와 생략·받지 못함 안내를 보인다.
     - 실패 단계는 펼친 채 열고 "첫 오류로 이동"을 둔다. 오류 줄이 없으면 그 자리에 `DeploymentReason`을 둔다.
     - 단계별 복사와 전체 복사(단계 머리 줄 + 로그)를 둔다.
   - `buildLogQuery`는 마지막 seq 뒤만 받는다. `next`가 있으면 이어 받고, 세대가 바뀌면 처음부터 받는다. `complete`면 멈추고, 실패하면 `pollInterval`로 늘린다.
   - `legacy`는 지금처럼 출력 끝부분, `expired`는 보관 기간 안내를 보인다.
-  - 파일: `web/package.json`, `web/package-lock.json`, `web/src/api.ts`, `web/src/screens/deploymentsQueries.ts`, `web/src/screens/DeploymentDetail.tsx`, `web/src/screens/DeploymentDetail.module.css`, `web/src/components/DeploymentStages.tsx`, `web/src/components/DeploymentStages.module.css`, `web/src/components/DeploymentLog.tsx`, `web/src/components/DeploymentLog.module.css`, `web/src/test/server.ts`, `web/src/App.test.tsx`
+  - 파일: `web/package.json`, `web/package-lock.json`, `web/src/api.ts`, `web/src/screens/deploymentsQueries.ts`, `web/src/screens/DeploymentDetail.tsx`, `web/src/screens/DeploymentDetail.module.css`, `web/src/components/DeploymentStages.tsx`, `web/src/components/DeploymentStages.module.css`, `web/src/components/DeploymentLog.tsx`, `web/src/components/DeploymentLog.module.css`, `web/src/test/server.ts`, `web/src/App.test.tsx`, `web/src/test/setup.ts`, `web/src/deploymentText.ts`
   - 확인: `make web-check`. 다음을 본다.
     - 가짜 시간으로 새 줄이 겹치지 않게 붙고, 끝나면 멈춘다.
     - 실패 단계가 펼쳐지고 첫 오류로 이동한다. 오류 줄이 없으면 이유가 보인다.
     - 복사 내용과 4MB 로그 펼치기를 본다.
     - 생략·받지 못함·legacy·expired 표시를 본다.
-- [ ] 7. **e2e.** `TestAppStatus`의 실패 push를 표식 출력 → 대기 → 실패로 바꾸고 다음을 본다.
+- [x] 7. **e2e.** `TestAppStatus`의 실패 push를 표식 출력 → 대기 → 실패로 바꾸고 다음을 본다.
   - 끝나기 전 표식이 보인다.
   - `stages`를 본다.
   - 로그·요약에 비밀값·내부 주소가 없다.
   - 고친 push 뒤 성공 단계를 본다.
-  - 파일: `test/e2e/appstatus_test.go`
+  - 파일: `test/e2e/appstatus_test.go`, `test/e2e/relay_test.go`, `test/e2e/testdata/sampleapp/main.go`
   - 확인: `make e2e RUN='TestAppStatus'`
 - [ ] 8. **전체 확인과 운영 문서.** `docs/operations.md`에 `LIFTOFF_PUBLIC_URL`, 로그 보관·정리, 출시·되돌리기 순서를 적는다.
   - 파일: `docs/operations.md`, `plan/deploy-history-2-build-logs.md`
@@ -179,3 +179,21 @@ e2e·문서
   - 새 에이전트 + 이전 서버는 404로 전송을 끈다.
   - 이전 에이전트 + 새 서버는 받지 못함 안내로 보인다.
   - 30일 정리로 지운 출력은 되돌릴 수 없다(사용자 결정).
+- **화면에서 더한 것.** 진행 중인 단계도 펼친 채 열고, 저절로 펼친 단계는 끝나도 접지 않는다. 로그를 끝에서 보고 있으면 새 줄을 따라간다.
+  - 생략 표시는 `trimmed_before_line`이 아니라 줄 번호가 건너뛴 자리로 정한다. 화면에 이미 받은 줄이 있으면 생략이 없기 때문이다. 화면이 들고 있는 로그는 8M 글자까지다.
+  - 로그 `text`는 줄을 `\n`으로 이은 것으로 읽는다(끝 줄바꿈은 있어도 된다).
+  - `stages`·`logs`가 없는 응답(서버를 바꾸는 동안의 이전 서버)은 이전 화면으로 보인다.
+  - 단계 상태와 소요 시간은 한 글자 덩어리(`실패 · 42초`)로 보인다.
+  - jsdom에는 배치·스크롤이 없어 `web/src/test/setup.ts`에서 로그 상자의 크기만 정한다.
+- **구현에서 plan과 달라진 것.**
+  - 로그 토큰은 `BuildTracker`에 더하지 않고 선택 인터페이스 `deploy.BuildLogTracker`로 둔다. 구현하지 않은 추적기(시험 등)는 로그 없이 빌드한다. `awsbuild.New`도 인자를 바꾸지 않고 `WithPublicURL` 옵션을 받는다.
+  - 로그 시작은 `remote.Executor` 대신 `queue.CreateCommand`가 명령과 같은 트랜잭션의 세이브포인트에서 한다. 명령과 로그 세대가 함께 정해지고, 로그를 시작하지 못해도 명령은 만든다. CodeBuild 경로는 `RunnerQueue.BuildLogToken`(`internal/remote/queue.go`)으로 받는다.
+  - 서버는 가린 줄을 받아도 형식 규칙(`deploy.Redact`)으로 한 번 더 가린다. 출력 숨김(30일)은 store가 하므로 `history.go`·`userdeploy.go`는 바뀌지 않았고, 앱 목록의 마지막 배포(`store/apps.go`)도 같이 숨긴다.
+  - seq는 1부터다. 이미 받은 seq는 버리고 `accepted:true`로 답한다. 로그 응답의 `next`는 1MB를 넘어 더 읽을 것이 있을 때만 마지막으로 돌려준 seq다.
+  - 단계 경계 규칙에 "경계 시각이 없어도 로그 행이 있으면 소스"를 더했다. 빌드 명령을 만든 직후에는 아직 빌드 단계 조각이 없기 때문이다.
+  - 두 빌더 모두 명령마다 `==> <명령>` 머리 줄을 로그에 쓴다(Render와 같은 방식). `git clone --quiet`처럼 조용한 명령만 있는 소스 단계도 로그가 비지 않는다. 실패 요약에는 넣지 않는다.
+  - 로그 정리(`pruneLogsHourly`)는 기존 하루 정리(`pruneDaily`)와 따로 돈다. 기존 정리 시험의 가짜 저장소를 바꾸지 않기 위해서다.
+- **build.sh 로그 가지는 `sed -u`와 `awk` `fflush()`로 한다.** plan의 `fold`·`stdbuf`는 uutils coreutils(Ubuntu 25.10 이후 기본)에서 `stdbuf`가 듣지 않아 출력이 끝날 때까지 묶여 나갔다. 두 도구는 한 줄을 통째로 들고 있으므로 `ulimit -v`로 512MiB 상한을 둔다. 넘으면 그 명령의 남은 로그만 버리고, 전송기가 seq를 하나 건너뛰어 받지 못함으로 보이며, 실패 요약은 원문 끝부분으로 만든다. 시험은 `LIFTOFF_LOG_MEMORY_KB`로 상한을 줄인다(빌더는 넘기지 않는다).
+  - 전송기는 배경 subshell에서 `set +e`로 돈다. `tail | head`가 SIGPIPE로 끝나면 `errexit`·`pipefail` 때문에 전송기가 조용히 죽었다.
+  - 서로 겹치는 다른 비밀값은 긴 값부터 가리는 것 말고 따로 다루지 않는다. 스풀 파일은 빌더 임시 디스크에 4MB보다 크게 자랄 수 있고 빌드가 끝나면 지운다.
+- **e2e 중계기는 쿼리를 넘긴다.** 시험용 relay가 경로만 넘겨 로그 API의 `stage`·`seq`가 빠졌다. 실제 프록시처럼 `RequestURI`를 넘긴다. 표식을 내고 기다리는 빌드는 sampleapp의 `fail-after`로 만든다(이미지에 셸이 없다).

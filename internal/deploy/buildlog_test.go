@@ -1,0 +1,137 @@
+package deploy_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+)
+
+// streamLines는 chunks를 차례로 쓰고 끝까지 내보낸 줄과 요약을 돌려준다.
+func streamLines(secrets deploy.Secrets, chunks ...string) ([]string, string) {
+	var lines []string
+	s := deploy.NewLogStream(secrets, func(line string) { lines = append(lines, line) })
+	for _, c := range chunks {
+		s.Write([]byte(c))
+	}
+	summary := s.Summary()
+	return lines, summary
+}
+
+func TestLogStreamControlCharactersAndLineBreaks(t *testing.T) {
+	lines, _ := streamLines(deploy.Secrets{},
+		"\x1b[31mred\x1b[0m plain\n", "progress 1\rprogress 2\r\n", "title\x1b]0;window\x07 after\n", "\x1b[", "1mbold\n", "tail")
+	want := []string{"red plain", "progress 1", "progress 2", "title after", "bold", "tail"}
+	if strings.Join(lines, "|") != strings.Join(want, "|") {
+		t.Fatalf("lines = %q, want %q", lines, want)
+	}
+}
+
+func TestLogStreamRedactsAcrossBoundaries(t *testing.T) {
+	const value = "hunter2-secret-value"
+	var secrets deploy.Secrets
+	secrets.Add(value)
+	long := strings.Repeat("a", deploy.MaxLogLine-5) + value + strings.Repeat("b", deploy.MaxLogLine) + "\n"
+	cases := map[string][]string{
+		"split write":      {"login hun", "ter2-secret-value done\n"},
+		"color in value":   {"login hunter2-\x1b[1msecret\x1b[0m-value done\n"},
+		"format rule":      {"curl -H 'Authorization: Bearer ghp_abcdefghijklmn' done\n"},
+		"line limit":       {long},
+		"split at limit":   {long[:deploy.MaxLogLine], long[deploy.MaxLogLine:]},
+		"no newline limit": {strings.Repeat("c", deploy.MaxLogLine-3) + value + strings.Repeat("d", 3*deploy.MaxLogLine)},
+	}
+	for name, chunks := range cases {
+		t.Run(name, func(t *testing.T) {
+			lines, summary := streamLines(secrets, chunks...)
+			all := strings.Join(lines, "\n")
+			for _, fragment := range []string{"hunter2", "secret-value", "ter2-sec", "ghp_abc"} {
+				if strings.Contains(all, fragment) || strings.Contains(summary, fragment) {
+					t.Fatalf("%q left in lines or summary:\n%.200q\nsummary %.200q", fragment, all, summary)
+				}
+			}
+			if !strings.Contains(all, "[redacted]") {
+				t.Fatalf("nothing was redacted: %.200q", all)
+			}
+			for _, line := range lines {
+				if len(line) > deploy.MaxLogLine {
+					t.Fatalf("line of %d bytes", len(line))
+				}
+			}
+		})
+	}
+}
+
+func TestLogStreamSplitsLongLinesWithoutLosingBytes(t *testing.T) {
+	input := strings.Repeat("가", deploy.MaxLogLine) // 3바이트 문자라 한도가 문자 가운데에 걸린다.
+	lines, _ := streamLines(deploy.Secrets{}, input, "\n")
+	if len(lines) < 3 || strings.Join(lines, "") != input {
+		t.Fatalf("got %d lines that do not join back to the input", len(lines))
+	}
+	for _, line := range lines {
+		if len(line) > deploy.MaxLogLine || !strings.HasPrefix(line, "가") {
+			t.Fatalf("line of %d bytes starting %.6q", len(line), line)
+		}
+	}
+}
+
+func TestLogStreamPrivateKeyBody(t *testing.T) {
+	body := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n", 60)
+	lines, summary := streamLines(deploy.Secrets{},
+		"before\n-----BEGIN PRIVATE KEY-----\n", body, "-----END PRIVATE KEY----- after\nlast line\n")
+	all := strings.Join(lines, "\n")
+	if strings.Contains(all, "MIIEvQ") || strings.Contains(summary, "MIIEvQ") {
+		t.Fatalf("key body left:\n%s\nsummary %q", all, summary)
+	}
+	// 줄 수는 그대로라 서버의 줄 번호와 맞는다.
+	if len(lines) != 2+60+2 || lines[0] != "before" || lines[len(lines)-1] != "last line" || !strings.HasSuffix(lines[len(lines)-2], " after") {
+		t.Fatalf("lines = %d, first %q, last %q", len(lines), lines[0], lines[len(lines)-1])
+	}
+	// 원문의 끝 2000바이트에는 BEGIN 줄이 없지만 요약의 본문은 가려져 있다.
+	if !strings.HasSuffix(summary, "last line") {
+		t.Fatalf("summary = %q", summary)
+	}
+}
+
+func TestLogStreamPrivateKeyAcrossChunks(t *testing.T) {
+	first := deploy.NewLogStream(deploy.Secrets{}, nil)
+	first.Write([]byte("-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n"))
+	first.Flush()
+	if !first.InKey() {
+		t.Fatal("key state is not carried over")
+	}
+	var lines []string
+	next := deploy.NewLogStream(deploy.Secrets{}, func(line string) { lines = append(lines, line) })
+	next.SetInKey(true)
+	next.Write([]byte("MIIdef\n-----END RSA PRIVATE KEY-----\nvisible\n"))
+	if strings.Join(lines, "|") != "[redacted]|[redacted]|visible" {
+		t.Fatalf("lines = %q", lines)
+	}
+}
+
+func TestLogStreamSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"empty", " \n\n", "(no output)"},
+		{"short", "one\ntwo\n", "one\ntwo"},
+		{"long line keeps its end", strings.Repeat("x", 5000) + "end", "..." + strings.Repeat("x", deploy.LogSummaryBytes-3) + "end"},
+		{"partial first line", "first\n" + strings.Repeat("0", 2010) + "\nlast line\n", "..." + strings.Repeat("0", deploy.LogSummaryBytes-10) + "\nlast line"},
+		{"redacted before tail", "token=" + strings.Repeat("s", 3000) + "\nend", "[redacted]\nend"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, got := streamLines(deploy.Secrets{}, tc.input); got != tc.want {
+				t.Fatalf("summary = %.80q (%d bytes), want %.80q", got, len(got), tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildFailureClassifiesRawAndShowsSummary(t *testing.T) {
+	f := deploy.BuildFailure("token=x\nERROR: process did not complete successfully: exit code: 1", "[redacted]\nERROR: failed")
+	if f.Code != deploy.BuildFailed || f.Detail == nil || f.Detail.Output != "[redacted]\nERROR: failed" || f.Reason != "docker build failed: [redacted]\nERROR: failed" {
+		t.Fatalf("failure = %+v", f)
+	}
+	if f := deploy.BuildFailure("Cannot connect to the Docker daemon", "Cannot connect"); f.Code != "" || f.Detail != nil {
+		t.Fatalf("platform failure = %+v", f)
+	}
+}

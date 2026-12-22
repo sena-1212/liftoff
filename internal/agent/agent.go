@@ -158,6 +158,9 @@ type Agent struct {
 	commands, builds chan struct{}
 	// work는 받아서 아직 끝내지 않은 명령이다. 삭제하는 앱의 retire가 그 앱의 다른 명령을 멈추는 데 쓴다.
 	work appWork
+	// logCtx는 빌드 로그 전송의 수명(Run의 ctx)이고, logs는 그 전송 고루틴이다. 명령이 취소돼도 남은 로그는 보낸다.
+	logCtx context.Context
+	logs   sync.WaitGroup
 }
 
 func (a *Agent) initCommands() {
@@ -180,6 +183,8 @@ func (a *Agent) initCommands() {
 // Run은 ctx가 끝날 때까지 명령을 가져와 실행한다.
 func (a *Agent) Run(ctx context.Context) {
 	a.initCommands()
+	a.logCtx = ctx
+	defer a.logs.Wait()
 	var wg sync.WaitGroup
 	for ctx.Err() == nil {
 		resp, err := a.Server.Poll(ctx, a.pollRequest(cap(a.commands), cap(a.builds)))
@@ -310,6 +315,11 @@ func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result 
 	if ctx.Err() != nil {
 		// 서버는 허락한 명령을 시작한 것으로 보므로, 결과를 보내 유실 판정까지 기다리지 않게 한다.
 		return nil, false, deploy.Failf("not started: agent is stopping")
+	}
+	if server, ok := a.Server.(LogServer); ok {
+		shipper := a.shipBuildLog(server, cmd.ID)
+		req.Log = shipper
+		defer shipper.Close()
 	}
 	started := time.Now()
 	built, err := a.Builder.Build(ctx, req)

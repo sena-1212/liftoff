@@ -56,15 +56,17 @@ type Deployment struct {
 	CreatedAt          time.Time
 	StartedAt          *time.Time
 	FinishedAt         *time.Time
+	// LogsPrunedAt은 보관 기간이 지나 로그와 출력 끝부분을 지운 시각이다.
+	LogsPrunedAt *time.Time
 }
 
 const deploymentColumns = `id, origin, app_id, commit_sha, coalesce(commit_message,''), kind, status, delivery_id, coalesce(reason_code,''),reason_detail,
-	failure_stage, failure_reason, waiting_reason, source_deployment_id, created_at, started_at, finished_at`
+	failure_stage, failure_reason, waiting_reason, source_deployment_id, created_at, started_at, finished_at, logs_pruned_at`
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
 	err := row.Scan(&d.ID, &d.Origin, &d.AppID, &d.CommitSHA, &d.CommitMessage, &d.Kind, &d.Status, &d.DeliveryID, &d.ReasonCode, &d.ReasonDetail,
-		&d.FailureStage, &d.FailureReason, &d.WaitingReason, &d.SourceDeploymentID, &d.CreatedAt, &d.StartedAt, &d.FinishedAt)
+		&d.FailureStage, &d.FailureReason, &d.WaitingReason, &d.SourceDeploymentID, &d.CreatedAt, &d.StartedAt, &d.FinishedAt, &d.LogsPrunedAt)
 	return d, err
 }
 
@@ -218,6 +220,7 @@ type History struct {
 
 // History는 앱의 배포 이력(ListDeployments와 같은 순서와 범위)을 서비스 중 표시와 함께 읽는다.
 // 둘을 같은 스냅숏에서 읽으므로, 배포가 끝나는 순간에도 성공으로 기록됐는데 서비스 중이 아닌 것처럼 보이지 않는다.
+// 보관 기간이 지난 배포의 출력 끝부분은 정리 전이라도 내지 않는다.
 func (s *Store) History(ctx context.Context, appID int64, beforeID int64, limit int) (History, error) {
 	var h History
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -230,5 +233,8 @@ func (s *Store) History(ctx context.Context, appID int64, beforeID int64, limit 
 		return h, err
 	}
 	h.Deployments, err = listDeployments(ctx, tx, appID, beforeID, limit)
+	for i := range h.Deployments {
+		s.hideExpiredOutput(&h.Deployments[i])
+	}
 	return h, err
 }

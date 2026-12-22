@@ -3,10 +3,19 @@ set -o pipefail
 export LC_ALL=C
 unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT
 
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+# 로그 전송 주소와 토큰은 지역 변수로 옮기고 자식 환경에서 뺀다.
+log_url="${LIFTOFF_LOG_URL:-}"
+log_token="${LIFTOFF_LOG_TOKEN:-}"
+# 로그 가지(sed·awk)의 가상 메모리 상한(KiB)이다. 빌더는 넘기지 않고, 시험이 작게 줄일 때만 쓴다.
+log_memory_kb="${LIFTOFF_LOG_MEMORY_KB:-524288}"
+unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_MEMORY_KB
 
-# main의 지역 배열에 로그인에 쓴 값만 모은다. 자식 환경에는 내보내지 않는다.
+work=$(mktemp -d)
+trap '[[ -z "${sender_pid:-}" ]] || kill "$sender_pid" 2>/dev/null; rm -rf -- "$work"' EXIT
+# 가린 빌드 로그를 모으는 스풀이다. 줄마다 줄바꿈으로 끝나고, 배경 전송기가 바이트 위치로 읽어 보낸다.
+: > "$work/log"
+
+# main의 지역 배열에 로그인에 쓴 값만 모은다. 자식 환경에는 내보내지 않는다. 다음 명령의 로그 가지부터 가린다.
 remember_login() {
     local user="$1" password="$2" value encoded
     (( ${#password} >= 6 )) || return 0
@@ -51,36 +60,93 @@ fail() {
     export LIFTOFF_RESULT LIFTOFF_FAILURE
 }
 
-# 실패 이유에 남길 출력이다. 앞이 잘렸으면 ...를 붙인다. run이 2001바이트까지 남겨 잘렸는지 알 수 있다.
-# 잘린 자리의 깨진 UTF-8은 서버가 지운다.
+# 실패 이유에 남길 출력이다. 앞이 잘렸으면 ...를 붙인다.
+# 이 명령이 스풀에 쓴 가린 줄의 끝을 쓰므로 끝부분의 경계에 걸친 값이 조각으로 남지 않는다. 로그 가지가 실패했으면
+# 분류용 원문 끝부분(2001바이트까지 남겨 잘렸는지 안다)을 가려 쓴다. 잘린 자리의 깨진 UTF-8은 서버가 지운다.
 failure_output() {
-    local text
-    text=$(tail -c 2000 "$work/output")
-    text=$(redact_output "$text")
+    local text total
+    if [[ "$log_ok" == 1 ]]; then
+        total=$(( $(log_size) - log_start ))
+        text=$(tail -c +"$((log_start + 1))" "$work/log" | tail -c 2000)
+    else
+        total=$(wc -c < "$work/output")
+        text=$(tail -c 2000 "$work/output")
+        text=$(redact_output "$text")
+    fi
     text="${text#"${text%%[![:space:]]*}"}"
     text="${text%"${text##*[![:space:]]}"}"
     if [[ -z "$text" ]]; then
         printf '(no output)'
-    elif (( $(wc -c < "$work/output") > 2000 )); then
+    elif (( total > 2000 )); then
         printf '...%s' "$text"
     else
         printf '%s' "$text"
     fi
 }
 
-# 빌드 원문은 로그로 보내지 않는다.
+log_size() {
+    stat -c %s "$work/log" 2>/dev/null || echo 0
+}
+
+# 로그 가지의 sed 스크립트를 지금까지 알게 된 로그인 값으로 다시 쓴다. ANSI 제어 문자를 지우고 \r을 줄바꿈으로
+# 다룬 뒤, 긴 값부터 가린다. 값은 ERE에서 글자 그대로 맞도록 이스케이프한다.
+write_filter() (
+    local value
+    umask 077
+    {
+        printf '%s\n' 's#\x1b\[[0-?]*[ -/]*[@-~]##g' 's#\x1b[]PX^_][^\x07\x1b]*(\x07|\x1b\\|$)##g' \
+            's#\x1b[ -/]*[0-~]?##g' 's#\r$##' 's#\r#\n#g'
+        for value in "${secrets[@]}"; do
+            [[ -n "$value" ]] && printf '%s %s\n' "${#value}" "$value"
+        done | sort -rn | while read -r _ value; do
+            printf 's#%s#[redacted]#g\n' "$(printf '%s' "$value" | sed -e 's/[]\/$*.^|?+(){}#[]/\\&/g')"
+        done
+    } > "$work/filter.sed"
+)
+
+# 로그 가지: 가린 줄을 64KiB에서 나눠 스풀에 덧붙인다. 줄마다 바로 내보내야 하므로 sed -u와 awk fflush를 쓴다
+# (stdbuf는 C stdio를 쓰는 도구에만 듣는다). LC_ALL=C라 awk의 길이는 바이트다. 두 도구는 한 줄을 통째로 들고 있으므로
+# 줄바꿈 없는 출력이 끝없이 이어져도 메모리가 상한을 넘지 않게 가상 메모리를 제한한다. 넘으면 이 가지만 끝난다.
+log_branch() (
+    ulimit -v "$log_memory_kb" 2>/dev/null
+    sed -u -E -f "$work/filter.sed" |
+        awk '{ while (length($0) > 65536) { print substr($0, 1, 65536); $0 = substr($0, 65537) } print; fflush() }' >> "$work/log"
+)
+
+# 빌드 원문은 작업 출력(CloudWatch)으로 보내지 않는다. 분류용 원문 끝부분과 가린 로그 가지로만 나눈다.
+# 로그 가지가 멈추거나 실패해도 tee가 계속 읽으므로 명령의 결과는 그대로다.
 run() {
     local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
-    local timeout_code="" failure_code=""
+    local timeout_code="" failure_code="" log_start log_ok=0 logfd logpid last
+    local -a statuses
     if [[ "$what" == "docker build" ]]; then
         timeout_code=build_timeout
         failure_code=build_failed
     fi
     shift 3
-    if timeout --kill-after=5s "$limit" "$@" 2>&1 | tail -c 2001 > "$work/output"; then
-        return 0
+    # 조용한 명령도 단계 로그에서 무엇을 했는지 보이게 명령마다 머리 줄을 쓴다. 실패 요약에는 넣지 않는다.
+    printf '==> %s\n' "$what" >> "$work/log"
+    log_start=$(log_size)
+    write_filter
+    exec {logfd}> >(log_branch)
+    logpid=$!
+    timeout --kill-after=5s "$limit" "$@" 2>&1 | tee --output-error=warn "/dev/fd/$logfd" | tail -c 2001 > "$work/output" &&
+        statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
+    exec {logfd}>&-
+    if wait "$logpid"; then
+        log_ok=1
     else
-        status=$?
+        # 이 명령의 남은 출력은 로그에 없다. 전송기가 번호를 하나 건너뛰어 서버가 받지 못한 부분이 있다고 알게 한다.
+        : > "$work/log-gap"
+    fi
+    # 줄바꿈 없이 끝난 출력이 다음 명령의 첫 줄에 붙지 않게 한다.
+    last=$(tail -c 1 "$work/log"; printf x)
+    if [[ "$last" != $'\nx' && "$last" != x ]]; then
+        printf '\n' >> "$work/log"
+    fi
+    status="${statuses[0]}"
+    if [[ "$status" == 0 ]]; then
+        return 0
     fi
     elapsed=$((${EPOCHREALTIME/./} - start))
     # "0.2s" 같은 제한 시간을 마이크로초로 바꾼다.
@@ -213,7 +279,90 @@ ecr_login() {
         "${docker_ecr[@]}" login --username AWS --password-stdin "$LIFTOFF_REGISTRY_HOST" >/dev/null 2>&1
 }
 
+# 단계가 바뀐 스풀 위치를 적는다. 앞 명령의 로그 가지가 끝난 뒤라 위치가 줄 경계다.
+set_stage() {
+    printf '%s %s\n' "$(log_size)" "$1" >> "$work/stages"
+}
+
+# post는 조각 하나를 보낸다. 응답과 오류는 버린다.
+post() {
+    local stage="$1" seq="$2" end="$3" file="$4"
+    curl -s -o /dev/null --max-time 10 -X POST -H @"$work/log-header" -H 'Content-Type: text/plain; charset=utf-8' \
+        --data-binary @"$file" "$log_url?stage=$stage&seq=$seq&end=$end" 2>/dev/null || true
+}
+
+# 배경 전송기: 2초마다 스풀의 보내지 않은 부분을 마지막 줄바꿈까지 256KiB씩, 단계가 바뀌는 자리에서 끊어 보낸다.
+# 보내지 못한 조각은 다시 보내지 않고, 안 보낸 양이 4MiB를 넘으면 앞을 건너뛴다(번호를 건너뛰어 서버가 안다).
+# 멈춤 표시가 생기면 남은 것과 끝 표시를 보내고 끝난다. 실패는 빌드에 영향을 주지 않는다.
+send_logs() {
+    local sent=0 seq=1 size stop stage limit len lines sent_stage="" boundary offset name
+    # 배경 subshell이라 빌드 쪽 옵션과 무관하다. head가 먼저 닫아 tail이 SIGPIPE로 끝나는 파이프가 있으므로 errexit를 끈다.
+    set +e
+    : > "$work/empty"
+    while :; do
+        stop=0
+        [[ -e "$work/log-stop" ]] && stop=1
+        size=$(log_size)
+        if [[ -e "$work/log-gap" ]]; then
+            rm -f "$work/log-gap"
+            seq=$(( seq + 1 ))
+        fi
+        if (( size - sent > 4194304 )); then
+            sent=$(( size - 4194304 ))
+            sent=$(( sent + $(tail -c +"$((sent + 1))" "$work/log" | head -n 1 | wc -c) ))
+            seq=$(( seq + 1 ))
+        fi
+        while :; do
+            stage=source boundary=$size
+            while read -r offset name; do
+                if (( offset <= sent )); then stage=$name; elif (( offset < boundary )); then boundary=$offset; fi
+            done < <(cat "$work/stages" 2>/dev/null)
+            limit=$(( boundary - sent < 262144 ? boundary - sent : 262144 ))
+            tail -c +"$((sent + 1))" "$work/log" | head -c "$limit" > "$work/window"
+            lines=$(tr -dc '\n' < "$work/window" | wc -c)
+            len=0
+            (( lines == 0 )) || len=$(head -n "$lines" "$work/window" | wc -c)
+            if (( len == 0 )); then
+                # 출력이 없어도 단계가 바뀐 것은 알린다.
+                if [[ "$stage" != "$sent_stage" ]]; then
+                    post "$stage" "$seq" 0 "$work/empty"
+                    seq=$(( seq + 1 )) sent_stage=$stage
+                fi
+                break
+            fi
+            head -c "$len" "$work/window" > "$work/chunk"
+            post "$stage" "$seq" 0 "$work/chunk"
+            seq=$(( seq + 1 )) sent=$(( sent + len )) sent_stage=$stage
+        done
+        if (( stop )); then
+            post "$sent_stage" "$seq" 1 "$work/empty"
+            return 0
+        fi
+        sleep 2
+    done
+}
+
+start_logs() {
+    [[ -n "$log_url" && -n "$log_token" ]] || return 0
+    (umask 077 && printf 'Authorization: Bearer %s\n' "$log_token" > "$work/log-header") || return 0
+    send_logs > /dev/null 2>&1 &
+    sender_pid=$!
+}
+
+# 남은 로그와 끝 표시를 보낼 때까지 최대 15초 기다린 뒤 전송기를 멈춘다.
+finish_logs() {
+    [[ -n "${sender_pid:-}" ]] || return 0
+    : > "$work/log-stop"
+    timeout 15s tail --pid="$sender_pid" -f /dev/null > /dev/null 2>&1 || true
+    kill "$sender_pid" 2>/dev/null || true
+    wait "$sender_pid" 2>/dev/null || true
+    sender_pid=
+}
+
 main() {
+    # 로그에서 가릴 값이다. 로그인할 때 그 값을 더하고, 로그 토큰은 처음부터 넣는다.
+    local -a secrets=()
+    [[ -z "$log_token" ]] || secrets+=("$log_token")
     # DOCKER-USER를 실제로 거칠 때만 내부 빌드를 허용한다.
     if ! iptables -w 5 -C FORWARD -j DOCKER-USER ||
        ! iptables -w 5 -I DOCKER-USER -d 169.254.169.254 -j DROP ||
@@ -226,7 +375,9 @@ main() {
     fi
 
     credential_access -I || return 0
+    set_stage source
     fetch_source || return 0
+    set_stage build
     for path in Dockerfile .dockerignore Dockerfile.dockerignore; do
         check_link "$path" || return 0
     done
@@ -241,7 +392,6 @@ main() {
     local -a docker_hub=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/hub" DOCKER_BUILDKIT=1
         BUILDX_GIT_INFO=false docker)
     local -a docker_ecr=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/ecr" docker)
-    local -a secrets=()
     local hub_error
     if ! retry_login hub_login; then
         fail "$hub_error"
@@ -266,4 +416,6 @@ main() {
     run 600s 10m0s "docker push" "${docker_ecr[@]}" push "$LIFTOFF_IMAGE" || return 0
     export LIFTOFF_RESULT=succeeded
 }
+start_logs
 main
+finish_logs

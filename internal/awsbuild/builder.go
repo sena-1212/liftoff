@@ -75,8 +75,10 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 		return result, b.failure(ctx, req, "could not prepare ECR repository", err)
 	}
 	image := b.registry.host + "/" + repo
+	// 대기열에서 만료돼 다시 시작해도 같은 시도이므로 토큰과 로그 번호를 그대로 쓴다.
+	logToken := b.logToken(ctx, req, tracker)
 	for ctx.Err() == nil {
-		input, tag, err := b.startInput(req, image)
+		input, tag, err := b.startInput(req, image, logToken)
 		if err != nil {
 			return result, b.failure(ctx, req, "could not prepare CodeBuild request", err)
 		}
@@ -104,7 +106,7 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 			b.log.Info("CodeBuild queue timed out; starting again", "deployment_id", req.DeploymentID, "build_id", id)
 			continue
 		}
-		result, err = b.readResult(build, req)
+		result, err = b.readResultFor(build, req, logToken)
 		result.Timing = buildTiming(build, err)
 		if err != nil {
 			return result, err
@@ -120,6 +122,22 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 	return result, ctx.Err()
 }
 
+// logToken은 빌드 로그를 보낼 토큰을 받는다. 로그를 끄거나 토큰을 받지 못하면 로그 없이 빌드한다.
+func (b *Builder) logToken(ctx context.Context, req deploy.BuildRequest, tracker deploy.BuildTracker) string {
+	logs, ok := tracker.(deploy.BuildLogTracker)
+	if b.logURL == "" || !ok {
+		return ""
+	}
+	call, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	token, err := logs.LogToken(call)
+	if err != nil {
+		b.log.Warn("building without logs; could not start the build log", "deployment_id", req.DeploymentID, "error", err)
+		return ""
+	}
+	return token
+}
+
 func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason string, err error) error {
 	if ctx.Err() != nil {
 		return err // 취소로 멈춘 것은 실패가 아니다.
@@ -128,7 +146,9 @@ func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason s
 	return deploy.Failf("%s", reason)
 }
 
-func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.StartBuildInput, string, error) {
+// startInput은 StartBuild 요청을 만든다. logToken이 있으면 로그 주소와 함께 넘긴다. 환경 변수라 BatchGetBuilds와 콘솔에
+// 보이므로, 토큰은 이 시도의 로그에 덧붙이기만 할 수 있고 배포가 끝난 뒤 곧 만료된다.
+func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*codebuild.StartBuildInput, string, error) {
 	spec, err := json.Marshal(map[string]any{
 		"version": 0.2,
 		"env": map[string]any{
@@ -155,6 +175,9 @@ func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.
 		plainEnv("LIFTOFF_DEPLOYMENT_ID", strconv.FormatInt(req.DeploymentID, 10)),
 		plainEnv("LIFTOFF_BUILD_SECONDS", strconv.FormatFloat(b.timeout.Seconds(), 'f', -1, 64)+"s"),
 		plainEnv("LIFTOFF_BUILD_DURATION", b.timeout.String()),
+	}
+	if logToken != "" {
+		env = append(env, plainEnv("LIFTOFF_LOG_URL", b.logURL), plainEnv("LIFTOFF_LOG_TOKEN", logToken))
 	}
 	return &codebuild.StartBuildInput{
 		ProjectName: aws.String(b.project), SourceTypeOverride: cb.SourceTypeNoSource,
@@ -320,6 +343,11 @@ func queueExpired(build cb.Build) bool {
 }
 
 func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.BuildResult, error) {
+	return b.readResultFor(build, req, "")
+}
+
+// readResultFor는 readResult와 같고, 이 시도의 로그 토큰도 실패 사유에서 가린다.
+func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToken string) (deploy.BuildResult, error) {
 	values := map[string]string{}
 	for _, v := range build.ExportedEnvironmentVariables {
 		values[aws.ToString(v.Name)] = aws.ToString(v.Value)
@@ -338,6 +366,7 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 			if reason, err := base64.StdEncoding.DecodeString(values["LIFTOFF_FAILURE"]); err == nil && len(reason) > 0 && len(reason) <= 2200 {
 				var secrets deploy.Secrets
 				secrets.AddRegistry(b.registry.host, b.registry.account)
+				secrets.Add(logToken)
 				b.log.Warn("CodeBuild script failed", "deployment_id", req.DeploymentID)
 				code := deploy.ReasonCode(values["LIFTOFF_FAILURE_CODE"])
 				if code == deploy.BuildFailed {

@@ -62,6 +62,43 @@ type historyDeployment struct {
 	} `json:"serving_version"`
 }
 
+type deploymentDetail struct {
+	Status string `json:"status"`
+	Stages []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	} `json:"stages"`
+	Logs struct {
+		State   string `json:"state"`
+		Missing bool   `json:"missing"`
+	} `json:"logs"`
+}
+
+func (d deploymentDetail) stages() string {
+	var out []string
+	for _, s := range d.Stages {
+		out = append(out, s.Name+":"+s.Status)
+	}
+	return strings.Join(out, " ")
+}
+
+type logPage struct {
+	Chunks []struct {
+		Seq   int64  `json:"seq"`
+		Stage string `json:"stage"`
+		Text  string `json:"text"`
+	} `json:"chunks"`
+	Complete bool `json:"complete"`
+}
+
+func (p logPage) text() string {
+	var out []string
+	for _, c := range p.Chunks {
+		out = append(out, c.Text)
+	}
+	return strings.Join(out, "\n")
+}
+
 func checkAppStatus(t *testing.T, s *system, repo *gitRepo, head *atomic.Value, session, app, first string, push func(string) int64, wait func(int64, string, string) record) {
 	t.Helper()
 	const key = "AKIAIOSFODNN7EXAMPLE"
@@ -117,11 +154,43 @@ func checkAppStatus(t *testing.T, s *system, repo *gitRepo, head *atomic.Value, 
 	redeploy := func(id int64) int64 {
 		return request("POST", fmt.Sprintf("/deployments/%d/redeploy?id=%d", id, initial.ID), 202).DeploymentID
 	}
-	repo.write("Dockerfile", "FROM scratch\nCOPY does-not-exist-"+key+"-"+address+" /x\n")
+	// 빌드가 표식 줄을 내고 기다리다 실패한다. 끝나기 전에 그 줄이 가려진 채 로그에 보여야 한다.
+	repo.write("Dockerfile", "FROM scratch\nCOPY sampleapp /sampleapp\nRUN [\"/sampleapp\", \"fail-after\", \"20\", \"does-not-exist-"+key+"-"+address+"\"]\n")
 	bad := repo.commit("broken build")
 	head.Store(bad)
-	wait(push(bad), "failed", first)
+	badID := push(bad)
+	marker := "does-not-exist-[redacted]-[redacted]"
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		var page logPage
+		call("GET", fmt.Sprintf("/api/deployments/%d/logs", badID), 200, &page)
+		if strings.Contains(page.text(), marker) {
+			var running deploymentDetail
+			call("GET", fmt.Sprintf("/api/deployments/%d", badID), 200, &running)
+			if running.Status != "running" || running.stages() != "source:succeeded build:running deploy:waiting" || running.Logs.State != "stored" {
+				t.Fatalf("표식이 보인 때의 배포 = %s %s %+v", running.Status, running.stages(), running.Logs)
+			}
+			break
+		}
+		if page.Complete || time.Now().After(deadline) {
+			t.Fatalf("빌드가 끝나기 전에 표식 줄이 보이지 않음: %+v", page)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	wait(badID, "failed", first)
 	failed := check(first, bad, "push", "failed", "build_failed")
+	var failedDetail deploymentDetail
+	call("GET", fmt.Sprintf("/api/deployments/%d", badID), 200, &failedDetail)
+	if failedDetail.stages() != "source:succeeded build:failed deploy:skipped" || failedDetail.Logs.State != "stored" || failedDetail.Logs.Missing {
+		t.Fatalf("실패 뒤 단계 = %s %+v", failedDetail.stages(), failedDetail.Logs)
+	}
+	var failedLog logPage
+	call("GET", fmt.Sprintf("/api/deployments/%d/logs", badID), 200, &failedLog)
+	if !failedLog.Complete || !strings.Contains(failedLog.text(), marker) || !strings.Contains(failedLog.text(), "failing after the wait") ||
+		!strings.HasPrefix(failedLog.text(), "==> fetch repository\n") ||
+		failedLog.Chunks[0].Stage != "source" || failedLog.Chunks[len(failedLog.Chunks)-1].Stage != "build" {
+		t.Fatalf("실패 뒤 로그 = %+v", failedLog)
+	}
 	if !strings.Contains(failed.Last.Reason.Detail.Output, "does-not-exist") {
 		t.Fatal("missing build error output")
 	}
@@ -162,6 +231,11 @@ func checkAppStatus(t *testing.T, s *system, repo *gitRepo, head *atomic.Value, 
 	head.Store(next)
 	wait(push(next), "succeeded", next)
 	success := check(next, next, "push", "succeeded", "")
+	var succeeded deploymentDetail
+	call("GET", fmt.Sprintf("/api/deployments/%d", success.Last.ID), 200, &succeeded)
+	if succeeded.stages() != "source:succeeded build:succeeded deploy:succeeded" || succeeded.Logs.State != "stored" {
+		t.Fatalf("성공한 배포의 단계 = %s %+v", succeeded.stages(), succeeded.Logs)
+	}
 	page = history()
 	if len(page) == 0 || page[0].ID != success.Last.ID || page[0].Status != "succeeded" || !page[0].Serving {
 		t.Fatalf("수정 후 배포 이력 = %+v", page)

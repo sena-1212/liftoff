@@ -194,6 +194,7 @@ func run(logger *slog.Logger) error {
 		"image_retain", runner.ImageRetain, "image_prune_interval", q.PruneInterval)
 	var workers sync.WaitGroup
 	workers.Go(func() { pruneDaily(ctx, logger.With("component", "prune"), st) })
+	workers.Go(func() { pruneLogsHourly(ctx, logger.With("component", "prune"), st) })
 	workers.Go(func() { access.Run(ctx) })
 	workers.Go(func() {
 		if err := runner.Run(ctx); err != nil {
@@ -226,7 +227,7 @@ func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error
 			return nil, err
 		}
 		return awsbuild.New(ctx, os.Getenv("AWS_REGION"), os.Getenv("LIFTOFF_AWS_BUILD_PROJECT"),
-			os.Getenv("LIFTOFF_AWS_APP_REGISTRY"), timeout, log)
+			os.Getenv("LIFTOFF_AWS_APP_REGISTRY"), timeout, log, awsbuild.WithPublicURL(os.Getenv("LIFTOFF_PUBLIC_URL")))
 	default:
 		return nil, errors.New("LIFTOFF_BUILDER must be empty or aws")
 	}
