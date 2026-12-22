@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	"github.com/sena-1212/liftoff/internal/logship"
 )
 
 const (
@@ -43,6 +45,39 @@ type Builder struct {
 	project  string
 	registry registry
 	timeout  time.Duration
+	// logURL은 빌드가 로그 조각을 보내는 서버의 로그 API 주소(https://<서버>/build/v1)다. 비어 있으면 로그를 끈 빌드다.
+	logURL string
+	// helper는 빌드가 pre_build에서 받아 쓰는 로그 처리기 이미지다. 비어 있으면 로그를 켠 빌드도 처리기 없이 돈다(로그를
+	// 보내지 않고 가리기 전 출력을 남기지 않는다).
+	helper logship.Helper
+}
+
+// Option은 New의 선택 설정이다.
+type Option func(*Builder) error
+
+// WithPublicURL은 CodeBuild가 빌드 로그를 보낼 Liftoff 서버의 공개 주소(https, 경로 없음)다. 모든 인스턴스에 같은 값을
+// 넣는다. 비어 있으면 빌드 로그를 보내지 않는다.
+func WithPublicURL(publicURL string) Option {
+	return func(b *Builder) error {
+		if publicURL == "" {
+			return nil
+		}
+		u, err := url.Parse(publicURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
+			return fmt.Errorf("LIFTOFF_PUBLIC_URL must be an https address without a path")
+		}
+		b.logURL = "https://" + u.Host + "/build/v1"
+		return nil
+	}
+}
+
+// WithLogHelper는 CodeBuild가 받아 쓰는 빌드 로그 처리기 이미지다(cmd/liftoff-buildlog, linux/amd64). pre_build가 ECR에서
+// 받아 바이너리를 꺼내고 helper.SHA256으로 확인한다. 비어 있으면 빌드 로그를 보내지 않는다.
+func WithLogHelper(helper logship.Helper) Option {
+	return func(b *Builder) error {
+		b.helper = helper
+		return nil
+	}
 }
 
 var (
@@ -73,7 +108,7 @@ func (r registry) repository(appID int64, appName string) (string, error) {
 }
 
 // New는 AWS 클라이언트를 구성한다. 자격 증명은 첫 호출부터 SDK가 읽고 갱신한다.
-func New(ctx context.Context, region, project, appRegistry string, timeout time.Duration, log *slog.Logger) (*Builder, error) {
+func New(ctx context.Context, region, project, appRegistry string, timeout time.Duration, log *slog.Logger, opts ...Option) (*Builder, error) {
 	if region == "" || strings.TrimSpace(region) != region {
 		return nil, fmt.Errorf("AWS_REGION is required")
 	}
@@ -91,10 +126,16 @@ func New(ctx context.Context, region, project, appRegistry string, timeout time.
 	if err != nil {
 		return nil, fmt.Errorf("load AWS configuration: %w", err)
 	}
-	return &Builder{
+	b := &Builder{
 		builds: codebuild.NewFromConfig(cfg), images: ecr.NewFromConfig(cfg), log: log,
 		project: project, registry: reg, timeout: timeout,
-	}, nil
+	}
+	for _, opt := range opts {
+		if err := opt(b); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
 }
 
 func loadAWSConfig(ctx context.Context, region string, optFns ...func(*config.LoadOptions) error) (aws.Config, error) {

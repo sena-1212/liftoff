@@ -40,7 +40,7 @@
 
 .lines li {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: var(--log-number, 44px) minmax(0, 1fr);
   gap: var(--spacing-3);
   padding-inline-end: var(--spacing-4);
   border-left: 3px solid transparent;
@@ -62,4 +62,41 @@
 .lines mark {
   background: none;
   color: var(--color-on-error-muted);
+}
+
+.stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-2);
+}
+
+.tools {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--spacing-2);
+}
+
+.scroll {
+  max-height: 440px;
+  overflow-y: auto;
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+/* 테두리와 바탕은 스크롤 상자가 그린다. 위아래 여백 자리는 보이지 않는 줄의 높이다. */
+.lines.virtual {
+  border: 0;
+  background: none;
+}
+
+.lines .omitted {
+  grid-column: 1 / -1;
+  padding-inline-start: var(--spacing-4);
+  color: var(--color-text-secondary);
+}
+
+.virtual li:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }

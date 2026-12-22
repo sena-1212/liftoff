@@ -51,6 +51,11 @@ func (b trackedBuild) Record(ctx context.Context, id string) error {
 	return b.q.RecordBuild(context.WithoutCancel(ctx), b.job.DeploymentID, id)
 }
 
+// LogToken은 외부 빌더가 이 시도의 빌드 로그를 덧붙일 토큰이다.
+func (b trackedBuild) LogToken(ctx context.Context) (string, error) {
+	return b.q.BuildLogToken(ctx, b.job)
+}
+
 // 외부 서비스 오류 원문에는 자격 증명이 들어갈 수 있다. 작업과 오류 코드만 남긴다.
 func cleanupError(operation string, err error) error {
 	var coded interface{ ErrorCode() string }

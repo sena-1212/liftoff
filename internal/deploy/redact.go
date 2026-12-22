@@ -15,7 +15,7 @@ var (
 
 // Redact는 명령 결과와 로그에 넣기 전에 두 빌더의 출력을 같은 방식으로 가린다.
 func Redact(text string) string {
-	text = strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", "")
+	text = normalizeText(text)
 	text = privateKey.ReplaceAllString(text, "[redacted]")
 	text = registryHost.ReplaceAllString(text, "[registry]")
 	return credential.ReplaceAllString(text, "[redacted]")
@@ -23,6 +23,11 @@ func Redact(text string) string {
 
 // Secrets는 가릴 비밀값과 그 표시 문자열을 보관한다. 다 채운 뒤에는 읽기만 하므로 여러 빌드가 함께 써도 된다.
 // 빌드마다 다른 값(사용자 비밀 변수 등)은 그 빌드에서 따로 만든 Secrets에 넣는다.
+// normalizeText는 잘못된 UTF-8과 NUL을 지운다. 지우면 앞뒤가 붙어 값이 새로 생기므로 값과 비교하기 전에 부른다.
+func normalizeText(text string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", "")
+}
+
 type Secrets struct {
 	values map[string]string
 }
@@ -38,7 +43,10 @@ func (s *Secrets) add(value, replacement string) {
 	if s.values == nil {
 		s.values = make(map[string]string)
 	}
-	s.values[value] = replacement
+	// 출력은 정리한 뒤 비교하므로 원문 꼴도 정리한 값으로 둔다.
+	if clean := normalizeText(value); len(clean) >= 6 {
+		s.values[clean] = replacement
+	}
 	query := url.QueryEscape(value)
 	s.values[query] = replacement
 	s.values[strings.ReplaceAll(query, "+", "%20")] = replacement
@@ -65,6 +73,7 @@ func (s Secrets) Redact(text string) string {
 	if len(s.values) == 0 {
 		return Redact(text)
 	}
+	text = normalizeText(text)
 	// 계정 ID를 먼저 지우면 같은 계정의 다른 리전 호스트를 알아볼 수 없다.
 	hosts := registryHost.FindAllStringIndex(text, -1)
 	// 원문에서 겹친 구간을 합친다. 먼저 치환하면 다른 값의 뒷부분이 남을 수 있다.

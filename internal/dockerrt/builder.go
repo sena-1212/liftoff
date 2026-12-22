@@ -50,11 +50,13 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	defer os.RemoveAll(dir)
 	src := filepath.Join(dir, "src")
 
+	setStage(req.Log, deploy.LogStageSource)
 	commitSHA, err := b.fetchSource(ctx, req, src)
 	if err != nil {
 		return deploy.BuildResult{}, err
 	}
 	result := deploy.BuildResult{CommitSHA: commitSHA}
+	setStage(req.Log, deploy.LogStageBuild)
 	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); errors.Is(err, os.ErrNotExist) {
 		return result, deploy.Failf("Dockerfile not found at commit %s", commitSHA).WithCode(deploy.DockerfileMissing)
 	} else if err != nil {
@@ -86,7 +88,7 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	for k, v := range resourceLabels(nil) {
 		args = append(args, "--label", k+"="+v)
 	}
-	if err := b.run(ctx, b.buildTimeout(), "docker build", "", "docker", append(args, src)...); err != nil {
+	if err := b.runTo(ctx, req.Log, b.buildTimeout(), "docker build", "", "docker", append(args, src)...); err != nil {
 		return result, err
 	}
 	data, err := os.ReadFile(iidFile) // #nosec G304 -- 이 빌드가 만든 임시 폴더 안의 경로다.
@@ -112,7 +114,7 @@ var gitProtocols = []string{
 // fetchSource는 req의 브랜치를 src에 받고, 지정한 커밋이나 받은 브랜치의 HEAD로 checkout한다.
 func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src string) (string, error) {
 	// 저장소 주소와 브랜치는 "--" 뒤의 독립 인자로 넘겨 옵션으로 읽히지 않게 한다.
-	if err := b.run(ctx, b.cloneTimeout(), "fetch repository", "",
+	if err := b.runTo(ctx, req.Log, b.cloneTimeout(), "fetch repository", "",
 		"git", slices.Concat(gitProtocols, []string{
 			"clone", "--quiet", "--no-checkout", "--single-branch", "--origin", "origin", "--branch", req.Branch,
 			"--", req.RepoURL, src})...); err != nil {
@@ -138,13 +140,13 @@ func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src 
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return "", fmt.Errorf("check commit %s: %w", commitSHA, err)
 		}
-		if err := b.run(ctx, b.cloneTimeout(), "fetch commit "+commitSHA, src,
+		if err := b.runTo(ctx, req.Log, b.cloneTimeout(), "fetch commit "+commitSHA, src,
 			"git", slices.Concat(gitProtocols, []string{
 				"fetch", "--quiet", "--no-tags", "--", "origin", commitSHA})...); err != nil {
 			return "", err
 		}
 	}
-	if err := b.run(ctx, b.cloneTimeout(), "check out commit "+commitSHA, src,
+	if err := b.runTo(ctx, req.Log, b.cloneTimeout(), "check out commit "+commitSHA, src,
 		"git", "checkout", "--quiet", "--detach", commitSHA, "--"); err != nil {
 		return "", err
 	}
@@ -188,20 +190,41 @@ func (b *Builder) childEnv() []string {
 	})
 }
 
+func setStage(log deploy.BuildLog, stage deploy.LogStage) {
+	if log != nil {
+		log.Stage(stage)
+	}
+}
+
 // run은 명령을 제한 시간 안에서 실행한다. 명령이 실패하거나 시간을 넘기면 확실한 실패(deploy.Failure)로,
 // 호출한 쪽이 중단했으면 일반 오류로 돌려준다.
 func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, name string, args ...string) error {
+	return b.runTo(ctx, nil, timeout, what, dir, name, args...)
+}
+
+// logHeader는 빌드 로그에서 명령 하나의 시작을 알리는 머리 줄의 앞부분이다. 두 빌더가 같은 모양을 쓴다(build.sh의 run).
+const logHeader = "==> "
+
+// runTo는 run과 같고, 명령의 출력 원문을 log에도 쓴다(nil이면 쓰지 않는다). 실패 이유에는 분류용 원문 끝부분 대신
+// 줄 단위로 가린 끝부분을 남겨, 끝부분의 경계에 걸친 비밀값이 조각으로 남지 않게 한다.
+func (b *Builder) runTo(ctx context.Context, log deploy.BuildLog, timeout time.Duration, what, dir, name string, args ...string) error {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, name, args...) // #nosec G702 -- 실행 파일과 옵션은 코드에서 정하고, 값은 셸 없이 별도 인자로 넘긴다.
 	cmd.Dir = dir
 	cmd.Env = append(b.childEnv(), "GIT_TERMINAL_PROMPT=0")
-	var output outputTail
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	secrets := b.Secrets()
+	output := &commandOutput{summary: deploy.NewLogStream(secrets, nil), log: log}
+	if log != nil {
+		// 조용한 명령(git --quiet 등)도 단계 로그에서 무엇을 했는지 보이게 명령마다 머리 줄을 쓴다.
+		_, _ = log.Write([]byte(logHeader + what + "\n"))
+	}
+	cmd.Stdout = output
+	cmd.Stderr = output
 	cmd.WaitDelay = 5 * time.Second
 
 	err := cmd.Run()
+	output.finish()
 	switch {
 	case err == nil:
 		return nil
@@ -216,18 +239,44 @@ func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, nam
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		tail := output.String()
+		tail, summary := output.tail.String(), output.summary.Summary()
 		if what == "docker build" {
-			return b.Secrets().BuildError(tail)
+			return deploy.BuildFailure(tail, summary)
 		}
 		missing := what == "fetch repository" && strings.Contains(tail, "Remote branch ") && strings.Contains(tail, " not found")
-		f := deploy.Failf("%s failed: %s", what, b.Secrets().Redact(tail))
+		f := deploy.Failf("%s failed: %s", what, summary)
 		if missing {
 			f.Code = deploy.BranchMissing
 		}
 		return f
 	}
 	return fmt.Errorf("%s: %w", what, err) // 명령을 시작하지 못했다(git이나 docker가 없음)
+}
+
+// commandOutput은 명령 하나의 출력을 분류용 원문 끝부분, 가린 실패 요약, 빌드 로그에 함께 쓴다.
+// 표준 출력과 오류에 같은 값을 넣으므로 exec가 Write를 한 번에 하나씩 부른다.
+type commandOutput struct {
+	tail    outputTail
+	summary *deploy.LogStream
+	log     deploy.BuildLog
+	last    byte
+}
+
+func (o *commandOutput) Write(p []byte) (int, error) {
+	_, _ = o.tail.Write(p)
+	_, _ = o.summary.Write(p)
+	if o.log != nil && len(p) > 0 {
+		_, _ = o.log.Write(p)
+		o.last = p[len(p)-1]
+	}
+	return len(p), nil
+}
+
+// finish는 줄바꿈 없이 끝난 출력을 로그에서 끝낸다. 다음 명령의 출력이 같은 줄에 붙지 않는다.
+func (o *commandOutput) finish() {
+	if o.log != nil && o.last != 0 && o.last != '\n' {
+		_, _ = o.log.Write([]byte{'\n'})
+	}
 }
 
 // query는 아무것도 바꾸지 않는 조회 명령을 QueryTimeout 안에서 실행하고 표준 출력을 돌려준다.

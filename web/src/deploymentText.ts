@@ -8,6 +8,8 @@ import type {
   DeploymentTrigger,
   Me,
   Reason,
+  StageName,
+  StageStatus,
   Usage,
 } from './api';
 
@@ -89,6 +91,25 @@ export function commitSummary(message: string | undefined): string {
     : characters.join('');
 }
 
+export const STAGE: Record<StageName, string> = {
+  source: '소스 가져오기',
+  build: '빌드',
+  deploy: '배포',
+};
+
+export const STAGE_STATUS: Record<
+  StageStatus,
+  { label: string; tone: 'ok' | 'waiting' | 'off' | 'error' }
+> = {
+  waiting: { label: '대기', tone: 'off' },
+  running: { label: '진행 중', tone: 'waiting' },
+  verifying: { label: '확인 중', tone: 'waiting' },
+  succeeded: { label: '성공', tone: 'ok' },
+  failed: { label: '실패', tone: 'error' },
+  canceled: { label: '취소', tone: 'off' },
+  skipped: { label: '건너뜀', tone: 'off' },
+};
+
 const IN_PROGRESS = new Set<DeploymentStatus>(['queued', 'running', 'verifying']);
 
 /** 커밋이 없는 배포의 커밋 자리. 끝난 배포는 커밋이 더 정해지지 않는다. */
@@ -102,8 +123,12 @@ export function elapsed({
   finished_at: finished,
 }: Pick<Deployment, 'status' | 'started_at' | 'finished_at'>): string | null {
   if (IN_PROGRESS.has(status) || !started || !finished) return null;
-  return duration(Math.max(0, Math.round((Date.parse(finished) - Date.parse(started)) / 1000)));
+  return between(started, finished);
 }
+
+/** 두 시각 사이에 걸린 시간. */
+export const between = (started: string, finished: string): string =>
+  duration(Math.max(0, Math.round((Date.parse(finished) - Date.parse(started)) / 1000)));
 
 export const isExhausted = (usage: Usage | undefined): boolean =>
   usage !== undefined && usage.used_minutes >= usage.limit_minutes;

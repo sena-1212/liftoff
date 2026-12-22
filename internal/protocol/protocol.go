@@ -58,6 +58,24 @@ type ResultRequest struct {
 	Result     json.RawMessage `json:"result,omitempty"`
 }
 
+// LogChunk는 빌드 명령이 보내는 빌드 로그 조각이다(POST /agent/v1/commands/{id}/logs?stage=&seq=&end=).
+// Body는 에이전트가 가린 줄이며 줄마다 줄바꿈으로 끝난다. 본문은 텍스트로 보내고, 나머지는 쿼리로 보낸다.
+// 번호는 1부터 빌드마다 차례로 매기고, 버린 조각의 번호는 건너뛴다. End는 그 빌드의 마지막 조각이다.
+type LogChunk struct {
+	Stage deploy.LogStage
+	Seq   int64
+	End   bool
+	Body  []byte
+}
+
+// MaxLogChunkBody는 서버가 받는 로그 조각 본문의 상한이다. 에이전트는 조각을 이보다 작게(256KiB) 끊는다.
+const MaxLogChunkBody = 512 << 10
+
+// LogResponse는 로그 조각을 받았는지다. 무효가 된 명령이나 늦게 온 조각이면 false이고, 더 보낼 필요가 없다.
+type LogResponse struct {
+	Accepted bool `json:"accepted"`
+}
+
 // 명령 종류.
 const (
 	KindBuild  = "build"

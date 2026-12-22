@@ -1,7 +1,32 @@
+# 외부 빌더의 build 단계 스크립트 중 클라우드와 무관한 부분이다. 클라우드별 어댑터(buildscript.Build) 뒤에 붙어 실행된다.
 set -e
 set -o pipefail
 export LC_ALL=C
-unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT
+unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF_FAILURE_CLASSIFIED LIFTOFF_LOG_HELPER_FAILURE
+
+# 로그 API 주소가 있으면 로그를 켠 빌드다. 처리기(cmd/liftoff-buildlog)는 pre_build(start_logs.sh)가 받아 두고, 빌드마다 하나
+# 뜨는 전송 프로세스(serve)가 로그 폴더의 스풀에서 가린 줄을 읽어 보낸다. 명령(run)과 가릴 값 등록(secret)은 로그 폴더의
+# 파일만 쓰고 serve를 기다리지 않는다. 처리기를 받지 못했으면 로그 없이 빌드하고, 가리기 전 출력은 남기지 않는다. 로그 설정은
+# 자식 환경에서 뺀다.
+logs_wanted="${LIFTOFF_LOG_URL:+1}" helper="" log_socket="" log_stage=source run_code=""
+unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_HELPER_IMAGE LIFTOFF_LOG_HELPER_SHA256
+if [[ -n "$logs_wanted" ]] && log_dir=$(cat -- "${TMPDIR:-/tmp}/liftoff-build-log" 2>/dev/null) && [[ -x "$log_dir/helper" ]]; then
+    helper=$log_dir/helper
+    [[ ! -S "$log_dir/s" ]] || log_socket=$log_dir/s
+fi
+# 로그를 켰는데 처리기 없이 빌드하면 서버가 알 수 있게 까닭을 내보낸다. pre_build가 남긴 것이 없으면 not_prepared다.
+if [[ -n "$logs_wanted" && -z "$helper" ]]; then
+    LIFTOFF_LOG_HELPER_FAILURE=$(cat -- "${log_dir:-/nonexistent}/failure" 2>/dev/null) || LIFTOFF_LOG_HELPER_FAILURE=not_prepared
+    export LIFTOFF_LOG_HELPER_FAILURE
+fi
+
+# 이 뒤의 명령은 로그를 넘기지 않는다. 소켓 이름을 바꾸면 전송 프로세스는 더 받지 않고 남은 조각을 끝 표시 없이 보낸다
+# (받지 못한 부분이 있다고 보인다). post_build는 바꾼 이름으로 다 보내기를 기다리고 log_halted를 내보낸다. 처리기는 계속
+# 명령을 실행하고 분류하지만, 가릴 값을 읽지 않으므로 요약은 남기지 않는다.
+stop_logs() {
+    [[ -z "$log_socket" ]] || mv -f -- "$log_socket" "$log_socket.halted" 2>/dev/null || rm -f -- "$log_socket"
+    log_socket=""
+}
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -18,6 +43,11 @@ remember_login() {
         encoded="${encoded//\//_}"
         secrets+=("$encoded" "${encoded%%=*}")
     done
+    # 로그 폴더의 가릴 값 파일에도 덧붙인다. 덧붙이지 못하면 가리지 못하므로 이 뒤로는 로그를 넘기지 않는다.
+    if [[ -n "$log_socket" ]] &&
+        ! printf '%s' "$password" | "$helper" secret --socket "$log_socket" --user "$user" > /dev/null 2>&1; then
+        stop_logs
+    fi
 }
 
 # 원문에서 겹치는 값도 끝까지 가린다.
@@ -51,7 +81,7 @@ fail() {
     export LIFTOFF_RESULT LIFTOFF_FAILURE
 }
 
-# 실패 이유에 남길 출력이다. 앞이 잘렸으면 ...를 붙인다. run이 2001바이트까지 남겨 잘렸는지 알 수 있다.
+# 로그를 끈 빌드가 실패 이유에 남길 출력이다. 앞이 잘렸으면 ...를 붙인다. run이 2001바이트까지 남겨 잘렸는지 알 수 있다.
 # 잘린 자리의 깨진 UTF-8은 서버가 지운다.
 failure_output() {
     local text
@@ -68,15 +98,20 @@ failure_output() {
     fi
 }
 
-# 빌드 원문은 로그로 보내지 않는다.
+# 명령을 제한 시간 안에서 실행한다. 빌드 원문은 빌더의 작업 출력으로 내보내지 않는다.
 run() {
     local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
-    local timeout_code="" failure_code=""
+    local timeout_code="" failure_code="" outcome="" code="" shipped="" summary
+    run_code=""
     if [[ "$what" == "docker build" ]]; then
         timeout_code=build_timeout
         failure_code=build_failed
     fi
     shift 3
+    if [[ -n "$helper" ]]; then
+        run_helper "$limit" "$duration" "$what" "$timeout_code" "$failure_code" "$@"
+        return
+    fi
     if timeout --kill-after=5s "$limit" "$@" 2>&1 | tail -c 2001 > "$work/output"; then
         return 0
     else
@@ -92,9 +127,43 @@ run() {
     # 137은 timeout의 강제 종료일 수도, 메모리 부족 등으로 먼저 죽은 것일 수도 있어 지난 시간으로 가린다.
     if [[ "$status" == 124 ]] || { [[ "$status" == 137 ]] && (( elapsed >= limit_us )); }; then
         fail "$what timed out after $duration" "$timeout_code"
+    elif [[ -n "$logs_wanted" ]]; then
+        # 로그를 켰지만 처리기를 받지 못했다. 가리지 못하므로 출력 없이 남기고, 분류하지 못하므로 Liftoff 쪽 문제로 본다(면제).
+        fail "$what failed"
     else
         fail "$what failed: $(failure_output)" "$failure_code"
     fi
+    return 1
+}
+
+# 처리기가 명령을 자식으로 실행해 종료값과 시간 초과를 직접 재고, 원문 끝으로 분류하고, 가린 줄을 스풀에 쓴다.
+# 결과 파일은 결과, 사유 코드, 로그를 끝까지 넘겼는지, 가린 요약 순서다.
+run_helper() {
+    local limit="$1" duration="$2" what="$3" timeout_code="$4" failure_code="$5"
+    shift 5
+    rm -f -- "$work/result"
+    if ! "$helper" run --socket "$log_socket" --stage "$log_stage" --what "$what" --timeout "$limit" \
+            --result "$work/result" -- "$@" > /dev/null 2>&1 ||
+        ! { read -r outcome && read -r code && read -r shipped; } < "$work/result" 2>/dev/null; then
+        # 처리기가 결과를 내지 못했다(명령을 시작하지 못했거나 처리기가 비정상으로 끝남). 빌더 쪽 문제로 본다(면제).
+        stop_logs
+        export LIFTOFF_LOG_HELPER_FAILURE=run_failed
+        fail "$what failed"
+        return 1
+    fi
+    [[ "$shipped" == 1 ]] || stop_logs
+    case "$outcome" in
+    ok)
+        return 0 ;;
+    timeout)
+        fail "$what timed out after $duration" "$timeout_code"
+        return 1 ;;
+    esac
+    run_code=$code
+    [[ -z "$failure_code" ]] || failure_code=$code
+    summary=$(tail -n +4 -- "$work/result")
+    fail "$what failed${summary:+: $summary}" "$failure_code"
+    export LIFTOFF_FAILURE_CLASSIFIED=1
     return 1
 }
 
@@ -110,7 +179,8 @@ fetch_source() {
     if ! run 300s 5m0s "fetch repository" "${isolated_git[@]}" clone --quiet --no-checkout \
         --no-local --single-branch --no-recurse-submodules --origin origin --template= \
         --separate-git-dir "$work/git" --branch "$LIFTOFF_BRANCH" -- "$LIFTOFF_REPO_URL" "$work/src"; then
-        if grep -Fq -- "Remote branch $LIFTOFF_BRANCH not found" "$work/output"; then
+        if [[ "$run_code" == branch_missing ]] ||
+            grep -Fqs -- "Remote branch $LIFTOFF_BRANCH not found" "$work/output"; then
             fail "branch \"$LIFTOFF_BRANCH\" not found on remote" branch_missing
         fi
         return 1
@@ -172,14 +242,6 @@ check_link() {
     fi
 }
 
-# Git과 BuildKit의 원격 소스 요청도 자격 증명 주소에 닿지 않게 한다.
-credential_access() {
-    if ! iptables -w 5 "$1" OUTPUT -d 169.254.170.2 -j DROP; then
-        fail "could not change CodeBuild credential access"
-        return 1
-    fi
-}
-
 # 순간 오류를 넘기도록 세 번까지 시도한다.
 retry_login() {
     local delay
@@ -192,9 +254,8 @@ retry_login() {
 
 hub_login() {
     local hub_token
-    if ! hub_token=$(aws ssm get-parameter --name "$LIFTOFF_DOCKERHUB_TOKEN_PARAMETER" --with-decryption \
-        --query Parameter.Value --output text 2>/dev/null) || [[ -z "$hub_token" ]]; then
-        hub_error="Docker Hub 인증 실패: SSM에서 토큰을 읽지 못했습니다"
+    if ! hub_token=$(read_hub_token) || [[ -z "$hub_token" ]]; then
+        hub_error="Docker Hub 인증 실패: ${secret_store_name}에서 토큰을 읽지 못했습니다"
         return 1
     fi
     remember_login "$LIFTOFF_DOCKERHUB_USERNAME" "$hub_token"
@@ -205,21 +266,20 @@ hub_login() {
     fi
 }
 
-ecr_login() {
+registry_login() {
     local password
-    password=$(aws ecr get-login-password --region "$AWS_REGION" 2>/dev/null) || return 1
-    remember_login AWS "$password"
+    password=$(read_registry_password) || return 1
+    remember_login "$registry_user" "$password"
     printf '%s\n' "$password" |
-        "${docker_ecr[@]}" login --username AWS --password-stdin "$LIFTOFF_REGISTRY_HOST" >/dev/null 2>&1
+        "${docker_registry[@]}" login --username "$registry_user" --password-stdin "$LIFTOFF_REGISTRY_HOST" >/dev/null 2>&1
 }
 
 main() {
     # DOCKER-USER를 실제로 거칠 때만 내부 빌드를 허용한다.
     if ! iptables -w 5 -C FORWARD -j DOCKER-USER ||
        ! iptables -w 5 -I DOCKER-USER -d 169.254.169.254 -j DROP ||
-       ! iptables -w 5 -I DOCKER-USER -d 169.254.170.2 -j DROP ||
+       ! block_build_credentials ||
        ! iptables -w 5 -I INPUT -i docker0 -m conntrack --ctstate NEW -j DROP ||
-       ! iptables -w 5 -I OUTPUT -d 169.254.169.254 -j DROP ||
        ! iptables -w 5 -I OUTPUT -p tcp --dport 2375 -m addrtype --dst-type LOCAL -j DROP; then
         fail "build network isolation failed"
         return
@@ -227,6 +287,7 @@ main() {
 
     credential_access -I || return 0
     fetch_source || return 0
+    log_stage=build
     for path in Dockerfile .dockerignore Dockerfile.dockerignore; do
         check_link "$path" || return 0
     done
@@ -236,11 +297,11 @@ main() {
     fi
 
     credential_access -D || return 0
-    mkdir "$work/hub" "$work/ecr"
+    mkdir "$work/hub" "$work/registry"
     # buildx가 빌드 밖에서 사용자 저장소에 git을 실행하지 않게 한다.
     local -a docker_hub=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/hub" DOCKER_BUILDKIT=1
         BUILDX_GIT_INFO=false docker)
-    local -a docker_ecr=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/ecr" docker)
+    local -a docker_registry=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/registry" docker)
     local -a secrets=()
     local hub_error
     if ! retry_login hub_login; then
@@ -259,11 +320,11 @@ main() {
         "$work/src" || return 0
 
     credential_access -D || return 0
-    if ! retry_login ecr_login; then
-        fail "ECR authentication failed"
+    if ! retry_login registry_login; then
+        fail "$registry_name authentication failed"
         return
     fi
-    run 600s 10m0s "docker push" "${docker_ecr[@]}" push "$LIFTOFF_IMAGE" || return 0
+    run 600s 10m0s "docker push" "${docker_registry[@]}" push "$LIFTOFF_IMAGE" || return 0
     export LIFTOFF_RESULT=succeeded
 }
 main

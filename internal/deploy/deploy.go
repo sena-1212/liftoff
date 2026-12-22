@@ -67,6 +67,8 @@ type BuildRequest struct {
 	RepoURL      string
 	Branch       string
 	CommitSHA    string // 비어 있으면 빌드가 등록 브랜치의 HEAD를 정한다.
+	// Log는 빌드 출력을 단계별로 받는다. nil이면 버린다. 에이전트에게 보내는 명령에는 넣지 않는다.
+	Log BuildLog `json:"-"`
 }
 
 // BuildTiming은 서비스 대기를 뺀 실제 실행 구간이다. 종료 시각으로 사용 월을 정한다.
@@ -112,6 +114,13 @@ type ExternalBuilder interface {
 type BuildTracker interface {
 	Reserve(context.Context, time.Duration) error
 	Record(context.Context, string) error
+}
+
+// BuildLogTracker는 빌드 로그도 받는 BuildTracker다. LogToken은 이 시도의 빌드 로그를 서버에 덧붙일 수 있는 토큰을
+// 돌려준다. 구현하지 않았거나 실패하면 빌더는 로그 없이 빌드한다.
+type BuildLogTracker interface {
+	BuildTracker
+	LogToken(context.Context) (string, error)
 }
 
 // ContainerSpec은 띄울 컨테이너다.

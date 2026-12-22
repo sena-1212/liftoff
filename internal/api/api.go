@@ -84,6 +84,7 @@ func New(st *store.Store, q interface {
 
 // Handler는 API의 경로를 묶은 핸들러를 돌려준다. 요청마다 로그 한 줄을 남긴다(logRequests).
 // 토큰 API 경로는 운영 토큰(requireAPIToken)으로, 웹훅은 서명으로, 에이전트 API는 에이전트 토큰으로, 화면의 API는 세션 쿠키로 검사한다.
+// 외부 빌더의 로그 API는 빌드 시도마다 만든 토큰으로 검사한다.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +103,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/v1/poll", s.handleAgentPoll)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", s.handleAgentGrant)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)
+	mux.HandleFunc("POST /agent/v1/commands/{id}/logs", s.handleAgentBuildLog)
+	mux.HandleFunc("POST /build/v1/logs", s.handleExternalBuildLog)
 	mux.Handle("/api/", s.webAPI())
 	// 에이전트의 폴링 제한(10초)과 웹훅 본문 읽기 제한(20초)보다 길게 둔다.
 	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +123,7 @@ func (s *Server) webAPI() http.Handler {
 	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
 	mux.HandleFunc("GET /api/deployments", s.requireOwner(s.listUserDeployments))
 	mux.HandleFunc("GET /api/deployments/{id}", s.requireOwner(s.getUserDeployment))
+	mux.HandleFunc("GET /api/deployments/{id}/logs", s.requireOwner(s.getUserDeploymentLogs))
 	mux.HandleFunc("GET /api/apps", s.requireOwner(s.listUserApps))
 	mux.HandleFunc("GET /api/apps/{name}", s.requireOwner(s.getUserApp))
 	mux.HandleFunc("POST /api/apps/{name}/deployments", s.requireApproved(s.userDeploy))

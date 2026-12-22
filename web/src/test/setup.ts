@@ -14,6 +14,34 @@ HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
 // jsdom은 스크롤하지 못하고 오류만 남긴다.
 window.scrollTo = () => undefined;
 
+// jsdom은 화면을 배치하지 않아 크기가 모두 0이고 스크롤도 하지 않는다. 보이는 줄만 그리는 로그를 시험할 수
+// 있게, 로그의 스크롤 상자는 높이 400px, 한 줄은 20px로 본다.
+const isLog = (element: Element) => element.hasAttribute('data-log-scroll');
+const lineHeights = (element: Element) => {
+  const list = element.firstElementChild as HTMLElement | null;
+  if (!list) return 0;
+  const padding = Number.parseFloat(list.style.paddingTop || '0');
+  const after = Number.parseFloat(list.style.paddingBottom || '0');
+  return padding + after + list.childElementCount * 20;
+};
+const size = (name: string, of: (element: HTMLElement) => number) =>
+  Object.defineProperty(HTMLElement.prototype, name, {
+    configurable: true,
+    get(this: HTMLElement) {
+      return of(this);
+    },
+  });
+size('offsetHeight', (element) => (element.parentElement?.closest('[data-log-scroll]') ? 20 : 0));
+size('clientHeight', (element) => (isLog(element) ? 400 : 0));
+size('clientWidth', (element) => (isLog(element) ? 800 : 0));
+size('scrollHeight', (element) => (isLog(element) ? lineHeights(element) : 0));
+HTMLElement.prototype.scrollTo = function (this: HTMLElement, options?: ScrollToOptions | number) {
+  if (!isLog(this) || typeof options !== 'object') return;
+  const top = Math.max(0, Math.min(options.top ?? 0, this.scrollHeight - this.clientHeight));
+  Object.defineProperty(this, 'scrollTop', { configurable: true, writable: true, value: top });
+  this.dispatchEvent(new Event('scroll'));
+};
+
 // testing-library는 `jest`가 있어야 vitest의 가짜 시계를 알아보고, 기다리는 동안 시계를 흘려 보낸다.
 Object.assign(globalThis, {
   jest: { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) },

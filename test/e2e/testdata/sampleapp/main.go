@@ -88,9 +88,30 @@ var (
 	leakTotal int
 )
 
+// failAfter는 `fail-after 초 문구`로 문구를 출력하고 기다린 뒤 실패한다. 빌드 로그가 빌드가 끝나기 전에 보이는지
+// 시험하려고 Dockerfile의 RUN에서 쓴다(이미지에 셸이 없다).
+func failAfter(args []string) int {
+	if len(args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: fail-after seconds text")
+		return 2
+	}
+	seconds, err := strconv.Atoi(args[0])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "usage: fail-after seconds text")
+		return 2
+	}
+	fmt.Println(args[1])
+	time.Sleep(time.Duration(seconds) * time.Second)
+	fmt.Println("failing after the wait")
+	return 1
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "probe" {
 		os.Exit(probe(os.Args[2:]))
+	}
+	if len(os.Args) > 2 && os.Args[1] == "fail-after" {
+		os.Exit(failAfter(os.Args[2:]))
 	}
 	cfg, err := loadConfig("/app.json")
 	if err != nil {

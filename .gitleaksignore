@@ -2,3 +2,16 @@
 d79eb2c04367a209d33cf7146c2ecd0e95160cde:internal/deploy/redact_test.go:generic-api-key:19
 d79eb2c04367a209d33cf7146c2ecd0e95160cde:internal/deploy/redact_test.go:generic-api-key:20
 d79eb2c04367a209d33cf7146c2ecd0e95160cde:internal/deploy/redact_test.go:private-key:26
+# 빌드 로그 가리기 시험의 가짜 값이 들어간 커밋(deploy-history-2). 지금 파일에 남은 줄에는 gitleaks:allow가 있다.
+2e28087fd046a8e1ed67d7d69d52a305a90ec964:internal/awsbuild/script_log_test.go:aws-access-token:374
+2e28087fd046a8e1ed67d7d69d52a305a90ec964:internal/awsbuild/script_log_test.go:aws-access-token:386
+2e28087fd046a8e1ed67d7d69d52a305a90ec964:internal/awsbuild/script_log_test.go:private-key:369
+41f410422885122c86977812a65f53e1ca7a5f1a:cmd/liftoff-buildlog/main_test.go:private-key:318
+50a457fd35189a2ebcfc6b32810a6d7d610d34d0:internal/logship/serve_test.go:private-key:63
+cce5072cbee11c8f99f3341452371029d6bfaa66:internal/agent/buildlog_test.go:aws-access-token:101
+cce5072cbee11c8f99f3341452371029d6bfaa66:internal/api/buildlogs_test.go:aws-access-token:192
+cce5072cbee11c8f99f3341452371029d6bfaa66:internal/deploy/buildlog_test.go:curl-auth-header:38
+cce5072cbee11c8f99f3341452371029d6bfaa66:internal/deploy/buildlog_test.go:private-key:80
+d465847cee9f354ca23d3ab29552667bd6ee143c:internal/logship/logship_test.go:private-key:182
+e454d2169ad4b3817d113fa8c8ecaf0439139dbf:cmd/liftoff-buildlog/main_test.go:private-key:196
+eb28b6ef31c6e2db1ceb73684f13b97c4925743d:internal/deploy/buildlog_test.go:private-key:206

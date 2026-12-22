@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +62,23 @@ func (s *HTTPServer) Result(ctx context.Context, commandID string, req protocol.
 	return s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/result", req, nil)
 }
 
+// BuildLog는 빌드 로그 조각 하나를 텍스트 본문으로 보낸다.
+func (s *HTTPServer) BuildLog(ctx context.Context, commandID string, c protocol.LogChunk) (bool, error) {
+	query := url.Values{"stage": {string(c.Stage)}, "seq": {strconv.FormatInt(c.Seq, 10)}}
+	if c.End {
+		query.Set("end", "1")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		s.BaseURL+"/agent/v1/commands/"+url.PathEscape(commandID)+"/logs?"+query.Encode(), bytes.NewReader(c.Body))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	var resp protocol.LogResponse
+	err = s.do(req, &resp)
+	return resp.Accepted, err
+}
+
 type responseError struct {
 	status int
 	body   string
@@ -89,6 +107,10 @@ func (s *HTTPServer) post(ctx context.Context, path string, in, out any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	return s.do(req, out)
+}
+
+func (s *HTTPServer) do(req *http.Request, out any) error {
 	if s.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+s.Token)
 	}

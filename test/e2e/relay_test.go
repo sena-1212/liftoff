@@ -217,7 +217,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		r.mu.Unlock()
 	}
-	out, err := http.NewRequestWithContext(req.Context(), req.Method, upstream+req.URL.Path, bytes.NewReader(body))
+	out, err := http.NewRequestWithContext(req.Context(), req.Method, upstream+req.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {
 		drop(w)
 		return

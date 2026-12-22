@@ -52,6 +52,8 @@ const (
 	// leaseCallTimeout). 서버의 statement_timeout은 DB에 닿지 않는 연결에는 듣지 않으므로, 응답 없이 멈춘 연결이 주 루프나
 	// 앱의 작업 차례를 붙잡지 않게 클라이언트에서도 끊는다. 끊은 호출이 DB에는 반영됐을 수 있다.
 	callTimeout = 10 * time.Second
+	// 빌드 명령을 만들며 로그를 시작할 때의 잠금·실행 제한이다. callTimeout 안에 명령을 커밋할 시간을 남긴다.
+	logLockTimeout, logStatementTimeout = "1s", "2s"
 	// leaseCallTimeout은 임대 갱신과 명령 결과 조회의 제한 시간이다. 한 번 멈춰도 임대 안에서 다시 해 볼 수 있게 더 짧다.
 	leaseCallTimeout = 5 * time.Second
 )
@@ -586,10 +588,71 @@ func (q *Queue) CreateCommand(ctx context.Context, job Job, kind CommandKind, pa
 		job.MachineID, job.AppID, deploymentID, job.Generation, string(kind), data, q.st.Now()).Scan(&id); err != nil {
 		return "", err
 	}
+	if kind == CommandBuild && job.DeploymentID != 0 {
+		q.startBuildLog(ctx, tx, job)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+// startBuildLog는 빌드 시도의 로그를 명령과 같은 트랜잭션에서 시작한다. 로그를 시작하지 못해도 빌드는 그대로 하므로
+// 세이브포인트로 감싸 실패를 명령 생성에 번지지 않게 하고 경고만 남긴다. 로그 행을 다른 요청이 잠그고 있어도 명령을
+// 커밋할 시간이 남도록 이 작업에만 짧은 잠금·실행 제한을 건다. 세이브포인트를 되돌리면 제한도 함께 되돌아간다.
+func (q *Queue) startBuildLog(ctx context.Context, tx pgx.Tx, job Job) {
+	err := func() error {
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer sp.Rollback(ctx)
+		var lockTimeout, statementTimeout string
+		if err := sp.QueryRow(ctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout'),
+			set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
+			logLockTimeout, logStatementTimeout).Scan(&lockTimeout, &statementTimeout, nil, nil); err != nil {
+			return err
+		}
+		if _, err := q.st.StartBuildLog(ctx, sp, job.DeploymentID, job.Generation); err != nil {
+			return err
+		}
+		if _, err := sp.Exec(ctx, `SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
+			lockTimeout, statementTimeout); err != nil {
+			return err
+		}
+		return sp.Commit(ctx)
+	}()
+	if err != nil && q.Log != nil {
+		q.Log.WarnContext(ctx, "could not start the build log", "deployment_id", job.DeploymentID, "error", err)
+	}
+}
+
+// BuildLogToken은 외부 빌더가 이 시도의 로그에 덧붙일 토큰을 만든다. 이 실행이 아직 그 기록을 맡고 있을 때만 만든다.
+func (q *Queue) BuildLogToken(ctx context.Context, job Job) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	generation, err := lockApp(ctx, tx, job.AppID)
+	if err != nil {
+		return "", err
+	}
+	var running bool
+	if err := tx.QueryRow(ctx, `SELECT status = 'running' AND generation = $2 FROM deployments WHERE id = $1`,
+		job.DeploymentID, job.Generation).Scan(&running); err != nil {
+		return "", err
+	}
+	if generation != job.Generation || !running {
+		return "", ErrLost
+	}
+	token, err := q.st.StartBuildLog(ctx, tx, job.DeploymentID, job.Generation)
+	if err != nil {
+		return "", err
+	}
+	return token, tx.Commit(ctx)
 }
 
 // WaitCommand는 명령이 끝나거나(finished) 무효가 될 때까지 기다렸다가 그 명령을 돌려준다.

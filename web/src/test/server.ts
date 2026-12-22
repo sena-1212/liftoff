@@ -5,8 +5,11 @@ import type {
   Branches,
   Deployment,
   DeploymentDetail,
+  DeploymentStage,
   HistoryDeployment,
   Installation,
+  LogChunk,
+  LogSummary,
   Me,
   NewApp,
   Repositories,
@@ -55,6 +58,14 @@ export class FakeServer {
   /** 지금 서비스 중인 배포의 ID. */
   serving = new Set<number>();
   deployLatestEnabled = true;
+  /** 배포 ID별 단계. 없으면 배포 기록에 맞춰 만든다. */
+  stages = new Map<number, DeploymentStage[]>();
+  /** 배포 ID별 로그 요약. 없으면 출력이 있을 때 `legacy`, 없으면 `none`이다. */
+  logs = new Map<number, LogSummary>();
+  /** 배포 ID별 저장한 로그. */
+  buildLogs = new Map<number, { generation: number; chunks: LogChunk[]; complete: boolean }>();
+  /** 로그 한 번에 담는 조각 수. */
+  logPage = 100;
   usage: Usage = { used_minutes: 12, limit_minutes: 200, reset_at: RESET_AT };
   /** 보낸 앱 만들기 요청의 본문. */
   posted: NewApp[] = [];
@@ -153,8 +164,46 @@ export class FakeServer {
       ...this.item(found),
       latest: found.app.last_deployment?.id === id,
       serving_version: found.app.serving ? found.app.serving_version : null,
+      stages: this.stages.get(id) ?? stagesOf(found.deployment),
+      logs: this.logs.get(id) ?? {
+        state: found.deployment.reason?.detail?.output ? 'legacy' : 'none',
+        missing: false,
+        trimmed_before_line: null,
+      },
     };
     return { status: 200, body };
+  }
+
+  /** 저장한 로그를 만들거나 뒤에 잇고, 상세가 `stored`로 답하게 한다. */
+  log(id: number, stage: LogChunk['stage'], lines: string[], more: { complete?: boolean } = {}) {
+    const found = this.buildLogs.get(id) ?? { generation: 1, chunks: [], complete: false };
+    const last = found.chunks.at(-1);
+    if (lines.length) {
+      found.chunks.push({
+        seq: (last?.seq ?? 0) + 1,
+        stage,
+        first_line: last ? last.first_line + last.text.split('\n').length : 1,
+        text: lines.join('\n'),
+      });
+    }
+    found.complete = more.complete ?? found.complete;
+    this.buildLogs.set(id, found);
+    if (!this.logs.has(id)) {
+      this.logs.set(id, { state: 'stored', missing: false, trimmed_before_line: null });
+    }
+  }
+
+  private logReply(id: number, url: URL): Reply {
+    if (this.deploymentReply(id).status !== 200) return this.deploymentReply(id);
+    const found = this.buildLogs.get(id) ?? { generation: 1, chunks: [], complete: false };
+    const after = Number(url.searchParams.get('after') ?? 0);
+    const rest = found.chunks.filter((each) => each.seq > after);
+    const chunks = rest.slice(0, this.logPage);
+    const next = rest.length > chunks.length ? (chunks.at(-1)?.seq ?? null) : null;
+    return {
+      status: 200,
+      body: { generation: found.generation, chunks, next, complete: found.complete && !next },
+    };
   }
 
   private reply(key: string, url: URL, sent: unknown): Reply {
@@ -166,6 +215,8 @@ export class FakeServer {
     }
     if (key.startsWith('GET /api/github/')) return this.github(url.pathname);
     if (key === 'GET /api/deployments') return this.historyReply(url);
+    const [, logged] = key.match(/^GET \/api\/deployments\/(\d+)\/logs$/) ?? [];
+    if (logged) return this.logReply(Number(logged), url);
     if (key.startsWith('GET /api/deployments/')) {
       return this.deploymentReply(Number(url.pathname.split('/').pop()));
     }
@@ -342,6 +393,39 @@ export class FakeServer {
     const body = this.branches[decodeURIComponent(name ?? '')];
     return body ? { status: 200, body } : error(404, 'repository_not_found');
   }
+}
+
+/** 배포 기록만으로 정한 단계. 시험이 보려는 단계는 `stages`에 직접 둔다. */
+function stagesOf({ status, reason, started_at, finished_at }: Deployment): DeploymentStage[] {
+  const code = reason?.code ?? '';
+  const at = ['build_failed', 'build_timeout', 'dockerfile_missing'].includes(code)
+    ? 1
+    : ['start_failed', 'health_failed'].includes(code)
+      ? 2
+      : null;
+  return (['source', 'build', 'deploy'] as const).map((name, index) => {
+    const state =
+      status === 'succeeded'
+        ? 'succeeded'
+        : status === 'queued'
+          ? 'waiting'
+          : status === 'running'
+            ? (['succeeded', 'running', 'waiting'] as const)[index]
+            : status === 'failed' && at !== null
+              ? index < at
+                ? 'succeeded'
+                : index === at
+                  ? 'failed'
+                  : 'skipped'
+              : 'skipped';
+    const ran = state === 'succeeded' || state === 'failed';
+    return {
+      name,
+      status: state ?? 'skipped',
+      started_at: ran || state === 'running' ? (started_at ?? null) : null,
+      finished_at: ran ? (finished_at ?? null) : null,
+    };
+  });
 }
 
 export function me(status: Status, admin = false): Me {
