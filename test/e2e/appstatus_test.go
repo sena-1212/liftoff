@@ -184,8 +184,15 @@ func checkAppStatus(t *testing.T, s *system, repo *gitRepo, head *atomic.Value, 
 	if failedDetail.stages() != "source:succeeded build:failed deploy:skipped" || failedDetail.Logs.State != "stored" || failedDetail.Logs.Missing {
 		t.Fatalf("실패 뒤 단계 = %s %+v", failedDetail.stages(), failedDetail.Logs)
 	}
+	// 결과 보고가 마지막 로그 조각보다 먼저 도착할 수 있어 끝 표시까지 기다린다.
 	var failedLog logPage
-	call("GET", fmt.Sprintf("/api/deployments/%d/logs", badID), 200, &failedLog)
+	for logDeadline := time.Now().Add(time.Minute); ; time.Sleep(500 * time.Millisecond) {
+		failedLog = logPage{}
+		call("GET", fmt.Sprintf("/api/deployments/%d/logs", badID), 200, &failedLog)
+		if failedLog.Complete || time.Now().After(logDeadline) {
+			break
+		}
+	}
 	if !failedLog.Complete || !strings.Contains(failedLog.text(), marker) || !strings.Contains(failedLog.text(), "failing after the wait") ||
 		!strings.HasPrefix(failedLog.text(), "==> fetch repository\n") ||
 		failedLog.Chunks[0].Stage != "source" || failedLog.Chunks[len(failedLog.Chunks)-1].Stage != "build" {

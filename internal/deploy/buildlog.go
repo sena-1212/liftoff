@@ -77,12 +77,35 @@ const (
 
 // NewLogStream은 secrets로 가리는 LogStream을 만든다. emit이 nil이면 실패 요약만 남긴다.
 func NewLogStream(secrets Secrets, emit func(line string)) *LogStream {
+	secrets = splitMultiline(secrets)
 	l := &LogStream{secrets: secrets, emit: emit, margin: rawLineMargin}
 	for value := range secrets.values {
 		l.values = append(l.values, []byte(value))
 		l.margin = max(l.margin, 2*len(value))
 	}
 	return l
+}
+
+// splitMultiline은 줄바꿈이 낀 비밀값의 각 줄도 가릴 값으로 더한 사본을 돌려준다. 줄 단위로 가리므로 값 전체는
+// 한 줄에 나타나지 않는다(GitHub Actions의 여러 줄 비밀값과 같은 방식). 받은 Secrets는 여러 빌드가 함께 쓰므로 바꾸지 않는다.
+func splitMultiline(secrets Secrets) Secrets {
+	var lines []string
+	for value, mask := range secrets.values {
+		if mask == "[redacted]" && strings.ContainsAny(value, "\r\n") {
+			lines = append(lines, strings.FieldsFunc(value, func(r rune) bool { return r == '\r' || r == '\n' })...)
+		}
+	}
+	if len(lines) == 0 {
+		return secrets
+	}
+	out := Secrets{values: make(map[string]string, len(secrets.values))}
+	for value, mask := range secrets.values {
+		out.values[value] = mask
+	}
+	for _, line := range lines {
+		out.Add(line)
+	}
+	return out
 }
 
 // InKey는 개인 키 본문을 가리는 중인지다. 줄을 나눠 받는 쪽(서버)이 다음 조각에 이어 쓴다.
@@ -174,9 +197,10 @@ func (l *LogStream) endLine() {
 	l.carry = false
 }
 
-// splitLong은 줄바꿈 없이 길어진 출력의 앞 MaxLogLine 바이트를 한 줄로 내보낸다. 나누는 자리에 걸친 값은 앞 줄에 넣는다.
+// splitLong은 줄바꿈 없이 길어진 출력의 앞 MaxLogLine 바이트쯤을 한 줄로 내보낸다. 나누는 자리에 걸친 비밀값과
+// 형식 규칙의 값은 끝까지 앞 줄에 넣는다. 값이 모은 출력 끝까지 이어지면 뒷부분의 첫 공백 전까지 가린다(carry).
 func (l *LogStream) splitLong() {
-	cut := MaxLogLine
+	cut, carry := MaxLogLine, false
 	for moved := true; moved; {
 		moved = false
 		for _, value := range l.values {
@@ -185,24 +209,59 @@ func (l *LogStream) splitLong() {
 				cut, moved = from+i+len(value), true
 			}
 		}
+		next, reachesEnd := l.formatCut(cut)
+		carry = carry || reachesEnd
+		if next > cut {
+			cut, moved = next, true
+		}
 	}
-	for cut > 0 && cut < len(l.line) && !utf8.RuneStart(l.line[cut]) {
-		cut--
-	}
+	cut = runeCut(l.line, cut)
 	piece := l.line[:cut]
-	carry := credentialReachesEnd(piece[max(0, len(piece)-carryWindow):]) ||
-		(l.carry && !bytes.ContainsAny(piece, " \t"))
+	carry = carry || (l.carry && !bytes.ContainsAny(piece, " \t"))
 	l.process(piece)
 	l.carry = carry
 	l.line = append(l.line[:0], l.line[cut:]...)
 }
 
-func credentialReachesEnd(piece []byte) bool {
-	if !mayMatchFormat(piece) {
-		return false
+// formatCut은 cut에 걸친 형식 규칙의 값이 끝나는 자리를 돌려준다. 걸친 값이 없으면 cut이고, 값이 모은 출력 끝까지
+// 이어지면 cut과 true다. 값 앞의 이름(token= 등)은 공백을 사이에 둘 수 있어 값이 시작된 자리 앞 carryWindow부터 본다.
+func (l *LogStream) formatCut(cut int) (int, bool) {
+	start := cut
+	for start > 0 && !isBlank(l.line[start-1]) {
+		start--
 	}
-	matches := credential.FindAllIndex(piece, -1)
-	return len(matches) > 0 && matches[len(matches)-1][1] == len(piece)
+	lo := max(0, start-carryWindow)
+	window := l.line[lo:]
+	if !mayMatchFormat(window) {
+		return cut, false
+	}
+	next, reachesEnd := cut, false
+	for _, re := range []*regexp.Regexp{registryHost, credential} {
+		for _, m := range re.FindAllIndex(window, -1) {
+			begin, end := lo+m[0], lo+m[1]
+			if begin >= cut || end <= cut {
+				continue
+			}
+			if end == len(l.line) {
+				reachesEnd = true
+			} else {
+				next = max(next, end)
+			}
+		}
+	}
+	return next, reachesEnd
+}
+
+func isBlank(c byte) bool { return c == ' ' || c == '\t' }
+
+// runeCut은 cut이 문자 가운데면 문자 시작으로 당긴다. 잘못된 UTF-8이면 그대로 두어 언제나 나아간다.
+func runeCut[T string | []byte](text T, cut int) int {
+	for back := 0; back < utf8.UTFMax && cut-back > 0; back++ {
+		if cut-back >= len(text) || utf8.RuneStart(text[cut-back]) {
+			return cut - back
+		}
+	}
+	return cut
 }
 
 func (l *LogStream) process(raw []byte) {
@@ -299,10 +358,7 @@ func foldAt[T string | []byte](text T) int {
 			cut = from + i
 		}
 	}
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return cut
+	return runeCut(text, cut)
 }
 
 // logTail은 가린 줄의 끝 LogSummaryBytes만 보관한다.

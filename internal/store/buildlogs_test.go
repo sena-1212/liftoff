@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -409,4 +410,52 @@ func TestMigrateBuildLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = page
+}
+
+// 크기 상한으로 첫 조각의 줄이 모두 지워지면 그 조각은 남지 않고 줄 번호가 겹치지 않는다.
+func TestBuildLogTrimsWholeFirstChunk(t *testing.T) {
+	f := newLogFixture(t)
+	f.start(t, 1)
+	f.append(t, 1, 1, deploy.LogStageSource, "clone\n", false)
+	line := strings.Repeat("a", 1023) + "\n"
+	rest := store.MaxBuildLogBytes - len("clone\n") + 1 // 합계가 상한보다 1바이트 많다.
+	seq := int64(2)
+	for rest > 0 {
+		n := min(rest, 256*len(line))
+		body := strings.Repeat(line, n/len(line))
+		if r := n % len(line); r > 0 {
+			body += strings.Repeat("b", r-1) + "\n"
+		}
+		f.append(t, 1, seq, deploy.LogStageBuild, body, false)
+		rest -= n
+		seq++
+	}
+	_, lines := f.readAll(t)
+	var previous int64
+	for i, l := range lines {
+		var n int64
+		fmt.Sscanf(l, "%d", &n)
+		if n <= previous {
+			t.Fatalf("line %d is numbered %d after %d: %.20q", i, n, previous, l)
+		}
+		previous = n
+	}
+	if !strings.HasPrefix(lines[0], "2 build a") || f.state(t).Log.TrimmedBeforeLine != 2 {
+		t.Fatalf("first line %.20q, trimmed before %d", lines[0], f.state(t).Log.TrimmedBeforeLine)
+	}
+}
+
+// 서버는 외부 빌더의 로그 토큰과 그 인코딩도 가린다.
+func TestBuildLogTokenRedactsItself(t *testing.T) {
+	f := newLogFixture(t)
+	token := f.start(t, 1)
+	encoded := base64.StdEncoding.EncodeToString([]byte(token))
+	if ok, err := f.st.AppendBuildLogByToken(t.Context(), token, store.LogAppend{Seq: 1, Stage: deploy.LogStageSource,
+		Body: []byte("raw " + token + " base64 " + encoded + "\n")}); !ok || err != nil {
+		t.Fatalf("append = %v, %v", ok, err)
+	}
+	_, lines := f.readAll(t)
+	if strings.Join(lines, "|") != "1 source raw [redacted] base64 [redacted]" {
+		t.Fatalf("lines = %q", lines)
+	}
 }

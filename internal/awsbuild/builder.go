@@ -27,6 +27,9 @@ import (
 //go:embed build.sh
 var buildScript string
 
+//go:embed finish_logs.sh
+var finishScript string
+
 const (
 	pollInterval = 5 * time.Second
 	pollDeadline = 10 * time.Minute
@@ -155,7 +158,11 @@ func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*
 			"shell":              "bash",
 			"exported-variables": []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"},
 		},
-		"phases": map[string]any{"build": map[string]any{"commands": []string{buildScript}}},
+		// 로그를 마저 보내는 대기는 post_build에서 해 빌드 사용량에서 뺀다(buildTiming).
+		"phases": map[string]any{
+			"build":      map[string]any{"commands": []string{buildScript}},
+			"post_build": map[string]any{"commands": []string{finishScript}},
+		},
 	})
 	if err != nil {
 		return nil, "", err
@@ -437,6 +444,11 @@ func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
 	var failure *deploy.Failure
 	t.Waived = err != nil && (!errors.As(err, &failure) || failure.Code == "" || failure.Code == deploy.Liftoff)
 	for _, p := range build.Phases {
+		// post_build는 빌드 로그를 마저 보내는 대기만 한다. 로그 전송이 느려도 사용량이 늘지 않게 뺀다.
+		if p.PhaseType == cb.BuildPhaseTypePostBuild && p.StartTime != nil && p.EndTime != nil && p.EndTime.After(*p.StartTime) {
+			t.FinishedAt = t.FinishedAt.Add(-p.EndTime.Sub(*p.StartTime))
+			continue
+		}
 		if p.PhaseType != cb.BuildPhaseTypeQueued {
 			continue
 		}

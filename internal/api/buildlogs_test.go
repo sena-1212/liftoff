@@ -540,6 +540,17 @@ func TestDeploymentStages(t *testing.T) {
 		{"skipped before starting", detail(store.StatusSkipped, func(d *store.UserDeploymentDetail) {
 			d.StartedAt, d.BuildStartedAt, d.FinishedAt = nil, nil, at(9)
 		}), [3]stage{{"skipped", nil, nil}, {"skipped", nil, nil}, {"skipped", nil, nil}}},
+		// 로그를 보내지 않는 옛 에이전트의 빌드 실패도 실패 코드대로 빌드 단계다.
+		{"build failed without log chunks", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
+			d.FinishedAt, d.BuildFinishedAt, d.Log, d.FailureStage, d.ReasonCode = at(9), at(5), log(nil), str("build"), deploy.BuildFailed
+		}), [3]stage{{"succeeded", at(1), nil}, {"failed", nil, at(5)}, {"skipped", nil, nil}}},
+		{"build timed out without log chunks", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
+			d.FinishedAt, d.BuildFinishedAt, d.Log, d.FailureStage, d.ReasonCode = at(9), at(5), log(nil), str("build"), deploy.BuildTimeout
+		}), [3]stage{{"succeeded", at(1), nil}, {"failed", nil, at(5)}, {"skipped", nil, nil}}},
+		// 빌드가 끝난 뒤 늦게 온 첫 빌드 조각이 빌드 끝보다 늦은 시작 시각을 만들지 않는다.
+		{"build chunk after the build finished", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
+			d.FinishedAt, d.BuildFinishedAt, d.Log, d.FailureStage, d.ReasonCode = at(9), at(5), log(at(7)), str("build"), deploy.BuildFailed
+		}), [3]stage{{"succeeded", at(1), at(5)}, {"failed", at(5), at(5)}, {"skipped", nil, nil}}},
 	} {
 		got := deploymentStages(tc.d)
 		for i, name := range []string{"source", "build", "deploy"} {
@@ -568,5 +579,32 @@ func TestAgentClientSendsBuildLog(t *testing.T) {
 	}
 	if page := f.wantOK(f.owner, f.a, "GET", logsPath(job.DeploymentID), "", 200); logText(page) != "1 source 1|cloning\n2 build 2|step" {
 		t.Fatalf("log = %v", page)
+	}
+}
+
+// 보관 기간이 지나 로그를 지운 뒤에도 단계는 그대로다.
+func TestDeploymentStagesAfterLogsPruned(t *testing.T) {
+	f := newLogFixture(t)
+	app := f.createApp("blog", 2)
+	job := f.start()
+	send := f.tokenSender(f.externalBuild(job))
+	if !send(f.a, "stage=source&seq=1", "cloning\n") {
+		t.Fatal("chunk was not accepted")
+	}
+	if err := f.q.Finish(t.Context(), job, deploy.Result{Outcome: deploy.Canceled, Stage: deploy.StageBuild}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.wantOK(f.owner, f.a, "GET", detailPath(app.Last.ID), "", 200)
+	if stageStatuses(before) != "source:canceled build:skipped deploy:skipped" {
+		t.Fatalf("stages = %s", stageStatuses(before))
+	}
+	f.clock.Advance(store.LogRetention + time.Second)
+	if n, _, err := f.a.store.PruneBuildLogs(t.Context()); err != nil || n == 0 {
+		t.Fatalf("prune = %d, %v", n, err)
+	}
+	f.owner.login(f.a, f.gh, account(2, "owner"))
+	after := f.wantOK(f.owner, f.b, "GET", detailPath(app.Last.ID), "", 200)
+	if field(after, "logs", "state") != "expired" || !reflect.DeepEqual(after["stages"], before["stages"]) {
+		t.Fatalf("after prune: logs %v, stages %v, want %v", after["logs"], after["stages"], before["stages"])
 	}
 }

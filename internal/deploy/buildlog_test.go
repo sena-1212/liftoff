@@ -1,6 +1,7 @@
 package deploy_test
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
@@ -133,5 +134,69 @@ func TestBuildFailureClassifiesRawAndShowsSummary(t *testing.T) {
 	}
 	if f := deploy.BuildFailure("Cannot connect to the Docker daemon", "Cannot connect"); f.Code != "" || f.Detail != nil {
 		t.Fatalf("platform failure = %+v", f)
+	}
+}
+
+func TestLogStreamRedactsMultilineSecret(t *testing.T) {
+	var secrets deploy.Secrets
+	secrets.Add("hunter2-\nsecret-value")
+	for name, input := range map[string]string{
+		"lf":   "login hunter2-\nsecret-value done\n",
+		"crlf": "login hunter2-\r\nsecret-value done\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines, summary := streamLines(secrets, input)
+			all := strings.Join(lines, "\n")
+			for _, fragment := range []string{"hunter2", "secret-value"} {
+				if strings.Contains(all, fragment) || strings.Contains(summary, fragment) {
+					t.Fatalf("%q left: %q, summary %q", fragment, all, summary)
+				}
+			}
+		})
+	}
+}
+
+// 줄바꿈 없는 출력을 MaxLogLine에서 나눌 때 형식 규칙의 값이 어디에 걸쳐도 드러나지 않는다.
+func TestLogStreamFormatRuleAcrossLineSplit(t *testing.T) {
+	const value = "QZXQZXQZXQZX"
+	pad := func(n int) string { return strings.Repeat("a ", n/2) + strings.Repeat("a", n%2) }
+	cases := map[string]string{
+		"keyword ends at limit":   pad(deploy.MaxLogLine-len("token=")) + "token=" + value,
+		"split inside keyword":    pad(deploy.MaxLogLine-3) + "token=" + value,
+		"split inside value":      pad(deploy.MaxLogLine-len("token=")-4) + "token=" + value,
+		"value longer than limit": pad(1000) + "token=" + strings.Repeat(value, (deploy.MaxLogLine+2000)/len(value)),
+		"separator at limit":      pad(deploy.MaxLogLine-len("password ")) + "password = " + value,
+	}
+	for name, prefix := range cases {
+		t.Run(name, func(t *testing.T) {
+			lines, summary := streamLines(deploy.Secrets{}, prefix+" visible "+strings.Repeat("b", 3*deploy.MaxLogLine)+"\n")
+			all := strings.Join(lines, "\n")
+			if strings.Contains(all, "QZX") || strings.Contains(summary, "QZX") {
+				t.Fatalf("value left in lines")
+			}
+			if !strings.Contains(all, " visible ") {
+				t.Fatalf("text after the value was redacted too")
+			}
+			for _, line := range lines {
+				if len(line) > deploy.MaxLogLine {
+					t.Fatalf("line of %d bytes", len(line))
+				}
+			}
+		})
+	}
+}
+
+// 잘못된 UTF-8이 길게 이어져도 버퍼를 비우며 나아간다.
+func TestLogStreamInvalidUTF8MakesProgress(t *testing.T) {
+	var lines []string
+	s := deploy.NewLogStream(deploy.Secrets{}, func(line string) { lines = append(lines, line) })
+	input := bytes.Repeat([]byte{0x80}, deploy.MaxLogLine+(8<<10)+1000)
+	s.Write(input)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines before the end of input, want 1", len(lines))
+	}
+	s.Write([]byte("ok\n"))
+	if lines[len(lines)-1] != "ok" {
+		t.Fatalf("last line = %q", lines[len(lines)-1])
 	}
 }

@@ -162,7 +162,7 @@ func (s *Store) StartBuildLog(ctx context.Context, tx pgx.Tx, deploymentID, gene
 // 버리고 false를 돌려준다. 이미 받은 번호면 버리고 true를 돌려준다(다시 보낼 필요가 없다).
 // 로그 행만 잠그고 배포 행은 잠그지 않으므로 배포의 결과 기록과 겹쳐도 서로 기다리지 않는다.
 func (s *Store) AppendBuildLog(ctx context.Context, ref BuildLogRef, a LogAppend) (bool, error) {
-	return s.appendBuildLog(ctx, `l.deployment_id = $1 AND l.generation = $2`, a, ref.DeploymentID, ref.Generation)
+	return s.appendBuildLog(ctx, `l.deployment_id = $1 AND l.generation = $2`, a, deploy.Secrets{}, ref.DeploymentID, ref.Generation)
 }
 
 // AppendBuildLogByToken은 외부 빌더의 토큰으로 시도를 찾아 덧붙인다. 토큰이 없거나 만료됐으면 false다.
@@ -170,10 +170,13 @@ func (s *Store) AppendBuildLogByToken(ctx context.Context, token string, a LogAp
 	if token == "" {
 		return false, nil
 	}
-	return s.appendBuildLog(ctx, `l.token_hash = $1`, a, hashLogToken(token))
+	// 빌드 출력에 토큰이나 그 인코딩이 나와도 저장하지 않는다.
+	var secrets deploy.Secrets
+	secrets.Add(token)
+	return s.appendBuildLog(ctx, `l.token_hash = $1`, a, secrets, hashLogToken(token))
 }
 
-func (s *Store) appendBuildLog(ctx context.Context, match string, a LogAppend, args ...any) (bool, error) {
+func (s *Store) appendBuildLog(ctx context.Context, match string, a LogAppend, secrets deploy.Secrets, args ...any) (bool, error) {
 	if a.Seq < 1 || !a.Stage.Valid() {
 		return false, errors.New("store: invalid build log chunk")
 	}
@@ -210,7 +213,7 @@ func (s *Store) appendBuildLog(ctx context.Context, match string, a LogAppend, a
 	// 보내는 쪽이 모르는 형식 규칙의 값이 있을 수 있어 서버도 가린다. 개인 키 상태는 앞 조각에서 잇는다.
 	var body strings.Builder
 	lines := 0
-	stream := deploy.NewLogStream(deploy.Secrets{}, func(line string) {
+	stream := deploy.NewLogStream(secrets, func(line string) {
 		body.WriteString(line)
 		body.WriteByte('\n')
 		lines++
@@ -271,6 +274,15 @@ func trimBuildLog(ctx context.Context, tx pgx.Tx, deploymentID, size int64) (int
 		for int64(cut) < excess {
 			cut += strings.IndexByte(body[cut:], '\n') + 1
 			dropped++
+		}
+		if cut == len(body) {
+			// 줄 경계까지 지우면 남는 줄이 없다. 빈 조각을 남기면 다음 조각과 줄 번호가 겹친다.
+			if _, err := tx.Exec(ctx, `DELETE FROM build_log_chunks WHERE deployment_id = $1 AND seq = $2`, deploymentID, seq); err != nil {
+				return 0, 0, err
+			}
+			size -= int64(cut)
+			trimmed = firstLine + int64(lines)
+			continue
 		}
 		if _, err := tx.Exec(ctx, `UPDATE build_log_chunks SET body = $3, first_line = first_line + $4, line_count = line_count - $4
 			WHERE deployment_id = $1 AND seq = $2`, deploymentID, seq, body[cut:], dropped); err != nil {
@@ -403,6 +415,9 @@ func (s *Store) pruneBuildLogBatch(ctx context.Context) (int64, bool, error) {
 		return 0, true, err
 	}
 	for _, q := range []string{
+		// 로그를 지운 뒤에도 진행 단계가 바뀌지 않게 단계를 정하는 값은 남긴다.
+		`UPDATE deployments d SET pruned_log = true, pruned_build_stage_at = l.build_stage_at
+		FROM build_logs l WHERE l.deployment_id = d.id AND d.id = ANY($1)`,
 		`DELETE FROM build_log_chunks WHERE deployment_id = ANY($1)`,
 		`DELETE FROM build_logs WHERE deployment_id = ANY($1)`,
 		`UPDATE deployments SET logs_pruned_at = coalesce($2::timestamptz, now()),

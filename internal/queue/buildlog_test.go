@@ -79,3 +79,27 @@ func TestBuildLogTokenFollowsGeneration(t *testing.T) {
 		t.Fatalf("token after takeover = %q, %v; want ErrLost", token, err)
 	}
 }
+
+// 다른 요청이 로그 행을 오래 잠그고 있어도 빌드 명령은 제한 시간 안에 만들어진다.
+func TestBuildCommandWhileLogLocked(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.push(f.app("blog"))
+	job := f.claim()
+	if _, err := f.q.BuildLogToken(ctx, *job); err != nil {
+		t.Fatal(err)
+	}
+	f.q.SetCallTimeouts(3*time.Second, 3*time.Second)
+	holder, err := f.st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `SELECT 1 FROM build_logs WHERE deployment_id = $1 FOR UPDATE`, job.DeploymentID); err != nil {
+		t.Fatal(err)
+	}
+	id, err := f.q.CreateCommand(ctx, *job, queue.CommandBuild, deploy.BuildRequest{DeploymentID: job.DeploymentID})
+	if err != nil || id == "" {
+		t.Fatalf("CreateCommand = %q, %v", id, err)
+	}
+}

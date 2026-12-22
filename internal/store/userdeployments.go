@@ -26,7 +26,8 @@ type UserDeploymentDetail struct {
 	// 아래는 진행 단계를 정하는 값이다. 빌드하지 않은 배포는 BuildStartedAt이 없다.
 	BuildStartedAt, BuildFinishedAt *time.Time
 	CompletedStage                  *string
-	// Log는 저장한 빌드 로그의 상태다. 이 기능 전에 만든 배포나 빌드하지 않은 배포는 nil이다.
+	// Log는 저장한 빌드 로그의 상태다. 이 기능 전에 만든 배포나 빌드하지 않은 배포는 nil이다. 보관 기간이 지나 지운
+	// 로그는 끝난 것으로 보고 빌드 단계 경계만 남는다.
 	Log *BuildLogState
 	// LogsExpired는 보관 기간이 지나 로그와 출력 끝부분을 보이지 않는다는 뜻이다.
 	LogsExpired bool
@@ -103,7 +104,8 @@ func (s *Store) GetUserDeployment(ctx context.Context, owner, id int64) (UserDep
 			NOT EXISTS (SELECT 1 FROM deployments WHERE app_id=a.id AND id>d.id),
 			v.id,coalesce(v.commit_sha,''),coalesce(v.commit_message,''),v.finished_at,
 			d.build_started_at,d.build_finished_at,d.failure_stage,d.completed_stage,
-			l.deployment_id IS NOT NULL,l.build_stage_at,l.ended_seq IS NOT NULL,coalesce(l.gap,false),coalesce(l.trimmed_before_line,0)
+			l.deployment_id IS NOT NULL OR d.pruned_log,coalesce(l.build_stage_at,d.pruned_build_stage_at),
+			l.ended_seq IS NOT NULL OR (l.deployment_id IS NULL AND d.pruned_log),coalesce(l.gap,false),coalesce(l.trimmed_before_line,0)
 		FROM deployments d JOIN apps a ON a.id=d.app_id
 		LEFT JOIN deployments v ON v.id=a.serving_deployment_id AND `+sqlServing+`
 		LEFT JOIN build_logs l ON l.deployment_id=d.id

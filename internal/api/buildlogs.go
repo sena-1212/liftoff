@@ -160,8 +160,8 @@ type stageResponse struct {
 // deploymentStages는 배포의 진행 단계(소스 가져오기, 빌드, 배포)와 상태·시각을 정한다. 단계 규칙은 이곳 한 곳에 둔다.
 //   - 대기 중인 배포는 모두 대기다. 시작하지 않고 끝났거나 빌드 전 검사에서 실패했으면 모두 건너뜀이다(이유는 배포의 사유).
 //   - 빌드하지 않은 배포(재개·롤백)는 소스 가져오기와 빌드가 건너뜀이다.
-//   - 배포가 머문 단계는 빌드 뒤 단계를 시작했으면 배포, 아니면 로그의 빌드 단계 시각이 있으면 빌드다. 그 시각이 없으면 로그가
-//     있거나 브랜치가 없어 실패했을 때 소스, 그 밖은 빌드다.
+//   - 배포가 머문 단계는 빌드 뒤 단계를 시작했으면 배포다. 아니면 실패 코드가 빌드(빌드 실패·시간 초과·Dockerfile 없음)나
+//     소스(브랜치 없음)를 가리키면 그 단계, 그 밖은 로그의 빌드 단계 시각이 있으면 빌드, 없으면 로그가 있을 때 소스, 그 밖은 빌드다.
 //   - 머문 단계는 배포 상태(진행 중·확인 중·실패·취소)를 따르고, 앞 단계는 성공, 뒤 단계는 끝나지 않은 배포면 대기, 끝났으면 건너뜀이다.
 //   - 시각은 기록된 값(빌드 시작·빌드 단계 시작·빌드 끝·배포 끝)으로만 내고, 실행하지 않은 단계에는 없다.
 func deploymentStages(d store.UserDeploymentDetail) []stageResponse {
@@ -183,14 +183,22 @@ func deploymentStages(d store.UserDeploymentDetail) []stageResponse {
 	if d.Log != nil {
 		boundary = d.Log.BuildStageAt
 	}
+	// 경계는 조각이 도착한 시각이라 늦게 온 조각이면 빌드가 끝난 뒤일 수 있다.
+	if boundary != nil && d.BuildFinishedAt != nil && boundary.After(*d.BuildFinishedAt) {
+		boundary = d.BuildFinishedAt
+	}
 	built := d.BuildStartedAt != nil
 	current := 2
 	switch {
 	case !built || d.Status == store.StatusSucceeded || d.CompletedStage != nil ||
 		(d.FailureStage != nil && (*d.FailureStage == string(deploy.StageStart) || *d.FailureStage == string(deploy.StageSwitch))):
+	case d.ReasonCode == deploy.BuildFailed || d.ReasonCode == deploy.BuildTimeout || d.ReasonCode == deploy.DockerfileMissing:
+		current = 1
+	case d.ReasonCode == deploy.BranchMissing:
+		current = 0
 	case boundary != nil:
 		current = 1
-	case d.Log != nil || d.ReasonCode == deploy.BranchMissing:
+	case d.Log != nil:
 		current = 0
 	default:
 		current = 1
