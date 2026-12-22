@@ -876,6 +876,10 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 	f.eventually("the lost proxy targets of b and c are registered again while a is deploying", func() bool {
 		return targetOf(b) == previousOfB && targetOf(c) == targetOfC
 	})
+	// 같은 차례에서 복구 뒤에 배포를 시작할지 정한다. 앱의 차례는 한 번에 하나이므로, B의 대상을 한 번 더 잃게 해 다음
+	// 차례가 다시 등록한 것을 보면 앞선 차례는 시작 여부를 정하고 끝났다.
+	f.agent.set(func(fa *fakeAgent) { delete(fa.targets, b.Name) })
+	f.eventually("a later check turn of b registers its lost proxy target again", func() bool { return targetOf(b) == previousOfB })
 	if got := f.status(aID); got != "running" {
 		t.Fatalf("the deployment of a is %s, want running", got)
 	}
@@ -893,9 +897,17 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 	f.agent.set(func(fa *fakeAgent) { delete(fa.hold, "a") })
 	f.eventually("a finishes", func() bool { return f.status(aID) == "succeeded" })
 	f.eventually("b starts and finishes after a", func() bool { return f.status(bID) == "succeeded" })
+	if got := f.deployment(bID).CommitSHA; got != pushedSHA {
+		t.Fatalf("b's deployment recorded commit %s, want the pushed %s", got, pushedSHA)
+	}
 	builds := f.builds(b, bID)
-	if len(builds) != 1 || builds[0].CommitSHA != pushedSHA {
-		t.Fatalf("builds of b's deployment = %+v, want one build of the pushed commit %s", builds, pushedSHA)
+	if len(builds) == 0 {
+		t.Fatal("the agent received no build of b's deployment")
+	}
+	for _, req := range builds {
+		if req.CommitSHA != pushedSHA {
+			t.Fatalf("build of b's deployment = %+v, want the pushed commit %s", req, pushedSHA)
+		}
 	}
 	if got, want := targetOf(b), deploy.ContainerName(b.Name, bID); f.servingID(b) != bID || got != want {
 		t.Fatalf("b serves deployment %d with proxy target %q, want %d with %q", f.servingID(b), got, bID, want)

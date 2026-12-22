@@ -162,12 +162,13 @@ func TestReadLimits(t *testing.T) {
 func TestNewRunnerUsesConfiguredLimits(t *testing.T) {
 	t.Setenv("LIFTOFF_PROXY_CHECK_INTERVAL", "")
 	t.Setenv("LIFTOFF_SHUTDOWN_GRACE", "")
-	r, err := newRunner(&queue.Queue{}, nil, discardLogger(), "", limits{maxDeployments: 1, maxMaintenance: 3, imageRetain: 0, pruneInterval: time.Hour})
+	// 기본값(16, 16, 5)과도 0과도 다른 값이라 대입이 빠지면 드러난다.
+	r, err := newRunner(&queue.Queue{}, nil, discardLogger(), "", limits{maxDeployments: 1, maxMaintenance: 3, imageRetain: 2, pruneInterval: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.MaxDeployments != 1 || r.MaxMaintenance != 3 || r.ImageRetain != 0 {
-		t.Fatalf("runner limits = deployments %d, maintenance %d, retain %d; want 1, 3, 0", r.MaxDeployments, r.MaxMaintenance, r.ImageRetain)
+	if r.MaxDeployments != 1 || r.MaxMaintenance != 3 || r.ImageRetain != 2 {
+		t.Fatalf("runner limits = deployments %d, maintenance %d, retain %d; want 1, 3, 2", r.MaxDeployments, r.MaxMaintenance, r.ImageRetain)
 	}
 }
 

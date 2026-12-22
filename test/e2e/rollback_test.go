@@ -227,10 +227,11 @@ func TestRollbackSurvivesServerRestart(t *testing.T) {
 }
 
 // 기준 12: 롤백 대상의 헬스체크가 실패하거나 대상 이미지가 없으면 롤백은 실패로 기록되고, 현재 버전이 계속 응답하고,
-// 자동 배포는 멈춘 상태로 남는다. 멈춘 동안의 push는 건너뜀으로 기록되고 빌드가 시작되지 않는다.
-// 서버를 재시작해도 멈춘 상태가 유지되는 것은 TestRollbackSurvivesServerRestart가 확인한다.
+// 자동 배포는 멈춘 상태로 남는다. 멈춘 동안의 push는 건너뜀으로 기록되고 빌드가 시작되지 않으며,
+// 롤백이 실패한 뒤 서버를 재시작해도 멈춘 상태가 유지된다.
 func TestPauseStaysAfterFailedRollback(t *testing.T) {
-	s := newSystem(t, systemOptions{deployTimeout: "4s"})
+	// 재시작한 서버가 이 앱을 점검했는지 보려고 점검 주기를 짧게 둔다.
+	s := newSystem(t, systemOptions{deployTimeout: "4s", checkInterval: "2s"})
 	repo := newRepo(t)
 	// 첫 컨테이너만 헬스체크를 허용한다. 같은 이미지로 롤백하면 다시 대기 상태로 시작한다.
 	// 첫 배포는 시험이 허용할 때까지 기다리도록 앱의 헬스체크 대기를 길게 두고, 롤백 전에 기본값(4초)으로 되돌린다.
@@ -284,6 +285,22 @@ func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	}
 	if got := s.appCommands(app, "build"); got != builds {
 		t.Fatalf("build commands went from %d to %d while auto deploy was paused", builds, got)
+	}
+	wantAnswer(t, app, v3, c)
+
+	// 롤백이 실패한 뒤 서버를 재시작해도 멈춰 있다. 재시작한 서버가 이 앱을 두 번 더 점검하는 동안에도 멈춘 동안의 push는
+	// 빌드하지 않는다(점검 차례는 대기 중인 기록이 있으면 시작한다).
+	s.restartServers()
+	if !s.paused(app) {
+		t.Fatal("auto deploy resumed by itself after a server restart")
+	}
+	again := s.push(repo, repo.commit("fifth"))
+	if got := s.record(app, again).Status; got != "skipped" {
+		t.Fatalf("push after the restart is %s, want skipped", got)
+	}
+	s.waitChecks(app, 2)
+	if got := s.appCommands(app, "build"); got != builds {
+		t.Fatalf("build commands went from %d to %d while auto deploy was paused across the restart", builds, got)
 	}
 	wantAnswer(t, app, v3, c)
 }

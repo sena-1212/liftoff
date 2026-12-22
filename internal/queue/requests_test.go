@@ -840,7 +840,8 @@ func TestRedeployDuringRollback(t *testing.T) {
 }
 
 // 요구 4: 끝나지 않은 자동 배포·최신 배포·다시 배포가 있으면(확인 중 포함) 받아 대기로 두고, 앞선 작업이 끝나기
-// 전에는 어느 서버도 그 앱의 다시 배포를 시작하지 못한다. 앞선 작업이 끝나면 시작한다.
+// 전에는 어느 서버도 그 앱의 다시 배포를 시작하지 못한다. 앞선 작업이 끝나면 시작한다. 원본이 성공한 기록이든
+// 실패한 기록이든 같다.
 func TestRedeployWaitsForUnfinishedWork(t *testing.T) {
 	ctx := context.Background()
 	starts := map[string]func(f *fixture, app store.App, source store.Deployment) queue.Job{
@@ -859,44 +860,50 @@ func TestRedeployWaitsForUnfinishedWork(t *testing.T) {
 			return f.redeployStarted(id, source.CommitSHA)
 		},
 	}
+	sources := map[string]func(f *fixture, app store.App) store.Deployment{
+		"succeeded source": (*fixture).serve,
+		"failed source":    (*fixture).failed,
+	}
 	for name, start := range starts {
-		for _, phase := range []store.Status{store.StatusRunning, store.StatusVerifying} {
-			t.Run(name+"/"+string(phase), func(t *testing.T) {
-				f := newFixture(t)
-				app := f.app("blog")
-				source := f.serve(app)
-				job := start(f, app, source)
-				if phase == store.StatusVerifying {
-					if err := f.q.MarkVerifying(ctx, job, "outcome unknown"); err != nil {
-						t.Fatal(err)
+		for sourceName, makeSource := range sources {
+			for _, phase := range []store.Status{store.StatusRunning, store.StatusVerifying} {
+				t.Run(name+"/"+sourceName+"/"+string(phase), func(t *testing.T) {
+					f := newFixture(t)
+					app := f.app("blog")
+					source := makeSource(f, app)
+					job := start(f, app, source)
+					if phase == store.StatusVerifying {
+						if err := f.q.MarkVerifying(ctx, job, "outcome unknown"); err != nil {
+							t.Fatal(err)
+						}
 					}
-				}
-				id, _, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
-				if err != nil {
-					t.Fatalf("redeploy while a %s is %s: %v", name, phase, err)
-				}
-				if got := f.deployment(app, id).Status; got != store.StatusQueued {
-					t.Fatalf("redeploy is %s, want queued", got)
-				}
-				other := queue.New(f.st, "server-2")
-				for _, q := range []*queue.Queue{f.q, other} {
-					if next, err := startWork(ctx, q); err != nil || next != nil {
-						t.Fatalf("started %+v, %v while a %s is %s", next, err, name, phase)
+					id, _, err := f.q.RequestRedeploy(ctx, app.ID, source.ID)
+					if err != nil {
+						t.Fatalf("redeploy while a %s is %s: %v", name, phase, err)
 					}
-				}
-				if got := f.deployment(app, job.DeploymentID).Status; got != phase {
-					t.Fatalf("earlier %s is %s, want %s", name, got, phase)
-				}
-				if phase == store.StatusRunning {
-					f.finish(job, deploy.Succeeded)
-				} else {
-					f.settle(app, job.DeploymentID, deploy.Succeeded)
-				}
-				next, err := startWork(ctx, other)
-				if err != nil || next == nil || next.DeploymentID != id || next.Image != "" || next.CommitSHA != source.CommitSHA {
-					t.Fatalf("start after the %s finished = %+v, %v; want redeploy %d", name, next, err, id)
-				}
-			})
+					if got := f.deployment(app, id).Status; got != store.StatusQueued {
+						t.Fatalf("redeploy is %s, want queued", got)
+					}
+					other := queue.New(f.st, "server-2")
+					for _, q := range []*queue.Queue{f.q, other} {
+						if next, err := startWork(ctx, q); err != nil || next != nil {
+							t.Fatalf("started %+v, %v while a %s is %s", next, err, name, phase)
+						}
+					}
+					if got := f.deployment(app, job.DeploymentID).Status; got != phase {
+						t.Fatalf("earlier %s is %s, want %s", name, got, phase)
+					}
+					if phase == store.StatusRunning {
+						f.finish(job, deploy.Succeeded)
+					} else {
+						f.settle(app, job.DeploymentID, deploy.Succeeded)
+					}
+					next, err := startWork(ctx, other)
+					if err != nil || next == nil || next.DeploymentID != id || next.Image != "" || next.CommitSHA != source.CommitSHA {
+						t.Fatalf("start after the %s finished = %+v, %v; want redeploy %d", name, next, err, id)
+					}
+				})
+			}
 		}
 	}
 }
@@ -1066,6 +1073,28 @@ func TestRedeployWhilePausedAndResume(t *testing.T) {
 	}
 	if created, err := f.q.ResumeAutoDeploy(ctx, app.ID, true); err != nil || created != nil || f.deployment(app, kept).Status != store.StatusQueued {
 		t.Fatalf("resume without held pushes = %v, %v; redeploy is %s", created, err, f.deployment(app, kept).Status)
+	}
+}
+
+// 요구 5·6: 자동 배포가 멈춘 동안 실패한 기록을 다시 배포해도 실행되어 서비스하고, 멈춤은 그대로다.
+func TestRedeployFailedSourceWhilePaused(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	app := f.app("blog")
+	a := f.serve(app)
+	f.serve(app)
+	failed := f.failed(app)
+	f.runRollback(f.rollbackTo(app, a.ID), deploy.Succeeded)
+	if !f.paused(app) {
+		t.Fatalf("auto deploy is not paused after the rollback: %s", f.snapshot(app))
+	}
+	id, paused, err := f.q.RequestRedeploy(ctx, app.ID, failed.ID)
+	if err != nil || !paused {
+		t.Fatalf("redeploy of the failed record while paused = %d, paused %t, %v; want accepted while paused", id, paused, err)
+	}
+	f.finish(f.redeployStarted(id, failed.CommitSHA), deploy.Succeeded)
+	if !f.paused(app) || f.serving(app) != id {
+		t.Fatalf("after redeploying the failed record while paused: %s, want redeploy %d serving and still paused", f.snapshot(app), id)
 	}
 }
 
