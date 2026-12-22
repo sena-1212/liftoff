@@ -16,7 +16,7 @@
 CodeBuild 경로
 - `internal/awsbuild/build.sh`, `internal/awsbuild/start_logs.sh`(새 파일), `internal/awsbuild/finish_logs.sh`(새 파일), `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`
 - `cmd/liftoff-buildlog/main.go`(새 파일), `internal/logship/`(새 폴더), `Dockerfile`
-- `.github/workflows/main-ci.yml`, `.github/scripts/`(처리기를 S3에 해시 이름으로 게시)
+- `.github/workflows/main-ci.yml`, `.github/scripts/`(처리기 이미지 게시)
 
 서버 API·정리
 - `internal/api/api.go`, `internal/api/buildlogs.go`(새 파일), `internal/api/userhistory.go`, `internal/api/*_test.go`
@@ -151,18 +151,18 @@ e2e·문서
   - `liftoff-buildlog run --stage --what --timeout -- 명령`: 명령을 직접 실행해 종료값·시간 초과를 재고, 원문 끝 2000B로 분류하고, 가린 끝 2000B를 요약으로 낸다. 네트워크는 쓰지 않는다. build.sh의 `tee`·`PIPESTATUS`·처리기 대기·경과 시간 추정은 없앤다.
   - `serve`(빌드당 하나): seq·개인 키 상태·4MiB 큐를 메모리에 두고 명령 사이에도 보낸다. `run`은 유닉스 소켓으로 막힘 없이 넘기고, 넘치면 seq를 건너뛴다. 가릴 값 등록도 소켓으로 한다. post_build `flush`가 남은 조각과 끝 표시를 10초 안에 보낸다. `state`·`gap`·`spool` 파일은 없앤다.
   - 전송기는 에이전트 `buildLogShipper`와 한 벌로 합친다(`internal/logship`).
-  - 처리기는 main-ci가 빌드해 S3에 SHA-256 이름으로 올리고, 같은 파일을 서버 이미지에 넣는다. 서버는 해시만 넘기고 `pre_build`가 CodeBuild 역할로 받아 해시를 확인한다. `GET /build/v1/helper`와 그 토큰·DB 검사는 없앤다. infra `app-runtime/aws/`에 버킷과 게시·CodeBuild 역할 권한을 더한다(별도 PR).
+  - 처리기는 main-ci가 작은 컨테이너 이미지로 빌드해 빌더가 쓰는 레지스트리에 게시한다. 서버는 이미지 다이제스트만 넘기고, 빌더는 다이제스트로 받아 처리기를 꺼낸다(GitLab Runner helper image·Tekton 방식). 레지스트리는 모든 클라우드에 있고 빌더는 앱 이미지를 올리느라 이미 권한이 있다. 로그 저장·API·가림·전송 규약과 처리기 코드는 클라우드와 무관하고, 받는 방법만 클라우드별 빌더 패키지(지금은 `internal/awsbuild`)가 안다. `GET /build/v1/helper`와 그 토큰·DB 검사는 없앤다. infra `app-runtime/aws/`에는 처리기 이미지 저장소와 게시·CodeBuild 역할 권한을 더한다(별도 PR).
   - 처리기를 받지 못하거나 해시가 다르면 로그 없이 빌드하고, 가리지 않은 출력은 내보내지 않으며, 분류할 수 없는 실패는 면제한다. `run`이 비정상 종료하면 빌더 장애(면제)로 본다.
   - 사용량 구간은 시작이 PRE_BUILD 끝, 끝이 BUILD 단계 끝이다. 로그 때문에 늘어나는 시간은 10초 안이다(spec 16).
   - 파일: `cmd/liftoff-buildlog/main.go`, `internal/logship/`, `internal/agent/buildlog.go`, `internal/agent/*_test.go`, `internal/awsbuild/build.sh`, `internal/awsbuild/start_logs.sh`, `internal/awsbuild/finish_logs.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`, `internal/api/api.go`, `internal/api/buildlogs.go`, `internal/api/*_test.go`, `cmd/liftoff-server/main.go`, `Dockerfile`, `.github/workflows/main-ci.yml`, `.github/scripts/`, `docs/operations.md`
-  - 확인: `make test`, `make lint`, `make e2e RUN='TestAppStatus'`, `docker buildx build --target server`. build.sh 시험은 실제 buildspec 단계를 별도 셸로 돌리고 가짜 S3·로그 서버를 붙여 바깥에서 보이는 것만 본다.
+  - 확인: `make test`, `make lint`, `make e2e RUN='TestAppStatus'`, `docker buildx build --target server`. build.sh 시험은 실제 buildspec 단계를 별도 셸로 돌리고 가짜 레지스트리·로그 서버를 붙여 바깥에서 보이는 것만 본다.
     - 표식 줄이 10초 안에 조회된다. 명령 사이에도 전송이 이어진다.
     - 처리기 없음·해시 불일치·로그 서버 멈춤·`serve` 종료에서 결과·종료값이 같고 사용량 증가가 10초 안이다. 가리지 않은 출력이 export·stdout에 없다.
     - 시간 초과·메모리 부족 판정과 사용량의 월이 로그 처리와 무관하다.
 - [ ] 9. **전체 확인과 운영 문서.** `docs/operations.md`에 `LIFTOFF_PUBLIC_URL`, 로그 보관·정리, 출시·되돌리기 순서를 적는다.
   - 파일: `docs/operations.md`, `plan/deploy-history-2-build-logs.md`
   - 확인: `make test`, `make lint`, `make web-check`, 필터 없는 `make e2e`, `check-spec`
-- [ ] 10. **운영 확인(사용자 승인).** infra(`liftoff-infra`)의 처리기 버킷·권한을 적용하고 tfvars에 `LIFTOFF_PUBLIC_URL`을 넣은 뒤 서버·에이전트·화면을 출시한다. spec 검증 방법의 운영 확인을 하고 결과를 결정·메모에 적은 뒤 2단위를 `완료`로 바꾼다.
+- [ ] 10. **운영 확인(사용자 승인).** infra(`liftoff-infra`)의 처리기 이미지 저장소·권한을 적용하고 tfvars에 `LIFTOFF_PUBLIC_URL`을 넣은 뒤 서버·에이전트·화면을 출시한다. spec 검증 방법의 운영 확인을 하고 결과를 결정·메모에 적은 뒤 2단위를 `완료`로 바꾼다.
   - 파일: `units/deploy-history.md`, `plan/deploy-history-2-build-logs.md`
   - 확인: 운영 확인 결과와 `check-spec` 통과
 
@@ -214,7 +214,7 @@ e2e·문서
 - **CodeBuild 로그는 빌더 안의 Go 처리기가 명령을 실행하며 가리고, 상주 전송 프로세스가 보낸다(2026-12-22 사용자 결정).**
   - bash로 로그 상태를 다루다 리뷰 세 번 같은 경로에서 꼭 고칠 것이 나와 Go 처리기로 바꿨다("Go 처리기를 서버에서 받기").
   - 그 뒤에도 bash가 명령을 실행하고 처리기는 명령마다 뜨며 상태를 파일로 넘기는 구조라, 4·5차 리뷰에서 시간 초과 판정·과금·키 상태 유실이 계속 나왔다.
-  - Fable 설계 재검토 뒤 사용자가 다음을 정했다: 처리기가 명령을 실행한다, 처리기는 해시로 고정한 S3 산출물로 받는다(GitLab Runner helper image와 같은 방식), 로그 처리로 늘어나는 사용량은 10초 안이면 허용한다(GitHub Actions·CodeBuild는 준비·정리 시간도 과금, spec 16 문구 수정).
+  - Fable 설계 재검토 뒤 사용자가 다음을 정했다: 처리기가 명령을 실행한다, 처리기는 다이제스트로 고정한 컨테이너 이미지로 받는다(GitLab Runner helper image와 같은 방식). 사용자 앱은 AWS 뒤에 GCP·Azure·OCI에도 올리므로 클라우드별 빌더 패키지 밖은 특정 클라우드에 묶이지 않는다, 로그 처리로 늘어나는 사용량은 10초 안이면 허용한다(GitHub Actions·CodeBuild는 준비·정리 시간도 과금, spec 16 문구 수정).
   - 가리지 않은 출력은 어떤 경우에도 CodeBuild export·stdout(CloudWatch)으로 내보내지 않는다(기준 11). 처리기를 쓰지 못한 빌드의 실패는 분류할 수 없으므로 면제하고 실패 이유는 출력 없는 일반 문구다.
   - 로그를 끈 빌드(`LIFTOFF_PUBLIC_URL` 없음)는 main과 같고, 가리기 전 실패 출력이 export되는 main의 한계도 그대로다. 운영은 언제나 공개 주소를 넣는다.
   - 프로그램이 한 줄 비밀값을 스스로 두 줄로 나눠 출력하면 가리지 못한다(GitHub Actions·Buildkite와 같은 한계).
