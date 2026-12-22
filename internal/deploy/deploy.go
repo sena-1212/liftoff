@@ -123,13 +123,6 @@ type BuildLogTracker interface {
 	LogToken(context.Context) (string, error)
 }
 
-// BuildLogReader는 저장한 빌드 로그도 읽는 BuildLogTracker다. LogTail은 끝까지 받은 로그에서 마지막 head 줄 뒤의
-// 가린 출력 끝부분(실패 요약 꼴)이고, 로그가 끝나지 않았거나 빠진 부분이 있으면 false다. 외부 빌더는 실패 요약을 이것으로 만든다.
-type BuildLogReader interface {
-	BuildLogTracker
-	LogTail(ctx context.Context, head string) (string, bool, error)
-}
-
 // ContainerSpec은 띄울 컨테이너다.
 type ContainerSpec struct {
 	Port         int

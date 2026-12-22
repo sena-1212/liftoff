@@ -627,13 +627,6 @@ func (q *Queue) startBuildLog(ctx context.Context, tx pgx.Tx, job Job) {
 	}
 }
 
-// BuildLogTail은 이 시도의 로그에서 마지막 head 줄 뒤의 가린 출력 끝부분이다. 로그가 끝나지 않았으면 false다.
-func (q *Queue) BuildLogTail(ctx context.Context, job Job, head string) (string, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
-	defer cancel()
-	return q.st.BuildLogTail(ctx, job.DeploymentID, job.Generation, head)
-}
-
 // BuildLogToken은 외부 빌더가 이 시도의 로그에 덧붙일 토큰을 만든다. 이 실행이 아직 그 기록을 맡고 있을 때만 만든다.
 func (q *Queue) BuildLogToken(ctx context.Context, job Job) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)

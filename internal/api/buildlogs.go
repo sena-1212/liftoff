@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"io"
@@ -89,6 +90,31 @@ func (s *Server) handleExternalBuildLog(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, protocol.LogResponse{Accepted: accepted})
+}
+
+// handleBuildLogHelper는 외부 빌더가 빌드를 시작할 때 받는 로그 처리기를 내준다. 토큰은 POST /build/v1/logs와 같고, 아직
+// 로그를 덧붙일 수 있는 시도의 토큰일 때만 내준다. 빌더는 받은 파일을 서버가 넘긴 SHA-256으로 확인한다.
+func (s *Server) handleBuildLogHelper(w http.ResponseWriter, r *http.Request) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
+		writeError(w, http.StatusUnauthorized, "invalid_log_token", "log token is missing")
+		return
+	}
+	valid := false
+	if len(s.BuildLogHelper) > 0 {
+		var err error
+		if valid, err = s.store.BuildLogTokenValid(r.Context(), token); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	if !valid {
+		writeError(w, http.StatusNotFound, "not_found", "no build log helper for this token")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, "liftoff-buildlog", time.Time{}, bytes.NewReader(s.BuildLogHelper))
 }
 
 type logChunkResponse struct {

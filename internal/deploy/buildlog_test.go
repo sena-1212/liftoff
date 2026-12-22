@@ -214,28 +214,3 @@ func TestLogStreamPrivateKeyBeginAtLineSplit(t *testing.T) {
 		}
 	}
 }
-
-// SafeOutput은 빌더가 보낸 출력 끝부분을 실패 이유에 보일 수 있게 가린다. 보장할 수 없으면 보이지 않는다.
-func TestSafeOutput(t *testing.T) {
-	body := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n", 10)
-	for _, tc := range []struct {
-		name, tail string
-		truncated  bool
-		want       string
-		ok         bool
-	}{
-		{"whole output", "step 1\ntoken=abc failed\n", false, "step 1\n[redacted] failed", true},
-		{"partial first line", "en=abcdef\nERROR: boom", true, "ERROR: boom", true},
-		{"end without begin", "QIBADAN\n" + body + "-----END PRIVATE KEY----- after\nERROR: boom", true, "[redacted] after\nERROR: boom", true},
-		{"begin in the tail", "x\nkey:\n-----BEGIN PRIVATE KEY-----\n" + body, true, "key:\n[redacted]", true},
-		{"key body without markers", "x\n" + body, true, "", false},
-		{"one line only", "abcdef", true, "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := deploy.SafeOutput(tc.tail, tc.truncated)
-			if got != tc.want || ok != tc.ok {
-				t.Fatalf("SafeOutput = %q, %v; want %q, %v", got, ok, tc.want, tc.ok)
-			}
-		})
-	}
-}

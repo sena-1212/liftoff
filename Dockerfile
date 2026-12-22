@@ -28,6 +28,13 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w" -o /out/liftoff-server ./cmd/liftoff-server
 
+# CodeBuild 안에서 빌드 스크립트가 받아 쓰는 빌드 로그 처리기다. 서버가 GET /build/v1/helper로 내준다. CodeBuild 이미지
+# (amazonlinux-x86_64-standard)에 맞춰 서버 이미지의 플랫폼과 상관없이 linux/amd64로 만든다.
+FROM source AS build-buildlog
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -trimpath -ldflags="-s -w" -o /out/liftoff-buildlog ./cmd/liftoff-buildlog
+
 FROM source AS build-agent
 ARG TARGETOS TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/go-build \
@@ -39,6 +46,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # 셸이 없어 HEALTHCHECK를 두지 않는다. 상태 점검은 오케스트레이터(로드 밸런서·kamal-proxy 등)가 HTTP로 한다.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS server
 COPY --from=build-server /out/liftoff-server /usr/local/bin/liftoff-server
+COPY --from=build-buildlog /out/liftoff-buildlog /usr/local/lib/liftoff/liftoff-buildlog
 USER 65532:65532
 # 서버의 기본 주소는 127.0.0.1:8080이라 컨테이너 밖에서 닿지 않는다. 실행할 때 LIFTOFF_LISTEN_ADDR=:8080을 준다.
 EXPOSE 8080

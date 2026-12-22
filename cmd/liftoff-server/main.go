@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -179,6 +180,7 @@ func run(logger *slog.Logger) error {
 	if builder != nil {
 		runner.Builder = builder
 		runner.Images = builder
+		apiServer.BuildLogHelper = builder.LogHelper()
 	}
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
 	ln, err := listen(listenAddr, os.Getenv("LIFTOFF_LISTEN_ADDR_FILE"))
@@ -217,6 +219,9 @@ func run(logger *slog.Logger) error {
 	return srv.Shutdown(shutdownCtx)
 }
 
+// defaultLogHelper는 서버 이미지(Dockerfile)에서 빌드 로그 처리기의 경로다.
+const defaultLogHelper = "/usr/local/lib/liftoff/liftoff-buildlog"
+
 func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error) {
 	switch os.Getenv("LIFTOFF_BUILDER") {
 	case "":
@@ -226,8 +231,17 @@ func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error
 		if err != nil {
 			return nil, err
 		}
+		var helper []byte
+		if os.Getenv("LIFTOFF_PUBLIC_URL") != "" {
+			// 서버 이미지에 든 빌드 로그 처리기다. 없으면(로컬 실행 등) CodeBuild는 로그 없이 빌드한다.
+			path := cmp.Or(os.Getenv("LIFTOFF_BUILD_LOG_HELPER"), defaultLogHelper)
+			if helper, err = os.ReadFile(path); err != nil { // #nosec G304 G703 -- 운영팀이 지정한 경로나 이미지의 고정 경로다.
+				log.Warn("CodeBuild builds run without logs; could not read the build log helper", "path", path, "error", err)
+			}
+		}
 		return awsbuild.New(ctx, os.Getenv("AWS_REGION"), os.Getenv("LIFTOFF_AWS_BUILD_PROJECT"),
-			os.Getenv("LIFTOFF_AWS_APP_REGISTRY"), timeout, log, awsbuild.WithPublicURL(os.Getenv("LIFTOFF_PUBLIC_URL")))
+			os.Getenv("LIFTOFF_AWS_APP_REGISTRY"), timeout, log, awsbuild.WithPublicURL(os.Getenv("LIFTOFF_PUBLIC_URL")),
+			awsbuild.WithLogHelper(helper))
 	default:
 		return nil, errors.New("LIFTOFF_BUILDER must be empty or aws")
 	}

@@ -3,45 +3,32 @@ set -o pipefail
 export LC_ALL=C
 unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT
 
-# 로그 전송 주소와 토큰은 지역 변수로 옮기고 자식 환경에서 뺀다.
-log_url="${LIFTOFF_LOG_URL:-}"
-log_token="${LIFTOFF_LOG_TOKEN:-}"
-# 로그 가지의 가상 메모리 상한(KiB)이다. 빌더는 넘기지 않고, 시험이 작게 줄일 때만 쓴다.
-log_memory_kb="${LIFTOFF_LOG_MEMORY_KB:-524288}"
-unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_MEMORY_KB
+# 로그 API 주소·토큰·로그 처리기 해시는 지역 변수로 옮기고 자식 환경에서 뺀다.
+log_url="${LIFTOFF_LOG_URL:-}" log_token="${LIFTOFF_LOG_TOKEN:-}" helper_sha="${LIFTOFF_LOG_HELPER_SHA256:-}"
+unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_HELPER_SHA256
+logs_wanted="" log_dir="" helper="" log_stage=source
 
 work=$(mktemp -d)
-trap '[[ -z "${sender_pid:-}" ]] || kill "$sender_pid" 2>/dev/null; rm -rf -- "$work"' EXIT
+trap 'rm -rf -- "$work"' EXIT
 
-# main의 지역 배열에 가릴 값을 더한다. 서버의 deploy.Secrets와 같은 꼴(원문, URL 쿼리·경로 인코딩, base64 네 가지)이다.
-# 자식 환경에는 내보내지 않는다. 다음 명령의 로그 가지부터 가린다. LC_ALL=C라 한 글자가 한 바이트다.
-remember_secret() {
-    local value="$1" query="" path="" c hex encoded i
-    (( ${#value} >= 6 )) || return 0
-    for (( i = 0; i < ${#value}; i++ )); do
-        c="${value:i:1}"
-        printf -v hex '%%%02X' "'$c"
-        case "$c" in
-            [A-Za-z0-9._~-]) query+="$c" path+="$c" ;;
-            ' ') query+=+ path+=%20 ;;
-            [\$\&+:=@]) query+="$hex" path+="$c" ;;
-            *) query+="$hex" path+="$hex" ;;
-        esac
-    done
-    secrets+=("$value" "$query" "${query//+/%20}" "$path")
-    encoded=$(printf '%s' "$value" | base64 -w 0) || exit 1
-    secrets+=("$encoded" "${encoded%%=*}")
-    encoded="${encoded//+/-}"
-    encoded="${encoded//\//_}"
-    secrets+=("$encoded" "${encoded%%=*}")
-}
-
-# 로그인 값은 deploy.Secrets.AddBasic처럼 비밀번호와 "사용자:비밀번호"를 가린다.
+# main의 지역 배열에 로그인에 쓴 값만 모은다. 자식 환경에는 내보내지 않는다.
 remember_login() {
-    local user="$1" password="$2"
+    local user="$1" password="$2" value encoded
     (( ${#password} >= 6 )) || return 0
-    remember_secret "$password"
-    remember_secret "$user:$password"
+    secrets+=("$password")
+    for value in "$password" "$user:$password"; do
+        encoded=$(printf '%s' "$value" | base64 -w 0) || exit 1
+        secrets+=("$encoded" "${encoded%%=*}")
+        encoded="${encoded//+/-}"
+        encoded="${encoded//\//_}"
+        secrets+=("$encoded" "${encoded%%=*}")
+    done
+    # 로그 처리기에도 넘긴다. 넘기지 못하면 가리지 못하므로 이 뒤로는 로그를 보내지 않는다(끝 표시도 보내지 않아 받지
+    # 못한 부분이 있다고 보인다).
+    if [[ -n "$helper" ]] && ! printf 'basic\0%s\0%s\0' "$user" "$password" >> "$log_dir/secrets"; then
+        helper=""
+        rm -f -- "$log_dir/helper"
+    fi
 }
 
 # 원문에서 겹치는 값도 끝까지 가린다.
@@ -75,33 +62,37 @@ fail() {
     export LIFTOFF_RESULT LIFTOFF_FAILURE
 }
 
-# 실패 이유에 남길 출력이다. 앞이 잘렸으면 ...를 붙인다. run이 2001바이트까지 남겨 잘렸는지 알 수 있다.
-# 잘린 자리의 깨진 UTF-8은 서버가 지운다.
+# 로그를 켠 빌드의 실패 출력이다. 로그 처리기가 끝까지 읽었으면 처리기가 가린 요약이고, 아니면(처리기를 받지 못함,
+# 도중에 끝남) 출력을 남기지 않는다. 가리기 전 출력은 빌더 밖(CodeBuild 기록 포함)으로 나가지 않는다.
+helper_output() {
+    if [[ -s "$work/result" ]]; then
+        printf ': %s' "$(tail -n +2 "$work/result")"
+    fi
+}
+
+# 실패 이유에 남길 출력(": <출력>")이다. 로그를 끈 빌드는 로그인 값을 가린 끝부분이다. 앞이 잘렸으면 ...를 붙인다.
+# run이 2001바이트까지 남겨 잘렸는지 알 수 있다. 잘린 자리의 깨진 UTF-8은 서버가 지운다.
 failure_output() {
     local text
+    if [[ -n "$logs_wanted" ]]; then
+        helper_output
+        return 0
+    fi
     text=$(tail -c 2000 "$work/output")
     text=$(redact_output "$text")
     text="${text#"${text%%[![:space:]]*}"}"
     text="${text%"${text##*[![:space:]]}"}"
     if [[ -z "$text" ]]; then
-        printf '(no output)'
+        printf ': (no output)'
     elif (( $(wc -c < "$work/output") > 2000 )); then
-        printf '...%s' "$text"
+        printf ': ...%s' "$text"
     else
-        printf '%s' "$text"
+        printf ': %s' "$text"
     fi
 }
 
-# 로그 가지: 원문을 빌더가 아는 비밀값(긴 것부터)으로 가려 스풀에 줄로 덧붙인다(build_log.sh). 형식 규칙·여러 줄 개인
-# 키·64KiB 나누기는 서버가 deploy.LogStream으로 한 번에 한다. awk가 한 줄을 통째로 들고 있으므로 가상 메모리를 제한한다.
-# 넘거나 스풀에 쓰지 못하면 이 가지만 끝난다.
-log_branch() (
-    ulimit -v "$log_memory_kb" 2>/dev/null
-    log_writer "$1" "$work/secrets"
-)
-
-# 빌드 원문은 작업 출력(CloudWatch)으로 보내지 않는다. 분류용 원문 끝부분과 로그 가지로만 나눈다. 로그 가지가 멈추거나
-# 실패해도 tee가 계속 읽으므로 명령의 결과는 그대로다.
+# 빌드 원문은 작업 출력(CloudWatch)으로 보내지 않는다. 로그를 켰으면 tee로 로그 처리기에도 넘긴다. 처리기가 멈추거나
+# 죽어도 tee가 계속 읽으므로 명령의 결과는 그대로다. 종료값은 명령의 것(PIPESTATUS[0])을 쓴다.
 run() {
     local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
     local timeout_code="" failure_code="" logfd="" logpid="" sink=/dev/null
@@ -111,20 +102,21 @@ run() {
         failure_code=build_failed
     fi
     shift 3
-    if [[ -n "$log_url" ]]; then
-        local value
-        (umask 077 && for value in "${secrets[@]}"; do
-            [[ -z "$value" ]] || printf '%s %s\n' "${#value}" "$value"
-        done | sort -rn | cut -d ' ' -f 2- > "$work/secrets")
-        exec {logfd}> >(log_branch "$what")
+    rm -f -- "$work/result"
+    if [[ -n "$helper" ]]; then
+        exec {logfd}> >(exec "$helper" pipe --dir "$log_dir" --stage "$log_stage" --what "$what" --result "$work/result" > /dev/null 2>&1)
         logpid=$! sink=/dev/fd/$logfd
+    else
+        exec {logfd}> /dev/null
     fi
-    timeout --kill-after=5s "$limit" "$@" 2>&1 | tee --output-error=warn "$sink" | tail -c 2001 > "$work/output" &&
+    # 명령에는 처리기로 가는 fd를 넘기지 않는다. 명령이 남긴 프로세스가 쥐고 있어도 처리기가 입력 끝을 본다.
+    timeout --kill-after=5s "$limit" "$@" {logfd}>&- 2>&1 | tee --output-error=warn "$sink" 2>/dev/null | tail -c 2001 > "$work/output" &&
         statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
-    if [[ -n "$logpid" ]]; then
-        exec {logfd}>&-
-        # 이 명령의 남은 출력은 로그에 없다. 전송기가 번호를 하나 건너뛰어 서버가 받지 못한 부분이 있다고 알게 한다.
-        wait "$logpid" || { : > "$log_dir/gap"; } 2>/dev/null || true
+    exec {logfd}>&-
+    # 처리기가 끝까지 읽지 못했으면 이 명령의 남은 출력은 로그에 없다. 다음 번호를 건너뛰어 서버가 알게 한다.
+    if [[ -n "$logpid" ]] && ! wait "$logpid"; then
+        rm -f -- "$work/result"
+        : > "$log_dir/gap" 2>/dev/null || true
     fi
     status="${statuses[0]}"
     if [[ "$status" == 0 ]]; then
@@ -141,7 +133,11 @@ run() {
     if [[ "$status" == 124 ]] || { [[ "$status" == 137 ]] && (( elapsed >= limit_us )); }; then
         fail "$what timed out after $duration" "$timeout_code"
     else
-        fail "$what failed: $(failure_output)" "$failure_code"
+        # 로그 처리기가 원문으로 분류했으면 그 코드를 쓴다(비어 있으면 Docker·빌드 머신 문제).
+        if [[ -n "$failure_code" && -s "$work/result" ]]; then
+            failure_code=$(head -n 1 "$work/result")
+        fi
+        fail "$what failed$(failure_output)" "$failure_code"
     fi
     return 1
 }
@@ -261,38 +257,7 @@ ecr_login() {
         "${docker_ecr[@]}" login --username AWS --password-stdin "$LIFTOFF_REGISTRY_HOST" >/dev/null 2>&1
 }
 
-# 단계가 바뀐 자리(다음 세그먼트 번호)를 적는다. 쓰지 못해도 빌드는 계속한다.
-set_stage() {
-    [[ -n "$log_url" ]] || return 0
-    printf '%s %s\n' "$(cat "$log_dir/next" 2>/dev/null || echo 0)" "$1" >> "$log_dir/stages" 2>/dev/null || true
-}
-
-# 로그를 켜면 로그 폴더를 만들고 배경 전송기를 띄운다. 로그 폴더는 post_build(finish_logs.sh)가 지운다.
-start_logs() {
-    if [[ -z "$log_url" || -z "$log_token" ]] || ! log_dir=$(mktemp -d) ||
-        ! (umask 077 && mkdir "$log_dir/spool" && printf '%s' "$log_url" > "$log_dir/url" &&
-            printf 'Authorization: Bearer %s\n' "$log_token" > "$log_dir/header" && printf '0 0 1 source 0\n' > "$log_dir/state" &&
-            printf '%s\n' "$log_dir" > "${TMPDIR:-/tmp}/liftoff-build-log"); then
-        log_url=
-        return 0
-    fi
-    (set +e; while :; do log_send; sleep 2; done) > /dev/null 2>&1 &
-    sender_pid=$!
-}
-
-# build 단계가 끝나면 배경 전송기를 멈춘다. 남은 줄과 끝 표시는 post_build가 저장된 위치부터 보내므로, 그 대기는 build
-# 단계의 시간(빌드 사용량)에 들지 않는다.
-stop_logs() {
-    [[ -n "${sender_pid:-}" ]] || return 0
-    kill "$sender_pid" 2>/dev/null || true
-    wait "$sender_pid" 2>/dev/null || true
-    sender_pid=
-}
-
 main() {
-    # 로그에서 가릴 값이다. 로그인할 때 그 값을 더하고, 로그 토큰은 처음부터 넣는다.
-    local -a secrets=()
-    [[ -z "$log_token" ]] || remember_secret "$log_token"
     # DOCKER-USER를 실제로 거칠 때만 내부 빌드를 허용한다.
     if ! iptables -w 5 -C FORWARD -j DOCKER-USER ||
        ! iptables -w 5 -I DOCKER-USER -d 169.254.169.254 -j DROP ||
@@ -305,9 +270,8 @@ main() {
     fi
 
     credential_access -I || return 0
-    set_stage source
     fetch_source || return 0
-    set_stage build
+    log_stage=build
     for path in Dockerfile .dockerignore Dockerfile.dockerignore; do
         check_link "$path" || return 0
     done
@@ -322,6 +286,7 @@ main() {
     local -a docker_hub=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/hub" DOCKER_BUILDKIT=1
         BUILDX_GIT_INFO=false docker)
     local -a docker_ecr=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/ecr" docker)
+    local -a secrets=()
     local hub_error
     if ! retry_login hub_login; then
         fail "$hub_error"
@@ -346,6 +311,26 @@ main() {
     run 600s 10m0s "docker push" "${docker_ecr[@]}" push "$LIFTOFF_IMAGE" || return 0
     export LIFTOFF_RESULT=succeeded
 }
+
+# 로그 처리기를 받는다. 일시적 오류는 curl이 다시 시도하고, 기다림은 모두 합쳐 약 1분으로 묶는다.
+download_helper() {
+    curl --fail --silent --connect-timeout 5 --max-time 15 --retry 3 --retry-max-time 45 \
+        -H @"$log_dir/header" -o "$log_dir/helper" "$log_url/helper" > /dev/null 2>&1
+}
+
+# 로그를 켠 빌드는 서버에서 로그 처리기(cmd/liftoff-buildlog)를 받아 SHA-256을 확인한다. 받지 못하거나 다르면 로그
+# 없이 빌드하고, 실패 이유에는 출력을 남기지 않는다(helper_output). 로그 폴더는 post_build(finish_logs.sh)가 지운다.
+start_logs() {
+    local sum
+    [[ -n "$log_url" && -n "$log_token" && -n "$helper_sha" ]] || return 0
+    logs_wanted=1
+    log_dir=$(mktemp -d) && printf '%s\n' "$log_dir" > "${TMPDIR:-/tmp}/liftoff-build-log" &&
+        (umask 077 && printf '%s' "$log_url" > "$log_dir/url" && printf '%s' "$log_token" > "$log_dir/token" &&
+            printf 'Authorization: Bearer %s\n' "$log_token" > "$log_dir/header" && : > "$log_dir/secrets" &&
+            { [[ -z "${LIFTOFF_REGISTRY_HOST:-}" ]] || printf 'registry\0%s\0' "$LIFTOFF_REGISTRY_HOST" >> "$log_dir/secrets"; }) &&
+        download_helper && sum=$(sha256sum "$log_dir/helper") && [[ "${sum%% *}" == "$helper_sha" ]] && chmod 700 "$log_dir/helper" ||
+        { [[ -z "$log_dir" ]] || rm -f -- "$log_dir/helper"; return 0; }
+    helper=$log_dir/helper
+}
 start_logs
 main
-stop_logs

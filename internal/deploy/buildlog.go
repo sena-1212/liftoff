@@ -422,37 +422,3 @@ func BuildFailure(raw, summary string) *Failure {
 	}
 	return f
 }
-
-// SafeOutput은 외부 빌더가 보낸 출력 끝부분(빌더가 아는 비밀값만 가린 원문)을 실패 이유에 보일 수 있게 가린다.
-// 앞이 잘렸으면(truncated) 잘린 첫 줄을 버리고, 시작 표시가 잘려 나간 개인 키는 끝 표시까지 버린 뒤 Redact로 가린다.
-// 앞이 잘린 출력에 시작 표시 없이 키 본문 같은 줄이 있으면 가렸다고 보장할 수 없어 false를 돌려준다.
-func SafeOutput(tail string, truncated bool) (string, bool) {
-	text := strings.ReplaceAll(strings.ToValidUTF8(tail, ""), "\x00", "")
-	if truncated {
-		i := strings.IndexAny(text, "\r\n")
-		if i < 0 {
-			return "", false
-		}
-		text = text[i+1:]
-	}
-	if end := keyEnd.FindStringIndex(text); end != nil {
-		if begin := keyBegin.FindStringIndex(text); begin == nil || begin[0] > end[0] {
-			text = "[redacted]" + text[end[1]:]
-		}
-	}
-	if truncated && keyBegin.FindStringIndex(text) == nil && hasKeyBody(text) {
-		return "", false
-	}
-	return strings.TrimSpace(Redact(text)), true
-}
-
-// hasKeyBody는 PEM 본문처럼 base64 글자만으로 된 40바이트 이상의 줄이 있는지다.
-func hasKeyBody(text string) bool {
-	for line := range strings.Lines(text) {
-		line = strings.TrimRight(line, "\r\n")
-		if len(line) >= 40 && strings.Trim(line, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") == "" {
-			return true
-		}
-	}
-	return false
-}

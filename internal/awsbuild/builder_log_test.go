@@ -18,7 +18,15 @@ import (
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
-const testLogURL = "https://liftoff.example.com/build/v1/logs"
+const (
+	testPublicURL = "https://liftoff.example.com"
+	testLogURL    = testPublicURL + "/build/v1"
+)
+
+// testHelper는 서버 이미지의 로그 처리기 대신 쓰는 파일과 그 SHA-256이다(printf 'helper binary' | sha256sum).
+var testHelper = []byte("helper binary")
+
+const testHelperSHA = "28f3b5a6288d4af6cab5a22397b674200dcd83833247d874ce1928358dcb2d13"
 
 // logTracker는 빌드 로그 토큰을 주는 추적기다. 부를 때마다 새 토큰을 준다.
 type logTracker struct {
@@ -36,7 +44,19 @@ func (l *logTracker) LogToken(context.Context) (string, error) {
 	return "log-token-" + strings.Repeat("x", l.issued), nil
 }
 
-// 로그 토큰은 시도마다 한 번 받고, 대기열에서 만료돼 다시 시작해도 같은 토큰으로 이어 보낸다.
+// withOptions는 New가 받는 선택 설정을 시험용 빌더에 적용한다.
+func withOptions(t *testing.T, b *Builder, opts ...Option) *Builder {
+	t.Helper()
+	for _, opt := range opts {
+		if err := opt(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b
+}
+
+// 로그 토큰은 시도마다 한 번 받고, 대기열에서 만료돼 다시 시작해도 같은 토큰으로 이어 보낸다. 빌드에는 로그 API 주소와
+// 서버가 내줄 로그 처리기의 SHA-256을 함께 넘긴다.
 func TestBuildPassesLogToken(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var inputs []*codebuild.StartBuildInput
@@ -64,8 +84,7 @@ func TestBuildPassesLogToken(t *testing.T) {
 				}}, nil
 			},
 		}
-		b := testBuilder(builds, fakeImages{})
-		b.logURL = testLogURL
+		b := withOptions(t, testBuilder(builds, fakeImages{}), WithPublicURL(testPublicURL), WithLogHelper(testHelper))
 		_, err := b.BuildTracked(t.Context(), testRequest, &logTracker{})
 		var f *deploy.Failure
 		if !errors.As(err, &f) || f.Code != deploy.BuildFailed {
@@ -76,26 +95,33 @@ func TestBuildPassesLogToken(t *testing.T) {
 		}
 		token := envValue(inputs[0], "LIFTOFF_LOG_TOKEN")
 		for i, in := range inputs {
-			if envValue(in, "LIFTOFF_LOG_URL") != testLogURL || token == "" || envValue(in, "LIFTOFF_LOG_TOKEN") != token {
-				t.Fatalf("build %d log settings = %q %q, want %q and the same token", i, envValue(in, "LIFTOFF_LOG_URL"), envValue(in, "LIFTOFF_LOG_TOKEN"), testLogURL)
+			if envValue(in, "LIFTOFF_LOG_URL") != testLogURL || token == "" || envValue(in, "LIFTOFF_LOG_TOKEN") != token ||
+				envValue(in, "LIFTOFF_LOG_HELPER_SHA256") != testHelperSHA {
+				t.Fatalf("build %d log settings = %q %q %q, want %q, the same token and %q", i, envValue(in, "LIFTOFF_LOG_URL"),
+					envValue(in, "LIFTOFF_LOG_TOKEN"), envValue(in, "LIFTOFF_LOG_HELPER_SHA256"), testLogURL, testHelperSHA)
 			}
 		}
 		if strings.Contains(f.Reason, token) || (f.Detail != nil && strings.Contains(f.Detail.Output, token)) {
 			t.Fatalf("failure exposes the log token: %+v", f)
 		}
+		// 서버는 빌드에 넘긴 SHA-256의 파일을 내준다.
+		if string(b.LogHelper()) != string(testHelper) {
+			t.Fatalf("served helper = %q", b.LogHelper())
+		}
 	})
 }
 
-// 로그를 켜지 않았거나 토큰을 받지 못하면 로그 없이 빌드한다.
+// 로그를 켜지 않았거나, 로그 처리기가 없거나, 토큰을 받지 못하면 로그 없이 빌드한다.
 func TestBuildWithoutLogToken(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		logURL  string
+		opts    []Option
 		tracker deploy.BuildTracker
 	}{
-		{"no public URL", "", &logTracker{}},
-		{"token unavailable", testLogURL, &logTracker{err: errors.New("database unavailable")}},
-		{"tracker without logs", testLogURL, &slowReservation{}},
+		{"no public URL", []Option{WithLogHelper(testHelper)}, &logTracker{}},
+		{"no log helper", []Option{WithPublicURL(testPublicURL), WithLogHelper(nil)}, &logTracker{}},
+		{"token unavailable", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &logTracker{err: errors.New("database unavailable")}},
+		{"tracker without logs", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &slowReservation{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -110,13 +136,12 @@ func TestBuildWithoutLogToken(t *testing.T) {
 				img := fakeImages{list: func(*ecr.DescribeImagesInput) (*ecr.DescribeImagesOutput, error) {
 					return &ecr.DescribeImagesOutput{ImageDetails: []et.ImageDetail{{ImageDigest: aws.String(testDigest)}}}, nil
 				}}
-				b := testBuilder(builds, img)
-				b.logURL = tc.logURL
+				b := withOptions(t, testBuilder(builds, img), tc.opts...)
 				got, err := b.BuildTracked(t.Context(), testRequest, tc.tracker)
 				if err != nil || got.CommitSHA != testSHA {
 					t.Fatalf("BuildTracked = %+v, %v", got, err)
 				}
-				for _, name := range []string{"LIFTOFF_LOG_URL", "LIFTOFF_LOG_TOKEN"} {
+				for _, name := range []string{"LIFTOFF_LOG_URL", "LIFTOFF_LOG_TOKEN", "LIFTOFF_LOG_HELPER_SHA256"} {
 					for _, v := range input.EnvironmentVariablesOverride {
 						if aws.ToString(v.Name) == name {
 							t.Fatalf("build was given %s without a log token", name)
@@ -128,104 +153,87 @@ func TestBuildWithoutLogToken(t *testing.T) {
 	}
 }
 
+// 공개 주소는 경로 없는 https 주소만 받는다.
 func TestWithPublicURL(t *testing.T) {
-	for value, want := range map[string]string{
-		"":                             "",
-		"https://liftoff.example.com":  testLogURL,
-		"https://liftoff.example.com/": testLogURL,
-	} {
-		b := &Builder{}
-		if err := WithPublicURL(value)(b); err != nil || b.logURL != want {
-			t.Fatalf("WithPublicURL(%q) = %q, %v; want %q", value, b.logURL, err, want)
-		}
-	}
 	for _, value := range []string{"http://liftoff.example.com", "https://liftoff.example.com/app", "https://liftoff.example.com?x=1",
 		"liftoff.example.com", "https://user@liftoff.example.com", "https://"} {
 		if err := WithPublicURL(value)(&Builder{}); err == nil {
 			t.Fatalf("WithPublicURL(%q) accepted an address that is not https without a path", value)
 		}
 	}
-}
-
-// readerTracker는 저장한 로그의 끝부분도 주는 추적기다.
-type readerTracker struct {
-	logTracker
-	tail string
-	ok   bool
-	head string
-}
-
-func (r *readerTracker) LogTail(_ context.Context, head string) (string, bool, error) {
-	r.head = head
-	return r.tail, r.ok, nil
-}
-
-// failedBuild는 빌드 스크립트가 reason과 code로 실패한 CodeBuild 빌드를 돌려준다.
-func failedBuild(code, reason string) fakeBuilds {
-	return fakeBuilds{
-		start: func(context.Context, *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
-			return accepted("built"), nil
-		},
-		poll: func(context.Context, string) (cb.Build, error) {
-			return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
-				{Name: aws.String("LIFTOFF_COMMIT"), Value: aws.String(testSHA)},
-				{Name: aws.String("LIFTOFF_RESULT"), Value: aws.String("failed")},
-				{Name: aws.String("LIFTOFF_FAILURE_CODE"), Value: aws.String(code)},
-				{Name: aws.String("LIFTOFF_FAILURE"), Value: aws.String(base64.StdEncoding.EncodeToString([]byte(reason)))},
-			}}, nil
-		},
+	for _, value := range []string{"", testPublicURL, testPublicURL + "/"} {
+		if err := WithPublicURL(value)(&Builder{}); err != nil {
+			t.Fatalf("WithPublicURL(%q) = %v", value, err)
+		}
 	}
 }
 
-// 실패 요약은 끝까지 받은 로그가 있으면 서버가 가린 로그의 끝부분이고, 없으면 빌더가 보낸 끝부분을 서버가 가린 것이다.
-// 가렸다고 보장할 수 없으면 출력 없이 실패 이유만 보인다. 분류는 언제나 빌더가 보낸 원문으로 한다.
-func TestBuildFailureSummary(t *testing.T) {
-	const exit = "ERROR: process \"/bin/sh -c make\" did not complete successfully: exit code: 2"
-	body := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n", 10)
+// scriptFailure는 빌드 스크립트가 reason과 code로 실패한 CodeBuild 빌드다.
+func scriptFailure(code, reason string) cb.Build {
+	return cb.Build{BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
+		{Name: aws.String("LIFTOFF_RESULT"), Value: aws.String("failed")},
+		{Name: aws.String("LIFTOFF_FAILURE_CODE"), Value: aws.String(code)},
+		{Name: aws.String("LIFTOFF_FAILURE"), Value: aws.String(base64.StdEncoding.EncodeToString([]byte(reason)))},
+	}}
+}
+
+// 로그를 켠 빌드의 실패: 로그 처리기가 원문으로 분류해 코드를 정하고 가린 요약을 보낸다. 서버는 요약을 다시 가린다.
+// 처리기를 받지 못한 빌드는 출력 없이 실패 이유만 보낸다.
+func TestBuildFailureFromLogHelper(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		reason   string
-		tracker  deploy.BuildTracker
-		code     deploy.ReasonCode
-		want     string
-		wantHead string
+		name, code, reason string
+		wantCode           deploy.ReasonCode
+		wantReason, output string
 	}{
-		{"stored log", "docker build failed: ...en=hunter22\n" + exit, &readerTracker{tail: "step [redacted]\n" + exit, ok: true},
-			deploy.BuildFailed, "step [redacted]\n" + exit, "==> docker build"},
-		{"stored log not complete", "docker build failed: ...en=hunter22\nstep token=abcdef\n" + exit, &readerTracker{},
-			deploy.BuildFailed, "...step [redacted]\n" + exit, "==> docker build"},
-		{"key end without begin", "docker build failed: ...QIBAD\n" + body + "-----END PRIVATE KEY-----\n" + exit, nil,
-			deploy.BuildFailed, "...[redacted]\n" + exit, ""},
-		{"key body without markers", "docker build failed: ...QIBAD\n" + body, nil, deploy.BuildFailed, "", ""},
-		{"platform problem behind a format rule", "docker build failed: token=connection refused", nil, "", "[redacted] refused", ""},
+		{"user failure", "build_failed", "docker build failed: step [redacted]\nERROR: exit code: 2", deploy.BuildFailed,
+			"docker build failed: step [redacted]\nERROR: exit code: 2", "step [redacted]\nERROR: exit code: 2"},
+		{"platform problem behind a format rule", "", "docker build failed: [redacted] refused", "", "docker build failed: [redacted] refused", ""},
+		{"summary redacted again", "build_failed", "docker build failed: step token=abcdef", deploy.BuildFailed,
+			"docker build failed: step [redacted]", "step [redacted]"},
+		{"no log helper", "build_failed", "docker build failed", deploy.BuildFailed, "docker build failed", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				b := testBuilder(failedBuild("build_failed", tc.reason), fakeImages{})
-				tracker := tc.tracker
-				if tracker == nil {
-					tracker = &logTracker{}
-				}
-				_, err := b.BuildTracked(t.Context(), testRequest, tracker)
-				var f *deploy.Failure
-				if !errors.As(err, &f) || f.Code != tc.code {
-					t.Fatalf("error = %v, want code %q", err, tc.code)
-				}
-				wantReason := "docker build failed"
-				if tc.want != "" {
-					wantReason += ": " + tc.want
-				}
-				output := ""
-				if f.Detail != nil {
-					output = f.Detail.Output
-				}
-				if f.Reason != wantReason || (tc.code == deploy.BuildFailed && output != tc.want) {
-					t.Fatalf("reason %q, output %q; want %q", f.Reason, output, tc.want)
-				}
-				if r, ok := tc.tracker.(*readerTracker); ok && r.head != tc.wantHead {
-					t.Fatalf("read the log after %q", r.head)
-				}
-			})
+			_, err := testBuilder(fakeBuilds{}, fakeImages{}).readResult(scriptFailure(tc.code, tc.reason), testRequest)
+			var f *deploy.Failure
+			if !errors.As(err, &f) || f.Code != tc.wantCode || f.Reason != tc.wantReason {
+				t.Fatalf("failure = %+v, want code %q reason %q", f, tc.wantCode, tc.wantReason)
+			}
+			if tc.wantCode == deploy.BuildFailed && (f.Detail == nil || f.Detail.Output != tc.output) {
+				t.Fatalf("detail = %+v, want output %q", f.Detail, tc.output)
+			}
+		})
+	}
+}
+
+// build 단계가 끝난 뒤(post_build에서 로그를 마저 보내는 동안) 멈춘 빌드는 build 단계의 결과로 사용량을 정한다. 결과를
+// 읽지 못하거나 Liftoff 쪽 실패면 면제하고, 사용자 실패면 build 단계까지의 시간을 쓴다.
+func TestBuildStoppedDuringPostBuild(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(s int) *time.Time { v := start.Add(time.Duration(s) * time.Second); return &v }
+	stopped := func(exported cb.Build) cb.Build {
+		exported.Id, exported.BuildComplete, exported.BuildStatus = aws.String("build"), true, cb.StatusTypeStopped
+		exported.StartTime, exported.EndTime = at(0), at(130)
+		exported.Phases = []cb.BuildPhase{
+			{PhaseType: cb.BuildPhaseTypeBuild, PhaseStatus: cb.StatusTypeSucceeded, StartTime: at(2), EndTime: at(120)},
+			{PhaseType: cb.BuildPhaseTypePostBuild, PhaseStatus: cb.StatusTypeStopped, StartTime: at(120), EndTime: at(130)},
+		}
+		return exported
+	}
+	for _, tc := range []struct {
+		name   string
+		build  cb.Build
+		waived bool
+	}{
+		{"platform failure", stopped(scriptFailure("", "docker build failed: Cannot connect to the Docker daemon")), true},
+		{"no result", stopped(cb.Build{}), true},
+		{"user failure", stopped(scriptFailure("build_failed", "docker build failed: ERROR: exit code: 2")), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := testBuilder(fakeBuilds{poll: func(context.Context, string) (cb.Build, error) { return tc.build, nil }}, fakeImages{})
+			done, timing, err := b.BuildFinished(t.Context(), "build")
+			if err != nil || !done || timing.Waived != tc.waived || !timing.FinishedAt.Equal(*at(120)) {
+				t.Fatalf("timing = %+v, %v; want waived %v until the build phase ended", timing, err, tc.waived)
+			}
 		})
 	}
 }
