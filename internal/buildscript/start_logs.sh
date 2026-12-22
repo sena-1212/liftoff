@@ -3,6 +3,8 @@
 # 하나 뜨는 전송 프로세스(serve)를 띄운다. 이 단계는 빌드 사용량 구간 밖이다(buildTiming). 무엇이 실패해도 처리기 없이
 # 빌드하고, 빌드 스크립트는 가리기 전 출력을 남기지 않는다. 이 단계가 실패하면 빌드 서비스가 build 단계를 건너뛰므로 실패로
 # 끝나지 않는다. 로그 폴더는 post_build(finish_logs.sh)가 지운다.
+# 처리기 받기는 모두 합쳐 60초 안이다(넘으면 TERM, 5초 뒤 KILL). 받지 못한 까닭은 로그 폴더의 failure에 남겨 build 단계가
+# 내보낸다(build.sh의 LIFTOFF_LOG_HELPER_FAILURE).
 (
     set +e
     url="${LIFTOFF_LOG_URL:-}" image="${LIFTOFF_LOG_HELPER_IMAGE:-}" sha="${LIFTOFF_LOG_HELPER_SHA256:-}"
@@ -10,9 +12,22 @@
     umask 077
     dir=$(mktemp -d) && printf '%s\n' "$dir" > "${TMPDIR:-/tmp}/liftoff-build-log" || exit 0
 
-    fetch_helper "$image" "$dir/helper.new" &&
-        sum=$(sha256sum "$dir/helper.new") && [[ "${sum%% *}" == "$sha" ]] &&
-        chmod 700 "$dir/helper.new" && mv -- "$dir/helper.new" "$dir/helper" || { rm -f -- "$dir/helper.new"; exit 0; }
+    # timeout은 명령을 새 프로세스 그룹에서 돌려 시간이 지나면 그 안의 프로세스(docker pull 등)를 함께 끝낸다. 셸 함수는 바로
+    # 실행하지 못하므로 함수 정의를 새 bash에 넘긴다. 받는 동안의 임시 파일(로그인 정보 포함)은 fetch 폴더에만 생긴다.
+    mkdir "$dir/fetch" || exit 0
+    timeout --kill-after=5s 60s bash -c "$(declare -f)"$'\n''fetch_helper "$@"' fetch_helper "$image" "$dir/fetch/helper"
+    status=$? failure=""
+    if [[ "$status" == 124 || "$status" == 137 ]]; then
+        failure=fetch_timeout
+    elif [[ "$status" != 0 ]]; then
+        failure=fetch_failed
+    elif ! sum=$(sha256sum "$dir/fetch/helper") || [[ "${sum%% *}" != "$sha" ]]; then
+        failure=hash_mismatch
+    elif ! { chmod 700 "$dir/fetch/helper" && mv -- "$dir/fetch/helper" "$dir/helper"; }; then
+        failure=prepare_failed
+    fi
+    rm -rf -- "$dir/fetch"
+    [[ -z "$failure" ]] || { printf '%s\n' "$failure" > "$dir/failure"; exit 0; }
 
     # 토큰은 표준 입력으로 넘겨 프로세스 목록에 보이지 않게 한다. 토큰이 없으면(서버가 로그를 시작하지 못함) 보내지 않고
     # 가릴 값과 개인 키 상태만 맡는다. 준비되지 않으면 소켓을 지워 빌드 스크립트가 쓰지 않게 한다. 전송 프로세스는 이

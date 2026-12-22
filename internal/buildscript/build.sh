@@ -2,7 +2,7 @@
 set -e
 set -o pipefail
 export LC_ALL=C
-unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF_FAILURE_CLASSIFIED
+unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF_FAILURE_CLASSIFIED LIFTOFF_LOG_HELPER_FAILURE
 
 # 로그 API 주소가 있으면 로그를 켠 빌드다. 처리기(cmd/liftoff-buildlog)는 pre_build(start_logs.sh)가 받아 두고, 빌드마다 하나
 # 뜨는 전송 프로세스(serve)가 소켓으로 가린 줄을 받는다. 처리기를 받지 못했으면 로그 없이 빌드하고, 가리기 전 출력은 남기지
@@ -12,6 +12,11 @@ unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_HELPER_IMAGE LIFTOFF_LOG_HEL
 if [[ -n "$logs_wanted" ]] && log_dir=$(cat -- "${TMPDIR:-/tmp}/liftoff-build-log" 2>/dev/null) && [[ -x "$log_dir/helper" ]]; then
     helper=$log_dir/helper
     [[ ! -S "$log_dir/s" ]] || log_socket=$log_dir/s
+fi
+# 로그를 켰는데 처리기 없이 빌드하면 서버가 알 수 있게 까닭을 내보낸다. pre_build가 남긴 것이 없으면 not_prepared다.
+if [[ -n "$logs_wanted" && -z "$helper" ]]; then
+    LIFTOFF_LOG_HELPER_FAILURE=$(cat -- "${log_dir:-/nonexistent}/failure" 2>/dev/null) || LIFTOFF_LOG_HELPER_FAILURE=not_prepared
+    export LIFTOFF_LOG_HELPER_FAILURE
 fi
 
 # 이 뒤의 명령은 로그를 넘기지 않는다. 소켓 이름을 바꾸면 전송 프로세스는 더 받지 않고 남은 조각을 끝 표시 없이 보낸다
@@ -141,6 +146,7 @@ run_helper() {
         ! { read -r outcome && read -r code && read -r shipped; } < "$work/result" 2>/dev/null; then
         # 처리기가 결과를 내지 못했다(명령을 시작하지 못했거나 처리기가 비정상으로 끝남). 빌더 쪽 문제로 본다(면제).
         stop_logs
+        export LIFTOFF_LOG_HELPER_FAILURE=run_failed
         fail "$what failed"
         return 1
     fi

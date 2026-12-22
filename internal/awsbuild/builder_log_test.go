@@ -1,10 +1,12 @@
 package awsbuild
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -169,7 +171,7 @@ func TestBuildWithoutLogToken(t *testing.T) {
 				wantExported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
 				if tc.intended {
 					wantEnv, wantPhases = []string{"LIFTOFF_LOG_URL=" + testLogURL}, []string{"build", "post_build", "pre_build"}
-					wantExported = append(wantExported, "LIFTOFF_FAILURE_CLASSIFIED")
+					wantExported = append(wantExported, "LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE")
 				}
 				if tc.helper {
 					wantEnv = append(wantEnv, "LIFTOFF_LOG_HELPER_IMAGE="+testHelper.Image, "LIFTOFF_LOG_HELPER_SHA256="+testHelperSHA)
@@ -302,5 +304,51 @@ func TestBuildTimingUsesBuildPhaseInterval(t *testing.T) {
 		{PhaseType: cb.BuildPhaseTypePreBuild}, {PhaseType: cb.BuildPhaseTypeBuild}}
 	if got := buildTiming(build, nil); got.Waived || !got.StartedAt.Equal(*at(30)) || !got.FinishedAt.Equal(*at(160)) {
 		t.Fatalf("timing without phase times = %+v, want the queue time left out", got)
+	}
+}
+
+// 로그를 켠 빌드가 처리기 없이 돌았다고 알리면 서버는 배포 번호와 까닭을 담은 경고를 한 번 남기고, 그렇지 않으면 남기지
+// 않는다. 빌드 결과는 경고와 상관없다.
+func TestBuildWarnsWithoutLogHelper(t *testing.T) {
+	withHelperFailure := func(build cb.Build, reason string) cb.Build {
+		if reason != "" {
+			build.ExportedEnvironmentVariables = append(build.ExportedEnvironmentVariables,
+				cb.ExportedEnvironmentVariable{Name: aws.String("LIFTOFF_LOG_HELPER_FAILURE"), Value: aws.String(reason)})
+		}
+		build.Id = aws.String("build-1")
+		return build
+	}
+	for _, tc := range []struct{ name, exported, want string }{
+		{"helper ran", "", ""},
+		{"fetch timed out", "fetch_timeout", "fetch_timeout"},
+		{"helper died", "run_failed", "run_failed"},
+		{"unexpected value", "secret output", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log bytes.Buffer
+			b := testBuilder(fakeBuilds{}, fakeImages{})
+			b.log = slog.New(slog.NewJSONHandler(&log, nil))
+			if _, err := b.readResult(withHelperFailure(completed(), tc.exported), testRequest); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if strings.Contains(log.String(), "build ran without log helper") {
+					t.Fatalf("unexpected warning: %s", log.String())
+				}
+				return
+			}
+			var record struct {
+				Level, Msg, Reason string
+				DeploymentID       int64  `json:"deployment_id"`
+				BuildID            string `json:"build_id"`
+			}
+			if err := json.Unmarshal(log.Bytes(), &record); err != nil {
+				t.Fatalf("want one record, got %q: %v", log.String(), err)
+			}
+			if record.Level != "WARN" || record.Msg != "build ran without log helper" || record.Reason != tc.want ||
+				record.DeploymentID != testRequest.DeploymentID || record.BuildID != "build-1" {
+				t.Fatalf("record = %+v, want reason %q", record, tc.want)
+			}
+		})
 	}
 }

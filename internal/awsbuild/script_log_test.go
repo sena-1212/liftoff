@@ -175,7 +175,11 @@ type scriptLogRun struct {
 	raw                  string
 	result, code, reason string
 	classified           string
-	dir                  string
+	// helperFailure는 처리기 없이 돈 까닭으로 내보낸 값이다.
+	helperFailure string
+	// preElapsed는 pre_build 명령만 걸린 시간이다.
+	preElapsed time.Duration
+	dir        string
 	// buildElapsed는 build 단계(빌드 사용량에 드는 단계) 명령만, flushElapsed는 post_build 명령만 걸린 시간이다.
 	buildElapsed, flushElapsed time.Duration
 }
@@ -322,11 +326,12 @@ esac
 	writeScriptFile(t, bin, "docker", `#!/usr/bin/env bash
 dir=`+dir+`
 case "$1" in
-login) cat >/dev/null ;;
+login) cat >/dev/null; mkdir -p "$DOCKER_CONFIG" && echo auth > "$DOCKER_CONFIG/config.json" ;;
+rm) echo "$*" >> "$dir/removed" ;;
+"${SCRIPT_TEST_STALL:-none}") echo $$ > "$dir/stalled"; exec sleep 600 >/dev/null 2>&1 ;;
 pull) image=${!#} && [[ "$image" == `+testHelperRepository+`:* && -f "$dir/registry/${image##*:}" ]] ;;
 create) [[ "$2" == `+testHelperRepository+`:* && -f "$dir/registry/${2##*:}" ]] && echo "c${2##*:}" ;;
 cp) [[ "$2" == c*:/liftoff-buildlog ]] && src=${2%%:*} && cp -- "$dir/registry/${src#c}" "$3" ;;
-rm) ;;
 build)
 `+cfg.build+`
 ;;
@@ -354,6 +359,7 @@ esac
 	var preRaw, flushRaw string
 	var flushElapsed time.Duration
 	serve := 0
+	var preElapsed time.Duration
 	if script, ok := phases["pre_build"]; ok {
 		// 전송 프로세스가 빌드 뒤에 남지 않는지 본다. pre_build가 실패했으면 그때 띄운 것을 찾는다(post_build가 로그 폴더
 		// 위치를 지우므로 그 전에 찾은 값을 쓴다).
@@ -362,7 +368,7 @@ esac
 				waitExited(t, pid)
 			}
 		})
-		preRaw, _ = phase(script)
+		preRaw, preElapsed = phase(script)
 		serve = servePID(dir)
 	}
 	if serve != 0 {
@@ -372,6 +378,7 @@ esac
 		cfg.beforeBuild(t, serve)
 	}
 	raw, buildElapsed := phase(phases["build"] + `
+bash -c 'printf "\nHELPER:%s" "${LIFTOFF_LOG_HELPER_FAILURE:-}"'
 bash -c 'printf "\nRESULT:%s:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_FAILURE_CODE:-}" "${LIFTOFF_FAILURE_CLASSIFIED:-}" "${LIFTOFF_FAILURE:-}"'
 `)
 	if script, ok := phases["post_build"]; ok {
@@ -386,7 +393,9 @@ bash -c 'printf "\nRESULT:%s:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_FAILUR
 	if err != nil {
 		t.Fatal(err)
 	}
-	return scriptLogRun{raw: preRaw + raw + flushRaw, result: fields[0], code: fields[1], classified: fields[2], reason: string(reason),
+	_, helperFailure, _ := strings.Cut(raw, "\nHELPER:")
+	helperFailure, _, _ = strings.Cut(helperFailure, "\n")
+	return scriptLogRun{helperFailure: helperFailure, preElapsed: preElapsed, raw: preRaw + raw + flushRaw, result: fields[0], code: fields[1], classified: fields[2], reason: string(reason),
 		dir: dir, buildElapsed: buildElapsed, flushElapsed: flushElapsed}
 }
 
@@ -604,7 +613,9 @@ exit 1`
 			srv := newScriptLogServer(t)
 			cfg := scriptConfig{mode: logsOn, logURL: srv.URL + "/build/v1", build: strings.Replace(build, "%s", ":", 1)}
 			if tc.during {
-				cfg.build = strings.Replace(build, "%s", `kill -`+strconv.Itoa(int(tc.signal))+` "$(cat "$dir/serve-pid")"`, 1)
+				// 앞 단계 로그가 서버에 닿은 뒤에 신호를 보낸다. 기다리지 않으면 부하가 걸릴 때 첫 전송보다 먼저 죽는다.
+				cfg.build = strings.Replace(build, "%s", waitForMarker(t, srv, "==> fetch repository\n")+
+					`kill -`+strconv.Itoa(int(tc.signal))+` "$(cat "$dir/serve-pid")"`, 1)
 			} else {
 				cfg.beforeBuild = func(t *testing.T, serve int) {
 					if serve == 0 {
@@ -890,5 +901,45 @@ func TestBuildScriptSendsBetweenCommands(t *testing.T) {
 	got := runLogScript(t, srv, "exit 0", "SCRIPT_TEST_SSM_WAIT="+release)
 	if waited, _ := os.ReadFile(filepath.Join(got.dir, "ssm-waited")); strings.TrimSpace(string(waited)) != "ok" {
 		t.Fatalf("the log of the last source command did not arrive before the next command (waited = %q)", waited)
+	}
+}
+
+// 처리기 받기가 멈추면 모두 합쳐 60초(강제 종료까지 5초 더)에서 끊고, 받지 못한 것과 똑같이 빌드한다. 멈춘 docker 명령과
+// 로그인 정보, 만든 컨테이너를 남기지 않는다.
+func TestBuildScriptFetchDeadline(t *testing.T) {
+	// docker build 때 받기용 폴더(로그인 정보 포함)가 남았는지 본다.
+	build := `find "$dir" -path '*/fetch*' > "$dir/left"
+echo 'step output'
+exit 1`
+	for _, stall := range []string{"pull", "cp"} {
+		t.Run(stall, func(t *testing.T) {
+			t.Parallel()
+			srv := newScriptLogServer(t)
+			got := runScript(t, scriptConfig{mode: logsOn, logURL: srv.URL + "/build/v1", build: build,
+				env: []string{"SCRIPT_TEST_STALL=" + stall}})
+			if got.preElapsed > 75*time.Second {
+				t.Fatalf("pre_build took %s, want the fetch cut off after 60 seconds", got.preElapsed)
+			}
+			if got.result != "failed" || got.code != "" || got.reason != "docker build failed" || got.helperFailure != "fetch_timeout" {
+				t.Fatalf("result = %q %q %q, helper failure %q; want the same as a build without the helper",
+					got.result, got.code, got.reason, got.helperFailure)
+			}
+			if strings.Contains(got.raw, "step output") || srv.posts() != 0 {
+				t.Fatalf("output leaked or logs were sent:\n%s", got.raw)
+			}
+			pid, err := os.ReadFile(filepath.Join(got.dir, "stalled"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stat, err := os.ReadFile("/proc/" + strings.TrimSpace(string(pid)) + "/stat"); err == nil && !strings.Contains(string(stat), ") Z ") {
+				t.Fatalf("docker %s is still running", stall)
+			}
+			if left, err := os.ReadFile(filepath.Join(got.dir, "left")); err != nil || len(left) != 0 {
+				t.Fatalf("fetch files left behind: %q, %v", left, err)
+			}
+			if removed, _ := os.ReadFile(filepath.Join(got.dir, "removed")); (stall == "cp") != strings.Contains(string(removed), "rm --force c") {
+				t.Fatalf("removed containers %q", removed)
+			}
+		})
 	}
 }

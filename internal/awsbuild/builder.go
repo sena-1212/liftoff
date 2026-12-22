@@ -168,7 +168,7 @@ func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*
 	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
 	phases := map[string]any{"build": map[string]any{"commands": []string{buildScript}}}
 	if b.logURL != "" {
-		exported = append(exported, "LIFTOFF_FAILURE_CLASSIFIED")
+		exported = append(exported, "LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE")
 		phases["pre_build"] = map[string]any{"commands": []string{startScript}}
 		phases["post_build"] = map[string]any{"commands": []string{finishScript}}
 	}
@@ -378,6 +378,9 @@ func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToke
 	for _, v := range build.ExportedEnvironmentVariables {
 		values[aws.ToString(v.Name)] = aws.ToString(v.Value)
 	}
+	if reason := values["LIFTOFF_LOG_HELPER_FAILURE"]; reason != "" {
+		b.warnWithoutLogHelper(build, req.DeploymentID, reason)
+	}
 	var result deploy.BuildResult
 	if sha := values["LIFTOFF_COMMIT"]; gitref.IsCommitSHA(sha) {
 		result.CommitSHA = sha
@@ -442,6 +445,23 @@ func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToke
 		status = "UNKNOWN"
 	}
 	return result, deploy.Failf("CodeBuild %s: %s", phase, status)
+}
+
+// warnWithoutLogHelper는 로그를 켠 빌드가 로그 처리기 없이(또는 처리기가 도중에 죽어) 돌았음을 알린다. 빌드 결과에는
+// 영향이 없지만 로그가 없고 실패가 면제되므로 운영자가 봐야 한다. BuildFinished는 배포 번호를 모르므로 빌드에 넘긴
+// 환경 변수에서 읽는다.
+func (b *Builder) warnWithoutLogHelper(build cb.Build, deploymentID int64, reason string) {
+	if deploymentID == 0 && build.Environment != nil {
+		for _, v := range build.Environment.EnvironmentVariables {
+			if aws.ToString(v.Name) == "LIFTOFF_DEPLOYMENT_ID" {
+				deploymentID, _ = strconv.ParseInt(aws.ToString(v.Value), 10, 64)
+			}
+		}
+	}
+	if !slices.Contains([]string{"fetch_failed", "fetch_timeout", "hash_mismatch", "prepare_failed", "not_prepared", "run_failed"}, reason) {
+		reason = "unknown"
+	}
+	b.log.Warn("build ran without log helper", "deployment_id", deploymentID, "build_id", aws.ToString(build.Id), "reason", reason)
 }
 
 func (b *Builder) StopBuild(ctx context.Context, id string) error {

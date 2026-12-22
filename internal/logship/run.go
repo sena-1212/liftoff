@@ -22,12 +22,9 @@ const (
 	// killAfter는 시간 초과로 TERM을 보낸 뒤 KILL까지 기다리는 시간이다(build.sh의 timeout --kill-after=5s와 같다).
 	// 명령이 끝난 뒤 남은 자식이 출력을 쥐고 있어도 이만큼만 기다린다(로컬 빌더의 WaitDelay와 같다).
 	killAfter = 5 * time.Second
-	// helloTimeout은 전송 프로세스에 붙는 데, doneTimeout은 명령이 끝난 뒤 남은 줄을 넘기는 데 기다리는 상한이다.
-	// 넘으면 이 명령의 로그는 끝까지 넘기지 못한 것으로 보고 빌드 결과는 그대로 낸다.
-	helloTimeout = time.Second
-	doneTimeout  = time.Second
-	// lineSlots는 전송 프로세스로 넘기기 전에 둘 수 있는 줄 수다. 넘치면 줄을 버리고 번호를 건너뛰게 한다.
-	lineSlots = 256
+	// helloTimeout은 명령을 시작하기 전에 전송 프로세스에 붙어 가릴 값을 받는 상한이다. 넘으면 이 명령의 로그는 넘기지 않고
+	// 빌드 결과는 그대로 낸다. 그 뒤로는 전송 프로세스를 기다리지 않는다(줄은 스풀에 쓴다).
+	helloTimeout = requestTimeout
 	// logHeader는 명령 하나의 시작을 알리는 머리 줄의 앞부분이다(로컬 빌더와 같다).
 	logHeader = "==> "
 )
@@ -60,25 +57,25 @@ type RunResult struct {
 	Code deploy.ReasonCode
 	// Summary는 가린 출력의 끝 deploy.LogSummaryBytes다. 가릴 값을 몰랐으면 비어 있다.
 	Summary string
-	// Shipped는 이 명령의 로그를 전송 프로세스가 끝까지 받았다는 뜻이다. false면 빌드 스크립트는 남은 명령의 로그를 넘기지
-	// 않는다.
+	// Shipped는 이 명령의 로그를 끝 표시(개인 키 상태)까지 스풀에 다 썼다는 뜻이다. 전송 프로세스가 멈춰 있어도 그렇다.
+	// false면 빌드 스크립트는 남은 명령의 로그를 넘기지 않는다.
 	Shipped bool
 }
 
-// Run은 명령을 자식으로 실행해 종료값과 시간 초과를 직접 재고, 출력을 가려 전송 프로세스로 넘긴다. 넘기기는 명령을
-// 막지 않는다. 네트워크는 쓰지 않는다. 명령을 시작하지 못하면 오류다.
+// Run은 명령을 자식으로 실행해 종료값과 시간 초과를 직접 재고, 출력을 가려 전송 프로세스의 스풀에 덧붙인다. 명령을
+// 시작한 뒤에는 전송 프로세스를 기다리지 않는다. 네트워크는 쓰지 않는다. 명령을 시작하지 못하면 오류다.
 func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	if len(opts.Args) == 0 || opts.Timeout <= 0 || !opts.Stage.Valid() {
 		return RunResult{}, errors.New("invalid run options")
 	}
-	link := dial(opts.Socket)
-	out := &output{link: link}
+	link := dial(opts.Socket, opts.Stage)
+	out := &output{link: link, stage: opts.Stage}
 	if link != nil {
 		out.stream = deploy.NewLogStream(link.secrets, out.emit)
 		out.stream.SetInKey(link.inKey)
 		// 머리 줄은 요약에 넣지 않으므로 LogStream을 거치지 않는다.
 		out.emit(logHeader + link.secrets.Redact(opts.What))
-		go link.send(opts.Stage)
+		out.spill()
 	}
 
 	cmd := exec.Command(opts.Args[0], opts.Args[1:]...) // #nosec G204 G702 -- 빌드 스크립트가 정한 명령을 셸 없이 실행한다.
@@ -176,42 +173,41 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 		}
 	}
 	if link != nil {
-		out.mu.Lock()
+		// 복사가 끝났으므로(copied) stream을 함께 쓰는 고루틴이 없다.
 		res.Summary = out.stream.Summary() // 남은 미완성 줄도 내보낸다.
-		inKey := out.stream.InKey()
-		out.mu.Unlock()
-		res.Shipped = link.finish(inKey)
+		res.Shipped = link.finish(message{Op: opDone, Stage: opts.Stage, Lines: out.lines, InKey: out.stream.InKey()})
 	}
 	return res, nil
 }
 
-// output은 명령의 표준 출력과 오류를 함께 받는다. exec가 Write를 한 번에 하나씩 부른다.
+// output은 명령의 표준 출력과 오류를 함께 받는다. io.Copy 고루틴 하나만 Write를 부른다.
 type output struct {
 	raw    rawTail
 	link   *link
-	mu     sync.Mutex
+	stage  deploy.LogStage
 	stream *deploy.LogStream
+	lines  []string // 스풀에 아직 쓰지 않은 가린 줄
 }
 
 func (o *output) Write(p []byte) (int, error) {
 	o.raw.add(p)
 	if o.link != nil {
-		o.mu.Lock()
 		_, _ = o.stream.Write(p)
-		o.mu.Unlock()
+		o.spill()
 	}
 	return len(p), nil
 }
 
-// emit은 가린 줄을 넘길 줄에 넣는다. 자리가 없으면 버리고 다음 줄 앞에 번호를 건너뛰게 한다. 기다리지 않는다.
-func (o *output) emit(line string) {
-	l := o.link
-	select {
-	case l.lines <- item{line: line, gap: l.dropped}:
-		l.dropped = false
-	default:
-		l.dropped = true
+// emit은 가린 줄을 모은다.
+func (o *output) emit(line string) { o.lines = append(o.lines, line) }
+
+// spill은 모은 줄을 기록 하나로 스풀에 덧붙인다.
+func (o *output) spill() {
+	if len(o.lines) == 0 {
+		return
 	}
+	o.link.spool.add(message{Op: opLines, Stage: o.stage, Lines: o.lines})
+	o.lines = o.lines[:0]
 }
 
 // rawTail은 원문의 끝 rawTailBytes만 남긴다.
@@ -226,41 +222,34 @@ func (r *rawTail) add(b []byte) {
 
 func (r *rawTail) String() string { return string(r.buf[max(0, len(r.buf)-rawTailBytes):]) }
 
-type item struct {
-	line string
-	// gap은 이 줄 앞에서 줄을 버렸다는 뜻이다.
-	gap bool
-}
-
-// link는 명령 하나 동안 전송 프로세스와 잇는 연결이다.
+// link는 명령 하나 동안 전송 프로세스와 잇는 연결과 스풀이다. 연결은 명령이 끝날 때까지 열어 두어 전송 프로세스가 명령이
+// 끝났거나 죽었음을 안다.
 type link struct {
 	conn    net.Conn
 	secrets deploy.Secrets
 	inKey   bool
-	lines   chan item
-	dropped bool // emit만 쓴다(output.mu 아래)
-	sent    chan bool
+	spool   spoolWriter
 	once    sync.Once
 }
 
-// dial은 전송 프로세스에 붙어 가릴 값과 앞 명령의 개인 키 상태를 받는다. 닿지 않으면 nil이다.
-func dial(socket string) *link {
+// dial은 전송 프로세스에 명령의 단계를 알리고 가릴 값, 앞 명령의 개인 키 상태, 스풀 폴더를 받는다. 닿지 않으면 nil이다.
+func dial(socket string, stage deploy.LogStage) *link {
 	if socket == "" {
 		return nil
 	}
+	deadline := time.Now().Add(helloTimeout)
 	conn, err := net.DialTimeout("unix", socket, helloTimeout)
 	if err != nil {
 		return nil
 	}
-	_ = conn.SetDeadline(time.Now().Add(helloTimeout))
+	_ = conn.SetDeadline(deadline)
 	var hello message
-	if json.NewEncoder(conn).Encode(message{Op: opRun}) != nil || json.NewDecoder(conn).Decode(&hello) != nil || !hello.OK {
+	if json.NewEncoder(conn).Encode(message{Op: opRun, Stage: stage}) != nil || json.NewDecoder(conn).Decode(&hello) != nil || !hello.OK || hello.Spool == "" {
 		_ = conn.Close()
 		return nil
 	}
 	_ = conn.SetDeadline(time.Time{})
-	l := &link{conn: conn, secrets: hello.secrets(), inKey: hello.InKey, lines: make(chan item, lineSlots), sent: make(chan bool, 1)}
-	return l
+	return &link{conn: conn, secrets: hello.secrets(), inKey: hello.InKey, spool: spoolWriter{dir: hello.Spool}}
 }
 
 // secrets는 run 응답의 가릴 값이다. 토큰과 레지스트리도 가린다.
@@ -280,65 +269,18 @@ func (m message) secrets() deploy.Secrets {
 	return s
 }
 
-// send는 넘길 줄을 모아 전송 프로세스로 보낸다. lines가 닫히면 끝난다. 쓰기가 doneTimeout 넘게 막히면 연결을 끊는다.
-func (l *link) send(stage deploy.LogStage) {
-	enc := json.NewEncoder(l.conn)
-	ok := true
-	for it := range l.lines {
-		if !ok {
-			continue
-		}
-		msg := message{Op: opLines, Stage: stage, Gap: it.gap, Lines: []string{it.line}}
-	batch:
-		for len(msg.Lines) < 64 {
-			select {
-			case next, more := <-l.lines:
-				if !more {
-					break batch
-				}
-				if next.gap {
-					// 버린 줄 뒤의 줄은 다음 메시지에서 번호를 건너뛰고 보낸다.
-					ok = l.write(enc, msg)
-					msg = message{Op: opLines, Stage: stage, Gap: true}
-				}
-				msg.Lines = append(msg.Lines, next.line)
-			default:
-				break batch
-			}
-		}
-		ok = ok && l.write(enc, msg)
-	}
-	l.sent <- ok
+// finish는 끝 기록(남은 줄과 개인 키 상태)을 스풀에 쓰고 연결을 닫는다. 전송 프로세스를 기다리지 않는다.
+func (l *link) finish(done message) bool {
+	l.spool.add(done)
+	l.spool.close()
+	l.abort()
+	return l.spool.err == nil
 }
 
-func (l *link) write(enc *json.Encoder, msg message) bool {
-	_ = l.conn.SetWriteDeadline(time.Now().Add(doneTimeout))
-	return enc.Encode(msg) == nil
-}
-
-// finish는 남은 줄과 끝 표시(개인 키 상태)를 넘기고 받았다는 답을 doneTimeout 동안 기다린다.
-func (l *link) finish(inKey bool) bool {
-	deadline := time.Now().Add(doneTimeout)
-	gap := l.dropped
-	close(l.lines)
-	ok := false
-	select {
-	case ok = <-l.sent:
-	case <-time.After(time.Until(deadline)):
-	}
-	defer l.conn.Close()
-	if !ok {
-		return false
-	}
-	_ = l.conn.SetDeadline(deadline)
-	var ack message
-	if json.NewEncoder(l.conn).Encode(message{Op: opDone, InKey: inKey, Gap: gap}) != nil {
-		return false
-	}
-	return json.NewDecoder(l.conn).Decode(&ack) == nil && ack.OK
-}
-
-// abort는 명령을 끝까지 실행하지 못했을 때 연결을 끊는다. 전송 프로세스는 남은 로그를 받지 않는다.
+// abort는 연결을 닫는다. 끝 기록 없이 닫으면 전송 프로세스는 남은 로그를 받지 않는다.
 func (l *link) abort() {
-	l.once.Do(func() { _ = l.conn.Close() })
+	l.once.Do(func() {
+		_ = l.conn.Close()
+		l.spool.close()
+	})
 }

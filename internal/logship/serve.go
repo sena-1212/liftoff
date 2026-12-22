@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +19,8 @@ import (
 )
 
 // 처리기 프로세스끼리는 로그 폴더의 유닉스 소켓(0600)으로 JSON 메시지를 주고받는다. 한 연결은 요청 하나(secret, flush)이거나
-// 명령 하나의 실행(run → lines… → done)이다. 같은 빌드의 같은 처리기 바이너리끼리만 쓴다.
+// 명령 하나의 실행이다. 실행은 run 요청에 가릴 값·개인 키 상태·스풀 폴더로 답하고, 명령의 줄(lines…, 끝 기록 done)은 스풀
+// 파일로 받는다(spool.go). 연결은 명령이 끝날 때까지 열려 있다. 같은 빌드의 같은 처리기 바이너리끼리만 쓴다.
 const (
 	opSecret = "secret"
 	opRun    = "run"
@@ -42,13 +45,14 @@ type message struct {
 	// secret: 가릴 값 하나. run 응답: 이 빌드의 로그 토큰. 바이트 그대로 넘긴다(JSON 문자열은 잘못된 UTF-8을 바꾼다).
 	User  []byte `json:"user,omitempty"`
 	Value []byte `json:"value,omitempty"`
-	// run 응답: 가릴 값, 앞 명령에서 이어진 개인 키 상태, 레지스트리 호스트
+	// run 응답: 가릴 값, 앞 명령에서 이어진 개인 키 상태, 레지스트리 호스트, 이 명령의 줄을 쓸 스풀 폴더
+	Spool    string   `json:"spool,omitempty"`
 	Secrets  []secret `json:"secrets,omitempty"`
 	InKey    bool     `json:"in_key,omitempty"`
 	Registry string   `json:"registry,omitempty"`
 	// RegistryAccount는 레지스트리 계정이다. 호스트 모양은 클라우드마다 달라 빌더가 따로 넘긴다.
 	RegistryAccount string `json:"registry_account,omitempty"`
-	// lines·done
+	// run 요청·lines·done(스풀 기록)
 	Stage deploy.LogStage `json:"stage,omitempty"`
 	Lines []string        `json:"lines,omitempty"`
 	Gap   bool            `json:"gap,omitempty"`
@@ -82,9 +86,11 @@ type server struct {
 	opts    ServeOptions
 	shipper *Shipper
 	stop    context.CancelFunc
+	spool   string
 
-	// runMu는 명령을 하나씩 받는다. 앞 명령의 개인 키 상태가 정해진 뒤 다음 명령이 받는다.
-	runMu   sync.Mutex
+	// runs는 명령을 하나씩 받는다(크기 1). 앞 명령의 스풀을 끝 기록까지 읽어 개인 키 상태가 정해진 뒤 다음 명령이 받는다.
+	// 끝낼 때도 잡아 이미 넘겨받은 줄을 다 읽은 뒤 끝 표시를 붙인다.
+	runs    chan struct{}
 	mu      sync.Mutex
 	secrets []secret
 	inKey   bool
@@ -114,9 +120,14 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 	if err := os.Chmod(opts.Socket, 0o600); err != nil {
 		return err
 	}
+	spool, err := os.MkdirTemp(filepath.Dir(opts.Socket), "spool")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(spool)
 	ctx, cancel := context.WithTimeout(ctx, maxLife)
 	defer cancel()
-	s := &server{opts: opts, stop: cancel,
+	s := &server{opts: opts, stop: cancel, spool: spool, runs: make(chan struct{}, 1),
 		shipper: NewShipper(sender, Options{Retryable: httpRetryable, NotFound: httpNotFound, Log: opts.Log})}
 	go s.shipper.Run(ctx)
 	go func() {
@@ -140,7 +151,7 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 }
 
 // watch는 소켓 경로가 없어지면(빌드 스크립트가 가림을 이어 갈 수 없다고 보았거나 로그 폴더를 지움) 더 받지 않고, 남은
-// 조각을 끝 표시 없이 FlushTimeout까지 보낸 뒤 끝낸다.
+// 조각을 끝 표시 없이 FlushTimeout까지 보낸 뒤 끝낸다. 이미 끝난 명령이 스풀에 쓴 줄은 보낸다.
 func (s *server) watch(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
@@ -151,17 +162,30 @@ func (s *server) watch(ctx context.Context) {
 		case <-t.C:
 		}
 		if _, err := os.Stat(s.opts.Socket); errors.Is(err, os.ErrNotExist) {
-			s.shipper.Halt()
-			s.finish(ctx, FlushTimeout)
+			s.finish(ctx, time.Now().Add(FlushTimeout), true)
 			s.stop()
 			return
 		}
 	}
 }
 
-// finish는 남은 조각을 timeout 안에 보내고 전송 프로세스를 끝낸다. 여러 번 불러도 기한은 처음 것이다.
-func (s *server) finish(ctx context.Context, timeout time.Duration) {
-	s.closing.Do(func() { s.shipper.Close(time.Now().Add(timeout)) })
+// finish는 진행 중인 명령의 스풀을 다 읽기를 잠깐(requestTimeout) 기다린 뒤 남은 조각을 deadline까지 보낸다. halt거나 명령이
+// 끝나지 않았으면(다 받았는지 모른다) 끝 표시를 붙이지 않는다. 여러 번 불러도 기한은 처음 것이다.
+func (s *server) finish(ctx context.Context, deadline time.Time, halt bool) {
+	wait := time.NewTimer(min(requestTimeout, time.Until(deadline)))
+	defer wait.Stop()
+	select {
+	case s.runs <- struct{}{}:
+		defer func() { <-s.runs }()
+	case <-wait.C:
+		halt = true
+	case <-ctx.Done():
+		return
+	}
+	if halt {
+		s.shipper.Halt()
+	}
+	s.closing.Do(func() { s.shipper.Close(deadline) })
 	select {
 	case <-s.shipper.Done():
 	case <-ctx.Done():
@@ -184,56 +208,94 @@ func (s *server) handle(ctx context.Context, conn net.Conn) {
 		_ = conn.SetWriteDeadline(time.Now().Add(requestTimeout))
 		_ = enc.Encode(message{OK: true})
 	case opRun:
-		s.runMu.Lock()
-		defer s.runMu.Unlock()
+		select {
+		case s.runs <- struct{}{}:
+			defer func() { <-s.runs }()
+		case <-ctx.Done():
+			return
+		}
 		_ = conn.SetDeadline(time.Time{})
-		s.run(dec, enc)
+		s.run(ctx, conn, enc, req.Stage)
 	case opFlush:
 		// 소켓 경로가 없으면(이름을 바꿈) watch가 알아채기 전이어도 끝 표시를 붙이지 않는다.
-		if _, err := os.Stat(s.opts.Socket); err != nil {
-			s.shipper.Halt()
-		}
-		s.finish(ctx, min(time.Duration(req.TimeoutMS)*time.Millisecond, FlushTimeout))
+		_, err := os.Stat(s.opts.Socket)
+		s.finish(ctx, time.Now().Add(min(time.Duration(req.TimeoutMS)*time.Millisecond, FlushTimeout)), err != nil)
 		_ = conn.SetWriteDeadline(time.Now().Add(requestTimeout))
 		_ = enc.Encode(message{OK: true})
 		s.stop()
 	}
 }
 
-// run은 명령 하나의 줄을 받는다. done 없이 끊기면(처리기가 죽었거나 넘기기가 늦음) 개인 키 상태를 알 수 없으므로 이
-// 빌드의 나머지는 받지 않고 끝 표시도 보내지 않는다(받지 못한 부분이 있다고 보인다).
-func (s *server) run(dec *json.Decoder, enc *json.Encoder) {
+// tailInterval마다 진행 중인 명령의 스풀을 읽는다. 명령이 연결을 닫으면 바로 읽는다.
+const tailInterval = 200 * time.Millisecond
+
+// run은 명령 하나의 줄을 스풀에서 따라 읽는다. 끝 기록 없이 연결이 끊기면(처리기가 죽었거나 가릴 값을 받기 전에 포기함)
+// 개인 키 상태를 알 수 없으므로 이 빌드의 나머지는 받지 않고 끝 표시도 보내지 않는다(받지 못한 부분이 있다고 보인다).
+func (s *server) run(ctx context.Context, conn net.Conn, enc *json.Encoder, stage deploy.LogStage) {
+	// 앞 명령의 줄은 다 읽었다. 단계가 바뀌면 앞 단계 조각을 바로 보내 서버가 경계 시각을 안다.
+	if stage.Valid() {
+		s.shipper.Stage(stage)
+	}
+	dir, err := os.MkdirTemp(s.spool, "run")
+	if err != nil {
+		s.shipper.Halt()
+		return
+	}
+	defer os.RemoveAll(dir)
 	s.mu.Lock()
-	hello := message{OK: true, Secrets: append([]secret(nil), s.secrets...), InKey: s.inKey, Registry: s.opts.Registry, RegistryAccount: s.opts.RegistryAccount,
-		Value: []byte(s.opts.Token)}
+	hello := message{OK: true, Spool: dir, Secrets: append([]secret(nil), s.secrets...), InKey: s.inKey, Registry: s.opts.Registry,
+		RegistryAccount: s.opts.RegistryAccount, Value: []byte(s.opts.Token)}
 	s.mu.Unlock()
 	if err := enc.Encode(hello); err != nil {
 		s.shipper.Halt()
 		return
 	}
+	ended := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, conn)
+		close(ended)
+	}()
+	tick := time.NewTicker(tailInterval)
+	defer tick.Stop()
+	r := &spoolReader{dir: dir}
 	for {
-		var m message
-		if err := dec.Decode(&m); err != nil {
+		closed := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-ended:
+			closed = true
+		case <-tick.C:
+		}
+		done, err := r.read(s.apply)
+		if done {
+			return
+		}
+		if err != nil || closed {
 			s.shipper.Halt()
 			return
 		}
-		if m.Stage.Valid() {
-			s.shipper.Stage(m.Stage)
-		}
-		if m.Gap {
-			s.shipper.Gap()
-		}
-		for _, line := range m.Lines {
-			s.shipper.AddLine(line)
-		}
-		if m.Op == opDone {
-			s.mu.Lock()
-			s.inKey = m.InKey
-			s.mu.Unlock()
-			_ = enc.Encode(message{OK: true})
-			return
-		}
 	}
+}
+
+// apply는 스풀 기록 하나를 전송기에 넣는다. 끝 기록이면 개인 키 상태를 정하고 true다.
+func (s *server) apply(m message) bool {
+	if m.Stage.Valid() {
+		s.shipper.Stage(m.Stage)
+	}
+	if m.Gap {
+		s.shipper.Gap()
+	}
+	for _, line := range m.Lines {
+		s.shipper.AddLine(line)
+	}
+	if m.Op != opDone {
+		return false
+	}
+	s.mu.Lock()
+	s.inKey = m.InKey
+	s.mu.Unlock()
+	return true
 }
 
 // discard는 토큰이 없어 보내지 않는 빌드의 Sender다.

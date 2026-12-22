@@ -3,9 +3,11 @@
 // GitHub Actions runner·Buildkite agent처럼 처리기가 명령을 실행하고, 전송은 빌드마다 하나 뜨는 serve가 맡는다.
 //
 //	liftoff-buildlog serve --socket S --url U [--registry HOST] [--registry-account ACCOUNT]
-//	    표준 입력으로 로그 토큰을 받고, 소켓을 열면 표준 출력에 ready를 쓴다. 명령들이 넘긴 가린 줄을 명령 사이에도 보낸다.
+//	    표준 입력으로 로그 토큰을 받고, 소켓을 열면 표준 출력에 ready를 쓴다. 명령들이 스풀에 쓴 가린 줄을 명령 사이에도
+//	    보낸다. 스풀은 소켓 옆 폴더에 두고 4MiB를 넘으면 오래된 것부터 버린다.
 //	liftoff-buildlog run --socket S --stage source|build --what 이름 --timeout 300s --result 파일 -- 명령 [인자...]
-//	    명령을 자식으로 실행해 종료값·시간 초과를 재고, 원문 끝으로 분류하고, 가린 줄을 serve에 넘긴다(네트워크는 안 쓴다).
+//	    명령을 자식으로 실행해 종료값·시간 초과를 재고, 원문 끝으로 분류하고, 가린 줄을 serve의 스풀에 덧붙인다(네트워크는
+//	    안 쓰고, 명령을 시작한 뒤에는 serve를 기다리지 않는다).
 //	    결과 파일: 결과(ok|failed|timeout), 사유 코드, 로그를 끝까지 넘겼는지(1|0), 가린 요약 순서의 줄.
 //	    명령을 시작하지 못하는 등 결과를 낼 수 없으면 결과 파일 없이 0이 아닌 값으로 끝난다.
 //	liftoff-buildlog secret --socket S --user U

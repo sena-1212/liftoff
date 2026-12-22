@@ -149,7 +149,7 @@ e2e·문서
   - 확인: `make e2e RUN='TestAppStatus'`
 - [x] 8. **CodeBuild 처리기 구조 바꾸기(2026-12-22 사용자 결정).** GitHub Actions runner·Buildkite agent처럼 처리기가 명령을 실행하고, 전송은 빌드마다 상주 프로세스 하나가 맡는다.
   - `liftoff-buildlog run --stage --what --timeout -- 명령`: 명령을 직접 실행해 종료값·시간 초과를 재고, 원문 끝 2000B로 분류하고, 가린 끝 2000B를 요약으로 낸다. 네트워크는 쓰지 않는다. build.sh의 `tee`·`PIPESTATUS`·처리기 대기·경과 시간 추정은 없앤다.
-  - `serve`(빌드당 하나): seq·개인 키 상태·4MiB 큐를 메모리에 두고 명령 사이에도 보낸다. `run`은 유닉스 소켓으로 막힘 없이 넘기고, 넘치면 seq를 건너뛴다. 가릴 값 등록도 소켓으로 한다. post_build `flush`가 남은 조각과 끝 표시를 10초 안에 보낸다. `state`·`gap`·`spool` 파일은 없앤다.
+  - `serve`(빌드당 하나): seq·개인 키 상태·4MiB 큐를 메모리에 두고 명령 사이에도 보낸다. `run`은 가린 줄을 `serve`가 만든 상한 있는 스풀에 덧붙이고 기다리지 않으며, 넘치면 seq를 건너뛴다. 가릴 값 등록은 소켓으로 한다. post_build `flush`가 남은 조각과 끝 표시를 10초 안에 보낸다. 명령마다 뜨던 처리기의 `state`·`gap` 파일과 가리기 전 스풀은 없앤다.
   - 전송기는 에이전트 `buildLogShipper`와 한 벌로 합친다(`internal/logship`).
   - 처리기는 main-ci가 작은 컨테이너 이미지로 빌드해 빌더가 쓰는 레지스트리에 게시한다. 서버는 처리기 바이너리의 SHA-256(이미지 태그)만 넘기고, 빌더는 그 태그로 받아 꺼낸 뒤 해시를 확인한다(GitLab Runner helper image·Tekton 방식). 레지스트리는 모든 클라우드에 있고 빌더는 앱 이미지를 올리느라 이미 권한이 있다. 로그 저장·API·가림·전송 규약과 처리기 코드는 클라우드와 무관하고, 받는 방법만 클라우드별 빌더 패키지(지금은 `internal/awsbuild`)가 안다. `GET /build/v1/helper`와 그 토큰·DB 검사는 없앤다. infra `app-runtime/aws/`에는 처리기 이미지 저장소와 게시·CodeBuild 역할 권한을 더한다(별도 PR).
   - 처리기를 받지 못하거나 해시가 다르면 로그 없이 빌드하고, 가리지 않은 출력은 내보내지 않으며, 분류할 수 없는 실패는 면제한다. `run`이 비정상 종료하면 빌더 장애(면제)로 본다.
@@ -229,7 +229,7 @@ e2e·문서
     - 레지스트리 계정은 클라우드마다 호스트 모양이 달라 빌더 스크립트가 `--registry-account`로 넘긴다(처리기는 호스트를 해석하지 않는다).
     - 없앤 구조의 시험은 지웠다: `internal/logship/logship_test.go` 전체(파일 상태·gap·스풀·Pipe), `TestBuildScriptSpoolStaysBounded`, `TestBuildTimingWithoutPostBuildTimes`, `TestBuildLogHelper`(API), `TestBuildLogTokenValid`(store).
   - **받아들인 한계(마지막 리뷰, 2026-12-22).**
-    - 처리기 이미지 게시만 실패하고 서버가 출시되면 그 서버의 CodeBuild 빌드는 로그 없이 돌고 실패는 면제된다. 안전한 쪽이지만 알림이 없다. 출시 전 처리기 태그 확인이나 처리기 없이 돈 빌드 수 지표는 나중에 더한다.
-    - `pre_build`의 처리기 받기 상한 합계는 최악 약 4.5분이다(과금 밖이지만 CodeBuild 전체 제한 안에서 쓴다).
-    - CPU가 밀려 `serve`가 1초 넘게 읽지 못하면 그 빌드의 남은 로그가 끊긴다(결과에는 영향 없음).
+    - 처리기 받기는 공통 `start_logs.sh`가 전체 60초(강제 종료 +5초)로 제한한다. 어댑터는 안에서 `timeout`을 쓰지 않는다(프로세스 그룹이 갈라져 `docker pull`이 살아남는다).
+    - 로그를 켠 빌드가 처리기 없이 돌면 분류 단어만 `LIFTOFF_LOG_HELPER_FAILURE`로 내보내고 서버가 `build ran without log helper` 경고를 남긴다(저장소에 지표 수집이 없어 로그만). `serve`가 뜨지 않거나 죽는 경우는 이 경고에 들지 않는다.
+    - 명령을 시작하는 순간 `serve`가 2초 넘게 응답하지 않으면 그 명령부터 로그를 넘기지 않는다(결과에는 영향 없음, 한 번 2초). 멈춤이 길어 4MiB를 넘으면 앞부분이 받지 못한 부분으로 보인다.
 - **e2e 중계기는 쿼리를 넘긴다.** 시험용 relay가 경로만 넘겨 로그 API의 `stage`·`seq`가 빠졌다. 실제 프록시처럼 `RequestURI`를 넘긴다. 표식을 내고 기다리는 빌드는 sampleapp의 `fail-after`로 만든다(이미지에 셸이 없다).
