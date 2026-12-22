@@ -21,7 +21,8 @@ func Redact(text string) string {
 	return credential.ReplaceAllString(text, "[redacted]")
 }
 
-// Secrets는 빌드 한 번에 쓰는 값과 그 표시 문자열을 보관한다.
+// Secrets는 가릴 비밀값과 그 표시 문자열을 보관한다. 다 채운 뒤에는 읽기만 하므로 여러 빌드가 함께 써도 된다.
+// 빌드마다 다른 값(사용자 비밀 변수 등)은 그 빌드에서 따로 만든 Secrets에 넣는다.
 type Secrets struct {
 	values map[string]string
 }
