@@ -54,6 +54,8 @@ type Shipper struct {
 	queued     int
 	nextSeq    int64
 	halted     bool
+	dropped    bool // 상한이나 Gap으로 버린 줄이 있다.
+	unsent     bool // 서버가 받지 않았거나 보내지 못한 조각이 있다.
 	closed     bool
 	deadline   time.Time
 	wake       chan struct{}
@@ -112,6 +114,7 @@ func (s *Shipper) Gap() {
 	}
 	s.seal()
 	s.nextSeq++
+	s.dropped = true
 }
 
 // Halt는 이 뒤의 줄을 받지 않는다. 가림 상태를 알 수 없게 된 경우다. 이미 받은 조각은 보내고, 끝 표시는 보내지 않아
@@ -149,6 +152,22 @@ func (s *Shipper) Close(deadline time.Time) {
 // Done은 Run이 끝나면 닫힌다.
 func (s *Shipper) Done() <-chan struct{} { return s.done }
 
+// Cut은 서버가 받지 못한 부분이 있는지와 그 까닭이다: halted(Halt함), dropped(상한이나 Gap으로 버림), unsent(서버가 받지
+// 않았거나 보내지 못함). 다 보냈으면 ""다. Run이 끝난 뒤 부른다.
+func (s *Shipper) Cut() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.halted:
+		return "halted"
+	case s.dropped:
+		return "dropped"
+	case s.unsent || len(s.queue) > 0 || len(s.cur) > 0:
+		return "unsent"
+	}
+	return ""
+}
+
 // seal은 모은 줄을 조각으로 만든다. mu를 잡은 채 부른다.
 func (s *Shipper) seal() {
 	if len(s.cur) == 0 && !s.marker {
@@ -166,6 +185,7 @@ func (s *Shipper) enqueue(c protocol.LogChunk) {
 	for s.queued > MaxQueued && len(s.queue) > 1 {
 		s.queued -= len(s.queue[0].Body)
 		s.queue = s.queue[1:]
+		s.dropped = true
 	}
 	s.signal()
 }
@@ -228,19 +248,29 @@ func (s *Shipper) Run(ctx context.Context) {
 			notFound = 0
 		case errors.Is(err, errRejected):
 			// 무효가 된 명령이거나 늦었다. 뒤의 조각도 받지 않는다.
+			s.markUnsent()
 			return
 		case s.opts.NotFound(err):
+			s.markUnsent()
 			notFound++
 			if notFound >= notFoundLimit {
 				s.opts.Log.Info("server does not take build logs; not sending the rest")
 				return
 			}
 		case ctx.Err() != nil:
+			s.markUnsent()
 			return
 		default:
+			s.markUnsent()
 			s.opts.Log.Warn("dropping a build log chunk", "seq", c.Seq, "error", err)
 		}
 	}
+}
+
+func (s *Shipper) markUnsent() {
+	s.mu.Lock()
+	s.unsent = true
+	s.mu.Unlock()
 }
 
 var errRejected = errors.New("build log not accepted")

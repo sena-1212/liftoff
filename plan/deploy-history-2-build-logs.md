@@ -220,16 +220,18 @@ e2e·문서
   - 프로그램이 한 줄 비밀값을 스스로 두 줄로 나눠 출력하면 가리지 못한다(GitHub Actions·Buildkite와 같은 한계).
   - 구현에서 정한 것.
     - 공통 빌드 스크립트는 `internal/buildscript/`에 있다. 새 클라우드 빌더는 어댑터 셸 함수(토큰 읽기, 레지스트리 암호·이름·사용자, 처리기 받기, 레지스트리 계정, 자격 증명 주소 차단)만 구현하고 `buildscript.Build`·`StartLogs`·`FinishLogs`를 자기 빌드 단계에 싣는다.
-      공통 `build.sh`는 빌드 내내 빌더 셸에서 `169.254.169.254`(인스턴스 메타데이터)를 막는다. GCP·Azure·OCI는 빌더 자격 증명을 보통 이 주소에서 받으므로, 그 빌더를 더할 때 이 차단도 어댑터로 옮겨야 하는지 먼저 확인한다.
+      빌더 셸의 자격 증명 주소 차단은 어댑터가 정한다(`block_build_credentials`는 빌드 내내, `credential_access`는 로그인·게시 때만 연다). AWS는 169.254.169.254를 빌드 내내 막고 169.254.170.2를 여닫으며, 메타데이터에서 자격 증명을 받는 GCP·Azure·OCI 어댑터는 169.254.169.254를 여닫는다(그 주소가 DNS면 53번은 연다). 빌드 컨테이너에서 169.254.169.254를 막는 것은 공통 스크립트에 남는다.
     - 처리기 이미지는 main-ci의 server 게시 job이 서버 이미지보다 먼저 올린다. 처리기를 못 올리면 서버 커밋 태그가 생기지 않아 release가 운영을 바꾸기 전에 실패한다(새 클라우드 권한 없음). 게시 뒤 처리기 이미지가 지워지거나 서버의 처리기 저장소 설정이 틀린 경우는 잡지 못한다.
     - 처리기 이미지는 다이제스트 대신 바이너리의 SHA-256을 태그로 가리킨다(`저장소:해시`, 저장소는 태그 불변). 서버 이미지에 해시를 넣으면 출시 흐름을 바꾸지 않고 서버마다 자기 처리기를 가리킨다. 다이제스트는 게시 뒤에야 정해져 서버 설정을 출시마다 바꿔야 하고, 버전이 섞인 출시 중에 빌드 스크립트와 처리기가 어긋난다. 무결성은 꺼낸 바이너리의 해시로 확인한다. main-ci는 두 이미지의 해시가 다르면 게시하지 않는다(재현 가능한 빌드).
     - 저장소 설정은 빌더마다 둔다(`LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY`, `LIFTOFF_AWS_APP_REGISTRY`와 같다). 빌더는 자기 클라우드의 레지스트리에서 이미 가진 권한으로 받는다.
-    - `serve`는 `pre_build`가 처리기를 받은 뒤 띄운다(토큰은 표준 입력). 로그를 이어 갈 수 없으면(전송 프로세스에 닿지 않음, 로그인 값 등록 실패) 빌드 스크립트가 소켓 이름을 `s.halted`로 바꿔 끝 표시 없이 남은 조각만 보내게 한다. 가릴 값은 바이트 그대로(JSON base64) 넘기고, 64KiB를 넘는 값은 등록하지 않는다(잘린 값을 등록하면 나머지가 드러난다).
+    - `serve`는 `pre_build`가 처리기를 받은 뒤 띄운다(토큰은 표준 입력). 로그를 이어 갈 수 없으면(가릴 값·상태 파일을 읽지 못함, 로그인 값 등록 실패) 빌드 스크립트가 소켓 이름을 `s.halted`로 바꿔 끝 표시 없이 남은 조각만 보내게 한다. 가릴 값은 바이트 그대로(JSON base64) 넘기고, 64KiB를 넘는 값은 등록하지 않는다(잘린 값을 등록하면 나머지가 드러난다).
     - 사용량 구간(시작 `pre_build` 끝, 끝 build 단계 끝)은 로그를 끈 빌드에도 쓴다. 준비 시간(프로비저닝·소스 받기)이 빠져 기존보다 적게 센다.
     - 레지스트리 계정은 클라우드마다 호스트 모양이 달라 빌더 스크립트가 `--registry-account`로 넘긴다(처리기는 호스트를 해석하지 않는다).
+    - `run`과 `secret`은 `serve`에 묻지 않고 빌드의 로그 폴더(0700) 파일만 쓴다(GitHub Actions runner SecretMasker·add-mask, Tekton entrypoint 파일 넘기기와 같다). 가릴 값은 `secrets`(0600, `serve`가 뜰 때 토큰·레지스트리로 만들고 `secret`이 JSON 한 줄씩 덧붙임, 끝이 줄바꿈이 아닌 기록이 있으면 읽지 못한 것으로 봄), 다음 조각 번호와 개인 키 상태는 `state`(임시 파일 뒤 이름 바꾸기)로 명령 사이에 넘긴다. 둘 중 하나를 읽지 못하면 그 명령부터 로그를 넘기지 않고(빌드 스크립트가 `s.halted`로 바꿈) 결과·분류는 같다. 스풀은 빌드 전체에 한 줄로 이어 번호를 붙여, 앞 명령이 남긴 조각까지 4MiB(조각 16개) 안이다.
+    - post_build가 로그가 서버에 다 갔는지 보고, 아니면 분류 단어(`serve_missing`·`serve_dead`·`serve_unresponsive`·`log_halted`·`log_dropped`·`log_unsent`)만 `LIFTOFF_LOG_HELPER_FAILURE`로 내보낸다(build 단계가 정한 값이 우선. CodeBuild는 post_build 끝까지 내보낸 값을 바꿀 수 있고 0.2는 모든 단계를 한 셸에서 돌린다). 서버는 `build log incomplete` 경고를 까닭과 함께 남긴다(Buildkite partial build log, GitLab trace 잘림 표시와 같다). `serve` 재시작은 CI runner에 흔하지 않아 하지 않는다.
+    - 시험 변경: `TestBuildScriptLogServerDiesOrStops`의 빌드 전 kill·stop은 이제 요약까지 로그를 끈 빌드와 같다(전에는 `serve` 응답이 없어 요약이 없었다).
     - 없앤 구조의 시험은 지웠다: `internal/logship/logship_test.go` 전체(파일 상태·gap·스풀·Pipe), `TestBuildScriptSpoolStaysBounded`, `TestBuildTimingWithoutPostBuildTimes`, `TestBuildLogHelper`(API), `TestBuildLogTokenValid`(store).
   - **받아들인 한계(마지막 리뷰, 2026-12-22).**
     - 처리기 받기는 공통 `start_logs.sh`가 전체 60초(강제 종료 +5초)로 제한한다. 어댑터는 안에서 `timeout`을 쓰지 않는다(프로세스 그룹이 갈라져 `docker pull`이 살아남는다).
-    - 로그를 켠 빌드가 처리기 없이 돌면 분류 단어만 `LIFTOFF_LOG_HELPER_FAILURE`로 내보내고 서버가 `build ran without log helper` 경고를 남긴다(저장소에 지표 수집이 없어 로그만). `serve`가 뜨지 않거나 죽는 경우는 이 경고에 들지 않는다.
-    - 명령을 시작하는 순간 `serve`가 2초 넘게 응답하지 않으면 그 명령부터 로그를 넘기지 않는다(결과에는 영향 없음, 한 번 2초). 멈춤이 길어 4MiB를 넘으면 앞부분이 받지 못한 부분으로 보인다.
+    - 로그를 켠 빌드가 처리기 없이 돌거나 로그가 서버에 다 가지 못하면 분류 단어만 내보내고 서버는 경고 로그만 남긴다(저장소에 지표 수집이 없음).
 - **e2e 중계기는 쿼리를 넘긴다.** 시험용 relay가 경로만 넘겨 로그 API의 `stage`·`seq`가 빠졌다. 실제 프록시처럼 `RequestURI`를 넘긴다. 표식을 내고 기다리는 빌드는 sampleapp의 `fail-after`로 만든다(이미지에 셸이 없다).

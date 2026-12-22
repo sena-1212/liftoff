@@ -19,8 +19,17 @@ var (
 //   - secret_store_name, read_hub_token: Docker Hub 토큰을 두는 곳의 이름과, 토큰을 표준 출력에 쓰는 함수
 //   - registry_name, registry_user, read_registry_password: 앱 이미지 레지스트리의 이름과 로그인 사용자,
 //     암호를 표준 출력에 쓰는 함수
-//   - block_build_credentials: 빌드 컨테이너가 빌더의 자격 증명 주소에 닿지 못하게 하는 함수
-//   - credential_access -I|-D: 빌더 셸의 자격 증명 접근을 막거나 푸는 함수
+//   - block_build_credentials: 처음에 한 번 불린다. 빌드 컨테이너가 빌더의 자격 증명 주소에 닿지 못하게 하고, 빌더 셸에도
+//     필요 없는 주소는 OUTPUT에서 빌드 내내 막는 함수
+//   - credential_access -I|-D: 빌더 셸의 자격 증명 주소를 OUTPUT에서 막거나 푸는 함수. 저장소 받기와 docker build
+//     동안에는 막혀 있고, 레지스트리 로그인과 게시 동안에만 풀린다. 실패한 빌드는 막힌 채 끝날 수 있다.
+//
+// 사용자의 빌드 단계(빌더 셸의 네트워크를 쓰는 Git·BuildKit 원격 소스 포함)는 빌더의 자격 증명에 닿지 않아야 한다.
+// 공통 스크립트는 빌드 컨테이너에서 169.254.169.254를 막기만 하고, 빌더 셸의 차단은 어댑터가 정한다. AWS CodeBuild는
+// 자격 증명이 169.254.170.2에서 오므로 그 주소를 credential_access로 여닫고 169.254.169.254는 빌드 내내 막는다.
+// 자격 증명이 169.254.169.254에서 오는 클라우드(GCP·Azure·OCI)의 어댑터는 이 주소를 빌드 내내 막지 말고
+// credential_access로 여닫는다. 그 주소가 DNS도 맡으면 53번은 빌더 셸과 컨테이너(block_build_credentials에서 공통
+// 차단 앞에 허용 규칙 추가) 모두 열어 둔다.
 //
 // 함수는 실패를 0이 아닌 종료값으로 알리고, 비밀값을 표준 오류에 쓰지 않는다.
 func Build(adapter string) string { return adapter + build }

@@ -23,6 +23,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/buildscript"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/gitref"
+	"github.com/sena-1212/liftoff/internal/logship"
 )
 
 // startAdapter·buildAdapter는 공통 빌드 스크립트(internal/buildscript)가 부르는 AWS 부분이다.
@@ -447,9 +448,10 @@ func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToke
 	return result, deploy.Failf("CodeBuild %s: %s", phase, status)
 }
 
-// warnWithoutLogHelper는 로그를 켠 빌드가 로그 처리기 없이(또는 처리기가 도중에 죽어) 돌았음을 알린다. 빌드 결과에는
-// 영향이 없지만 로그가 없고 실패가 면제되므로 운영자가 봐야 한다. BuildFinished는 배포 번호를 모르므로 빌드에 넘긴
-// 환경 변수에서 읽는다.
+// warnWithoutLogHelper는 로그를 켠 빌드가 로그 처리기 없이(또는 처리기가 도중에 죽어) 돌았거나, 빌드가 끝날 때 로그가
+// 서버에 다 가지 못했음(logship.CutReasons: 전송 프로세스가 없거나 죽었거나 멈춤, 로그를 끊음, 줄을 버림, 보내지 못함)을
+// 알린다. 빌드 결과에는 영향이 없지만 로그가 빠지고 처리기가 없으면 실패가 면제되므로 운영자가 봐야 한다. BuildFinished는
+// 배포 번호를 모르므로 빌드에 넘긴 환경 변수에서 읽는다.
 func (b *Builder) warnWithoutLogHelper(build cb.Build, deploymentID int64, reason string) {
 	if deploymentID == 0 && build.Environment != nil {
 		for _, v := range build.Environment.EnvironmentVariables {
@@ -457,6 +459,10 @@ func (b *Builder) warnWithoutLogHelper(build cb.Build, deploymentID int64, reaso
 				deploymentID, _ = strconv.ParseInt(aws.ToString(v.Value), 10, 64)
 			}
 		}
+	}
+	if slices.Contains(logship.CutReasons, reason) {
+		b.log.Warn("build log incomplete", "deployment_id", deploymentID, "build_id", aws.ToString(build.Id), "reason", reason)
+		return
 	}
 	if !slices.Contains([]string{"fetch_failed", "fetch_timeout", "hash_mismatch", "prepare_failed", "not_prepared", "run_failed"}, reason) {
 		reason = "unknown"

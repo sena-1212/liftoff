@@ -147,6 +147,13 @@ func helper(t *testing.T, env []string, args ...string) ([]byte, error) {
 // runCommand는 처리기 run으로 셸 명령을 실행하고 결과 파일의 결과와 넘김 여부를 돌려준다. 셸은 SERVE_PID로 serve를 안다.
 func runCommand(t *testing.T, p *serveProc, stage, what, script string) (outcome, shipped string) {
 	t.Helper()
+	fields := runResult(t, p, stage, what, script)
+	return fields[0], fields[2]
+}
+
+// runResult는 runCommand와 같고 결과 파일의 네 칸(결과, 사유 코드, 넘김 여부, 요약)을 돌려준다.
+func runResult(t *testing.T, p *serveProc, stage, what, script string) [4]string {
+	t.Helper()
 	result := filepath.Join(t.TempDir(), "result")
 	out, err := helper(t, []string{"SERVE_PID=" + strconv.Itoa(p.cmd.Process.Pid)}, "run", "--socket", p.socket,
 		"--stage", stage, "--what", what, "--timeout", "60s", "--result", result, "--", "sh", "-c", script)
@@ -157,8 +164,22 @@ func runCommand(t *testing.T, p *serveProc, stage, what, script string) (outcome
 	if err != nil {
 		t.Fatal(err)
 	}
-	fields := strings.SplitN(string(b), "\n", 4)
-	return fields[0], fields[2]
+	var fields [4]string
+	copy(fields[:], strings.SplitN(string(b), "\n", 4))
+	return fields
+}
+
+// addSecret은 처리기 secret으로 가릴 값을 더한다.
+func addSecret(t *testing.T, p *serveProc, user, value string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "secret", "--socket", p.socket, "--user", user) // #nosec G204 G702 -- 시험 바이너리다.
+	cmd.Env = append(os.Environ(), asHelper+"=1")
+	cmd.Stdin = strings.NewReader(value)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("secret: %v %s", err, out)
+	}
 }
 
 // folderBytes는 로그 폴더(소켓이 있는 폴더)의 파일 크기 합이다.
@@ -278,5 +299,84 @@ func TestServeWithoutEndMarkWhenRunDies(t *testing.T) {
 	text, chunks := api.text()
 	if len(chunks) > 0 && chunks[len(chunks)-1].End {
 		t.Fatalf("log %q ends with an end mark", text)
+	}
+}
+
+// 명령을 시작할 때 serve가 멈췄거나 죽었어도 명령은 serve를 기다리지 않고, 로그 폴더의 가릴 값(serve가 멈춘 뒤 등록한 값
+// 포함)으로 가려 요약을 내고 줄을 끝까지 넘긴다. 앞 명령의 개인 키 상태도 이어진다. 멈춘 serve가 다시 돌면 그 줄을 빠짐없이
+// 끝 표시와 함께 보내고, 죽은 serve는 flush가 serve_dead로 알린다.
+func TestRunDoesNotWaitForServeAtCommandStart(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGSTOP, syscall.SIGKILL} {
+		t.Run(sig.String(), func(t *testing.T) {
+			api := &logAPI{}
+			p := startServe(t, api)
+			p.signal(t, sig)
+			if sig == syscall.SIGKILL {
+				<-p.exited
+			}
+			addSecret(t, p, "tester", "hunter2-secret")
+			if outcome, shipped := runCommand(t, p, "source", "fetch repository", "echo '-----BEGIN PRIVATE KEY-----'"); outcome != "ok" || shipped != "1" {
+				t.Fatalf("first command = %s shipped %s", outcome, shipped)
+			}
+			r := runResult(t, p, "build", "docker build",
+				"echo KEYBODY; echo '-----END PRIVATE KEY-----'; echo 'pw hunter2-secret token "+testToken+"'; echo 'ERROR: exit code: 2'; exit 1")
+			if r[0] != "failed" || r[1] != "build_failed" || r[2] != "1" {
+				t.Fatalf("second command = %q, want a classified failure handed over", r)
+			}
+			for _, leaked := range []string{"KEYBODY", "hunter2-secret", testToken} {
+				if strings.Contains(r[3], leaked) {
+					t.Fatalf("summary %q contains %q", r[3], leaked)
+				}
+			}
+			if !strings.Contains(r[3], "pw [redacted] token [redacted]") {
+				t.Fatalf("summary = %q", r[3])
+			}
+
+			if sig == syscall.SIGKILL {
+				if out, err := helper(t, nil, "flush", "--socket", p.socket); err != nil || string(out) != logship.CutServeDead {
+					t.Fatalf("flush = %q, %v; want %q", out, err, logship.CutServeDead)
+				}
+				return
+			}
+			p.signal(t, syscall.SIGCONT)
+			p.flush(t)
+			text, chunks := api.text()
+			for _, leaked := range []string{"KEYBODY", "hunter2-secret", testToken} {
+				if strings.Contains(text, leaked) {
+					t.Fatalf("log contains %q:\n%s", leaked, text)
+				}
+			}
+			if text != "==> fetch repository\n[redacted]\n==> docker build\n[redacted]\n[redacted]\npw [redacted] token [redacted]\nERROR: exit code: 2\n" {
+				t.Fatalf("log = %q", text)
+			}
+			for i, c := range chunks {
+				if c.Seq != int64(i+1) || c.End != (i == len(chunks)-1) {
+					t.Fatalf("chunk %d = seq %d end %v, want contiguous numbers and one end mark", i, c.Seq, c.End)
+				}
+			}
+		})
+	}
+}
+
+// 로그 폴더의 가릴 값 파일을 읽지 못하면(쓰다 끊긴 기록) 그 명령의 로그는 넘기지 않고 요약도 남기지 않는다. 결과와 분류는
+// 그대로다.
+func TestRunWithoutLogsWhenSecretsUnreadable(t *testing.T) {
+	api := &logAPI{}
+	p := startServe(t, api)
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(p.socket), "secrets"), os.O_WRONLY|os.O_APPEND, 0) // #nosec G304 -- 시험 임시 폴더다.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"value":"aHVudGVy`); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	r := runResult(t, p, "build", "docker build", "echo 'UNMASKED hunter2-secret'; echo 'ERROR: exit code: 2'; exit 1")
+	if r[0] != "failed" || r[1] != "build_failed" || r[2] != "0" || r[3] != "" {
+		t.Fatalf("result = %q, want a classified failure without logs or a summary", r)
+	}
+	p.flush(t)
+	if text, _ := api.text(); strings.Contains(text, "docker build") || strings.Contains(text, "UNMASKED") {
+		t.Fatalf("log = %q, want nothing from the command", text)
 	}
 }

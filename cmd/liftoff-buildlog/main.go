@@ -3,17 +3,20 @@
 // GitHub Actions runner·Buildkite agent처럼 처리기가 명령을 실행하고, 전송은 빌드마다 하나 뜨는 serve가 맡는다.
 //
 //	liftoff-buildlog serve --socket S --url U [--registry HOST] [--registry-account ACCOUNT]
-//	    표준 입력으로 로그 토큰을 받고, 소켓을 열면 표준 출력에 ready를 쓴다. 명령들이 스풀에 쓴 가린 줄을 명령 사이에도
-//	    보낸다. 스풀은 소켓 옆 폴더에 두고 4MiB를 넘으면 오래된 것부터 버린다.
+//	    표준 입력으로 로그 토큰을 받는다. 소켓의 폴더(로그 폴더, 0700)에 가릴 값 파일(secrets, 토큰·레지스트리)·상태 파일
+//	    (state)·스풀(spool/)을 만들고 소켓을 연 뒤 표준 출력에 ready를 쓴다. 명령들이 스풀에 쓴 가린 줄을 명령 사이에도
+//	    보낸다. 스풀은 4MiB를 넘으면 오래된 것부터 버린다.
 //	liftoff-buildlog run --socket S --stage source|build --what 이름 --timeout 300s --result 파일 -- 명령 [인자...]
-//	    명령을 자식으로 실행해 종료값·시간 초과를 재고, 원문 끝으로 분류하고, 가린 줄을 serve의 스풀에 덧붙인다(네트워크는
-//	    안 쓰고, 명령을 시작한 뒤에는 serve를 기다리지 않는다).
+//	    명령을 자식으로 실행해 종료값·시간 초과를 재고, 원문 끝으로 분류하고, 로그 폴더의 가릴 값으로 가린 줄을 스풀에
+//	    덧붙인다. 개인 키 상태는 상태 파일로 다음 명령에 넘긴다. serve에 묻거나 기다리지 않고 네트워크도 쓰지 않는다. 가릴 값
+//	    파일이나 상태 파일을 읽지 못하면 로그를 넘기지 않는다(가리지 않은 출력은 어디에도 쓰지 않는다).
 //	    결과 파일: 결과(ok|failed|timeout), 사유 코드, 로그를 끝까지 넘겼는지(1|0), 가린 요약 순서의 줄.
 //	    명령을 시작하지 못하는 등 결과를 낼 수 없으면 결과 파일 없이 0이 아닌 값으로 끝난다.
 //	liftoff-buildlog secret --socket S --user U
-//	    표준 입력의 값을 가릴 값으로 더한다.
+//	    표준 입력의 값을 로그 폴더의 가릴 값 파일에 덧붙인다(serve에 묻지 않는다).
 //	liftoff-buildlog flush --socket S
-//	    남은 조각과 끝 표시를 10초 안에 보내고 serve를 끝낸다.
+//	    남은 조각과 끝 표시를 10초 안에 보내고 serve를 끝낸다. 로그가 서버에 다 가지 못했으면 그 까닭을 분류 단어 하나로
+//	    표준 출력에 쓴다(serve_dead, serve_unresponsive, log_halted, log_dropped, log_unsent). 다 보냈으면 아무것도 쓰지 않는다.
 //
 // 출력 원문과 비밀값은 표준 출력·오류에 쓰지 않는다.
 package main
@@ -107,7 +110,8 @@ func run(args []string) error {
 		if err := parse(flags, args, socket); err != nil {
 			return err
 		}
-		return logship.Flush(*socket, logship.FlushTimeout)
+		_, err := io.WriteString(os.Stdout, logship.Finish(*socket, logship.FlushTimeout))
+		return err
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }

@@ -5,8 +5,9 @@ export LC_ALL=C
 unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF_FAILURE_CLASSIFIED LIFTOFF_LOG_HELPER_FAILURE
 
 # 로그 API 주소가 있으면 로그를 켠 빌드다. 처리기(cmd/liftoff-buildlog)는 pre_build(start_logs.sh)가 받아 두고, 빌드마다 하나
-# 뜨는 전송 프로세스(serve)가 소켓으로 가린 줄을 받는다. 처리기를 받지 못했으면 로그 없이 빌드하고, 가리기 전 출력은 남기지
-# 않는다. 로그 설정은 자식 환경에서 뺀다.
+# 뜨는 전송 프로세스(serve)가 로그 폴더의 스풀에서 가린 줄을 읽어 보낸다. 명령(run)과 가릴 값 등록(secret)은 로그 폴더의
+# 파일만 쓰고 serve를 기다리지 않는다. 처리기를 받지 못했으면 로그 없이 빌드하고, 가리기 전 출력은 남기지 않는다. 로그 설정은
+# 자식 환경에서 뺀다.
 logs_wanted="${LIFTOFF_LOG_URL:+1}" helper="" log_socket="" log_stage=source run_code=""
 unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_HELPER_IMAGE LIFTOFF_LOG_HELPER_SHA256
 if [[ -n "$logs_wanted" ]] && log_dir=$(cat -- "${TMPDIR:-/tmp}/liftoff-build-log" 2>/dev/null) && [[ -x "$log_dir/helper" ]]; then
@@ -20,8 +21,8 @@ if [[ -n "$logs_wanted" && -z "$helper" ]]; then
 fi
 
 # 이 뒤의 명령은 로그를 넘기지 않는다. 소켓 이름을 바꾸면 전송 프로세스는 더 받지 않고 남은 조각을 끝 표시 없이 보낸다
-# (받지 못한 부분이 있다고 보인다). post_build는 바꾼 이름으로 다 보내기를 기다린다. 처리기는 계속 명령을 실행하고
-# 분류하지만, 가릴 값을 받지 못하므로 요약은 남기지 않는다.
+# (받지 못한 부분이 있다고 보인다). post_build는 바꾼 이름으로 다 보내기를 기다리고 log_halted를 내보낸다. 처리기는 계속
+# 명령을 실행하고 분류하지만, 가릴 값을 읽지 않으므로 요약은 남기지 않는다.
 stop_logs() {
     [[ -z "$log_socket" ]] || mv -f -- "$log_socket" "$log_socket.halted" 2>/dev/null || rm -f -- "$log_socket"
     log_socket=""
@@ -42,7 +43,7 @@ remember_login() {
         encoded="${encoded//\//_}"
         secrets+=("$encoded" "${encoded%%=*}")
     done
-    # 전송 프로세스에도 넘긴다. 넘기지 못하면 가리지 못하므로 이 뒤로는 로그를 넘기지 않는다.
+    # 로그 폴더의 가릴 값 파일에도 덧붙인다. 덧붙이지 못하면 가리지 못하므로 이 뒤로는 로그를 넘기지 않는다.
     if [[ -n "$log_socket" ]] &&
         ! printf '%s' "$password" | "$helper" secret --socket "$log_socket" --user "$user" > /dev/null 2>&1; then
         stop_logs
@@ -135,7 +136,7 @@ run() {
     return 1
 }
 
-# 처리기가 명령을 자식으로 실행해 종료값과 시간 초과를 직접 재고, 원문 끝으로 분류하고, 가린 줄을 전송 프로세스에 넘긴다.
+# 처리기가 명령을 자식으로 실행해 종료값과 시간 초과를 직접 재고, 원문 끝으로 분류하고, 가린 줄을 스풀에 쓴다.
 # 결과 파일은 결과, 사유 코드, 로그를 끝까지 넘겼는지, 가린 요약 순서다.
 run_helper() {
     local limit="$1" duration="$2" what="$3" timeout_code="$4" failure_code="$5"
@@ -279,7 +280,6 @@ main() {
        ! iptables -w 5 -I DOCKER-USER -d 169.254.169.254 -j DROP ||
        ! block_build_credentials ||
        ! iptables -w 5 -I INPUT -i docker0 -m conntrack --ctstate NEW -j DROP ||
-       ! iptables -w 5 -I OUTPUT -d 169.254.169.254 -j DROP ||
        ! iptables -w 5 -I OUTPUT -p tcp --dport 2375 -m addrtype --dst-type LOCAL -j DROP; then
         fail "build network isolation failed"
         return
