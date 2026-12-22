@@ -302,6 +302,9 @@ func TestPauseStaysAfterFailedRollback(t *testing.T) {
 	if got := s.appCommands(app, "build"); got != builds {
 		t.Fatalf("build commands went from %d to %d while auto deploy was paused across the restart", builds, got)
 	}
+	if got := s.record(app, again).Status; got != "skipped" || !s.paused(app) {
+		t.Fatalf("after the restarted server checked the app: push is %s, paused %t; want skipped and paused", got, s.paused(app))
+	}
 	wantAnswer(t, app, v3, c)
 }
 

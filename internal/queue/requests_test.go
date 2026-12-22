@@ -902,6 +902,10 @@ func TestRedeployWaitsForUnfinishedWork(t *testing.T) {
 					if err != nil || next == nil || next.DeploymentID != id || next.Image != "" || next.CommitSHA != source.CommitSHA {
 						t.Fatalf("start after the %s finished = %+v, %v; want redeploy %d", name, next, err, id)
 					}
+					f.finish(*next, deploy.Succeeded)
+					if got := f.serving(app); got != id {
+						t.Fatalf("serving %d after the redeploy finished, want redeploy %d", got, id)
+					}
 				})
 			}
 		}
