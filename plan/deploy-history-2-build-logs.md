@@ -5,7 +5,7 @@
 ## 바뀌는 파일
 저장소·공통
 - `internal/store/migrations/0023_build_logs.sql`(새 파일), `internal/store/migrations/0024_build_logs_prune_index.sql`(새 파일), `internal/store/migrations/0025_deployments_pruned_log_stage.sql`(새 파일), `internal/store/buildlogs.go`(새 파일), `internal/store/userdeployments.go`, `internal/store/deployments.go`, `internal/store/apps.go`, `internal/store/*_test.go`
-- `internal/deploy/deploy.go`, `internal/deploy/buildlog.go`(새 파일), `internal/deploy/*_test.go`
+- `internal/deploy/deploy.go`, `internal/deploy/buildlog.go`(새 파일), `internal/deploy/redact.go`, `internal/deploy/*_test.go`
 - `internal/queue/`
 
 로컬 Docker 경로
@@ -15,7 +15,7 @@
 
 CodeBuild 경로
 - `internal/buildscript/`(새 폴더, 클라우드와 무관한 공통 스크립트), `internal/awsbuild/build_adapter.sh`(새 파일), `internal/awsbuild/start_adapter.sh`(새 파일), `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`
-- `cmd/liftoff-buildlog/main.go`(새 파일), `internal/logship/`(새 폴더), `Dockerfile`
+- `cmd/liftoff-buildlog/main.go`(새 파일), `cmd/liftoff-buildlog/main_test.go`(새 파일), `internal/logship/`(새 폴더), `Dockerfile`
 - `.github/workflows/main-ci.yml`, `.github/actions/image/action.yml`(처리기 이미지 게시)
 
 서버 API·정리
@@ -23,7 +23,7 @@ CodeBuild 경로
 - `cmd/liftoff-server/main.go`, `cmd/liftoff-server/prune.go`, `cmd/liftoff-server/*_test.go`
 
 화면
-- `web/package.json`, `web/package-lock.json`, `web/src/api.ts`, `web/src/screens/deploymentsQueries.ts`, `web/src/screens/DeploymentDetail.tsx`, `web/src/screens/DeploymentDetail.module.css`
+- `web/package.json`, `web/package-lock.json`, `web/src/api.ts`, `web/src/screens/deploymentsQueries.ts`, `web/src/screens/DeploymentDetail.tsx`
 - `web/src/components/DeploymentStages.tsx`(새 파일), `web/src/components/DeploymentStages.module.css`(새 파일), `web/src/components/DeploymentLog.tsx`, `web/src/components/DeploymentLog.module.css`
 - `web/src/test/server.ts`, `web/src/test/setup.ts`, `web/src/App.test.tsx`, `web/src/deploymentText.ts`
 
@@ -159,7 +159,7 @@ e2e·문서
     - 표식 줄이 10초 안에 조회된다. 명령 사이에도 전송이 이어진다.
     - 처리기 없음·해시 불일치·로그 서버 멈춤·`serve` 종료에서 결과·종료값이 같고 사용량 증가가 10초 안이다. 가리지 않은 출력이 export·stdout에 없다.
     - 시간 초과·메모리 부족 판정과 사용량의 월이 로그 처리와 무관하다.
-- [ ] 9. **전체 확인과 운영 문서.** `docs/operations.md`에 `LIFTOFF_PUBLIC_URL`, 로그 보관·정리, 출시·되돌리기 순서를 적는다.
+- [x] 9. **전체 확인과 운영 문서.** `docs/operations.md`에 `LIFTOFF_PUBLIC_URL`, 로그 보관·정리, 출시·되돌리기 순서를 적는다.
   - 파일: `docs/operations.md`, `plan/deploy-history-2-build-logs.md`
   - 확인: `make test`, `make lint`, `make web-check`, 필터 없는 `make e2e`, `check-spec`
 - [ ] 10. **운영 확인(사용자 승인).** infra(`liftoff-infra`)의 처리기 이미지 저장소·권한을 적용하고 tfvars에 `LIFTOFF_PUBLIC_URL`을 넣은 뒤 서버·에이전트·화면을 출시한다. spec 검증 방법의 운영 확인을 하고 결과를 결정·메모에 적은 뒤 2단위를 `완료`로 바꾼다.
