@@ -98,7 +98,7 @@ func TestBuildLogShippedDuringBuild(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	const aws = "AKIAABCDEFGHIJKLMNOP"
+	const aws = "AKIAABCDEFGHIJKLMNOP" // gitleaks:allow 가리기 시험용 가짜 값
 	var waited bool
 	builder := logBuilder{run: func(ctx context.Context, log deploy.BuildLog) error {
 		log.Stage(deploy.LogStageSource)

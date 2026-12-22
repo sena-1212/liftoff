@@ -36,7 +36,8 @@ FROM source AS build-buildlog
 RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /out/liftoff-buildlog ./cmd/liftoff-buildlog && \
-    sha256sum /out/liftoff-buildlog | cut -d " " -f 1 > /out/liftoff-buildlog.sha256
+    sum=$(sha256sum /out/liftoff-buildlog) && \
+    echo "${sum%% *}" > /out/liftoff-buildlog.sha256
 
 FROM source AS build-agent
 ARG TARGETOS TARGETARCH

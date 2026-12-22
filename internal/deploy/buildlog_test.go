@@ -37,7 +37,7 @@ func TestLogStreamRedactsAcrossBoundaries(t *testing.T) {
 	cases := map[string][]string{
 		"split write":      {"login hun", "ter2-secret-value done\n"},
 		"color in value":   {"login hunter2-\x1b[1msecret\x1b[0m-value done\n"},
-		"format rule":      {"curl -H 'Authorization: Bearer ghp_abcdefghijklmn' done\n"},
+		"format rule":      {"curl -H 'Authorization: Bearer ghp_abcdefghijklmn' done\n"}, // gitleaks:allow 가리기 시험용 가짜 값
 		"line limit":       {long},
 		"split at limit":   {long[:deploy.MaxLogLine], long[deploy.MaxLogLine:]},
 		"no newline limit": {strings.Repeat("c", deploy.MaxLogLine-3) + value + strings.Repeat("d", 3*deploy.MaxLogLine)},
@@ -79,7 +79,7 @@ func TestLogStreamSplitsLongLinesWithoutLosingBytes(t *testing.T) {
 func TestLogStreamPrivateKeyBody(t *testing.T) {
 	body := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n", 60)
 	lines, summary := streamLines(deploy.Secrets{},
-		"before\n-----BEGIN PRIVATE KEY-----\n", body, "-----END PRIVATE KEY----- after\nlast line\n")
+		"before\n-----BEGIN PRIVATE KEY-----\n", body, "-----END PRIVATE KEY----- after\nlast line\n") // gitleaks:allow 가리기 시험용 가짜 값
 	all := strings.Join(lines, "\n")
 	if strings.Contains(all, "MIIEvQ") || strings.Contains(summary, "MIIEvQ") {
 		t.Fatalf("key body left:\n%s\nsummary %q", all, summary)
@@ -231,7 +231,7 @@ func TestLogStreamRemovedBytesDoNotRevealSecrets(t *testing.T) {
 
 // 개인 키 시작 표시가 MaxLogLine에서 나뉘어도 본문을 가린다.
 func TestLogStreamPrivateKeyBeginAtLineSplit(t *testing.T) {
-	const begin = "-----BEGIN PRIVATE KEY-----"
+	const begin = "-----BEGIN PRIVATE KEY-----" // gitleaks:allow 가리기 시험용 가짜 값
 	for _, at := range []int{3, len(begin) - 3} {
 		input := strings.Repeat("a ", (deploy.MaxLogLine-at)/2) + strings.Repeat("a", (deploy.MaxLogLine-at)%2) + begin +
 			strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", 400) + "\nMIIEvQnext\n-----END PRIVATE KEY-----\nvisible\n"

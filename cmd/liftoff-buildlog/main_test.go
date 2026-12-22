@@ -214,7 +214,7 @@ func numbered(from, to int, suffix string) string {
 func TestRunDoesNotLoseLinesWhileServeStalls(t *testing.T) {
 	api := &logAPI{}
 	p := startServe(t, api)
-	if outcome, shipped := runCommand(t, p, "source", "fetch repository", "echo '-----BEGIN PRIVATE KEY-----'"); outcome != "ok" || shipped != "1" {
+	if outcome, shipped := runCommand(t, p, "source", "fetch repository", "echo '-----BEGIN PRIVATE KEY-----'"); outcome != "ok" || shipped != "1" { // gitleaks:allow 가리기 시험용 가짜 값
 		t.Fatalf("first command = %s shipped %s", outcome, shipped)
 	}
 	// 명령이 serve를 멈춘 뒤 소켓 버퍼(수백 KB)보다 많은 줄을 낸다. 끝날 때까지 serve는 멈춰 있다.
@@ -292,7 +292,7 @@ func TestServeWithoutEndMarkWhenRunDies(t *testing.T) {
 	result := filepath.Join(t.TempDir(), "result")
 	// 셸의 부모가 run이다.
 	if _, err := helper(t, nil, "run", "--socket", p.socket, "--stage", "build", "--what", "docker build", "--timeout", "60s",
-		"--result", result, "--", "sh", "-c", "echo '-----BEGIN PRIVATE KEY-----'; kill -KILL $PPID"); err == nil {
+		"--result", result, "--", "sh", "-c", "echo '-----BEGIN PRIVATE KEY-----'; kill -KILL $PPID"); err == nil { // gitleaks:allow 가리기 시험용 가짜 값
 		t.Fatal("run survived")
 	}
 	p.flush(t)
@@ -315,7 +315,7 @@ func TestRunDoesNotWaitForServeAtCommandStart(t *testing.T) {
 				<-p.exited
 			}
 			addSecret(t, p, "tester", "hunter2-secret")
-			if outcome, shipped := runCommand(t, p, "source", "fetch repository", "echo '-----BEGIN PRIVATE KEY-----'"); outcome != "ok" || shipped != "1" {
+			if outcome, shipped := runCommand(t, p, "source", "fetch repository", "echo '-----BEGIN PRIVATE KEY-----'"); outcome != "ok" || shipped != "1" { // gitleaks:allow 가리기 시험용 가짜 값
 				t.Fatalf("first command = %s shipped %s", outcome, shipped)
 			}
 			r := runResult(t, p, "build", "docker build",

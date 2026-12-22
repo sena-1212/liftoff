@@ -189,7 +189,7 @@ func TestBuildLogAcrossServers(t *testing.T) {
 		t.Fatal("a chunk or its duplicate was not accepted")
 	}
 	f.clock.Advance(3 * time.Second)
-	if !send(f.b, "stage=build&seq=2", "step 1\nkey AKIAABCDEFGHIJKLMNOP\n") {
+	if !send(f.b, "stage=build&seq=2", "step 1\nkey AKIAABCDEFGHIJKLMNOP\n") { // gitleaks:allow 가리기 시험용 가짜 값
 		t.Fatal("build chunk was not accepted")
 	}
 	d = f.wantOK(f.owner, f.a, "GET", detailPath(id), "", 200)

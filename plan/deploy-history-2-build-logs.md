@@ -162,7 +162,7 @@ e2e·문서
 - [x] 9. **전체 확인과 운영 문서.** `docs/operations.md`에 `LIFTOFF_PUBLIC_URL`, 로그 보관·정리, 출시·되돌리기 순서를 적는다.
   - 파일: `docs/operations.md`, `plan/deploy-history-2-build-logs.md`
   - 확인: `make test`, `make lint`, `make web-check`, 필터 없는 `make e2e`, `check-spec`
-- [ ] 10. **운영 확인(사용자 승인).** infra(`liftoff-infra`)의 처리기 이미지 저장소·권한을 적용하고 tfvars에 `LIFTOFF_PUBLIC_URL`을 넣은 뒤 서버·에이전트·화면을 출시한다. spec 검증 방법의 운영 확인을 하고 결과를 결정·메모에 적은 뒤 2단위를 `완료`로 바꾼다.
+- [ ] 10. **운영 확인(사용자 승인).** infra(`liftoff-infra`)의 처리기 이미지 저장소·권한을 적용하고, main-ci가 처리기 이미지를 게시한 뒤 tfvars `aws_build.build_log_helper_repository`를 넣고(서버에 `LIFTOFF_PUBLIC_URL`도 함께 들어간다) 서버·에이전트·화면을 출시한다. spec 검증 방법의 운영 확인을 하고 결과를 결정·메모에 적은 뒤 2단위를 `완료`로 바꾼다.
   - 파일: `units/deploy-history.md`, `plan/deploy-history-2-build-logs.md`
   - 확인: 운영 확인 결과와 `check-spec` 통과
 

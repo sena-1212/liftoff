@@ -60,7 +60,7 @@ func TestServeCarriesSecretsAndKeyState(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := runShell(t, RunOptions{Socket: socket, Stage: deploy.LogStageSource, What: "fetch repository"},
-		"echo '-----BEGIN PRIVATE KEY-----'")
+		"echo '-----BEGIN PRIVATE KEY-----'") // gitleaks:allow 가리기 시험용 가짜 값
 	second := runShell(t, RunOptions{Socket: socket, What: "docker build"},
 		"echo 'KEYBODY'; echo '-----END PRIVATE KEY-----'; printf 'pw hunter2-\\377secret at 123456789012.dkr.ecr.ap-northeast-2.amazonaws.com\\n'; exit 1")
 	if !first.Shipped || !second.Shipped || second.Outcome != OutcomeFailed {
