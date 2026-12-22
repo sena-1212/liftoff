@@ -321,6 +321,49 @@ export interface DeploymentDetail extends HistoryDeployment {
   /** 그 앱의 마지막 배포인지. */
   latest: boolean;
   serving_version: ServingVersion | null;
+  /** 서버를 바꾸는 동안 이전 서버가 답하면 `stages`와 `logs`가 없다. */
+  stages?: DeploymentStage[];
+  logs?: LogSummary;
+}
+
+export type StageName = 'source' | 'build' | 'deploy';
+
+export type StageStatus =
+  'waiting' | 'running' | 'verifying' | 'succeeded' | 'failed' | 'canceled' | 'skipped';
+
+export interface DeploymentStage {
+  name: StageName;
+  status: StageStatus;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface LogSummary {
+  /** `legacy`는 출력 끝부분만 있는 예전 기록, `expired`는 보관 기간이 지난 것이다. */
+  state: 'stored' | 'legacy' | 'expired' | 'none';
+  /** 끝난 배포의 로그 일부를 서버가 받지 못했다. */
+  missing: boolean;
+  /** 크기 상한으로 지운 앞부분이 있으면 남은 첫 줄의 번호. */
+  trimmed_before_line: number | null;
+}
+
+export interface LogChunk {
+  seq: number;
+  stage: 'source' | 'build';
+  /** 배포 전체에 이어 매긴 첫 줄의 번호. */
+  first_line: number;
+  /** 줄바꿈으로 나눈 줄들. */
+  text: string;
+}
+
+export interface LogPage {
+  /** 다시 빌드하면 바뀐다. */
+  generation: number;
+  chunks: LogChunk[];
+  /** 이어서 읽을 것이 있으면 `after`에 넣는 값. */
+  next: number | null;
+  /** 더 올 줄이 없다. */
+  complete: boolean;
 }
 
 /** `in_progress`는 대기·배포 중·확인 중이다. */
@@ -352,6 +395,27 @@ export async function getDeployment(
 ): Promise<DeploymentDetail | null> {
   try {
     return await (await request(`/api/deployments/${id}`, { signal })).json();
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status === 404 &&
+      error.code === 'deployment_not_found'
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** `after` 뒤의 로그를 한 번에 정해진 크기까지 읽는다. 배포가 없으면 null이다. */
+export async function getDeploymentLogs(
+  id: number,
+  after: number | null,
+  signal?: AbortSignal,
+): Promise<LogPage | null> {
+  const query = after === null ? '' : `?after=${after}`;
+  try {
+    return await (await request(`/api/deployments/${id}/logs${query}`, { signal })).json();
   } catch (error) {
     if (
       error instanceof ApiError &&

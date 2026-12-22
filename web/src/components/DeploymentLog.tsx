@@ -1,6 +1,7 @@
 import { Button } from '@astryxdesign/core/Button';
 import { useToast } from '@astryxdesign/core/Toast';
-import { useId } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { type CSSProperties, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import css from './DeploymentLog.module.css';
 
 // 뒤의 두 문구는 Dockerfile 단계가 실패했다는 표시다. 서버의 `deploy.BuildError`와 같다.
@@ -10,35 +11,40 @@ const ERROR_MARKS = [
   'returned a non-zero code',
 ];
 
-const isError = (line: string) => {
+export const isError = (line: string) => {
   const lower = line.toLowerCase();
   return ERROR_MARKS.some((mark) => lower.includes(mark));
 };
 
-/** 저장된 빌드 출력의 끝부분. 줄 번호를 붙이고 오류가 든 줄을 강조한다. */
-export function DeploymentLog({ output }: { output: string }) {
-  const title = useId();
+/** 클립보드에 복사하고 결과를 알린다. `what`은 조사를 붙인 대상이다. */
+export function useCopy(what: string) {
   const toast = useToast();
-  const lines = output.replace(/\r?\n$/, '').split(/\r?\n/);
-  const copy = async () => {
+  return async (text: string) => {
     try {
-      await navigator.clipboard.writeText(output);
-      toast({ body: '로그를 복사했습니다.' });
+      await navigator.clipboard.writeText(text);
+      toast({ body: `${what} 복사했습니다.` });
     } catch {
       toast({
         type: 'error',
         isAutoHide: true,
-        body: '로그를 복사하지 못했습니다. 다시 시도해 주세요.',
+        body: `${what} 복사하지 못했습니다. 다시 시도해 주세요.`,
       });
     }
   };
+}
+
+/** 저장된 빌드 출력의 끝부분. 줄 번호를 붙이고 오류가 든 줄을 강조한다. */
+export function DeploymentLog({ output }: { output: string }) {
+  const title = useId();
+  const copy = useCopy('로그를');
+  const lines = output.replace(/\r?\n$/, '').split(/\r?\n/);
   return (
     <section className={css.log} aria-labelledby={title}>
       <div className={css.head}>
         <h2 id={title}>빌드 로그</h2>
         <span className={css.note}>마지막 부분</span>
         <div className={css.copy}>
-          <Button label="로그 복사" size="sm" onClick={copy} />
+          <Button label="로그 복사" size="sm" onClick={() => copy(output)} />
         </div>
       </div>
       <ol className={css.lines}>
@@ -54,5 +60,105 @@ export function DeploymentLog({ output }: { output: string }) {
         ))}
       </ol>
     </section>
+  );
+}
+
+/** 로그의 한 줄. 번호가 없으면 생략한 줄을 알리는 자리다. */
+export interface LogRow {
+  number: number | null;
+  text: string;
+}
+
+const LINE_HEIGHT = 20;
+
+interface StageLogProps {
+  rows: LogRow[];
+  /** 끝(최신 줄)부터 보인다. 끝을 보고 있으면 새 줄을 따라간다. */
+  fromEnd: boolean;
+  /** 오류 줄을 강조하고 첫 오류로 갈 수 있게 한다. */
+  markErrors: boolean;
+}
+
+/** 한 단계의 저장된 로그. 로그가 길어도 보이는 줄만 그린다. */
+export function StageLog({ rows, fromEnd, markErrors }: StageLogProps) {
+  const copy = useCopy('로그를');
+  const box = useRef<HTMLDivElement>(null);
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => box.current,
+    estimateSize: () => LINE_HEIGHT,
+    getItemKey: (index) => rows[index]?.number ?? `omitted-${index}`,
+    overscan: 20,
+    anchorTo: 'end',
+    followOnAppend: true,
+    scrollEndThreshold: 2 * LINE_HEIGHT,
+    useFlushSync: false,
+  });
+  // 처음 펼칠 때만 정한다. 그 뒤의 위치는 사용자가 고른다.
+  const start = useRef(fromEnd);
+  useLayoutEffect(() => {
+    if (start.current) virtualizer.scrollToEnd();
+  }, [virtualizer]);
+
+  // 스크롤할 때마다 긴 로그를 다시 훑지 않는다.
+  const firstError = useMemo(
+    () => (markErrors ? rows.findIndex((row) => row.number !== null && isError(row.text)) : -1),
+    [rows, markErrors],
+  );
+  const items = virtualizer.getVirtualItems();
+  const digits = String(rows.at(-1)?.number ?? 0).length;
+  return (
+    <div className={css.stage}>
+      <div className={css.tools}>
+        {firstError >= 0 && (
+          <Button
+            label="첫 오류로 이동"
+            size="sm"
+            onClick={() => virtualizer.scrollToIndex(firstError, { align: 'center' })}
+          />
+        )}
+        <Button
+          label="로그 복사"
+          size="sm"
+          onClick={() => copy(rows.map((row) => row.text).join('\n'))}
+        />
+      </div>
+      <div ref={box} className={css.scroll} data-log-scroll="">
+        <ol
+          className={`${css.lines} ${css.virtual}`}
+          style={
+            {
+              '--log-number': `max(44px, ${digits + 1}ch)`,
+              paddingTop: items[0]?.start ?? 0,
+              paddingBottom: virtualizer.getTotalSize() - (items.at(-1)?.end ?? 0),
+            } as CSSProperties
+          }
+        >
+          {items.map(({ index, key }) => {
+            const { number, text } = rows[index] as LogRow;
+            return (
+              <li
+                key={key}
+                ref={virtualizer.measureElement}
+                data-index={index}
+                aria-setsize={rows.length}
+                aria-posinset={index + 1}
+              >
+                {number === null ? (
+                  <span className={css.omitted}>{text}</span>
+                ) : (
+                  <>
+                    <span className={css.number} aria-hidden="true">
+                      {number}
+                    </span>
+                    {markErrors && isError(text) ? <mark>{text}</mark> : <span>{text}</span>}
+                  </>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+    </div>
   );
 }

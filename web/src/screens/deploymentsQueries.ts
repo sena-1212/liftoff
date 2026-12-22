@@ -1,6 +1,13 @@
 import { useToast } from '@astryxdesign/core/Toast';
 import { type QueryClient, queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
-import { type DeploymentFilter, type DeploymentPage, getDeployment, listDeployments } from '../api';
+import {
+  type DeploymentFilter,
+  type DeploymentPage,
+  getDeployment,
+  getDeploymentLogs,
+  type LogChunk,
+  listDeployments,
+} from '../api';
 import { appsQuery, isNotWaiting, pollInterval } from '../queries';
 
 // 앱 목록의 키를 앞에 두어, 앱이 바뀌거나 배포를 요청한 뒤에 함께 다시 읽는다.
@@ -97,3 +104,56 @@ export const deploymentQuery = (id: number | null) =>
     refetchOnWindowFocus: isNotWaiting,
     refetchOnReconnect: isNotWaiting,
   });
+
+export interface BuildLog {
+  generation: number;
+  chunks: LogChunk[];
+  complete: boolean;
+}
+
+/** 한 번 읽을 때 이어 받는 횟수. 남은 것은 다음 갱신에서 받는다. */
+const LOG_PAGES = 16;
+/** 화면이 들고 있는 로그의 상한(글자). 서버가 남기는 4MB보다 넉넉하다. */
+const LOG_KEEP = 8 * 1024 * 1024;
+
+function keepLatest(chunks: LogChunk[]): LogChunk[] {
+  let size = 0;
+  let from = chunks.length;
+  while (from > 0 && size < LOG_KEEP) size += chunks[--from]?.text.length ?? 0;
+  return from > 0 ? chunks.slice(from) : chunks;
+}
+
+/**
+ * 배포의 빌드 로그. 이미 받은 마지막 조각 뒤만 읽어 잇고, 다시 빌드해 세대가 바뀌면 처음부터 읽는다.
+ * 더 올 줄이 없으면 다시 읽지 않는다.
+ */
+export function buildLogQuery(client: QueryClient, id: number) {
+  const queryKey = [...appsQuery.queryKey, 'deployment', id, 'logs'] as const;
+  return queryOptions({
+    queryKey,
+    queryFn: async ({ signal }): Promise<BuildLog | null> => {
+      let seen = client.getQueryData<BuildLog | null>(queryKey) ?? undefined;
+      for (let count = 0; count < LOG_PAGES; count++) {
+        const page = await getDeploymentLogs(id, seen?.chunks.at(-1)?.seq ?? null, signal);
+        if (!page) return null;
+        if (seen && seen.generation !== page.generation) {
+          seen = undefined;
+          continue;
+        }
+        seen = {
+          generation: page.generation,
+          chunks: keepLatest([...(seen?.chunks ?? []), ...page.chunks]),
+          complete: page.complete && page.next === null,
+        };
+        if (page.next === null) break;
+      }
+      return seen ?? null;
+    },
+    refetchInterval: (query) => {
+      const { data } = query.state;
+      return pollInterval(query, data !== null && !data?.complete);
+    },
+    refetchOnWindowFocus: isNotWaiting,
+    refetchOnReconnect: isNotWaiting,
+  });
+}

@@ -1,0 +1,90 @@
+.stages {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-2);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-height: 28px;
+}
+
+.head h2 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.copy {
+  display: flex;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
+.note {
+  color: var(--color-text-secondary);
+}
+
+.list {
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.stage + .stage {
+  border-top: 1px solid var(--lift-edge);
+}
+
+/* 단계 머리 줄. 펼칠 수 있는 것과 없는 것의 이름을 같은 자리에 둔다. */
+.stage button[aria-expanded] {
+  padding: var(--spacing-3) var(--spacing-4);
+  font-size: var(--font-size-base);
+  line-height: 20px;
+}
+
+.plain {
+  padding: var(--spacing-3) var(--spacing-4);
+  /* 펼침 표시(17px)와 그 뒤의 간격만큼 들여쓴다. */
+  padding-inline-start: calc(var(--spacing-4) + var(--spacing-2) + 17px);
+}
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--spacing-1) var(--spacing-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.stage button .summary > :last-child,
+.plain .summary > :last-child {
+  font-weight: 400;
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-3);
+  padding: 0 var(--spacing-4) var(--spacing-4);
+}
+
+.reason {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-2);
+}
+
+.error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+}

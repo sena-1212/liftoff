@@ -11,6 +11,7 @@ import type { AppDetail, DeploymentDetail as Detail, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { DeploymentLog } from '../components/DeploymentLog';
 import { DeploymentReason } from '../components/DeploymentReason';
+import { DeploymentStages } from '../components/DeploymentStages';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
 import { StatusText } from '../components/StatusText';
@@ -229,8 +230,19 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
             </div>
           )}
         </dl>
-        {reason && <DeploymentReason status={status} reason={reason} />}
-        {reason?.output && <DeploymentLog output={reason.output} />}
+        {deployment.stages && deployment.logs ? (
+          <DeploymentStages
+            deployment={deployment}
+            stages={deployment.stages}
+            logs={deployment.logs}
+            reason={reason}
+          />
+        ) : (
+          <>
+            {reason && <DeploymentReason status={status} reason={reason} />}
+            {reason?.output && <DeploymentLog output={reason.output} />}
+          </>
+        )}
       </div>
     </AppFrame>
   );

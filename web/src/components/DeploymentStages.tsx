@@ -1,0 +1,210 @@
+import { Button } from '@astryxdesign/core/Button';
+import { Collapsible } from '@astryxdesign/core/Collapsible';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type ReactNode, useId, useMemo, useState } from 'react';
+import type { DeploymentDetail, DeploymentStage, LogChunk, LogSummary } from '../api';
+import { between, type ReasonText, STAGE, STAGE_STATUS } from '../deploymentText';
+import { buildLogQuery } from '../screens/deploymentsQueries';
+import { DeploymentLog, isError, type LogRow, StageLog, useCopy } from './DeploymentLog';
+import { DeploymentReason } from './DeploymentReason';
+import css from './DeploymentStages.module.css';
+import { StatusText } from './StatusText';
+
+type Rows = Record<LogChunk['stage'], LogRow[]>;
+
+/** 조각을 단계별 줄로 나눈다. 줄 번호가 건너뛴 곳은 버린 줄이므로 생략했다고 알린다. */
+function stageRows(chunks: LogChunk[]): Rows {
+  const rows: Rows = { source: [], build: [] };
+  let expected = 1;
+  for (const { stage, first_line: first, text } of chunks) {
+    if (first > expected) {
+      const range = first - 1 === expected ? `${expected}` : `${expected}~${first - 1}`;
+      rows[stage].push({ number: null, text: `${range}번 줄은 생략했습니다` });
+    }
+    const lines = text.replace(/\n$/, '').split('\n');
+    lines.forEach((line, index) => {
+      rows[stage].push({ number: first + index, text: line });
+    });
+    expected = first + lines.length;
+  }
+  return rows;
+}
+
+const allText = (rows: Rows) =>
+  (['source', 'build'] as const)
+    .filter((name) => rows[name].length)
+    .map((name) => [`=== ${STAGE[name]} ===`, ...rows[name].map((row) => row.text)].join('\n'))
+    .join('\n\n');
+
+interface Props {
+  deployment: DeploymentDetail;
+  stages: DeploymentStage[];
+  logs: LogSummary;
+  reason: ReasonText | null;
+}
+
+/** 진행 단계별 결과와 로그. 실패한 이유를 어디에 보일지도 여기서 정한다. */
+export function DeploymentStages({ deployment: { id, status }, stages, logs, reason }: Props) {
+  const title = useId();
+  const client = useQueryClient();
+  const isStored = logs.state === 'stored';
+  const log = useQuery({ ...buildLogQuery(client, id), enabled: isStored });
+  const rows = useMemo(() => stageRows(log.data?.chunks ?? []), [log.data]);
+  const copy = useCopy('로그를');
+
+  const failed = stages.find((stage) => stage.status === 'failed')?.name;
+  // 실패한 단계의 로그에서 오류 줄을 찾을 수 없으면 이유를 그 단계에 둔다. 예전 기록은 출력 끝부분이 따로 있다.
+  const reasonInStage =
+    reason !== null &&
+    failed !== undefined &&
+    logs.state !== 'legacy' &&
+    (!isStored ||
+      failed === 'deploy' ||
+      (log.data !== undefined && !rows[failed].some((row) => isError(row.text))));
+  const banner = reason && (
+    <Reason
+      status={status}
+      reason={reason}
+      canCopy={status === 'failed' && (reasonInStage || failed === undefined)}
+    />
+  );
+  const hasLines = rows.source.length + rows.build.length > 0;
+
+  return (
+    <>
+      {!reasonInStage && banner}
+      <section className={css.stages} aria-labelledby={title}>
+        <div className={css.head}>
+          <h2 id={title}>진행 단계</h2>
+          {hasLines && (
+            <div className={css.copy}>
+              <Button label="전체 로그 복사" size="sm" onClick={() => copy(allText(rows))} />
+            </div>
+          )}
+        </div>
+        {logs.state === 'expired' && (
+          <p className={css.note}>로그 보관 기간(30일)이 지나 로그를 볼 수 없습니다.</p>
+        )}
+        {logs.state !== 'expired' && logs.missing && (
+          <p className={css.note}>로그 일부를 받지 못했습니다.</p>
+        )}
+        <div className={css.list}>
+          {stages.map((stage) => {
+            const { name } = stage;
+            const lines = name === 'deploy' ? null : rows[name];
+            const here = reasonInStage && name === failed ? banner : null;
+            const hasLog =
+              isStored &&
+              lines !== null &&
+              (lines.length > 0 || !['waiting', 'skipped'].includes(stage.status));
+            return (
+              <Stage key={name} stage={stage}>
+                {hasLog || here ? (
+                  <>
+                    {here}
+                    {hasLog && lines && (
+                      <>
+                        {lines.length > 0 ? (
+                          <StageLog
+                            // 다시 빌드한 로그는 처음 연 것처럼 보인다.
+                            key={log.data?.generation}
+                            rows={lines}
+                            fromEnd={stage.status === 'running' || stage.status === 'failed'}
+                            markErrors={stage.status === 'failed'}
+                          />
+                        ) : (
+                          !log.isError && (
+                            <p className={css.note}>
+                              {log.data === undefined
+                                ? '로그를 불러오는 중입니다.'
+                                : stage.status === 'running'
+                                  ? '아직 출력이 없습니다.'
+                                  : '보여 줄 로그가 없습니다.'}
+                            </p>
+                          )
+                        )}
+                        {log.isError && (
+                          <div role="alert" className={css.error}>
+                            <p>로그를 불러오지 못했습니다.</p>
+                            <Button
+                              label="다시 시도"
+                              size="sm"
+                              isLoading={log.isFetching}
+                              onClick={() => log.refetch()}
+                            />
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </>
+                ) : null}
+              </Stage>
+            );
+          })}
+        </div>
+      </section>
+      {logs.state === 'legacy' && reason?.output && <DeploymentLog output={reason.output} />}
+    </>
+  );
+}
+
+function Reason({
+  status,
+  reason,
+  canCopy,
+}: {
+  status: DeploymentDetail['status'];
+  reason: ReasonText;
+  canCopy: boolean;
+}) {
+  const copy = useCopy('실패 이유를');
+  const text = [reason.title, reason.body, ...(reason.checks ?? [])].filter(Boolean).join('\n');
+  return (
+    <div className={css.reason}>
+      <DeploymentReason status={status} reason={reason} />
+      {canCopy && (
+        <div className={css.copy}>
+          <Button label="실패 이유 복사" size="sm" onClick={() => copy(text)} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 한 단계. 보일 것이 있으면 펼칠 수 있고, 진행 중이거나 실패한 단계는 펼쳐진 채 보인다. */
+function Stage({
+  stage: { name, status, started_at: started, finished_at: finished },
+  children,
+}: {
+  stage: DeploymentStage;
+  children: ReactNode;
+}) {
+  const [isOpen, setOpen] = useState<boolean | null>(null);
+  // 저절로 펼친 단계는 끝나도 접지 않는다. 읽던 로그가 사라지지 않아야 한다.
+  if (isOpen === null && (status === 'running' || status === 'failed')) setOpen(true);
+  const { label, tone } = STAGE_STATUS[status];
+  const ran = status === 'succeeded' || status === 'failed' || status === 'canceled';
+  const took = ran && started && finished ? between(started, finished) : null;
+  const head = (
+    <span className={css.summary}>
+      <span className={css.name}>{STAGE[name]}</span>
+      <StatusText tone={tone}>{took ? `${label} · ${took}` : label}</StatusText>
+    </span>
+  );
+  return (
+    <section className={css.stage} aria-label={`${STAGE[name]} 단계`}>
+      {children ? (
+        <Collapsible
+          trigger={head}
+          chevronPosition="start"
+          isOpen={isOpen === true}
+          onOpenChange={setOpen}
+        >
+          {isOpen && <div className={css.body}>{children}</div>}
+        </Collapsible>
+      ) : (
+        <div className={css.plain}>{head}</div>
+      )}
+    </section>
+  );
+}
