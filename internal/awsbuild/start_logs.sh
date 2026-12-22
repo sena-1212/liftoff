@@ -33,7 +33,9 @@
     # 토큰은 표준 입력으로 넘겨 프로세스 목록에 보이지 않게 한다. 토큰이 없으면(서버가 로그를 시작하지 못함) 보내지 않고
     # 가릴 값과 개인 키 상태만 맡는다. 준비되지 않으면 소켓을 지워 빌드 스크립트가 쓰지 않게 한다. 전송 프로세스는 이
     # 단계의 출력을 쥐지 않는다(쥐면 CodeBuild가 단계 끝을 기다린다).
-    exec {ready}< <(exec "$dir/helper" serve --socket "$dir/s" --url "$url" --registry "${LIFTOFF_REGISTRY_HOST:-}" \
+    # ECR 호스트는 <계정>.dkr.ecr.<리전>.amazonaws.com이라 계정은 첫 점 앞이다.
+    registry=${LIFTOFF_REGISTRY_HOST:-}
+    exec {ready}< <(exec "$dir/helper" serve --socket "$dir/s" --url "$url" --registry "$registry" --registry-account "${registry%%.*}" \
         2>/dev/null <<< "${LIFTOFF_LOG_TOKEN:-}")
     read -r -t 5 -u "$ready" line
     exec {ready}<&-

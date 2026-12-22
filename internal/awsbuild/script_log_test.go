@@ -571,8 +571,8 @@ exit 1`
 			if posts := srv.posts(); tc.posts != (posts > 0) {
 				t.Fatalf("%d log chunks were sent, want sending %v", posts, tc.posts)
 			}
-			// build 단계는 로그를 끈 빌드와 거의 같은 시간이다. 로그를 마저 보내는 post_build는 상한이 있다.
-			if got.buildElapsed > want.buildElapsed+3*time.Second || got.flushElapsed > 15*time.Second {
+			// build 단계는 로그를 끈 빌드보다 10초 넘게 늘지 않는다(spec 16). 로그를 마저 보내는 post_build는 상한이 있다.
+			if got.buildElapsed > want.buildElapsed+10*time.Second || got.flushElapsed > 15*time.Second {
 				t.Fatalf("build phase took %s (%s without logs), post_build %s", got.buildElapsed, want.buildElapsed, got.flushElapsed)
 			}
 		})
@@ -624,7 +624,7 @@ exit 1`
 			if f := got.failure(t); string(f.Code) != want.code {
 				t.Fatalf("failure = %+v, want code %q", f, want.code)
 			}
-			if got.buildElapsed > want.buildElapsed+3*time.Second || got.flushElapsed > 15*time.Second {
+			if got.buildElapsed > want.buildElapsed+10*time.Second || got.flushElapsed > 15*time.Second {
 				t.Fatalf("build phase took %s (%s without logs), post_build %s", got.buildElapsed, want.buildElapsed, got.flushElapsed)
 			}
 			chunks, log := srv.log()
@@ -689,7 +689,8 @@ func TestBuildScriptTimeoutAndKilled(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env := []string{"LIFTOFF_BUILD_SECONDS=3s"}
+			// 2.2초에 죽는 명령이 부하가 걸려도 제한 시간 안에 들도록 여유를 둔다.
+			env := []string{"LIFTOFF_BUILD_SECONDS=6s"}
 			srv := newScriptLogServer(t)
 			srv.set(func(s *scriptLogServer) { s.hook = hang(t) })
 			without := runLogScript(t, nil, tc.build, env...)

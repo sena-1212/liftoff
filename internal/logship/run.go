@@ -268,8 +268,7 @@ func (m message) secrets() deploy.Secrets {
 	var s deploy.Secrets
 	s.Add(string(m.Value))
 	if m.Registry != "" {
-		account, _, _ := strings.Cut(m.Registry, ".")
-		s.AddRegistry(m.Registry, account)
+		s.AddRegistry(m.Registry, m.RegistryAccount)
 	}
 	for _, v := range m.Secrets {
 		if len(v.User) > 0 {

@@ -46,6 +46,8 @@ type message struct {
 	Secrets  []secret `json:"secrets,omitempty"`
 	InKey    bool     `json:"in_key,omitempty"`
 	Registry string   `json:"registry,omitempty"`
+	// RegistryAccount는 레지스트리 계정이다. 호스트 모양은 클라우드마다 달라 빌더가 따로 넘긴다.
+	RegistryAccount string `json:"registry_account,omitempty"`
 	// lines·done
 	Stage deploy.LogStage `json:"stage,omitempty"`
 	Lines []string        `json:"lines,omitempty"`
@@ -68,10 +70,10 @@ type ServeOptions struct {
 	// URL은 로그 API 주소(https://<서버>/build/v1)이고 Token은 이 빌드 시도의 로그 토큰이다. 둘 중 하나라도 없으면 보내지
 	// 않는다(가릴 값과 개인 키 상태는 그대로 맡아 명령의 요약을 가린다).
 	URL, Token string
-	// Registry는 빌더가 이미지를 올리는 레지스트리 호스트다. 가린다.
-	Registry string
-	Client   *http.Client
-	Log      *slog.Logger
+	// Registry는 빌더가 이미지를 올리는 레지스트리 호스트이고 RegistryAccount는 그 계정이다. 둘 다 가린다.
+	Registry, RegistryAccount string
+	Client                    *http.Client
+	Log                       *slog.Logger
 	// Ready는 소켓을 연 뒤 한 번 불린다.
 	Ready func()
 }
@@ -202,7 +204,7 @@ func (s *server) handle(ctx context.Context, conn net.Conn) {
 // 빌드의 나머지는 받지 않고 끝 표시도 보내지 않는다(받지 못한 부분이 있다고 보인다).
 func (s *server) run(dec *json.Decoder, enc *json.Encoder) {
 	s.mu.Lock()
-	hello := message{OK: true, Secrets: append([]secret(nil), s.secrets...), InKey: s.inKey, Registry: s.opts.Registry,
+	hello := message{OK: true, Secrets: append([]secret(nil), s.secrets...), InKey: s.inKey, Registry: s.opts.Registry, RegistryAccount: s.opts.RegistryAccount,
 		Value: []byte(s.opts.Token)}
 	s.mu.Unlock()
 	if err := enc.Encode(hello); err != nil {

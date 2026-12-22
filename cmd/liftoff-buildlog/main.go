@@ -2,7 +2,7 @@
 // 처리기다. main-ci가 작은 컨테이너 이미지로 게시하고, 빌더가 pre_build에서 받아 내용 해시를 확인한 뒤 실행한다.
 // GitHub Actions runner·Buildkite agent처럼 처리기가 명령을 실행하고, 전송은 빌드마다 하나 뜨는 serve가 맡는다.
 //
-//	liftoff-buildlog serve --socket S --url U [--registry HOST]
+//	liftoff-buildlog serve --socket S --url U [--registry HOST] [--registry-account ACCOUNT]
 //	    표준 입력으로 로그 토큰을 받고, 소켓을 열면 표준 출력에 ready를 쓴다. 명령들이 넘긴 가린 줄을 명령 사이에도 보낸다.
 //	liftoff-buildlog run --socket S --stage source|build --what 이름 --timeout 300s --result 파일 -- 명령 [인자...]
 //	    명령을 자식으로 실행해 종료값·시간 초과를 재고, 원문 끝으로 분류하고, 가린 줄을 serve에 넘긴다(네트워크는 안 쓴다).
@@ -51,6 +51,7 @@ func run(args []string) error {
 	case "serve":
 		url := flags.String("url", "", "build log API URL")
 		registry := flags.String("registry", "", "registry host to redact")
+		account := flags.String("registry-account", "", "registry account to redact")
 		if err := parse(flags, args, socket); err != nil {
 			return err
 		}
@@ -61,7 +62,7 @@ func run(args []string) error {
 		// 빌드 단계가 끝나도(셸이 끝나도) 살아 있고, ready를 읽은 쪽이 닫은 표준 출력에 쓰다 죽지 않는다.
 		signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
 		return logship.Serve(context.Background(), logship.ServeOptions{Socket: *socket, URL: *url,
-			Token: strings.TrimSpace(string(token)), Registry: *registry, Ready: func() {
+			Token: strings.TrimSpace(string(token)), Registry: *registry, RegistryAccount: *account, Ready: func() {
 				_, _ = os.Stdout.WriteString("ready\n")
 				_ = os.Stdout.Close()
 			}})

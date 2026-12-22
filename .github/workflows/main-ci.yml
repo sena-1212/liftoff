@@ -181,11 +181,21 @@ jobs:
       # 서버 이미지는 Artifact Registry, 에이전트 이미지와 빌드 로그 처리기 이미지는 ECR에 올린다. 처리기 이미지는 지금
       # 외부 빌더가 CodeBuild뿐이라 그 빌더가 쓰는 ECR에 둔다. 다른 클라우드 빌더를 더하면 그 레지스트리에도 올린다.
       # 주소·역할·공급자 이름은 키가 아니지만 공개 로그에서 가려지도록 비밀에 둔다.
+      # 이미지마다 자기 비밀만 쓴다. 비밀이 비어도 다른 저장소로 넘어가지 않게 마지막은 빈 값이다(첫 단계에서 실패).
       REPOSITORY: >-
         ${{ matrix.image == 'server' && secrets.PUBLISH_GCP_REPOSITORY
+          || matrix.image == 'agent' && secrets.PUBLISH_AWS_REPOSITORY
           || matrix.image == 'buildlog' && secrets.PUBLISH_AWS_BUILDLOG_REPOSITORY
-          || secrets.PUBLISH_AWS_REPOSITORY }}
+          || '' }}
     steps:
+      - name: Check repository
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          if [ -z "$REPOSITORY" ]; then
+            echo "::error::$IMAGE 이미지를 올릴 저장소 비밀이 없다."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
