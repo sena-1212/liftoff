@@ -6,15 +6,12 @@ unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT
 # 로그 전송 주소와 토큰은 지역 변수로 옮기고 자식 환경에서 뺀다.
 log_url="${LIFTOFF_LOG_URL:-}"
 log_token="${LIFTOFF_LOG_TOKEN:-}"
-# 로그 가지(sed·awk)의 가상 메모리 상한(KiB)이다. 빌더는 넘기지 않고, 시험이 작게 줄일 때만 쓴다.
+# 로그 가지의 가상 메모리 상한(KiB)이다. 빌더는 넘기지 않고, 시험이 작게 줄일 때만 쓴다.
 log_memory_kb="${LIFTOFF_LOG_MEMORY_KB:-524288}"
 unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_MEMORY_KB
 
 work=$(mktemp -d)
-# 로그 전송기를 post_build 명령에 넘겼으면 그쪽이 전송기를 멈추고 작업 폴더를 지운다.
-trap '[[ -n "${logs_handed_off:-}" ]] || { [[ -z "${sender_pid:-}" ]] || kill "$sender_pid" 2>/dev/null; rm -rf -- "$work"; }' EXIT
-# 가린 빌드 로그를 모으는 스풀이다. 줄마다 줄바꿈으로 끝나고, 배경 전송기가 바이트 위치로 읽어 보낸다.
-: > "$work/log"
+trap '[[ -z "${sender_pid:-}" ]] || kill "$sender_pid" 2>/dev/null; rm -rf -- "$work"' EXIT
 
 # main의 지역 배열에 가릴 값을 더한다. 서버의 deploy.Secrets와 같은 꼴(원문, URL 쿼리·경로 인코딩, base64 네 가지)이다.
 # 자식 환경에는 내보내지 않는다. 다음 명령의 로그 가지부터 가린다. LC_ALL=C라 한 글자가 한 바이트다.
@@ -78,110 +75,56 @@ fail() {
     export LIFTOFF_RESULT LIFTOFF_FAILURE
 }
 
-# 실패 이유에 남길 출력이다. 앞이 잘렸으면 ...를 붙인다.
-# 이 명령이 스풀에 쓴 가린 줄의 끝을 쓰므로 끝부분의 경계에 걸친 값이나 앞이 잘린 개인 키가 남지 않는다. 로그 가지가
-# 실패했으면 분류용 원문 끝부분(2001바이트까지 남겨 잘렸는지 안다)을 같은 규칙으로 가리고, 시작 표시가 잘려 나간 개인
-# 키는 끝 표시 앞을 모두 가린다. 잘린 자리의 깨진 UTF-8은 서버가 지운다.
+# 실패 이유에 남길 출력이다. 앞이 잘렸으면 ...를 붙인다. run이 2001바이트까지 남겨 잘렸는지 알 수 있다.
+# 잘린 자리의 깨진 UTF-8은 서버가 지운다.
 failure_output() {
-    local text total
-    if [[ "$log_ok" == 1 ]]; then
-        total=$(( $(log_size) - log_start ))
-        text=$(tail -c +"$((log_start + 1))" "$work/log" | tail -c 2000)
-    else
-        total=$(wc -c < "$work/output")
-        text=$(tail -c 2000 "$work/output")
-        text=$(redact_output "$text" | split_lines | sed -E -f "$work/filter.sed")
-        local before="${text%%-----END*PRIVATE KEY-----*}"
-        if [[ "$before" != "$text" && "$before" != *"-----BEGIN"*"PRIVATE KEY-----"* ]]; then
-            text="[redacted]${text#*-----END*PRIVATE KEY-----}"
-        fi
-    fi
+    local text
+    text=$(tail -c 2000 "$work/output")
+    text=$(redact_output "$text")
     text="${text#"${text%%[![:space:]]*}"}"
     text="${text%"${text##*[![:space:]]}"}"
     if [[ -z "$text" ]]; then
         printf '(no output)'
-    elif (( total > 2000 )); then
+    elif (( $(wc -c < "$work/output") > 2000 )); then
         printf '...%s' "$text"
     else
         printf '%s' "$text"
     fi
 }
 
-log_size() {
-    stat -c %s "$work/log" 2>/dev/null || echo 0
-}
-
-# 로그 가지의 sed 스크립트를 지금까지 알게 된 값으로 다시 쓴다. deploy.LogStream과 같은 차례로 가린다: ANSI 제어
-# 문자를 지우고, 긴 값부터 가린 뒤 레지스트리 주소와 형식 규칙(deploy.Redact의 정규식을 POSIX ERE로 옮긴 것), 여러 줄에
-# 걸친 개인 키를 가린다. 값은 ERE에서 글자 그대로 맞도록 이스케이프한다. 키 범위의 상태는 명령마다 처음부터다.
-write_filter() (
-    local value key_begin='-----BEGIN [^-]*PRIVATE KEY-----' key_end='-----END [^-]*PRIVATE KEY-----'
-    umask 077
-    {
-        printf '%s\n' 's#\x1b\[[0-?]*[ -/]*[@-~]##g' 's#\x1b[]PX^_][^\x07\x1b]*(\x07|\x1b\\|$)##g' \
-            's#\x1b[ -/]*[0-~]?##g'
-        for value in "${secrets[@]}"; do
-            [[ -n "$value" ]] && printf '%s %s\n' "${#value}" "$value"
-        done | sort -rn | while read -r _ value; do
-            printf 's#%s#[redacted]#g\n' "$(printf '%s' "$value" | sed -e 's/[]\/$*.^|?+(){}#[]/\\&/g')"
-        done
-        printf '%s\n' \
-            's#\b[0-9]{12}\.dkr\.ecr[.-][a-z0-9.-]+\.amazonaws\.com(\.cn)?\b#[registry]#gI' \
-            's#\b((AKIA|ASIA)[A-Z0-9]{16}|[0-9]{12}|gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|liftoff-[a-z0-9-]+-[0-9]+)\b|authorization[[:blank:]]*[:=][[:blank:]]*([a-z0-9._~-]+[[:blank:]]+)?[^[:space:]]+|(password|token|secret|access_key|LIFTOFF_[A-Z_]+)[[:blank:]]*[:=][[:blank:]]*(bearer[[:blank:]]+)?[^[:space:]]+|[a-z]+://[^/[:space:]]+@|\b(10|127)(\.[0-9]{1,3}){3}\b|\b(192\.168|172\.(1[6-9]|2[0-9]|3[01]))(\.[0-9]{1,3}){2}\b#[redacted]#gI' \
-            "s#$key_begin.*$key_end#[redacted]#g" \
-            "/$key_begin/,/$key_end/{" \
-            "/$key_begin/{" "s#$key_begin.*#[redacted]#" b "}" \
-            "/$key_end/{" "s#^.*$key_end#[redacted]#" b "}" \
-            's#.*#[redacted]#' "}"
-    } > "$work/filter.sed"
-)
-
-# split_lines는 \r도 줄 끝으로 다룬다(\r\n은 한 줄 끝). sed는 \n까지 기다리므로 \r로만 끝나는 진행 표시가 늦지 않게
-# 앞에서 바꾼다. 한 글자 RS는 다음 바이트를 기다리지 않는다. RT는 gawk(CodeBuild 이미지의 awk)에만 있다.
-split_lines() {
-    awk 'BEGIN { RS = "[\r\n]" } { if (!(cr && RT == "\n" && $0 == "")) { print; fflush() } cr = (RT == "\r") }'
-}
-
-# 로그 가지: 가린 줄을 64KiB에서 나눠 스풀에 덧붙인다. 줄마다 바로 내보내야 하므로 sed -u와 awk fflush를 쓴다
-# (stdbuf는 C stdio를 쓰는 도구에만 듣는다). 형식 규칙을 나누기 전에 적용해 나누는 자리에 걸친 값도 가린다. LC_ALL=C라
-# awk의 길이는 바이트다. 세 도구는 한 줄을 통째로 들고 있으므로 줄바꿈 없는 출력이 끝없이 이어져도 메모리가 상한을
-# 넘지 않게 가상 메모리를 제한한다. 넘거나 스풀에 쓰지 못하면 이 가지만 끝난다.
+# 로그 가지: 원문을 빌더가 아는 비밀값(긴 것부터)으로 가려 스풀에 줄로 덧붙인다(build_log.sh). 형식 규칙·여러 줄 개인
+# 키·64KiB 나누기는 서버가 deploy.LogStream으로 한 번에 한다. awk가 한 줄을 통째로 들고 있으므로 가상 메모리를 제한한다.
+# 넘거나 스풀에 쓰지 못하면 이 가지만 끝난다.
 log_branch() (
     ulimit -v "$log_memory_kb" 2>/dev/null
-    split_lines | sed -u -E -f "$work/filter.sed" |
-        awk '{ while (length($0) > 65536) { print substr($0, 1, 65536); $0 = substr($0, 65537) } print; fflush() }' >> "$work/log"
+    log_writer "$1" "$work/secrets"
 )
 
-# 빌드 원문은 작업 출력(CloudWatch)으로 보내지 않는다. 분류용 원문 끝부분과 가린 로그 가지로만 나눈다.
-# 로그 가지가 멈추거나 실패해도 tee가 계속 읽으므로 명령의 결과는 그대로다.
+# 빌드 원문은 작업 출력(CloudWatch)으로 보내지 않는다. 분류용 원문 끝부분과 로그 가지로만 나눈다. 로그 가지가 멈추거나
+# 실패해도 tee가 계속 읽으므로 명령의 결과는 그대로다.
 run() {
     local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
-    local timeout_code="" failure_code="" log_start log_ok=0 logfd logpid last
+    local timeout_code="" failure_code="" logfd="" logpid="" sink=/dev/null
     local -a statuses
     if [[ "$what" == "docker build" ]]; then
         timeout_code=build_timeout
         failure_code=build_failed
     fi
     shift 3
-    # 조용한 명령도 단계 로그에서 무엇을 했는지 보이게 명령마다 머리 줄을 쓴다. 실패 요약에는 넣지 않는다.
-    printf '==> %s\n' "$what" >> "$work/log" 2>/dev/null || true
-    log_start=$(log_size)
-    write_filter
-    exec {logfd}> >(log_branch)
-    logpid=$!
-    timeout --kill-after=5s "$limit" "$@" 2>&1 | tee --output-error=warn "/dev/fd/$logfd" | tail -c 2001 > "$work/output" &&
-        statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
-    exec {logfd}>&-
-    if wait "$logpid"; then
-        log_ok=1
-    else
-        # 이 명령의 남은 출력은 로그에 없다. 전송기가 번호를 하나 건너뛰어 서버가 받지 못한 부분이 있다고 알게 한다.
-        : > "$work/log-gap"
+    if [[ -n "$log_url" ]]; then
+        local value
+        (umask 077 && for value in "${secrets[@]}"; do
+            [[ -z "$value" ]] || printf '%s %s\n' "${#value}" "$value"
+        done | sort -rn | cut -d ' ' -f 2- > "$work/secrets")
+        exec {logfd}> >(log_branch "$what")
+        logpid=$! sink=/dev/fd/$logfd
     fi
-    # 줄바꿈 없이 끝난 출력이 다음 명령의 첫 줄에 붙지 않게 한다.
-    last=$(tail -c 1 "$work/log"; printf x)
-    if [[ "$last" != $'\nx' && "$last" != x ]]; then
-        printf '\n' >> "$work/log" 2>/dev/null || true
+    timeout --kill-after=5s "$limit" "$@" 2>&1 | tee --output-error=warn "$sink" | tail -c 2001 > "$work/output" &&
+        statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
+    if [[ -n "$logpid" ]]; then
+        exec {logfd}>&-
+        # 이 명령의 남은 출력은 로그에 없다. 전송기가 번호를 하나 건너뛰어 서버가 받지 못한 부분이 있다고 알게 한다.
+        wait "$logpid" || { : > "$log_dir/gap"; } 2>/dev/null || true
     fi
     status="${statuses[0]}"
     if [[ "$status" == 0 ]]; then
@@ -318,113 +261,29 @@ ecr_login() {
         "${docker_ecr[@]}" login --username AWS --password-stdin "$LIFTOFF_REGISTRY_HOST" >/dev/null 2>&1
 }
 
-# 단계가 바뀐 스풀 위치를 적는다. 앞 명령의 로그 가지가 끝난 뒤라 위치가 줄 경계다. 쓰지 못해도 빌드는 계속한다.
+# 단계가 바뀐 자리(다음 세그먼트 번호)를 적는다. 쓰지 못해도 빌드는 계속한다.
 set_stage() {
-    printf '%s %s\n' "$(log_size)" "$1" >> "$work/stages" 2>/dev/null || true
+    [[ -n "$log_url" ]] || return 0
+    printf '%s %s\n' "$(cat "$log_dir/next" 2>/dev/null || echo 0)" "$1" >> "$log_dir/stages" 2>/dev/null || true
 }
 
-# post는 조각 하나를 보낸다. 응답과 오류는 버린다.
-post() {
-    local stage="$1" seq="$2" end="$3" file="$4"
-    curl -s -o /dev/null --max-time 10 -X POST -H @"$work/log-header" -H 'Content-Type: text/plain; charset=utf-8' \
-        --data-binary @"$file" "$log_url?stage=$stage&seq=$seq&end=$end" 2>/dev/null || true
-}
-
-# 배경 전송기: 2초마다 스풀의 보내지 않은 부분을 마지막 줄바꿈까지 256KiB씩, 단계가 바뀌는 자리에서 끊어 보낸다.
-# 보내지 못한 조각은 다시 보내지 않고, 안 보낸 양이 4MiB를 넘으면 앞을 건너뛴다(번호를 건너뛰어 서버가 안다).
-# 로그를 보내지 않을 때도 돌며 스풀의 디스크 공간을 돌려준다. 멈춤 표시가 생기면 남은 것과 끝 표시를 보내고 끝난다.
-# 실패는 빌드에 영향을 주지 않는다.
-send_logs() {
-    local sent=0 released=0 seq=1 size stop stage limit len lines sent_stage="" boundary offset name
-    # 배경 subshell이라 빌드 쪽 옵션과 무관하다. head가 먼저 닫아 tail이 SIGPIPE로 끝나는 파이프가 있으므로 errexit를 끈다.
-    set +e
-    : > "$work/empty"
-    while :; do
-        stop=0
-        [[ -e "$work/log-stop" ]] && stop=1
-        size=$(log_size)
-        if [[ -z "$log_url" ]]; then
-            sent=$size
-        else
-            send_pending
-        fi
-        release_spool
-        if (( stop )); then
-            [[ -z "$log_url" ]] || post "$sent_stage" "$seq" 1 "$work/empty"
-            : > "$work/log-done"
-            return 0
-        fi
-        for _ in {1..20}; do
-            [[ -e "$work/log-stop" ]] && break
-            sleep 0.1
-        done
-    done
-}
-
-# send_pending은 send_logs의 지역 변수로 지금까지 쌓인 부분을 보낸다.
-send_pending() {
-    if [[ -e "$work/log-gap" ]]; then
-        rm -f "$work/log-gap"
-        seq=$(( seq + 1 ))
-    fi
-    if (( size - sent > 4194304 )); then
-        sent=$(( size - 4194304 ))
-        sent=$(( sent + $(tail -c +"$((sent + 1))" "$work/log" | head -n 1 | wc -c) ))
-        seq=$(( seq + 1 ))
-    fi
-    while :; do
-        stage=source boundary=$size
-        while read -r offset name; do
-            if (( offset <= sent )); then stage=$name; elif (( offset < boundary )); then boundary=$offset; fi
-        done < <(cat "$work/stages" 2>/dev/null)
-        limit=$(( boundary - sent < 262144 ? boundary - sent : 262144 ))
-        tail -c +"$((sent + 1))" "$work/log" | head -c "$limit" > "$work/window"
-        lines=$(tr -dc '\n' < "$work/window" | wc -c)
-        len=0
-        (( lines == 0 )) || len=$(head -n "$lines" "$work/window" | wc -c)
-        if (( len == 0 )); then
-            # 출력이 없어도 단계가 바뀐 것은 알린다.
-            if [[ "$stage" != "$sent_stage" ]]; then
-                post "$stage" "$seq" 0 "$work/empty"
-                seq=$(( seq + 1 )) sent_stage=$stage
-            fi
-            return 0
-        fi
-        head -c "$len" "$work/window" > "$work/chunk"
-        post "$stage" "$seq" 0 "$work/chunk"
-        seq=$(( seq + 1 )) sent=$(( sent + len )) sent_stage=$stage
-    done
-}
-
-# release_spool은 보냈거나 건너뛴 앞부분의 디스크 공간을 돌려준다(구멍 뚫기). 파일 크기와 바이트 위치는 그대로라 위치로
-# 읽는 쪽은 바뀌지 않는다. 실패 요약에 쓸 끝 1MiB는 남긴다. 파일 시스템이 지원하지 않으면 그대로 둔다.
-release_spool() {
-    local upto=$(( sent < size - 1048576 ? sent : size - 1048576 ))
-    upto=$(( upto / 65536 * 65536 ))
-    (( upto > released )) || return 0
-    fallocate --punch-hole --offset "$released" --length "$(( upto - released ))" "$work/log" 2>/dev/null && released=$upto
-}
-
+# 로그를 켜면 로그 폴더를 만들고 배경 전송기를 띄운다. 로그 폴더는 post_build(finish_logs.sh)가 지운다.
 start_logs() {
-    [[ -n "$log_token" ]] || log_url=
-    if [[ -n "$log_url" ]]; then
-        (umask 077 && printf 'Authorization: Bearer %s\n' "$log_token" > "$work/log-header") || log_url=
+    if [[ -z "$log_url" || -z "$log_token" ]] || ! log_dir=$(mktemp -d) ||
+        ! (umask 077 && mkdir "$log_dir/spool" && printf '%s' "$log_url" > "$log_dir/url" &&
+            printf 'Authorization: Bearer %s\n' "$log_token" > "$log_dir/header" && printf '0 0 1 source 0\n' > "$log_dir/state" &&
+            printf '%s\n' "$log_dir" > "${TMPDIR:-/tmp}/liftoff-build-log"); then
+        log_url=
+        return 0
     fi
-    send_logs > /dev/null 2>&1 &
+    (set +e; while :; do log_send; sleep 2; done) > /dev/null 2>&1 &
     sender_pid=$!
 }
 
-# 전송기에 멈춤 표시를 남긴다. 로그를 보내면 남은 로그와 끝 표시를 보내기를 post_build 명령(finish_logs.sh)에 넘겨,
-# 그 대기가 build 단계의 시간(빌드 사용량)과 결과에 들어가지 않게 한다. 보내지 않으면 바로 끝나므로 여기서 기다린다.
+# build 단계가 끝나면 배경 전송기를 멈춘다. 남은 줄과 끝 표시는 post_build가 저장된 위치부터 보내므로, 그 대기는 build
+# 단계의 시간(빌드 사용량)에 들지 않는다.
 stop_logs() {
     [[ -n "${sender_pid:-}" ]] || return 0
-    : > "$work/log-stop" 2>/dev/null || true
-    if [[ -n "$log_url" ]] &&
-        (umask 077 && printf '%s %s\n' "$sender_pid" "$work" > "${TMPDIR:-/tmp}/liftoff-log-sender") 2>/dev/null; then
-        logs_handed_off=1
-        return 0
-    fi
-    timeout 3s tail --pid="$sender_pid" -f /dev/null > /dev/null 2>&1 || true
     kill "$sender_pid" 2>/dev/null || true
     wait "$sender_pid" 2>/dev/null || true
     sender_pid=

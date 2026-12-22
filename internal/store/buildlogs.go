@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -437,4 +438,61 @@ func (s *Store) pruneBuildLogBatch(ctx context.Context) (int64, bool, error) {
 		}
 	}
 	return int64(len(ids)), true, tx.Commit(ctx)
+}
+
+// BuildLogTail은 끝까지 받은 로그에서 마지막 head 줄(빌더가 명령마다 쓰는 머리 줄) 뒤 출력의 끝 deploy.LogSummaryBytes를
+// 실패 요약 꼴(앞이 잘렸으면 ..., 출력이 없으면 (no output))로 돌려준다. 저장한 줄은 이미 가렸으므로 그대로 보여도 된다.
+// 다른 세대이거나, 끝 표시가 없거나, 빠진 조각이 있으면 false다.
+func (s *Store) BuildLogTail(ctx context.Context, deploymentID, generation int64, head string) (string, bool, error) {
+	var complete bool
+	var trimmed int64
+	err := s.pool.QueryRow(ctx, `SELECT ended_seq IS NOT NULL AND NOT gap, trimmed_before_line FROM build_logs
+		WHERE deployment_id = $1 AND generation = $2`, deploymentID, generation).Scan(&complete, &trimmed)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !complete) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT body FROM build_log_chunks WHERE deployment_id = $1 ORDER BY seq DESC`, deploymentID)
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	// 끝에서부터 요약과 머리 줄이 들어갈 만큼만 읽는다.
+	var text string
+	more := false
+	for rows.Next() {
+		if len(text) > deploy.LogSummaryBytes+len(head)+1 {
+			more = true
+			break
+		}
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return "", false, err
+		}
+		text = body + text
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	rows.Close()
+	truncated := more || trimmed > 0
+	if i := strings.LastIndex("\n"+text, "\n"+head+"\n"); i >= 0 {
+		text, truncated = text[i+len(head)+1:], false
+	}
+	if len(text) > deploy.LogSummaryBytes {
+		text, truncated = text[len(text)-deploy.LogSummaryBytes:], true
+		for len(text) > 0 && !utf8.RuneStart(text[0]) {
+			text = text[1:]
+		}
+	}
+	text = strings.TrimSpace(text)
+	switch {
+	case text == "":
+		return "(no output)", true, nil
+	case truncated:
+		return "..." + text, true, nil
+	}
+	return text, true, nil
 }

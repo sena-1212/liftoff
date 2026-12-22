@@ -459,3 +459,38 @@ func TestBuildLogTokenRedactsItself(t *testing.T) {
 		t.Fatalf("lines = %q", lines)
 	}
 }
+
+// 끝까지 받은 로그에서 마지막 명령 머리 줄 뒤의 가린 출력 끝부분을 실패 요약으로 읽는다.
+func TestBuildLogTail(t *testing.T) {
+	f := newLogFixture(t)
+	ctx := t.Context()
+	f.start(t, 1)
+	f.append(t, 1, 1, deploy.LogStageSource, "==> fetch repository\nclone\n", false)
+	f.append(t, 1, 2, deploy.LogStageBuild, "==> docker build\nstep 1 token=hunter22\nERROR: boom\n", false)
+	if _, ok, err := f.st.BuildLogTail(ctx, f.deployment, 1, "==> docker build"); err != nil || ok {
+		t.Fatalf("before the end mark: ok %v, %v", ok, err)
+	}
+	f.append(t, 1, 3, deploy.LogStageBuild, "", true)
+	if got, ok, err := f.st.BuildLogTail(ctx, f.deployment, 1, "==> docker build"); err != nil || !ok || got != "step 1 [redacted]\nERROR: boom" {
+		t.Fatalf("tail = %q, %v, %v", got, ok, err)
+	}
+	if _, ok, err := f.st.BuildLogTail(ctx, f.deployment, 2, "==> docker build"); err != nil || ok {
+		t.Fatalf("other generation: ok %v, %v", ok, err)
+	}
+
+	// 길면 끝 LogSummaryBytes만 남기고 앞에 ...를 붙인다. 빠진 조각이 있으면 쓰지 않는다.
+	g := newLogFixture(t)
+	g.start(t, 1)
+	g.append(t, 1, 1, deploy.LogStageBuild, "==> docker build\n"+strings.Repeat("0123456789\n", 300)+"last\n", false)
+	g.append(t, 1, 2, deploy.LogStageBuild, "", true)
+	got, ok, err := g.st.BuildLogTail(ctx, g.deployment, 1, "==> docker build")
+	if err != nil || !ok || !strings.HasPrefix(got, "...") || !strings.HasSuffix(got, "\nlast") || len(got) > deploy.LogSummaryBytes+3 {
+		t.Fatalf("long tail = %.40q (%d bytes), %v, %v", got, len(got), ok, err)
+	}
+	h := newLogFixture(t)
+	h.start(t, 1)
+	h.append(t, 1, 2, deploy.LogStageBuild, "==> docker build\nboom\n", true)
+	if _, ok, err := h.st.BuildLogTail(ctx, h.deployment, 1, "==> docker build"); err != nil || ok {
+		t.Fatalf("log with a gap: ok %v, %v", ok, err)
+	}
+}

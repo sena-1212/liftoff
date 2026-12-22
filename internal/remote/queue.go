@@ -28,6 +28,7 @@ type RunnerQueue interface {
 	RecordBuild(context.Context, int64, string) error
 	CompleteBuild(context.Context, int64, *deploy.BuildTiming) error
 	BuildLogToken(context.Context, queue.Job) (string, error)
+	BuildLogTail(context.Context, queue.Job, string) (string, bool, error)
 	InterruptedBuilds(context.Context) (map[int64]string, error)
 	ExternalBuilds(context.Context, queue.Turn) (map[int64]string, bool, error)
 

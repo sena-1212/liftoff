@@ -146,3 +146,103 @@ func TestWithPublicURL(t *testing.T) {
 		}
 	}
 }
+
+// readerTracker는 저장한 로그의 끝부분도 주는 추적기다.
+type readerTracker struct {
+	logTracker
+	tail string
+	ok   bool
+	head string
+}
+
+func (r *readerTracker) LogTail(_ context.Context, head string) (string, bool, error) {
+	r.head = head
+	return r.tail, r.ok, nil
+}
+
+// failedBuild는 빌드 스크립트가 reason과 code로 실패한 CodeBuild 빌드를 돌려준다.
+func failedBuild(code, reason string) fakeBuilds {
+	return fakeBuilds{
+		start: func(context.Context, *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
+			return accepted("built"), nil
+		},
+		poll: func(context.Context, string) (cb.Build, error) {
+			return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
+				{Name: aws.String("LIFTOFF_COMMIT"), Value: aws.String(testSHA)},
+				{Name: aws.String("LIFTOFF_RESULT"), Value: aws.String("failed")},
+				{Name: aws.String("LIFTOFF_FAILURE_CODE"), Value: aws.String(code)},
+				{Name: aws.String("LIFTOFF_FAILURE"), Value: aws.String(base64.StdEncoding.EncodeToString([]byte(reason)))},
+			}}, nil
+		},
+	}
+}
+
+// 실패 요약은 끝까지 받은 로그가 있으면 서버가 가린 로그의 끝부분이고, 없으면 빌더가 보낸 끝부분을 서버가 가린 것이다.
+// 가렸다고 보장할 수 없으면 출력 없이 실패 이유만 보인다. 분류는 언제나 빌더가 보낸 원문으로 한다.
+func TestBuildFailureSummary(t *testing.T) {
+	const exit = "ERROR: process \"/bin/sh -c make\" did not complete successfully: exit code: 2"
+	body := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n", 10)
+	for _, tc := range []struct {
+		name     string
+		reason   string
+		tracker  deploy.BuildTracker
+		code     deploy.ReasonCode
+		want     string
+		wantHead string
+	}{
+		{"stored log", "docker build failed: ...en=hunter22\n" + exit, &readerTracker{tail: "step [redacted]\n" + exit, ok: true},
+			deploy.BuildFailed, "step [redacted]\n" + exit, "==> docker build"},
+		{"stored log not complete", "docker build failed: ...en=hunter22\nstep token=abcdef\n" + exit, &readerTracker{},
+			deploy.BuildFailed, "...step [redacted]\n" + exit, "==> docker build"},
+		{"key end without begin", "docker build failed: ...QIBAD\n" + body + "-----END PRIVATE KEY-----\n" + exit, nil,
+			deploy.BuildFailed, "...[redacted]\n" + exit, ""},
+		{"key body without markers", "docker build failed: ...QIBAD\n" + body, nil, deploy.BuildFailed, "", ""},
+		{"platform problem behind a format rule", "docker build failed: token=connection refused", nil, "", "[redacted] refused", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := testBuilder(failedBuild("build_failed", tc.reason), fakeImages{})
+				tracker := tc.tracker
+				if tracker == nil {
+					tracker = &logTracker{}
+				}
+				_, err := b.BuildTracked(t.Context(), testRequest, tracker)
+				var f *deploy.Failure
+				if !errors.As(err, &f) || f.Code != tc.code {
+					t.Fatalf("error = %v, want code %q", err, tc.code)
+				}
+				wantReason := "docker build failed"
+				if tc.want != "" {
+					wantReason += ": " + tc.want
+				}
+				output := ""
+				if f.Detail != nil {
+					output = f.Detail.Output
+				}
+				if f.Reason != wantReason || (tc.code == deploy.BuildFailed && output != tc.want) {
+					t.Fatalf("reason %q, output %q; want %q", f.Reason, output, tc.want)
+				}
+				if r, ok := tc.tracker.(*readerTracker); ok && r.head != tc.wantHead {
+					t.Fatalf("read the log after %q", r.head)
+				}
+			})
+		})
+	}
+}
+
+// post_build의 시각이 없어도 로그를 마저 보내는 시간은 사용량에 넣지 않는다. 시간을 알 수 없으면 면제한다.
+func TestBuildTimingWithoutPostBuildTimes(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(s int) *time.Time { v := start.Add(time.Duration(s) * time.Second); return &v }
+	build := func(post cb.BuildPhase) cb.Build {
+		post.PhaseType = cb.BuildPhaseTypePostBuild
+		return cb.Build{StartTime: at(0), EndTime: at(70), Phases: []cb.BuildPhase{
+			{PhaseType: cb.BuildPhaseTypeBuild, StartTime: at(2), EndTime: at(55)}, post}}
+	}
+	if got := buildTiming(build(cb.BuildPhase{DurationInSeconds: aws.Int64(15)}), nil); got.Waived || got.Minutes() != 1 {
+		t.Fatalf("duration only: %+v (%d minutes)", got, got.Minutes())
+	}
+	if got := buildTiming(build(cb.BuildPhase{StartTime: at(55)}), nil); !got.Waived {
+		t.Fatalf("unknown post_build time: %+v, want waived", got)
+	}
+}

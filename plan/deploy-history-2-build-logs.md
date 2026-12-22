@@ -11,10 +11,10 @@
 로컬 Docker 경로
 - `internal/dockerrt/builder.go`, `internal/dockerrt/*_test.go`
 - `internal/agent/buildlog.go`(새 파일), `internal/agent/agent.go`, `internal/agent/client.go`, `internal/agent/*_test.go`
-- `internal/protocol/protocol.go`, `internal/remote/queue.go`, `internal/remote/offline.go`
+- `internal/protocol/protocol.go`, `internal/remote/queue.go`, `internal/remote/offline.go`(CodeBuild 실패 요약용 `LogTail`도)
 
 CodeBuild 경로
-- `internal/awsbuild/build.sh`, `internal/awsbuild/finish_logs.sh`(새 파일), `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`
+- `internal/awsbuild/build.sh`, `internal/awsbuild/build_log.sh`(새 파일), `internal/awsbuild/finish_logs.sh`(새 파일), `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`
 
 서버 API·정리
 - `internal/api/api.go`, `internal/api/buildlogs.go`(새 파일), `internal/api/userhistory.go`, `internal/api/*_test.go`
@@ -188,20 +188,24 @@ e2e·문서
 - **구현에서 plan과 달라진 것.**
   - 로그 토큰은 `BuildTracker`에 더하지 않고 선택 인터페이스 `deploy.BuildLogTracker`로 둔다. 구현하지 않은 추적기(시험 등)는 로그 없이 빌드한다. `awsbuild.New`도 인자를 바꾸지 않고 `WithPublicURL` 옵션을 받는다.
   - 로그 시작은 `remote.Executor` 대신 `queue.CreateCommand`가 명령과 같은 트랜잭션의 세이브포인트에서 한다. 명령과 로그 세대가 함께 정해지고, 로그를 시작하지 못해도 명령은 만든다. CodeBuild 경로는 `RunnerQueue.BuildLogToken`(`internal/remote/queue.go`)으로 받는다.
-  - 서버는 가린 줄을 받아도 형식 규칙(`deploy.Redact`)으로 한 번 더 가린다. 출력 숨김(30일)은 store가 하므로 `history.go`·`userdeploy.go`는 바뀌지 않았고, 앱 목록의 마지막 배포(`store/apps.go`)도 같이 숨긴다.
+  - 서버는 받은 줄을 `deploy.LogStream`으로 저장 전에 한 번 더 가린다(형식 규칙, 개인 키 상태, 64KiB 나누기. 나누는 자리에 걸친 값과 키 시작 표시는 앞 줄에 넣는다). 출력 숨김(30일)은 store가 하므로 `history.go`·`userdeploy.go`는 바뀌지 않았고, 앱 목록의 마지막 배포(`store/apps.go`)도 같이 숨긴다.
   - seq는 1부터다. 이미 받은 seq는 버리고 `accepted:true`로 답한다. 로그 응답의 `next`는 1MB를 넘어 더 읽을 것이 있을 때만 마지막으로 돌려준 seq다.
   - 단계 경계 규칙에 "경계 시각이 없어도 로그 행이 있으면 소스"를 더했다. 빌드 명령을 만든 직후에는 아직 빌드 단계 조각이 없기 때문이다. 실패 코드(빌드 실패·시간 초과·Dockerfile 없음 → 빌드, 브랜치 없음 → 소스)가 로그보다 먼저다. 로그를 보내지 않는 옛 에이전트의 빌드 실패가 소스로 보였기 때문이다.
-  - 경계는 조각이 도착한 시각이라 빌드 끝보다 늦으면 빌드 끝으로 맞춘다. 30일 정리로 로그 행을 지울 때 로그 행 유무와 경계를 배포 행(`pruned_log`, `pruned_build_stage_at`)에 옮겨 단계가 바뀌지 않게 한다. 로그를 받을 때 배포 행을 잠그지 않으려고 정리 때 옮긴다.
+  - 경계는 조각이 도착한 시각이라 빌드 끝(없으면 배포 끝)보다 늦으면 그 시각으로 맞춘다. 30일 정리로 로그 행을 지울 때 로그 행 유무와 경계를 배포 행(`pruned_log`, `pruned_build_stage_at`)에 옮겨 단계가 바뀌지 않게 한다. 로그를 받을 때 배포 행을 잠그지 않으려고 정리 때 옮긴다.
   - 빌드 명령을 만들며 로그를 시작하는 세이브포인트에는 짧은 잠금·실행 제한(1초·2초)을 걸어 로그 행 잠금 대기가 명령 생성의 10초를 다 쓰지 않게 한다.
   - 줄바꿈이 낀 비밀값은 줄마다 따로 가린다(GitHub Actions와 같은 방식). 줄바꿈 없는 출력을 나눌 때 나누는 자리에 걸친 형식 규칙의 값은 끝까지 앞 줄에 넣고, 잘못된 UTF-8에서는 문자 경계를 3바이트까지만 찾는다.
   - 서버는 외부 빌더의 로그 토큰과 그 인코딩도 가린다.
   - 두 빌더 모두 명령마다 `==> <명령>` 머리 줄을 로그에 쓴다(Render와 같은 방식). `git clone --quiet`처럼 조용한 명령만 있는 소스 단계도 로그가 비지 않는다. 실패 요약에는 넣지 않는다.
   - 로그 정리(`pruneLogsHourly`)는 기존 하루 정리(`pruneDaily`)와 따로 돈다. 기존 정리 시험의 가짜 저장소를 바꾸지 않기 위해서다.
-- **build.sh 로그 가지는 `awk`(\r 줄 끝) → `sed -u`(가림) → `awk`(64KiB 나누기)로 한다.** plan의 `fold`·`stdbuf`는 uutils coreutils(Ubuntu 25.10 이후 기본)에서 `stdbuf`가 듣지 않아 출력이 끝날 때까지 묶여 나갔다. 두 도구는 한 줄을 통째로 들고 있으므로 `ulimit -v`로 512MiB 상한을 둔다. 넘으면 그 명령의 남은 로그만 버리고, 전송기가 seq를 하나 건너뛰어 받지 못함으로 보이며, 실패 요약은 원문 끝부분으로 만든다. 시험은 `LIFTOFF_LOG_MEMORY_KB`로 상한을 줄인다(빌더는 넘기지 않는다).
+- **CodeBuild 빌드 스크립트는 자기가 아는 값만 가리고, 나머지 가림은 서버가 한 번에 한다(사용자 결정).** Go의 형식 규칙을 bash로 한 벌 더 옮기니 규칙이 어긋나고(키 시작 표시가 자격 증명 규칙에 먼저 가려짐), 가린 문구로 실패를 분류해 과금이 바뀌었다.
+  - 로그 가지는 gawk 하나다: `\r`도 줄 끝(`\r\n`은 한 줄 끝, 한 글자 RS라 다음 바이트를 기다리지 않음), ANSI 제거, 로그인 값·로그 토큰과 `deploy.Secrets`와 같은 인코딩 꼴 가림, 줄마다 fflush. `sed -u`는 입력을 한 바이트씩 읽어 30MB 출력에서 빌드를 5초 늦췄다. `RT`가 없는 awk에서는 `\r\n`이 빈 줄 하나를 더 만든다. 한 줄을 통째로 들고 있으므로 `ulimit -v` 512MiB 상한을 두고, 넘으면 그 명령의 남은 로그만 버리고 seq를 건너뛴다.
+  - 64KiB 나누기는 하지 않고, 한 줄이 조각 상한(256KiB)보다 길 때만 상한에서 끊는다. 끊은 자리에 걸친 값은 가리지 못한다(받아들인 한계).
+  - 프로그램이 한 줄 비밀값을 스스로 두 줄로 나눠 출력하면 가리지 못한다(GitHub Actions·Buildkite와 같은 한계). 서로 겹치는 다른 비밀값은 긴 값부터 가리는 것 말고 따로 다루지 않는다.
+  - 실패 분류는 빌드 스크립트가 보낸 원문 끝부분(아는 값만 가림)으로 서버가 한다. 보이는 실패 요약은 서버가 만든다: 끝까지 받은 로그가 있으면 저장한(가린) 로그에서 마지막 `==> docker build` 뒤 끝부분, 없으면 빌드 스크립트가 보낸 끝부분에서 잘린 첫 줄과 시작 표시 없는 키의 끝 표시까지를 버리고 가린다. 앞이 잘린 끝부분에 시작 표시 없이 PEM 본문 같은 줄(base64 글자만 40자 이상)이 있으면 가렸다고 보장할 수 없어 출력 없이 실패 이유만 보인다.
+- **build.sh 로그 스풀과 전송(`build_log.sh`, build·post_build 두 명령 앞에 붙인다).** 두 단계가 다른 셸에서 돌아도 되게 상태는 모두 로그 폴더의 파일에 둔다.
+  - 스풀은 1MiB 안팎 세그먼트 파일이고 명령마다 새 세그먼트에서 시작한다(단계 경계 = 세그먼트 경계). 쓰는 쪽이 4개를 넘기면 가장 오래된 것을 지워 전송 속도와 상관없이 디스크를 약 5MiB로 묶는다. 보내기 전에 지운 세그먼트는 seq를 건너뛴다. `fallocate`에 기대지 않는다.
+  - 전송기는 build 단계에서 2초마다 보내고, build 단계 끝에 멈춘다. 남은 줄과 끝 표시는 post_build의 `finish_logs.sh`가 저장된 위치에서 직접 보낸다(데이터 8초, 끝 표시 2초 상한). 배경 전송기가 단계를 넘어 살아남는지에 기대지 않는다. 보내다 멈춘 조각은 같은 seq·같은 내용으로 다시 보낸다.
+  - `buildTiming`은 POST_BUILD 시간을 사용량에서 빼고, 시각이 없으면 `DurationInSeconds`, 그것도 없으면 그 빌드를 면제한다. 배포 결과는 빌드가 끝나야 읽으므로 post_build 상한(약 10초)만큼 늦어질 수 있다.
+  - post_build 중 취소가 와도 결과는 이전과 같다. 취소는 배포 자체가 취소됐을 때만 오고(`BuildTracked`는 취소면 이미지가 있어도 결과를 취소로 돌려준다), build 단계 끝 몇 초 전에 온 취소와 같은 동작이다. 이미 올린 이미지는 쓰이지 않고 ECR 정리 규칙을 따른다.
   - 전송기는 배경 subshell에서 `set +e`로 돈다. `tail | head`가 SIGPIPE로 끝나면 `errexit`·`pipefail` 때문에 전송기가 조용히 죽었다.
-  - 서로 겹치는 다른 비밀값은 긴 값부터 가리는 것 말고 따로 다루지 않는다.
-  - 빌더도 `deploy.Redact`의 형식 규칙(POSIX ERE로 옮긴 것)과 여러 줄 개인 키를 나누기·실패 요약보다 먼저 가린다. 가릴 값은 `deploy.Secrets`와 같은 꼴(URL 인코딩, base64)을 더한다. 로그 가지가 멈추면 원문 끝부분을 같은 규칙으로 가리고, 시작 표시가 잘린 키는 끝 표시 앞을 모두 가린다.
-  - `\r`은 sed 앞의 gawk가 줄 끝으로 바꾼다(sed는 `\n`까지 기다려 10초 기준을 넘었다). `RT`가 없는 awk에서는 `\r\n`이 빈 줄 하나를 더 만든다.
-  - 전송기는 로그를 보내지 않을 때도 돌며, 보냈거나 건너뛴 스풀 앞부분을 `fallocate --punch-hole`로 돌려준다(끝 1MiB는 실패 요약용으로 남김). 크기·위치는 그대로라 읽는 쪽은 바뀌지 않는다. 스풀에 쓰지 못하면 로그만 버린다.
-  - 남은 로그와 끝 표시를 보내는 대기(최대 15초)는 buildspec `post_build`의 `finish_logs.sh`에서 하고, `buildTiming`이 POST_BUILD 시간을 사용량에서 뺀다. build 단계는 상태 파일로 전송기를 넘긴다(같은 셸이든 다른 셸이든 동작). 배포 결과는 빌드가 끝나야 읽으므로 결과가 늦어지는 것은 그대로다. CodeBuild에서 단계 사이에 배경 전송기가 살아남는지는 운영 확인이 필요하다(살아남지 않으면 끝부분 로그만 잃고 결과는 같다).
 - **e2e 중계기는 쿼리를 넘긴다.** 시험용 relay가 경로만 넘겨 로그 API의 `stage`·`seq`가 빠졌다. 실제 프록시처럼 `RequestURI`를 넘긴다. 표식을 내고 기다리는 빌드는 sampleapp의 `fail-after`로 만든다(이미지에 셸이 없다).

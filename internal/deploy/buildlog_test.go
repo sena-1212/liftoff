@@ -200,3 +200,42 @@ func TestLogStreamInvalidUTF8MakesProgress(t *testing.T) {
 		t.Fatalf("last line = %q", lines[len(lines)-1])
 	}
 }
+
+// 개인 키 시작 표시가 MaxLogLine에서 나뉘어도 본문을 가린다.
+func TestLogStreamPrivateKeyBeginAtLineSplit(t *testing.T) {
+	const begin = "-----BEGIN PRIVATE KEY-----"
+	for _, at := range []int{3, len(begin) - 3} {
+		input := strings.Repeat("a ", (deploy.MaxLogLine-at)/2) + strings.Repeat("a", (deploy.MaxLogLine-at)%2) + begin +
+			strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", 400) + "\nMIIEvQnext\n-----END PRIVATE KEY-----\nvisible\n"
+		lines, summary := streamLines(deploy.Secrets{}, input)
+		all := strings.Join(lines, "\n")
+		if strings.Contains(all, "MIIEvQ") || strings.Contains(summary, "MIIEvQ") || lines[len(lines)-1] != "visible" {
+			t.Fatalf("split %d bytes into the marker: key body left or text lost (last line %q)", at, lines[len(lines)-1])
+		}
+	}
+}
+
+// SafeOutput은 빌더가 보낸 출력 끝부분을 실패 이유에 보일 수 있게 가린다. 보장할 수 없으면 보이지 않는다.
+func TestSafeOutput(t *testing.T) {
+	body := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n", 10)
+	for _, tc := range []struct {
+		name, tail string
+		truncated  bool
+		want       string
+		ok         bool
+	}{
+		{"whole output", "step 1\ntoken=abc failed\n", false, "step 1\n[redacted] failed", true},
+		{"partial first line", "en=abcdef\nERROR: boom", true, "ERROR: boom", true},
+		{"end without begin", "QIBADAN\n" + body + "-----END PRIVATE KEY----- after\nERROR: boom", true, "[redacted] after\nERROR: boom", true},
+		{"begin in the tail", "x\nkey:\n-----BEGIN PRIVATE KEY-----\n" + body, true, "key:\n[redacted]", true},
+		{"key body without markers", "x\n" + body, true, "", false},
+		{"one line only", "abcdef", true, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := deploy.SafeOutput(tc.tail, tc.truncated)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("SafeOutput = %q, %v; want %q, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}

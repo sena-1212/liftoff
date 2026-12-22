@@ -547,6 +547,10 @@ func TestDeploymentStages(t *testing.T) {
 		{"build timed out without log chunks", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
 			d.FinishedAt, d.BuildFinishedAt, d.Log, d.FailureStage, d.ReasonCode = at(9), at(5), log(nil), str("build"), deploy.BuildTimeout
 		}), [3]stage{{"succeeded", at(1), nil}, {"failed", nil, at(5)}, {"skipped", nil, nil}}},
+		// 빌드 끝 시각 없이 취소된 뒤 늦게 온 첫 빌드 조각도 배포 끝보다 늦은 시작 시각을 만들지 않는다.
+		{"build chunk after a cancel", detail(store.StatusCanceled, func(d *store.UserDeploymentDetail) {
+			d.FinishedAt, d.Log = at(4), log(at(7))
+		}), [3]stage{{"succeeded", at(1), at(4)}, {"canceled", at(4), at(4)}, {"skipped", nil, nil}}},
 		// 빌드가 끝난 뒤 늦게 온 첫 빌드 조각이 빌드 끝보다 늦은 시작 시각을 만들지 않는다.
 		{"build chunk after the build finished", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
 			d.FinishedAt, d.BuildFinishedAt, d.Log, d.FailureStage, d.ReasonCode = at(9), at(5), log(at(7)), str("build"), deploy.BuildFailed

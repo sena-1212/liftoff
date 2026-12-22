@@ -56,6 +56,11 @@ func (b trackedBuild) LogToken(ctx context.Context) (string, error) {
 	return b.q.BuildLogToken(ctx, b.job)
 }
 
+// LogTail은 이 시도의 저장한 로그에서 마지막 head 줄 뒤의 가린 출력 끝부분이다.
+func (b trackedBuild) LogTail(ctx context.Context, head string) (string, bool, error) {
+	return b.q.BuildLogTail(ctx, b.job, head)
+}
+
 // 외부 서비스 오류 원문에는 자격 증명이 들어갈 수 있다. 작업과 오류 코드만 남긴다.
 func cleanupError(operation string, err error) error {
 	var coded interface{ ErrorCode() string }

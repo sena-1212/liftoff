@@ -16,6 +16,8 @@ import (
 	"time"
 
 	cb "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
 // logChunk는 시험용 로그 서버가 받은 조각 하나다.
@@ -195,8 +197,8 @@ exit 1`
 		}
 	}
 	for _, line := range strings.Split(log, "\n") {
-		if len(line) > 65536 {
-			t.Fatalf("log line is %d bytes; lines are split at 64 KiB", len(line))
+		if len(line) >= 262144 {
+			t.Fatalf("log line is %d bytes; lines are cut at the 256 KiB chunk limit", len(line))
 		}
 	}
 	for _, want := range []string{"==> fetch repository\n", "==> docker build\nMARKER-LINE\n", "hub [redacted] derived [redacted] token [redacted]\n", "progress 10%\nprogress 100%\nlast error\n"} {
@@ -364,43 +366,15 @@ func TestBuildScriptRedactsEncodedSecrets(t *testing.T) {
 	}
 }
 
-// 형식 규칙과 개인 키는 64KiB 나누기와 실패 요약보다 먼저 가린다. 로그 가지가 멈춰도 실패 이유에 키 본문이 없다.
-func TestBuildScriptRedactsFormatsBeforeSplitting(t *testing.T) {
-	const key = `printf -- '-----BEGIN PRIVATE KEY-----\n'
-for _ in $(seq 60); do echo MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7; done
-`
-	build := `head -c 65530 /dev/zero | tr '\0' a
-printf 'token=QZXQZXQZX visible\n'
-echo 'key AKIAABCDEFGHIJKLMNOP'
-` + key + `printf -- '-----END PRIVATE KEY-----\n'
-echo 'last error'
-exit 1`
+// 실패 분류는 빌더 원문으로 한다. 형식 규칙으로 가린 문구로 분류하면 플랫폼 오류가 사용자 빌드 실패로 과금된다.
+func TestBuildScriptClassifiesRawOutput(t *testing.T) {
 	var rec logRecorder
 	srv := httptest.NewServer(rec.handler(nil))
 	defer srv.Close()
-	got := runLogScript(t, srv.URL+"/build/v1/logs", build)
-	var log strings.Builder
-	for _, c := range rec.all() {
-		log.WriteString(c.body)
-	}
-	for _, leaked := range []string{"QZX", "AKIAABCDEFGHIJKLMNOP", "MIIEvQ"} {
-		if strings.Contains(log.String(), leaked) || strings.Contains(got.reason, leaked) {
-			t.Fatalf("%q left; reason %q", leaked, got.reason)
-		}
-	}
-	if !strings.Contains(log.String(), " visible\n") || !strings.HasSuffix(got.reason, "last error") {
-		t.Fatalf("log or reason lost the text around the values; reason %q", got.reason)
-	}
-
-	// 로그 가지가 메모리 상한으로 멈춘 뒤에는 원문 끝부분을 쓰지만, 앞이 잘린 키 본문은 끝 표시 앞까지 가린다.
-	stopped := `head -c 100000000 /dev/zero | tr '\0' x
-echo
-` + key + `printf -- '-----END PRIVATE KEY-----\n'
-echo 'last error'
-exit 1`
-	got = runLogScript(t, srv.URL+"/build/v1/logs", stopped, "LIFTOFF_LOG_MEMORY_KB=65536")
-	if strings.Contains(got.reason, "MIIEvQ") || !strings.HasSuffix(got.reason, "last error") {
-		t.Fatalf("reason after the log branch stopped = %q", got.reason)
+	got := runLogScript(t, srv.URL+"/build/v1/logs", "echo 'token=connection refused'\nexit 1")
+	f := deploy.BuildError(strings.TrimPrefix(got.reason, "docker build failed: "))
+	if got.result != "failed" || f.Code != "" {
+		t.Fatalf("result %q, reason %q classified as %q; want a platform failure", got.result, got.reason, f.Code)
 	}
 }
 
@@ -433,35 +407,40 @@ exit 1`
 	}
 }
 
-// 로그를 보내든 안 보내든 대량 출력이 빌더의 디스크를 계속 차지하지 않는다.
+// 로그 서버가 응답하지 않아 전송이 멈춰도 대량 출력이 빌더의 디스크를 계속 차지하지 않는다.
 func TestBuildScriptSpoolStaysBounded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes tens of megabytes")
 	}
-	// 40MB를 출력한 뒤 작업 폴더의 디스크 사용량이 8MiB 아래로 내려오는지 20초까지 본다.
-	build := `yes 'build output line with some padding to look like a real docker build log' | head -c 40000000
-used=
-for _ in $(seq 200); do
-    used=$(du -sk "$dir"/tmp.* | awk '{ s += $1 } END { print s }')
-    (( used < 8192 )) && break
-    sleep 0.1
-done
-echo "$used" > "$dir/used"
+	// 40MB를 출력하는 동안 작업·로그 폴더의 디스크 사용량을 재어 가장 큰 값을 남긴다.
+	build := `(peak=0
+while [[ ! -e "$dir/done" ]]; do
+    used=$(du -sk "$dir"/tmp.* 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
+    (( used <= peak )) || peak=$used
+    echo "$peak" > "$dir/peak"
+    sleep 0.05
+done) &
+yes 'build output line with some padding to look like a real docker build log' | head -c 40000000
+sleep 2
+: > "$dir/done"
+wait
 exit 1`
-	var rec logRecorder
-	srv := httptest.NewServer(rec.handler(nil))
-	defer srv.Close()
-	for name, logURL := range map[string]string{"without logs": "", "with logs": srv.URL + "/build/v1/logs"} {
-		t.Run(name, func(t *testing.T) {
-			got := runLogScript(t, logURL, build)
-			used, _ := os.ReadFile(filepath.Join(got.dir, "used"))
-			if n, err := strconv.Atoi(strings.TrimSpace(string(used))); err != nil || n >= 8192 {
-				t.Fatalf("work directory uses %q KiB after the output", used)
-			}
-			if got.result != "failed" || !strings.HasPrefix(got.reason, "docker build failed: ...") {
-				t.Fatalf("result = %q, reason %.80q", got.result, got.reason)
-			}
-		})
+	stuck := make(chan struct{})
+	hanging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-stuck:
+		case <-r.Context().Done():
+		}
+	}))
+	defer hanging.Close()
+	defer close(stuck)
+	got := runLogScript(t, hanging.URL+"/build/v1/logs", build)
+	peak, _ := os.ReadFile(filepath.Join(got.dir, "peak"))
+	if n, err := strconv.Atoi(strings.TrimSpace(string(peak))); err != nil || n >= 8192 {
+		t.Fatalf("work and log directories used %q KiB at most", peak)
+	}
+	if got.result != "failed" || !strings.HasPrefix(got.reason, "docker build failed: ...") {
+		t.Fatalf("result = %q, reason %.80q", got.result, got.reason)
 	}
 }
 

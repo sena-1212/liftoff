@@ -24,11 +24,19 @@ import (
 	"github.com/sena-1212/liftoff/internal/gitref"
 )
 
-//go:embed build.sh
-var buildScript string
+var (
+	//go:embed build_log.sh
+	buildLogShell string
+	//go:embed build.sh
+	buildShell string
+	//go:embed finish_logs.sh
+	finishShell string
 
-//go:embed finish_logs.sh
-var finishScript string
+	// buildScript·finishScript는 build·post_build 단계의 명령이다. 두 단계가 다른 셸에서 돌아도 되게 로그 함수를 각각
+	// 앞에 붙인다.
+	buildScript  = buildLogShell + buildShell
+	finishScript = buildLogShell + finishShell
+)
 
 const (
 	pollInterval = 5 * time.Second
@@ -110,6 +118,7 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 			continue
 		}
 		result, err = b.readResultFor(build, req, logToken)
+		b.summaryFromLog(ctx, tracker, err)
 		result.Timing = buildTiming(build, err)
 		if err != nil {
 			return result, err
@@ -377,9 +386,14 @@ func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToke
 				b.log.Warn("CodeBuild script failed", "deployment_id", req.DeploymentID)
 				code := deploy.ReasonCode(values["LIFTOFF_FAILURE_CODE"])
 				if code == deploy.BuildFailed {
-					return result, secrets.BuildError(strings.TrimPrefix(string(reason), "docker build failed: "))
+					// 분류는 빌더가 보낸 원문으로 한다. 가린 문구로 분류하면 플랫폼 오류 문구가 가려져 사용자 실패가 된다.
+					raw := strings.TrimPrefix(string(reason), dockerBuildFailed+": ")
+					f := secrets.BuildError(raw)
+					output, ok := safeOutput(secrets, raw)
+					setOutput(f, dockerBuildFailed, output, ok)
+					return result, f
 				}
-				f := deploy.Failf("%s", secrets.Redact(string(reason)))
+				f := deploy.Failf("%s", safeReason(secrets, string(reason)))
 				switch code {
 				case deploy.BuildTimeout:
 					f.Code, f.Detail = code, &deploy.ReasonDetail{TimeoutSeconds: int(b.timeout.Seconds())}
@@ -444,9 +458,18 @@ func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
 	var failure *deploy.Failure
 	t.Waived = err != nil && (!errors.As(err, &failure) || failure.Code == "" || failure.Code == deploy.Liftoff)
 	for _, p := range build.Phases {
-		// post_build는 빌드 로그를 마저 보내는 대기만 한다. 로그 전송이 느려도 사용량이 늘지 않게 뺀다.
-		if p.PhaseType == cb.BuildPhaseTypePostBuild && p.StartTime != nil && p.EndTime != nil && p.EndTime.After(*p.StartTime) {
-			t.FinishedAt = t.FinishedAt.Add(-p.EndTime.Sub(*p.StartTime))
+		// post_build는 빌드 로그를 마저 보내기만 한다. 로그 전송이 느려도 사용량이 늘지 않게 빼고, 시간을 모르면 면제한다.
+		if p.PhaseType == cb.BuildPhaseTypePostBuild {
+			switch {
+			case p.StartTime != nil && p.EndTime != nil:
+				if p.EndTime.After(*p.StartTime) {
+					t.FinishedAt = t.FinishedAt.Add(-p.EndTime.Sub(*p.StartTime))
+				}
+			case p.DurationInSeconds != nil:
+				t.FinishedAt = t.FinishedAt.Add(-time.Duration(*p.DurationInSeconds) * time.Second)
+			default:
+				t.Waived = true
+			}
 			continue
 		}
 		if p.PhaseType != cb.BuildPhaseTypeQueued {
@@ -471,4 +494,66 @@ func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
 		}
 	}
 	return t
+}
+
+const dockerBuildFailed = "docker build failed"
+
+// summaryFromLog는 docker build 실패의 출력을 끝까지 받은 저장 로그(서버가 가린 줄)의 끝부분으로 바꾼다. 로그를 읽지
+// 못하거나 끝나지 않았으면 빌더가 보낸 끝부분을 가린 것을 그대로 둔다.
+func (b *Builder) summaryFromLog(ctx context.Context, tracker deploy.BuildTracker, err error) {
+	var f *deploy.Failure
+	logs, ok := tracker.(deploy.BuildLogReader)
+	if !ok || !errors.As(err, &f) || !strings.HasPrefix(f.Reason, dockerBuildFailed) {
+		return
+	}
+	call, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if tail, complete, err := logs.LogTail(call, "==> docker build"); err == nil && complete {
+		setOutput(f, dockerBuildFailed, tail, true)
+	}
+}
+
+// safeOutput은 빌더가 보낸 출력 끝부분(앞이 잘렸으면 ...로 시작)을 보일 수 있게 가린다.
+func safeOutput(secrets deploy.Secrets, raw string) (string, bool) {
+	tail, truncated := strings.CutPrefix(raw, "...")
+	text, ok := deploy.SafeOutput(tail, truncated)
+	if !ok {
+		return "", false
+	}
+	text = secrets.Redact(text)
+	switch {
+	case text == "":
+		return "(no output)", true
+	case truncated:
+		return "..." + text, true
+	}
+	return text, true
+}
+
+// setOutput은 실패 이유와 세부값의 출력을 바꾼다. 보일 수 없으면(ok가 false) 출력 없이 prefix만 남긴다.
+func setOutput(f *deploy.Failure, prefix, output string, ok bool) {
+	if !ok {
+		f.Reason = prefix
+		if f.Detail != nil {
+			f.Detail = &deploy.ReasonDetail{}
+		}
+		return
+	}
+	f.Reason = prefix + ": " + output
+	if f.Detail != nil {
+		f.Detail.Output = output
+	}
+}
+
+// safeReason은 "<명령> failed: <출력>" 꼴의 실패 이유를 가린다. 출력이 없는 이유는 비밀값과 형식 규칙으로만 가린다.
+func safeReason(secrets deploy.Secrets, reason string) string {
+	i := strings.Index(reason, " failed: ")
+	if i < 0 {
+		return secrets.Redact(reason)
+	}
+	prefix := secrets.Redact(reason[:i+len(" failed")])
+	if output, ok := safeOutput(secrets, reason[i+len(" failed: "):]); ok {
+		return prefix + ": " + output
+	}
+	return prefix
 }

@@ -183,9 +183,11 @@ func deploymentStages(d store.UserDeploymentDetail) []stageResponse {
 	if d.Log != nil {
 		boundary = d.Log.BuildStageAt
 	}
-	// 경계는 조각이 도착한 시각이라 늦게 온 조각이면 빌드가 끝난 뒤일 수 있다.
-	if boundary != nil && d.BuildFinishedAt != nil && boundary.After(*d.BuildFinishedAt) {
-		boundary = d.BuildFinishedAt
+	// 경계는 조각이 도착한 시각이라 늦게 온 조각이면 빌드가 끝난 뒤일 수 있다. 빌드 끝 시각 없이 끝났으면(취소 등) 배포 끝까지로 맞춘다.
+	for _, end := range []*time.Time{d.BuildFinishedAt, d.FinishedAt} {
+		if boundary != nil && end != nil && boundary.After(*end) {
+			boundary = end
+		}
 	}
 	built := d.BuildStartedAt != nil
 	current := 2
