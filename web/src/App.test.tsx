@@ -3002,6 +3002,20 @@ describe('앱 화면', () => {
     expect(serving.getByRole('link', { name: /^3f9c1ab/ })).toBeTruthy();
   });
 
+  test('이력 보기를 누르면 이 앱으로 거른 배포 이력으로 가고, 배포한 적 없는 앱에는 없다', async () => {
+    const router = open('/');
+    const target = app('my-app', 'haneul-dev/my-app', 'main', { last_deployment: deployment() });
+    const fresh = app('fresh', 'haneul-dev/fresh', 'main', { last_deployment: null });
+    server.apps = [target, fresh];
+    await act(() => router.navigate('/app/fresh'));
+    await lastSection();
+    expect(screen.queryByRole('link', { name: '이력 보기' })).toBeNull();
+    await act(() => router.navigate('/app/my-app'));
+    fireEvent.click(await screen.findByRole('link', { name: '이력 보기' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/deployments'));
+    expect(new URLSearchParams(router.state.location.search).get('app')).toBe(String(target.id));
+  });
+
   test('마지막 배포는 결과와 이유 요약만 보이고, 누르면 그 배포의 상세로 간다', async () => {
     const router = open('/');
     const target = app('my-app', 'haneul-dev/my-app', 'main', {
