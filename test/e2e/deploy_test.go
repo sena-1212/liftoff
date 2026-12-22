@@ -4,8 +4,10 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 )
 
 // 기준 1: 등록 브랜치의 직접 push와 merge 결과 각각에 대해, 앱 주소가 그 push의 after 커밋으로 응답한다.
+// 기준 15: 서비스 중인 앱 프로세스가 비정상 종료되면 사람 손 없이 같은 버전이 다시 응답한다.
 func TestDeployDirectPushAndMerge(t *testing.T) {
 	s := newSystem(t, systemOptions{})
 	repo := newRepo(t)
@@ -61,6 +64,27 @@ func TestDeployDirectPushAndMerge(t *testing.T) {
 	// 서비스한 이미지는 롤백에 쓰도록 남아 있다.
 	if images := splitFields(docker(t, "images", "-q", "liftoff-"+app)); len(images) != 2 {
 		t.Fatalf("%d images kept for the app, want 2", len(images))
+	}
+
+	// 기준 15: 앱 프로세스가 비정상 종료되면 사람 손 없이 같은 버전이 다시 응답한다.
+	container := containers(t, app)[0]
+	crashAt := time.Now().Add(-time.Second)
+	if got := requestApp(t, host, "/crash"); got.Status != http.StatusOK {
+		t.Fatalf("crash request answered %d", got.Status)
+	}
+	// 앱 프로세스가 실제로 비정상 종료됐는지는 Docker의 종료 이벤트로 본다. 복구 방식(재시작·새 컨테이너)은 보지 않는다.
+	eventually(t, 10*time.Second, "the app process to exit with code 1", func() bool {
+		out := docker(t, "events", "--since", fmt.Sprint(crashAt.Unix()), "--until", fmt.Sprint(time.Now().Add(time.Second).Unix()),
+			"--filter", "type=container", "--filter", "event=die", "--filter", "container="+container,
+			"--format", "{{.Actor.Attributes.exitCode}}")
+		return slices.Contains(strings.Fields(out), "1")
+	})
+	eventually(t, 30*time.Second, "the app to answer again after the crash", func() bool {
+		got, err := fetchApp(proxyURL, host, "/")
+		return err == nil && got.Status == http.StatusOK && got.SHA == merged
+	})
+	if got := containers(t, app); len(got) != 1 {
+		t.Fatalf("containers = %v after the recovery, want one", got)
 	}
 }
 

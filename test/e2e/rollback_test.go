@@ -320,9 +320,6 @@ func (s *system) redeployAfterRunning(app string, repo *gitRepo, source int64) i
 // 다시 배포 요구 1·2·4: 지금 서비스 중인 성공한 자동 배포를 다시 배포해 성공하면 새 기록이 서비스한다. 같은 커밋이어도
 // 새로 빌드하고, 헬스체크에 실패하면 전환하지 않고 기존 컨테이너가 계속 서비스한다. 진행 중인 배포가 있으면 받아 대기했다가
 // 그 배포가 끝난 뒤 실행한다. 롤백 기록에서 만든 다시 배포도 빌드 단계를 거친다.
-// 기준 14: 실패한 배포를 다시 배포하면 새 push 없이 같은 SHA의 새 기록이 생기고, 실패한 다시 배포도 다시 배포할 수 있으며,
-// 성공하면 그 SHA가 응답한다. 다시 배포할 수 없는 대상은 queue의 TestRedeployRejectsSources와 api의 TestRedeployResponses가
-// 확인한다.
 func TestRedeploySucceededDeployment(t *testing.T) {
 	s := newSystem(t, systemOptions{deployTimeout: "4s"})
 	repo := newRepo(t)
@@ -363,43 +360,8 @@ func TestRedeploySucceededDeployment(t *testing.T) {
 		t.Fatalf("serving record changed after the failed redeploy: %+v", s.record(app, serving))
 	}
 
-	// 빌드에 실패한 배포를 다시 배포하면 같은 커밋으로 다시 시도하고, 또 실패해도 서비스 중인 버전이 계속 응답한다.
-	// 저장소를 잠깐 치워 두면 그동안의 배포는 저장소를 받지 못해 빌드 단계에서 실패한다.
-	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath})
-	unfetchable := repo.commit("fails while the repository is away")
-	away := filepath.Join(t.TempDir(), "repo")
-	if err := os.Rename(repo.dir, away); err != nil {
-		t.Fatal(err)
-	}
-	failed := s.push(repo, unfetchable)
-	if rec := s.waitStatus(app, failed, "failed", deployWait); rec.Failure == nil || rec.Failure.Stage != "build" {
-		t.Fatalf("failure while the repository is away = %+v, want stage build", rec.Failure)
-	}
-	status, body = s.redeploy(app, failed)
-	if status != http.StatusAccepted {
-		t.Fatalf("redeploy of the failed deployment: %d %v", status, body)
-	}
-	failedAgain := actionID(t, body)
-	if rec := s.waitStatus(app, failedAgain, "failed", deployWait); rec.Kind != "redeploy" || rec.CommitSHA != unfetchable {
-		t.Fatalf("redeploy record = %+v, want a failed redeploy of commit %s", rec, unfetchable)
-	}
-	wantAnswer(t, app, v1, serving)
-	if err := os.Rename(away, repo.dir); err != nil {
-		t.Fatal(err)
-	}
-
-	// 원인을 고친 뒤 실패한 다시 배포를 다시 배포하면 성공하고 그 커밋이 응답한다.
-	status, body = s.redeploy(app, failedAgain)
-	if status != http.StatusAccepted {
-		t.Fatalf("redeploy of the failed redeploy: %d %v", status, body)
-	}
-	fixed := actionID(t, body)
-	if rec := s.waitStatus(app, fixed, "succeeded", deployWait); rec.Kind != "redeploy" || rec.CommitSHA != unfetchable || !rec.Serving {
-		t.Fatalf("redeploy record = %+v, want the serving redeploy of %s", rec, unfetchable)
-	}
-	wantAnswer(t, app, unfetchable, fixed)
-
 	// 진행 중인 배포가 있는 동안 성공한 기록을 다시 배포하면 대기했다가 그 배포가 끝난 뒤 실행한다.
+	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath})
 	v2 := repo.commit("second")
 	b := s.deployed(app, repo, v2)
 	waited := s.redeployAfterRunning(app, repo, b)
@@ -425,6 +387,53 @@ func TestRedeploySucceededDeployment(t *testing.T) {
 	if !s.paused(app) {
 		t.Fatal("a redeploy resumed auto deploy")
 	}
+}
+
+// 기준 14: 실패한 배포를 다시 배포하면 새 push 없이 같은 SHA의 새 기록이 생기고, 실패해도 서비스 중인 버전이 계속 응답한다.
+// 실패한 다시 배포도 다시 배포할 수 있고, 원인을 고친 뒤 성공하면 그 SHA가 응답한다. 진행 중이거나 자동 배포가 멈춘 동안의
+// 다시 배포는 원본의 결과와 상관없이 같은 규칙이라 TestRedeploySucceededDeployment와 queue의 TestRedeployWaitsForUnfinishedWork,
+// TestRedeployWhilePausedAndResume이 확인하고, 다시 배포할 수 없는 대상은 queue의 TestRedeployRejectsSources와 api의
+// TestRedeployResponses가 확인한다.
+func TestRedeployFailedDeployment(t *testing.T) {
+	s := newSystem(t, systemOptions{})
+	repo := newRepo(t)
+	v1 := repo.commitApp(sampleConfig{})
+	app := s.registerApp(repo, appPort, appHealthPath)
+	a := s.deployed(app, repo, v1)
+	v2 := repo.commit("second")
+	redeploy := func(source int64) int64 {
+		t.Helper()
+		status, body := s.redeploy(app, source)
+		if status != http.StatusAccepted {
+			t.Fatalf("redeploy of %d: %d %v", source, status, body)
+		}
+		return actionID(t, body)
+	}
+
+	// 저장소를 잠깐 치워 두면 그동안의 배포는 저장소를 받지 못해 빌드 단계에서 실패한다.
+	away := filepath.Join(t.TempDir(), "repo")
+	if err := os.Rename(repo.dir, away); err != nil {
+		t.Fatal(err)
+	}
+	failed := s.push(repo, v2)
+	if rec := s.waitStatus(app, failed, "failed", deployWait); rec.Failure == nil || rec.Failure.Stage != "build" {
+		t.Fatalf("failure while the repository is away = %+v, want stage build", rec.Failure)
+	}
+	failedAgain := redeploy(failed)
+	if rec := s.waitStatus(app, failedAgain, "failed", deployWait); rec.Kind != "redeploy" || rec.CommitSHA != v2 {
+		t.Fatalf("redeploy record = %+v, want a failed redeploy of commit %s", rec, v2)
+	}
+	wantAnswer(t, app, v1, a)
+	if err := os.Rename(away, repo.dir); err != nil {
+		t.Fatal(err)
+	}
+
+	// 실패한 다시 배포를 다시 배포한다. 이번에는 성공한다.
+	fixed := redeploy(failedAgain)
+	if rec := s.waitStatus(app, fixed, "succeeded", deployWait); rec.Kind != "redeploy" || rec.CommitSHA != v2 || !rec.Serving {
+		t.Fatalf("redeploy record = %+v, want the serving redeploy of %s", rec, v2)
+	}
+	wantAnswer(t, app, v2, fixed)
 }
 
 // releaseCanceledBuild는 취소된 배포의 붙잡은 빌드를 풀고, 서버가 그 빌드의 결과를 받을 때까지 기다린다.

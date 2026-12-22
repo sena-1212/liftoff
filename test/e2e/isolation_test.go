@@ -22,6 +22,8 @@ import (
 
 // 이 파일은 앱 격리·자원 한도·이미지 정리(spec/app-isolation-limits.md)를 실제 Docker와 kamal-proxy로 시험한다.
 // 서버의 배포 상한(완료 기준 10)은 remote의 TestRunnerDeploymentLimit이 확인한다.
+// 완료 기준 17(공용 네트워크에서 서비스하던 옛 컨테이너를 앱 네트워크로 옮기는 재배포)은 시험하지 않는다. 2026-12-22 운영에서
+// 공용 네트워크에 붙은 앱 컨테이너가 없음을 확인해 이전 경로가 더 필요 없다.
 // 이름이 모두 TestIsolation으로 시작하므로 make e2e RUN='Isolation'으로 고른다.
 
 // inspected는 docker inspect 결과에서 시험이 보는 값이다.
@@ -73,6 +75,21 @@ func onlyNetwork(t *testing.T, container string) string {
 	return names[0]
 }
 
+// wantLimits는 컨테이너의 메모리 한도(스왑 포함 같은 값), CPU, 프로세스 수 한도가 그 값인지 본다(완료 기준 5).
+// 설정값을 읽는 규칙은 liftoff-agent의 TestAppLimits, 한도를 컨테이너 설정에 넣는 것은 dockerrt의 단위 시험이 본다.
+func wantLimits(t *testing.T, container string, memory, nanoCPUs, pids int64) {
+	t.Helper()
+	got := inspectContainer(t, container).HostConfig
+	if got.Memory != memory || got.MemorySwap != memory || got.NanoCpus != nanoCPUs || got.PidsLimit == nil || *got.PidsLimit != pids {
+		gotPids := int64(-1)
+		if got.PidsLimit != nil {
+			gotPids = *got.PidsLimit
+		}
+		t.Fatalf("limits of %s are memory %d swap-inclusive %d cpus %d pids %d, want memory and swap-inclusive %d cpus %d pids %d",
+			container, got.Memory, got.MemorySwap, got.NanoCpus, gotPids, memory, nanoCPUs, pids)
+	}
+}
+
 // wantAppNetwork는 네트워크가 그 앱의 라벨을 달고 있는지 본다. 에이전트는 앱 ID와 앱 이름 라벨로 네트워크를 찾는다.
 func wantAppNetwork(t *testing.T, network, app string) {
 	t.Helper()
@@ -105,6 +122,7 @@ func probeFrom(t *testing.T, image string, dockerArgs []string, mode, target str
 // 완료 기준 1, 2: 두 앱의 컨테이너는 각자의 앱 네트워크에만 붙고 프록시는 둘 다에 붙는다. 한 앱의 네트워크 안에서
 // 다른 앱 컨테이너의 이름과 IP:실제 포트로는 연결되지 않고 프록시를 거친 요청은 성공한다. 앱 네트워크 안에서도
 // 네트워크 밖(호스트의 시험 서버)으로는 연결된다.
+// 완료 기준 5: 한도를 설정하지 않은 에이전트의 앱 컨테이너는 기본 한도(메모리·스왑 포함 512MiB, CPU 1개, 프로세스 512개)로 실행된다.
 func TestIsolationAppNetworks(t *testing.T) {
 	s := newSystem(t, systemOptions{checkInterval: "60s"})
 	repoA, repoB := newRepo(t), newRepo(t)
@@ -114,6 +132,7 @@ func TestIsolationAppNetworks(t *testing.T) {
 	a := s.deployed(appA, repoA, vA)
 	b := s.deployed(appB, repoB, vB)
 	ctrA, ctrB := deploy.ContainerName(appA, a), deploy.ContainerName(appB, b)
+	wantLimits(t, ctrA, 512<<20, 1_000_000_000, 512)
 
 	netA, netB := onlyNetwork(t, ctrA), onlyNetwork(t, ctrB)
 	if netA == netB || netA == proxyNetwork || netB == proxyNetwork {
@@ -182,13 +201,15 @@ func TestIsolationAppNetworks(t *testing.T) {
 // 모두 새 배포 없이 정기 점검 뒤 앱이 프록시로 응답한다. 공용 프록시를 지우지 않도록 이 시험만 쓰는 프록시를 쓴다.
 // 기준 21: 진행 중인 작업이 없는 앱의 프록시가 상태를 잃으면 사람 손 없이 기록된 버전이 다시 응답한다. 이 복구는 배포 이력
 // 항목을 만들지 않고 불일치로 표시되지 않으며, 이미 있던 컨테이너로 서비스한다.
+// 완료 기준 5: 에이전트에 CPU와 프로세스 수 한도를 설정하면 앱 컨테이너가 그 값으로 실행된다.
 func TestIsolationProxyReattach(t *testing.T) {
 	p := newOwnProxy(t)
-	s := newSystem(t, systemOptions{checkInterval: "2s", proxy: p})
+	s := newSystem(t, systemOptions{checkInterval: "2s", proxy: p, appCPUs: "0.5", appPIDs: "128"})
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
 	a := s.deployed(app, repo, v1)
+	wantLimits(t, deploy.ContainerName(app, a), 512<<20, 500_000_000, 128)
 	host := app + ".localhost"
 	network := onlyNetwork(t, deploy.ContainerName(app, a))
 	answers := func() bool {
@@ -283,7 +304,6 @@ func (r *requestStats) firstFailure() string {
 }
 
 // 완료 기준 5: 앱 컨테이너는 에이전트에 설정한 메모리 한도(스왑 포함 같은 값)와 기본 CPU·프로세스 수 한도로 실행된다.
-// 설정값을 읽는 규칙은 liftoff-agent의 TestAppLimits, 한도를 컨테이너 설정에 넣는 것은 dockerrt의 단위 시험이 본다.
 // 완료 기준 6: 한 앱이 메모리 한도를 넘겨 죽고 다시 뜨기를 반복하는 동안 다른 앱은 프록시로 계속 응답하고, 에이전트는 다른
 // 앱의 배포를 끝낸다.
 // 기준 15: 죽은 앱은 사람 손 없이, 요청을 멈추면 같은 컨테이너가 같은 버전으로 다시 응답한다.
@@ -296,18 +316,9 @@ func TestIsolationMemoryExhaustion(t *testing.T) {
 	a := s.deployed(appA, repoA, vA)
 	b := s.deployed(appB, repoB, vB)
 	ctrA := deploy.ContainerName(appA, a)
-	inspectedA := inspectContainer(t, ctrA)
-	idA := inspectedA.ID
+	idA := inspectContainer(t, ctrA).ID
 	// 메모리는 설정한 64MiB, CPU 1개와 프로세스 512개는 기본값이다.
-	if got := inspectedA.HostConfig; got.Memory != 64<<20 || got.MemorySwap != 64<<20 || got.NanoCpus != 1_000_000_000 ||
-		got.PidsLimit == nil || *got.PidsLimit != 512 {
-		pids := int64(-1)
-		if got.PidsLimit != nil {
-			pids = *got.PidsLimit
-		}
-		t.Fatalf("limits of %s are memory %d swap-inclusive %d cpus %d pids %d, want memory and swap-inclusive %d cpus 1e9 pids 512",
-			ctrA, got.Memory, got.MemorySwap, got.NanoCpus, pids, 64<<20)
-	}
+	wantLimits(t, ctrA, 64<<20, 1_000_000_000, 512)
 	vB2 := repoB.commit("second")
 
 	var stop atomic.Bool
@@ -466,8 +477,8 @@ func wantImageGone(t *testing.T, app string, deployment int64, id string) {
 // 완료 기준 13: 7번 배포한 뒤 정리가 끝나면 서비스 중인 이미지와 그 전 5개만 남는다. 빌드 뒤 실패한 배포의 이미지와 취소 뒤
 // 늦게 끝난 빌드의 이미지도 남지 않는다. 같은 이미지로 되돌린 이력은 한 번만 센다. 정리된 이미지의 기록으로 롤백하면
 // 완료 기준 15처럼 409 image_not_retained이고 아무것도 바뀌지 않는다.
-// 롤백 기준 11: 빌드가 붙잡힌 배포는 롤백이 취소하고, 빌드가 끝나지 않아도 롤백이 끝난다. 붙잡힌 빌드의 결과가 늦게 와도
-// 취소된 배포는 취소로 남고 그 배포의 컨테이너는 생기지 않는다.
+// 롤백 기준 11: 빌드가 붙잡힌 배포는 롤백이 취소하고 대기 중이던 배포는 건너뛰며, 빌드가 끝나지 않아도 롤백이 끝난다.
+// 붙잡힌 빌드의 결과가 늦게 와도 취소된 배포는 취소로 남고 그 배포의 컨테이너는 생기지 않으며, 자동 배포는 멈춰 있다.
 func TestIsolationImageRetention(t *testing.T) {
 	s := newSystem(t, systemOptions{checkInterval: "2s", imagePruneInterval: "3s", deployTimeout: "6s"})
 	repo := newRepo(t)
@@ -537,20 +548,31 @@ func TestIsolationImageRetention(t *testing.T) {
 	s.hold("build")
 	canceled := s.push(repo, healthy)
 	eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(canceled) })
-	s.waitStatus(app, s.mustRollback(app, ids[5]), "succeeded", deployWait)
+	queued := s.push(repo, repo.commit("pushed while the build is held"))
+	firstRollback := s.mustRollback(app, ids[5])
+	// 롤백을 접수하면 진행 중이던 배포는 취소, 대기 중이던 배포는 건너뜀이 된다.
 	if got := s.record(app, canceled).Status; got != "canceled" {
-		t.Fatalf("running deployment is %s after the rollback was accepted, want canceled", got)
+		t.Fatalf("running deployment is %s right after the rollback was accepted, want canceled", got)
 	}
+	if got := s.record(app, queued).Status; got != "skipped" {
+		t.Fatalf("queued deployment is %s right after the rollback was accepted, want skipped", got)
+	}
+	s.waitStatus(app, firstRollback, "succeeded", deployWait)
 	wantAnswer(t, app, shas[5], ids[5])
 	rb := s.mustRollback(app, ids[6])
 	s.waitStatus(app, rb, "succeeded", deployWait)
 	wantAnswer(t, app, shas[6], ids[6])
+	// 붙잡힌 빌드를 풀기 전에도 남은 컨테이너는 마지막 롤백의 것뿐이다.
+	wantContainers(t, app, rb)
 	s.releaseCanceledBuild(canceled)
 	if got := s.record(app, canceled).Status; got != "canceled" {
 		t.Fatalf("canceled deployment became %s after the result of its build arrived", got)
 	}
-	if n := s.commandCount(canceled, "start") + s.commandCount(canceled, "switch"); n != 0 {
-		t.Fatalf("%d start and switch commands were created for the canceled deployment", n)
+	if n := s.commandCount(canceled, "start") + s.commandCount(canceled, "switch") + s.commandCount(queued, "build"); n != 0 {
+		t.Fatalf("%d commands were created for the canceled and skipped deployments", n)
+	}
+	if !s.paused(app) {
+		t.Fatal("auto deploy is not paused after the rollbacks")
 	}
 	// 남은 이미지가 이 기록들의 이미지와 정확히 같아질 때까지 기다리므로, 취소된 배포의 이미지가 남지 않는 것도 함께 확인한다.
 	s.wantImages(app, ids[1:]...)

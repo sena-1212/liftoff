@@ -172,23 +172,13 @@ func run(logger *slog.Logger) error {
 	apiServer.Secrets = login.secrets
 	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	access := appaccess.Worker{Log: logger.With("component", "appaccess"), Store: st, App: apiServer.GitHubApp, AdminIDs: login.adminGitHubIDs}
-	runner := &remote.Runner{
-		Gate:         access,
-		RestartRetry: q.RestartRetry,
-		Queue:        q, Log: logger.With("component", "runner"),
-		AppDomain:      domain,
-		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",
+	runner, err := newRunner(q, access, logger, domain, limits)
+	if err != nil {
+		return err
 	}
-	limits.applyTo(runner)
 	if builder != nil {
 		runner.Builder = builder
 		runner.Images = builder
-	}
-	if runner.CheckInterval, err = envDuration("LIFTOFF_PROXY_CHECK_INTERVAL", remote.DefaultCheckInterval, time.Second); err != nil {
-		return err
-	}
-	if runner.Grace, err = envDuration("LIFTOFF_SHUTDOWN_GRACE", remote.DefaultGrace, time.Second); err != nil {
-		return err
 	}
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
 	ln, err := listen(listenAddr, os.Getenv("LIFTOFF_LISTEN_ADDR_FILE"))
@@ -373,9 +363,25 @@ type limits struct {
 	pruneInterval  time.Duration
 }
 
-// applyTo는 동시 작업 상한과 이미지 보관 개수를 Runner에 넣는다.
-func (l limits) applyTo(r *remote.Runner) {
-	r.MaxDeployments, r.MaxMaintenance, r.ImageRetain = l.maxDeployments, l.maxMaintenance, l.imageRetain
+// newRunner는 서버가 돌리는 Runner를 만든다. 동시 작업 상한과 이미지 보관 개수는 l의 값이고, 점검 주기와 종료 유예는
+// 환경 변수에서 읽는다.
+func newRunner(q *queue.Queue, gate remote.Gate, logger *slog.Logger, domain string, l limits) (*remote.Runner, error) {
+	runner := &remote.Runner{
+		Gate:         gate,
+		RestartRetry: q.RestartRetry,
+		Queue:        q, Log: logger.With("component", "runner"),
+		AppDomain:      domain,
+		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",
+		MaxDeployments: l.maxDeployments, MaxMaintenance: l.maxMaintenance, ImageRetain: l.imageRetain,
+	}
+	var err error
+	if runner.CheckInterval, err = envDuration("LIFTOFF_PROXY_CHECK_INTERVAL", remote.DefaultCheckInterval, time.Second); err != nil {
+		return nil, err
+	}
+	if runner.Grace, err = envDuration("LIFTOFF_SHUTDOWN_GRACE", remote.DefaultGrace, time.Second); err != nil {
+		return nil, err
+	}
+	return runner, nil
 }
 
 // readLimits는 동시 작업 상한과 이미지 보관 설정을 읽는다. DB에 연결하기 전에 불러 잘못된 값이면 바로 끝낸다.

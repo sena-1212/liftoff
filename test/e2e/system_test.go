@@ -32,7 +32,7 @@ import (
 
 const (
 	webhookSecret = "e2e-secret"
-	// defaultOperatorToken은 시험 서버의 운영 토큰이다. 토큰 교체 시험은 system.operatorToken을 바꾼다.
+	// defaultOperatorToken은 시험 서버의 운영 토큰이다.
 	defaultOperatorToken = "e2e-operator-token"
 )
 
@@ -129,7 +129,7 @@ type system struct {
 	opts      systemOptions
 	serverURL string // 시험이 요청을 보내는 서버. 처음에는 첫 서버다
 	servers   []*server
-	agent     *process // 기본 머신의 에이전트. noAgent면 nil
+	agent     *process // 기본 머신의 에이전트
 	agentURL  string   // 에이전트가 연결하는 주소. 중계기의 주소다
 	relay     *relay   // 서버와 에이전트 사이의 중계기. 서버를 다시 띄워도 에이전트는 이 주소로 다시 연결한다
 	relays    []*relay // relay와 시험이 다른 에이전트 앞에 더 둔 중계기
@@ -154,7 +154,6 @@ type systemOptions struct {
 	deployTimeout string
 	drainTimeout  string
 	servers       int    // 서버 수. 기본 1
-	noAgent       bool   // 에이전트를 띄우지 않는다
 	lease         string // 작업 차례의 임대 시간. 비우면 서버 기본값
 	checkInterval string // 프록시 점검 주기. 비우면 서버 기본값
 	silence       string // 에이전트가 명령을 실행 중이라고 알리지 않아도 기다리는 시간. 비우면 서버 기본값
@@ -169,7 +168,6 @@ type systemOptions struct {
 	appPIDs     string // LIFTOFF_APP_PIDS
 
 	// 아래는 서버의 상한·이미지 보관 환경 변수다. 비우면 서버 기본값을 쓴다.
-	maxDeployments     string // LIFTOFF_MAX_DEPLOYMENTS
 	maxMaintenance     string // LIFTOFF_MAX_MAINTENANCE
 	imageRetain        string // LIFTOFF_IMAGE_RETAIN
 	imagePruneInterval string // LIFTOFF_IMAGE_PRUNE_INTERVAL
@@ -279,9 +277,7 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	// 서버는 띄울 때마다 새 포트를 받고, 중계기는 그 서버로 넘긴다.
 	s.relay = s.newRelay(s.serverURL)
 	s.agentURL = s.relay.url
-	if !opts.noAgent {
-		s.agent = s.startAgent("agent", s.agentURL, s.token)
-	}
+	s.agent = s.startAgent("agent", s.agentURL, s.token)
 	return s
 }
 
@@ -542,7 +538,6 @@ func (s *system) startServerProcess(name string) (*process, string) {
 		"LIFTOFF_COMMAND_SILENCE":      s.opts.silence,
 		"LIFTOFF_SHUTDOWN_GRACE":       s.opts.grace,
 
-		"LIFTOFF_MAX_DEPLOYMENTS":      s.opts.maxDeployments,
 		"LIFTOFF_MAX_MAINTENANCE":      s.opts.maxMaintenance,
 		"LIFTOFF_IMAGE_RETAIN":         s.opts.imageRetain,
 		"LIFTOFF_IMAGE_PRUNE_INTERVAL": s.opts.imagePruneInterval,

@@ -20,7 +20,7 @@ import (
 // LIFTOFF_E2E_PROXY_FACTS=1(make e2e-proxyfacts)일 때만 돈다. 다음 경우에 돌린다:
 // kamal-proxy 이미지나 Docker Engine·SDK를 바꿀 때, 전환 셸·결과 파싱이나 internal/kamalproxy의 대상 처리를 바꿀 때,
 // 컨테이너 여러 개 배포를 켜기 전.
-// TestProxyFactsCallRecordsTheProxyItRanIn(proxyinstance_test.go)은 Liftoff 드라이버의 동작이라 늘 돈다.
+// TestProxyCallRecordsTheProxyItRanIn(proxyinstance_test.go)은 Liftoff 드라이버의 동작이라 늘 돈다.
 
 // skipUnlessProxyFacts는 외부 구성 요소의 동작을 보는 시험을 LIFTOFF_E2E_PROXY_FACTS=1일 때만 돌린다.
 func skipUnlessProxyFacts(t *testing.T) {
