@@ -840,8 +840,9 @@ func TestRunnerPrunesWhileDeploymentsKeepQueuing(t *testing.T) {
 	}
 }
 
-// 요구 7(완료 기준 10): 배포 상한 1에서 앱 A의 배포가 진행 중인 동안 B의 대기 배포는 B의 점검 차례가 돌아도 시작하지 않고,
-// 다른 앱 C의 점검은 계속 끝난다. A가 끝나면 B가 시작해 끝난다.
+// 요구 7(완료 기준 10): 배포 상한 1에서 앱 A의 배포가 진행 중인 동안 B의 대기 배포는 B의 점검 차례가 돌아도 시작하지 않아
+// 에이전트가 그 배포의 명령을 하나도 받지 않고, 다른 앱 C의 점검은 계속 끝나 프록시가 잃은 C의 대상을 다시 등록한다.
+// A가 끝나면 B가 시작해 끝나고 B를 서비스한다.
 func TestRunnerDeploymentLimit(t *testing.T) {
 	f := startRunner(t, func(r *Runner) { r.MaxDeployments = 1; r.MaxMaintenance = 4 })
 	a, b, c := f.app("a"), f.app("b"), f.app("c")
@@ -859,6 +860,15 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 	checksOfC := len(f.agent.commandsOf(queue.CommandObserve, c.Name))
 	checksOfB := len(f.agent.commandsOf(queue.CommandObserve, b.Name))
 	bID := f.push(b)
+	// C의 프록시가 대상을 잃는다(프록시가 상태를 잃고 다시 시작한 것).
+	var targetOfC string
+	f.agent.set(func(fa *fakeAgent) {
+		targetOfC = fa.targets[c.Name]
+		delete(fa.targets, c.Name)
+	})
+	if targetOfC == "" {
+		t.Fatal("c has no proxy target before the loss")
+	}
 	// B의 배포를 접수한 뒤에 시작한 B의 점검 차례가 끝까지 갔다: 접수 뒤 첫 조회는 접수 전에 시작한 차례의 것일 수 있고,
 	// 둘째 조회는 접수 뒤에 시작한 차례의 것이며, 셋째 조회가 왔으면 그 차례는 놓였다.
 	f.eventually("a check turn of b that began after its deployment was accepted has finished", func() bool {
@@ -867,17 +877,50 @@ func TestRunnerDeploymentLimit(t *testing.T) {
 	f.eventually("c is checked while a is deploying", func() bool {
 		return len(f.agent.answeredOf(queue.CommandObserve, c.Name, queue.OutcomeOK)) > checksOfC
 	})
+	f.eventually("the lost proxy target of c is registered again while a is deploying", func() bool {
+		var target string
+		f.agent.set(func(fa *fakeAgent) { target = fa.targets[c.Name] })
+		return target == targetOfC
+	})
 	if got := f.status(aID); got != "running" {
 		t.Fatalf("the deployment of a is %s, want running", got)
 	}
-	// 게이트를 열기 직전까지 B는 시작하지 않았다.
+	// 게이트를 열기 직전까지 B는 시작하지 않았고, 에이전트는 B의 대기 배포의 명령을 하나도 받지 않았다.
 	if got := f.status(bID); got != "queued" {
 		t.Fatalf("the deployment of b is %s while a is deploying with a limit of 1, want queued", got)
+	}
+	if got := f.deploymentCommands(b, bID); len(got) != 0 {
+		t.Fatalf("the agent received %d commands of the queued deployment of b: %+v", len(got), got)
 	}
 	close(gate)
 	f.agent.set(func(fa *fakeAgent) { delete(fa.hold, "a") })
 	f.eventually("a finishes", func() bool { return f.status(aID) == "succeeded" })
 	f.eventually("b starts and finishes after a", func() bool { return f.status(bID) == "succeeded" })
+	if got := f.servingID(b); got != bID {
+		t.Fatalf("b serves deployment %d, want %d", got, bID)
+	}
+}
+
+// deploymentCommands는 에이전트가 받은 그 배포의 빌드·실행·전환 명령이다.
+func (f *runnerFixture) deploymentCommands(app store.App, id int64) []queue.Command {
+	f.t.Helper()
+	var out []queue.Command
+	for _, cmd := range f.agent.commandsOf(queue.CommandBuild, app.Name) {
+		if payloadOf[deploy.BuildRequest](f.t, cmd).DeploymentID == id {
+			out = append(out, cmd)
+		}
+	}
+	for _, cmd := range f.agent.commandsOf(queue.CommandStart, app.Name) {
+		if payloadOf[deploy.ContainerSpec](f.t, cmd).DeploymentID == id {
+			out = append(out, cmd)
+		}
+	}
+	for _, cmd := range f.agent.commandsOf(queue.CommandSwitch, app.Name) {
+		if payloadOf[protocol.SwitchPayload](f.t, cmd).DeploymentID == id {
+			out = append(out, cmd)
+		}
+	}
+	return out
 }
 
 // 남은 자리가 없다고 알린 머신의 앱은 차례를 잡지 않는다. 자리가 생기면 다시 점검한다.

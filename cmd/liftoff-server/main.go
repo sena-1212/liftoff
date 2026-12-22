@@ -178,8 +178,8 @@ func run(logger *slog.Logger) error {
 		Queue:        q, Log: logger.With("component", "runner"),
 		AppDomain:      domain,
 		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",
-		MaxDeployments: limits.maxDeployments, MaxMaintenance: limits.maxMaintenance, ImageRetain: limits.imageRetain,
 	}
+	limits.applyTo(runner)
 	if builder != nil {
 		runner.Builder = builder
 		runner.Images = builder
@@ -371,6 +371,11 @@ type limits struct {
 	maxMaintenance int
 	imageRetain    int
 	pruneInterval  time.Duration
+}
+
+// applyTo는 동시 작업 상한과 이미지 보관 개수를 Runner에 넣는다.
+func (l limits) applyTo(r *remote.Runner) {
+	r.MaxDeployments, r.MaxMaintenance, r.ImageRetain = l.maxDeployments, l.maxMaintenance, l.imageRetain
 }
 
 // readLimits는 동시 작업 상한과 이미지 보관 설정을 읽는다. DB에 연결하기 전에 불러 잘못된 값이면 바로 끝낸다.

@@ -714,8 +714,8 @@ func TestRedeployReportsPauseSeenWhenAccepted(t *testing.T) {
 }
 
 // 기준 10·12·14: 롤백·재개·다시 배포를 거절할 때는 까닭에 맞는 HTTP 상태와 오류 코드를 주고 아무것도 바꾸지 않는다.
-// 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRedeployRejectsSources, TestRedeployDuringRollback)이 확인하고, 여기서는 오류가
-// 응답으로 바뀌는 것을 본다. 전환 중(switch_in_progress)은 e2e TestRollbackRejections가 실제 전환으로 확인한다.
+// 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRollbackRejectedOnceSwitchIsSent, TestRedeployRejectsSources,
+// TestRedeployDuringRollback)이 확인하고, 여기서는 오류가 응답으로 바뀌는 것을 본다.
 func TestActionRejections(t *testing.T) {
 	srv, st, dsn, _ := newAuthServerWithStore(t)
 	const shopURL = "https://github.com/acme/shop.git"
@@ -761,6 +761,27 @@ func TestActionRejections(t *testing.T) {
 		{"redeploy of a deployment of another app", "/apps/blog/deployments/4/redeploy", "", http.StatusNotFound, "deployment_not_found"},
 		{"redeploy of a missing deployment", "/apps/blog/deployments/987654321/redeploy", "", http.StatusNotFound, "deployment_not_found"},
 	})
+
+	// 기준 10: 진행 중인 배포가 전환 명령을 만든 뒤에는 롤백을 받지 않는다. 그 배포는 실패로 끝내 다음 구간에 남기지 않는다.
+	pushBlog(t, srv, sha1)
+	turn, err := q.ClaimTurn(t.Context(), queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil {
+		t.Fatalf("claim: %v, %v", turn, err)
+	}
+	job, err := q.StartNext(t.Context(), *turn)
+	if err != nil || job == nil {
+		t.Fatalf("start: %v, %v", job, err)
+	}
+	if _, err := q.CreateCommand(t.Context(), *job, queue.CommandSwitch, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	check([]rejection{
+		{"rollback after the switch command", rollbacks, `{"deployment_id":1}`, http.StatusConflict, "switch_in_progress"},
+	})
+	if err := q.Finish(t.Context(), *job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageSwitch, Reason: "it failed"}); err != nil {
+		t.Fatal(err)
+	}
+	releaseTurn(t, q, turn)
 
 	// 끝나지 않은 롤백이 있는 동안.
 	if status, body := postJSON(t, srv.URL+rollbacks, `{"deployment_id":1}`); status != http.StatusAccepted {

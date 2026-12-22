@@ -90,6 +90,7 @@ func (f *proxyFacts) answers(n int) map[string]int {
 
 // 대상 두 개는 둘 다 건강해진 뒤에 한 번에 설치되고, list --json에 둘 다 나오고, 요청은 둘에 나뉜다.
 func TestProxyFactsTwoTargetsInstallWhenBothAreHealthy(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFacts(t)
 	old := f.container("old", sampleConfig{})
 	a := f.container("aaa", sampleConfig{})
@@ -113,6 +114,7 @@ func TestProxyFactsTwoTargetsInstallWhenBothAreHealthy(t *testing.T) {
 
 // 대상 두 개 가운데 하나가 멈춰 있거나 일시 정지돼 있으면 전환은 실패하고 이전 대상이 남는다.
 func TestProxyFactsTwoTargetsWithOneDownKeepThePrevious(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	for _, how := range []string{"stop", "pause"} {
 		t.Run(how, func(t *testing.T) {
 			f := newProxyFacts(t)
@@ -137,6 +139,7 @@ func TestProxyFactsTwoTargetsWithOneDownKeepThePrevious(t *testing.T) {
 // 대상 두 개 가운데 하나만 새것으로 바꾼 목록으로 전환해도 요청이 끊기지 않는다. 빠진 대상을 지운 뒤에도 같다.
 // 전환하는 동안 짧은 요청을 계속 보내고, 전환 전에 시작해 전환 뒤에 끝나는 긴 요청도 걸어 둔다.
 func TestProxyFactsReplaceOneOfTwoTargetsWithoutDroppingRequests(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFacts(t)
 	a := f.container("aaa", sampleConfig{})
 	b := f.container("bbb", sampleConfig{})

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/remote"
 )
 
 // 시험에서 쓰는 식별 가능한 토큰 값. 오류에 이 값이 들어 있으면 안 된다.
@@ -153,6 +155,23 @@ func TestReadLimits(t *testing.T) {
 	got, err = readLimits()
 	if want := (limits{1, 3, 0, 10 * time.Minute}); err != nil || got != want {
 		t.Fatalf("readLimits() = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// 요구 7·10: 설정한 동시 작업 상한과 이미지 보관 개수가 서버가 돌리는 Runner의 값이 된다.
+func TestLimitsReachRunner(t *testing.T) {
+	t.Setenv("LIFTOFF_MAX_DEPLOYMENTS", "1")
+	t.Setenv("LIFTOFF_MAX_MAINTENANCE", "3")
+	t.Setenv("LIFTOFF_IMAGE_RETAIN", "0")
+	t.Setenv("LIFTOFF_IMAGE_PRUNE_INTERVAL", "")
+	l, err := readLimits()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := remote.Runner{ImageRetain: remote.DefaultImageRetain}
+	l.applyTo(&r)
+	if r.MaxDeployments != 1 || r.MaxMaintenance != 3 || r.ImageRetain != 0 {
+		t.Fatalf("runner limits = deployments %d, maintenance %d, retain %d; want 1, 3, 0", r.MaxDeployments, r.MaxMaintenance, r.ImageRetain)
 	}
 }
 

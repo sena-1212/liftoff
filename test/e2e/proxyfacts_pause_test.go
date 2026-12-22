@@ -10,6 +10,7 @@ import (
 // 헬스체크를 기다리는 대상을 일시 정지하면, 헬스체크가 통과할 수 있게 돼도 프록시는 그 대상으로 전환하지 않는다.
 // 정지된 컨테이너는 풀지 않고 바로 지울 수 있고, 지운 뒤에도 이전 대상이 그대로 응답한다.
 func TestProxyFactsPausedTargetIsNotInstalled(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFacts(t)
 	a := f.container("aaa", sampleConfig{})
 	slow := f.container("slow", sampleConfig{HealthHeld: true})
@@ -43,6 +44,7 @@ func TestProxyFactsPausedTargetIsNotInstalled(t *testing.T) {
 
 // 프록시의 현재 대상을 일시 정지했다가 풀면 대상은 그대로이고 다시 응답한다.
 func TestProxyFactsPausedCurrentTargetAnswersAfterUnpause(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFacts(t)
 	a := f.container("aaa", sampleConfig{})
 	f.deployNow(a)

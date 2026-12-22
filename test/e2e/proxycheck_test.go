@@ -57,46 +57,6 @@ func matchesAppAnswer(got appResponse, sha string, builtBy int64) bool {
 	return got.Status == http.StatusOK && got.SHA == sha && got.Deployment == strconv.FormatInt(builtBy, 10)
 }
 
-// 기준 21: 진행 중이거나 확인 중인 작업이 없는 앱에서 프록시의 상태를 지우고 프록시를 다시 시작하면
-// 사람 손 없이 기록된 버전이 다시 응답한다.
-func TestProxyRepairRegistersServingVersion(t *testing.T) {
-	s := newSystem(t, systemOptions{checkInterval: "2s", proxy: newOwnProxy(t)})
-	repo := newRepo(t)
-	v1 := repo.commitApp(sampleConfig{})
-	app := s.registerApp(repo, appPort, appHealthPath)
-	a := s.deployed(app, repo, v1)
-	records := s.state(app)
-
-	s.loseApp(app)
-	s.eventuallyAnswers(app, v1, a)
-	// 복구 등록은 배포 이력 항목을 만들지 않고 불일치로 표시되지도 않는다.
-	if after := s.state(app); after != records {
-		t.Fatalf("repair changed the app's records:\n before %s\n after  %s", records, after)
-	}
-	if s.proxyMismatch(app) {
-		t.Fatal("proxy mismatch is shown after the repair")
-	}
-	wantContainers(t, app, a)
-}
-
-// 앱 도메인을 정한 서버는 앱을 그 도메인의 호스트로 프록시에 올린다. 재등록도 같은 호스트를 쓰는 것은 remote의
-// TestRunnerSwitchAndRegisterUseAppDomain이 확인한다.
-func TestDeployWithAppDomain(t *testing.T) {
-	const domain = "apps.example.test"
-	s := newSystem(t, systemOptions{appDomain: domain})
-	repo := newRepo(t)
-	sha := repo.commitApp(sampleConfig{})
-	app := s.registerApp(repo, appPort, appHealthPath)
-	id := s.deployed(app, repo, sha)
-
-	host := app + "." + domain
-	status, body := s.api(http.MethodGet, "/apps/"+app, nil)
-	if status != http.StatusOK || body["host"] != host {
-		t.Fatalf("get app = %d %v, want 200 with host %q", status, body, host)
-	}
-	s.wantAnswer(app, sha, id)
-}
-
 // 요구 17: 프록시를 조회할 수 없으면 그 앱의 대상이 없는지 알 수 없다. 복구가 대기 중인 작업보다 먼저이므로
 // 조회될 때까지 대기 중인 작업을 시작하지 않고, 조회되면 실행한다.
 // 기준 21: 프록시 조회에 실패하면 아무것도 바꾸지 않는다(재등록하지 않고 컨테이너를 그대로 둔다).
