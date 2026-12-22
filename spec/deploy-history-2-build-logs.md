@@ -1,4 +1,4 @@
-상위: intent/deploy-history.md, units/deploy-history.md
+상위: intent/deploy-history.md
 
 # deploy-history-2-build-logs
 

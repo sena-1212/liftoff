@@ -1,4 +1,4 @@
-상위: intent/cloud-deploy.md, units/cloud-deploy.md
+상위: intent/cloud-deploy.md
 
 # cloud-deploy-5-build-service
 

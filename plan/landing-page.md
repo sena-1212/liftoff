@@ -27,7 +27,7 @@
 - `web/src/styles.css`, `web/src/components/EntryPage.module.css` — 바탕의 점무늬를 없애고 라이트 모드의 바탕과 선 색을 바꾼다
 - `web/index.html` — `description`, `og:title`, `og:description`. 미리보기 이미지는 넣지 않는다
 - `web/src/App.test.tsx`
-- `units/user-onboarding.md` — 3단위에서 할 일이 있는 곳
+- `intent/user-onboarding.md` — 3단위에서 할 일이 있는 곳
 - `plan/landing-page.md`
 
 ## 작업 순서
@@ -46,7 +46,7 @@
   - 파일: `web/src/screens/Landing.tsx`, `web/src/screens/Landing.module.css`, `web/src/screens/Root.tsx`, `web/src/screens/Login.tsx`, `web/src/screens/Login.module.css`, `web/src/components/AppExample.tsx`, `web/src/screens/Home.tsx`, `web/src/screens/Home.module.css`, `web/src/components/StatusText.tsx`, `web/src/components/StatusText.module.css`, `web/src/theme.ts`, `web/index.html`, `web/src/App.test.tsx`
   - 확인: `web/src/App.test.tsx`에서 버튼의 주소, 그림의 이름, 오류마다 문구, 다시 연결됐을 때의 화면. 1440px·390px·320px에서 라이트와 다크 캡처
 - [x] 3. **확인과 리뷰.** 화면을 본 사용자의 지적대로 점무늬와 라이트 모드 색을 고친다. 새 세션의 코드 리뷰를 받는다.
-  - 파일: `web/src/styles.css`, `web/src/theme.ts`, `web/src/components/EntryPage.module.css`, `web/src/screens/Landing.module.css`, `web/src/screens/Home.module.css`, `web/src/App.test.tsx`, `units/user-onboarding.md`, `plan/landing-page.md`
+  - 파일: `web/src/styles.css`, `web/src/theme.ts`, `web/src/components/EntryPage.module.css`, `web/src/screens/Landing.module.css`, `web/src/screens/Home.module.css`, `web/src/App.test.tsx`, `intent/user-onboarding.md`, `plan/landing-page.md`
   - 확인: `make web-check`, 아래의 브라우저 확인
 
 ## 테스트

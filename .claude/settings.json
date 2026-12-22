@@ -1,7 +1,18 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
-    "deny": []
+    "deny": [
+      "Bash(git * --hard*)",
+      "Bash(git checkout -- *)",
+      "Bash(git stash drop *)",
+      "Bash(git clean *)",
+      "Bash(git restore *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh api *merge*)",
+      "Edit(/.claude/hooks/**)",
+      "Edit(/.claude/settings*.json)",
+      "Edit(/scripts/check.sh)"
+    ]
   },
   "hooks": {
     "PreToolUse": [
@@ -11,6 +22,16 @@
           {
             "type": "command",
             "command": "[ -f \"${CLAUDE_PROJECT_DIR}\"/.github/pr-review/hook_pre_pr.py ] || exit 0; python3 -I \"${CLAUDE_PROJECT_DIR}\"/.github/pr-review/hook_pre_pr.py"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/on-stop.sh\""
           }
         ]
       }

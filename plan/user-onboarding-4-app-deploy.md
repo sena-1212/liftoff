@@ -39,7 +39,7 @@ e2e
 - `web/src/api.ts`, `web/src/queries.ts`, `web/src/test/server.ts`, `web/src/App.test.tsx`
 
 문서
-- `docs/operations.md`, `docs/design.md`, `units/user-onboarding.md`, `plan/user-onboarding-4-app-deploy.md`
+- `docs/operations.md`, `docs/design.md`, `intent/user-onboarding.md`, `plan/user-onboarding-4-app-deploy.md`
 
 `liftoff-infra`(별도 PR)
 - `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `liftoff-infra/docs/`, `liftoff-infra/README.md`
@@ -198,8 +198,8 @@ e2e
     2. 에이전트 이미지를 먼저 적용한다. 그다음 서버 이미지를 적용한다.
     3. 사용자가 운영용 App에서 웹훅을 켜고 Push를 구독한다. 주소는 저장소별 웹훅과 같은 API 호스트의 `https://api.mainship.cloud/webhooks/github-app`이다. 저장소 권한이 Contents와 Metadata 읽기뿐인지도 확인한다.
     4. 화면을 공개한다. 운영팀 계정으로 앱 생성, push 배포, 저장소 제외와 복구를 확인한다.
-    5. 전체 시험과 운영 확인을 마친 뒤 `check-spec`을 돌리고, 통과하면 `units/user-onboarding.md`의 4단위를 `완료`로 바꾼다.
-  - 파일: `docs/design.md`, `docs/operations.md`, `units/user-onboarding.md`, `plan/user-onboarding-4-app-deploy.md`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `liftoff-infra/docs/`, `liftoff-infra/README.md`
+    5. 전체 시험과 운영 확인을 마친 뒤 `check-spec`을 돌리고, 통과하면 `intent/user-onboarding.md`의 4단위를 `완료`로 바꾼다.
+  - 파일: `docs/design.md`, `docs/operations.md`, `intent/user-onboarding.md`, `plan/user-onboarding-4-app-deploy.md`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/ops.auto.tfvars`, `liftoff-infra/docs/`, `liftoff-infra/README.md`
   - 확인: `make test`, `make lint`, `make web-check`, `make e2e` 전체(한 번에 하나), 위의 실제 확인, `check-spec`
 
 ## 테스트

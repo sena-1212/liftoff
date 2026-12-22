@@ -29,7 +29,7 @@
 - `web/src/components/AppFrame.tsx`, `web/src/components/AppFrame.module.css`, `web/src/components/Icon.tsx`, `web/src/theme.ts` — `/apps/new`에서도 Apps 탭 선택, 검색 아이콘, 안내 상자의 색
 
 문서
-- `docs/operations.md`, `docs/design.md`, `units/user-onboarding.md`, `plan/user-onboarding-3-connect-repo.md`, `plan/user-onboarding-2-web-release.md`, `plan/landing-page.md`
+- `docs/operations.md`, `docs/design.md`, `intent/user-onboarding.md`, `plan/user-onboarding-3-connect-repo.md`, `plan/user-onboarding-2-web-release.md`, `plan/landing-page.md`
 
 `liftoff-infra`(별도 PR)
 - `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/server.tf`, `liftoff-infra/control-plane/gcp/variables.tf`, `liftoff-infra/control-plane/gcp/terraform.tfvars.example`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars` — 암호화 키의 비밀, App 이름 설정, 서버 이미지
@@ -88,7 +88,7 @@
   4. 새 서버와 에이전트 이미지를 적용하고, 배포와 롤백을 한 번씩 해 앱 조회의 컨테이너가 `running`인지 본다(앱 실행 구조 변경의 남은 확인).
   5. 관리자 탭을 열어 둔 채 화면을 공개한다. 소개용 메인 화면도 이때 함께 공개된다. 열어 둔 탭의 `Users`, `/login` 직접 열기, CSP 위반을 본다. 그다음 사용자가 운영용 App의 Setup URL을 `https://app.mainship.cloud/apps/new`로 바꾼다.
   6. 운영 주소에서 연결, 브랜치 고르기, 접근 끊기를 확인한다. `check-spec`을 돌린다. 서버와 DB는 끄지 않는다(사용자 결정, user-onboarding 작업이 끝날 때까지 켜 둔다).
-  - 파일: `units/user-onboarding.md`, `plan/user-onboarding-3-connect-repo.md`, `plan/user-onboarding-2-web-release.md`, `plan/landing-page.md`, `liftoff-infra/README.md`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/server.tf`, `liftoff-infra/control-plane/gcp/variables.tf`, `liftoff-infra/control-plane/gcp/terraform.tfvars.example`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/`, `liftoff-infra/docs/`
+  - 파일: `intent/user-onboarding.md`, `plan/user-onboarding-3-connect-repo.md`, `plan/user-onboarding-2-web-release.md`, `plan/landing-page.md`, `liftoff-infra/README.md`, `liftoff-infra/control-plane/gcp/iam.tf`, `liftoff-infra/control-plane/gcp/secrets.tf`, `liftoff-infra/control-plane/gcp/cloud-init.yaml`, `liftoff-infra/control-plane/gcp/server.tf`, `liftoff-infra/control-plane/gcp/variables.tf`, `liftoff-infra/control-plane/gcp/terraform.tfvars.example`, `liftoff-infra/control-plane/gcp/ops.auto.tfvars`, `liftoff-infra/app-runtime/aws/`, `liftoff-infra/docs/`
   - 확인: 아래 표 전체, `check-spec`
 
 ## 테스트
