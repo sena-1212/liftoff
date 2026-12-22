@@ -15,8 +15,8 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@astryxdesign/core": "0.7.27",
-    "@astryxdesign/theme-neutral": "0.7.27",
+    "@astryxdesign/core": "0.7.30",
+    "@astryxdesign/theme-neutral": "0.7.30",
     "@stylexjs/stylex": "0.19.2",
     "@tanstack/react-query": "5.108.7",
     "@tanstack/react-virtual": "3.15.4",
