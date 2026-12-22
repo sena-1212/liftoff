@@ -2,7 +2,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -26,6 +25,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/api"
 	"github.com/sena-1212/liftoff/internal/appaccess"
 	"github.com/sena-1212/liftoff/internal/awsbuild"
+	"github.com/sena-1212/liftoff/internal/logship"
 	"github.com/sena-1212/liftoff/internal/logging"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/remote"
@@ -180,7 +180,6 @@ func run(logger *slog.Logger) error {
 	if builder != nil {
 		runner.Builder = builder
 		runner.Images = builder
-		apiServer.BuildLogHelper = builder.LogHelper()
 	}
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
 	ln, err := listen(listenAddr, os.Getenv("LIFTOFF_LISTEN_ADDR_FILE"))
@@ -219,8 +218,9 @@ func run(logger *slog.Logger) error {
 	return srv.Shutdown(shutdownCtx)
 }
 
-// defaultLogHelper는 서버 이미지(Dockerfile)에서 빌드 로그 처리기의 경로다.
-const defaultLogHelper = "/usr/local/lib/liftoff/liftoff-buildlog"
+// logHelperSum은 서버 이미지(Dockerfile)에 든 빌드 로그 처리기의 SHA-256(16진수)이다. 처리기 이미지는 이 값을 태그로
+// 게시한다(main-ci). 서버마다 자기 버전의 처리기를 가리키므로 출시 중 버전이 섞여도 빌드 스크립트와 처리기가 맞는다.
+const logHelperSum = "/usr/local/lib/liftoff/liftoff-buildlog.sha256"
 
 func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error) {
 	switch os.Getenv("LIFTOFF_BUILDER") {
@@ -231,12 +231,15 @@ func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error
 		if err != nil {
 			return nil, err
 		}
-		var helper []byte
+		var helper logship.Helper
 		if os.Getenv("LIFTOFF_PUBLIC_URL") != "" {
-			// 서버 이미지에 든 빌드 로그 처리기다. 없으면(로컬 실행 등) CodeBuild는 로그 없이 빌드한다.
-			path := cmp.Or(os.Getenv("LIFTOFF_BUILD_LOG_HELPER"), defaultLogHelper)
-			if helper, err = os.ReadFile(path); err != nil { // #nosec G304 G703 -- 운영팀이 지정한 경로나 이미지의 고정 경로다.
-				log.Warn("CodeBuild builds run without logs; could not read the build log helper", "path", path, "error", err)
+			// 처리기 이미지 저장소나 해시가 없으면(로컬 실행 등) CodeBuild는 로그 없이 빌드한다.
+			sum, err := os.ReadFile(logHelperSum)
+			if err == nil {
+				helper, err = logship.NewHelper(os.Getenv("LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY"), string(sum))
+			}
+			if err != nil {
+				log.Warn("CodeBuild builds run without logs; no build log helper image", "error", err)
 			}
 		}
 		return awsbuild.New(ctx, os.Getenv("AWS_REGION"), os.Getenv("LIFTOFF_AWS_BUILD_PROJECT"),

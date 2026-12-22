@@ -1,23 +1,38 @@
-// liftoff-buildlog은 CodeBuild 안에서 빌드 스크립트(internal/awsbuild/build.sh)가 쓰는 빌드 로그 처리기다. 서버 이미지에
-// 들어 있고, 빌드가 시작할 때 서버에서 받아 SHA-256을 확인한 뒤 실행한다.
+// liftoff-buildlog은 외부 빌더(지금은 CodeBuild) 안에서 빌드 스크립트(internal/awsbuild/build.sh)가 쓰는 빌드 로그
+// 처리기다. main-ci가 작은 컨테이너 이미지로 게시하고, 빌더가 pre_build에서 받아 내용 해시를 확인한 뒤 실행한다.
+// GitHub Actions runner·Buildkite agent처럼 처리기가 명령을 실행하고, 전송은 빌드마다 하나 뜨는 serve가 맡는다.
 //
-//	liftoff-buildlog pipe --dir <로그 폴더> --stage source|build --what <명령> --result <파일>
-//	    표준 입력(명령 출력 원문)을 가려 서버로 보내고, 실패 분류 코드(첫 줄)와 가린 요약을 결과 파일에 쓴다.
-//	liftoff-buildlog flush --dir <로그 폴더>
-//	    post_build에서 남은 조각과 끝 표시를 보낸다.
+//	liftoff-buildlog serve --socket S --url U [--registry HOST]
+//	    표준 입력으로 로그 토큰을 받고, 소켓을 열면 표준 출력에 ready를 쓴다. 명령들이 넘긴 가린 줄을 명령 사이에도 보낸다.
+//	liftoff-buildlog run --socket S --stage source|build --what 이름 --timeout 300s --result 파일 -- 명령 [인자...]
+//	    명령을 자식으로 실행해 종료값·시간 초과를 재고, 원문 끝으로 분류하고, 가린 줄을 serve에 넘긴다(네트워크는 안 쓴다).
+//	    결과 파일: 결과(ok|failed|timeout), 사유 코드, 로그를 끝까지 넘겼는지(1|0), 가린 요약 순서의 줄.
+//	    명령을 시작하지 못하는 등 결과를 낼 수 없으면 결과 파일 없이 0이 아닌 값으로 끝난다.
+//	liftoff-buildlog secret --socket S --user U
+//	    표준 입력의 값을 가릴 값으로 더한다.
+//	liftoff-buildlog flush --socket S
+//	    남은 조각과 끝 표시를 10초 안에 보내고 serve를 끝낸다.
 //
 // 출력 원문과 비밀값은 표준 출력·오류에 쓰지 않는다.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/logship"
 )
+
+// maxSecret은 가릴 값 하나의 상한이다.
+const maxSecret = 64 << 10
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -28,36 +43,87 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: liftoff-buildlog pipe|flush --dir DIR")
+		return errors.New("usage: liftoff-buildlog serve|run|secret|flush --socket S")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	dir := flags.String("dir", "", "log directory")
-	stage := flags.String("stage", "", "log stage (source or build)")
-	what := flags.String("what", "", "command name for the header line")
-	result := flags.String("result", "", "file for the failure code and summary")
-	if err := flags.Parse(args[1:]); err != nil {
-		return err
-	}
-	if *dir == "" {
-		return fmt.Errorf("--dir is required")
-	}
-	ctx := context.Background()
+	socket := flags.String("socket", "", "unix socket of the build's log server")
 	switch args[0] {
-	case "pipe":
-		if *result == "" {
-			return fmt.Errorf("--result is required")
+	case "serve":
+		url := flags.String("url", "", "build log API URL")
+		registry := flags.String("registry", "", "registry host to redact")
+		if err := parse(flags, args, socket); err != nil {
+			return err
 		}
-		r, err := logship.Pipe(ctx, *dir, deploy.LogStage(*stage), *what, os.Stdin, logship.Options{})
+		token, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<10))
 		if err != nil {
 			return err
 		}
-		tmp := *result + ".new"
-		if err := os.WriteFile(tmp, []byte(string(r.Code)+"\n"+r.Summary), 0o600); err != nil { // #nosec G703 -- 빌드 스크립트가 준 작업 폴더의 경로다.
+		// 빌드 단계가 끝나도(셸이 끝나도) 살아 있고, ready를 읽은 쪽이 닫은 표준 출력에 쓰다 죽지 않는다.
+		signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
+		return logship.Serve(context.Background(), logship.ServeOptions{Socket: *socket, URL: *url,
+			Token: strings.TrimSpace(string(token)), Registry: *registry, Ready: func() {
+				_, _ = os.Stdout.WriteString("ready\n")
+				_ = os.Stdout.Close()
+			}})
+	case "run":
+		stage := flags.String("stage", "", "log stage (source or build)")
+		what := flags.String("what", "", "command name for the header line and classification")
+		timeout := flags.Duration("timeout", 0, "time limit of the command")
+		result := flags.String("result", "", "result file")
+		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		return os.Rename(tmp, *result) // #nosec G703 -- 빌드 스크립트가 준 작업 폴더의 경로다.
+		if *result == "" || *timeout <= 0 || flags.NArg() == 0 {
+			return errors.New("--result, --timeout and a command are required")
+		}
+		r, err := logship.Run(context.Background(), logship.RunOptions{Socket: *socket, Stage: deploy.LogStage(*stage),
+			What: *what, Timeout: *timeout, Args: flags.Args()})
+		if err != nil {
+			return err
+		}
+		shipped := "0"
+		if r.Shipped {
+			shipped = "1"
+		}
+		return writeFile(*result, fmt.Sprintf("%s\n%s\n%s\n%s", r.Outcome, r.Code, shipped, r.Summary))
+	case "secret":
+		user := flags.String("user", "", "login user of the value")
+		if err := parse(flags, args, socket); err != nil {
+			return err
+		}
+		// 잘린 값을 등록하면 나머지가 드러나므로 상한을 넘는 값은 등록하지 않는다(빌드 스크립트가 로그를 끈다).
+		value, err := io.ReadAll(io.LimitReader(os.Stdin, maxSecret+1))
+		if err != nil {
+			return err
+		}
+		if len(value) > maxSecret {
+			return errors.New("secret value is too long")
+		}
+		return logship.AddSecret(*socket, []byte(*user), value)
 	case "flush":
-		return logship.Flush(ctx, *dir, logship.Options{})
+		if err := parse(flags, args, socket); err != nil {
+			return err
+		}
+		return logship.Flush(*socket, logship.FlushTimeout)
 	}
 	return fmt.Errorf("unknown command %q", args[0])
+}
+
+// parse는 옵션을 읽고 소켓이 있는지 본다.
+func parse(flags *flag.FlagSet, args []string, socket *string) error {
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if *socket == "" {
+		return errors.New("--socket is required")
+	}
+	return nil
+}
+
+func writeFile(path, content string) error {
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil { // #nosec G703 -- 빌드 스크립트가 준 작업 폴더의 경로다.
+		return err
+	}
+	return os.Rename(tmp, path) // #nosec G703 -- 빌드 스크립트가 준 작업 폴더의 경로다.
 }

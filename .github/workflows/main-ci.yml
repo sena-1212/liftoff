@@ -100,7 +100,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [server, agent]
+        # buildlog는 외부 빌더(CodeBuild)가 받아 쓰는 빌드 로그 처리기 이미지다.
+        image: [server, agent, buildlog]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,6 +110,31 @@ jobs:
         uses: ./.github/actions/image
         with:
           target: ${{ matrix.image }}
+      # 서버는 처리기 이미지를 처리기 바이너리의 SHA-256 태그로 가리킨다. 처리기 이미지의 바이너리 해시와 서버 이미지에 든
+      # 해시를 남겨, 게시할 때 둘이 같은지 본다(두 job이 따로 빌드해도 같은 바이트가 나와야 한다).
+      - name: Read build log helper hash
+        if: matrix.image != 'agent'
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          TARGET: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          id=$(docker create "$IMAGE")
+          trap 'docker rm "$id" >/dev/null' EXIT
+          if [ "$TARGET" = buildlog ]; then
+            docker cp "$id:/liftoff-buildlog" - | tar -xO | sha256sum | cut -d " " -f 1 >"buildlog-sha256-$TARGET.txt"
+          else
+            docker cp "$id:/usr/local/lib/liftoff/liftoff-buildlog.sha256" - | tar -xO >"buildlog-sha256-$TARGET.txt"
+          fi
+          grep -Eqx '[0-9a-f]{64}' "buildlog-sha256-$TARGET.txt"
+      - if: matrix.image != 'agent'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildlog-sha256-${{ matrix.image }}
+          path: buildlog-sha256-${{ matrix.image }}.txt
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       # 취약점으로 검사가 실패해도 결과를 Code scanning에 올린다. 빌드가 실패해 SARIF가 없으면 건너뛴다.
       - if: ${{ !cancelled() && hashFiles(format('trivy-{0}.sarif', matrix.image)) != '' }}
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
@@ -146,15 +172,19 @@ jobs:
       # 한쪽 클라우드가 실패해도 다른 쪽은 끝까지 게시한다. 다시 실행하면 빠진 쪽만 채운다.
       fail-fast: false
       matrix:
-        image: [server, agent]
+        image: [server, agent, buildlog]
     # 같은 커밋을 동시에 게시하면 둘 다 태그가 없다고 보고 덮어쓸 수 있어 하나씩만 돈다.
     concurrency:
       group: publish-${{ matrix.image }}-${{ github.sha }}
       cancel-in-progress: false
     env:
-      # 서버 이미지는 Artifact Registry, 에이전트 이미지는 ECR에 올린다.
+      # 서버 이미지는 Artifact Registry, 에이전트 이미지와 빌드 로그 처리기 이미지는 ECR에 올린다. 처리기 이미지는 지금
+      # 외부 빌더가 CodeBuild뿐이라 그 빌더가 쓰는 ECR에 둔다. 다른 클라우드 빌더를 더하면 그 레지스트리에도 올린다.
       # 주소·역할·공급자 이름은 키가 아니지만 공개 로그에서 가려지도록 비밀에 둔다.
-      REPOSITORY: ${{ matrix.image == 'server' && secrets.PUBLISH_GCP_REPOSITORY || secrets.PUBLISH_AWS_REPOSITORY }}
+      REPOSITORY: >-
+        ${{ matrix.image == 'server' && secrets.PUBLISH_GCP_REPOSITORY
+          || matrix.image == 'buildlog' && secrets.PUBLISH_AWS_BUILDLOG_REPOSITORY
+          || secrets.PUBLISH_AWS_REPOSITORY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -162,6 +192,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: image-${{ matrix.image }}
+      - if: matrix.image == 'buildlog'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: buildlog-sha256-*
+          merge-multiple: true
 
       # 비밀은 전체 문자열만 가려진다. 레지스트리 오류에는 프로젝트 ID만 따로 나올 수 있어 먼저 가린다.
       - name: Mask GCP project ID
@@ -188,7 +223,7 @@ jobs:
           set -euo pipefail
           skopeo login --username oauth2accesstoken --password-stdin "${REPOSITORY%%/*}" <<<"$ACCESS_TOKEN"
 
-      - if: matrix.image == 'agent'
+      - if: matrix.image != 'server'
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           aws-region: ap-southeast-2
@@ -196,7 +231,7 @@ jobs:
           mask-aws-account-id: true
       # amazon-ecr-login 액션은 토큰을 docker login의 인자로 넘기므로 쓰지 않는다.
       - name: Log in to ECR
-        if: matrix.image == 'agent'
+        if: matrix.image != 'server'
         env:
           REGISTRY_AUTH_FILE: ${{ runner.temp }}/registry-auth.json
         run: |
@@ -209,10 +244,19 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           set -euo pipefail
-          digest=$(.github/scripts/publish-image.sh "image-$IMAGE.tar" "$REPOSITORY:$GITHUB_SHA")
+          tag=$GITHUB_SHA
+          if [ "$IMAGE" = buildlog ]; then
+            # 처리기 이미지의 태그는 바이너리의 SHA-256이다. 서버 이미지가 가리키는 값과 다르면 게시하지 않는다.
+            tag=$(cat buildlog-sha256-buildlog.txt)
+            if [ "$tag" != "$(cat buildlog-sha256-server.txt)" ]; then
+              echo "처리기 이미지의 바이너리 해시가 서버 이미지에 든 해시와 다르다." >&2
+              exit 1
+            fi
+          fi
+          digest=$(.github/scripts/publish-image.sh "image-$IMAGE.tar" "$REPOSITORY:$tag")
           {
             echo "- 커밋: \`$GITHUB_SHA\`"
-            echo "- 이미지: \`liftoff-$IMAGE\`"
+            echo "- 이미지: \`liftoff-$IMAGE\` (태그 \`$tag\`)"
             echo "- 다이제스트: \`$digest\`"
           } >>"$GITHUB_STEP_SUMMARY"
 

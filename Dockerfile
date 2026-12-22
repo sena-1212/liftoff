@@ -3,6 +3,7 @@
 # Liftoff 이미지 두 개를 한 파일에서 만든다.
 #   docker buildx build --target server -t liftoff-server .
 #   docker buildx build --target agent  -t liftoff-agent  .
+#   docker buildx build --target buildlog -t liftoff-buildlog .
 # 두 타깃이 의존성 단계(deps)를 함께 써서 go mod download 레이어를 공유한다.
 # 베이스 이미지는 태그와 다이제스트로 고정하고, Dependabot(docker)이 갱신한다.
 
@@ -28,12 +29,14 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w" -o /out/liftoff-server ./cmd/liftoff-server
 
-# CodeBuild 안에서 빌드 스크립트가 받아 쓰는 빌드 로그 처리기다. 서버가 GET /build/v1/helper로 내준다. CodeBuild 이미지
-# (amazonlinux-x86_64-standard)에 맞춰 서버 이미지의 플랫폼과 상관없이 linux/amd64로 만든다.
+# 외부 빌더(CodeBuild) 안에서 빌드 스크립트가 받아 쓰는 빌드 로그 처리기다. buildlog 타깃 이미지로 게시하고, 서버 이미지에는
+# 그 SHA-256만 넣는다(서버가 이 값을 태그로 가리킨다). 두 타깃이 따로 빌드해도 같은 바이트가 나오도록 재현 가능하게 만든다
+# (고정한 Go 이미지, -trimpath, VCS 정보 없음). CodeBuild 이미지(amazonlinux-x86_64-standard)에 맞춰 linux/amd64로 만든다.
 FROM source AS build-buildlog
 RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -trimpath -ldflags="-s -w" -o /out/liftoff-buildlog ./cmd/liftoff-buildlog
+    go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /out/liftoff-buildlog ./cmd/liftoff-buildlog && \
+    sha256sum /out/liftoff-buildlog | cut -d " " -f 1 > /out/liftoff-buildlog.sha256
 
 FROM source AS build-agent
 ARG TARGETOS TARGETARCH
@@ -46,11 +49,17 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # 셸이 없어 HEALTHCHECK를 두지 않는다. 상태 점검은 오케스트레이터(로드 밸런서·kamal-proxy 등)가 HTTP로 한다.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS server
 COPY --from=build-server /out/liftoff-server /usr/local/bin/liftoff-server
-COPY --from=build-buildlog /out/liftoff-buildlog /usr/local/lib/liftoff/liftoff-buildlog
+COPY --from=build-buildlog /out/liftoff-buildlog.sha256 /usr/local/lib/liftoff/liftoff-buildlog.sha256
 USER 65532:65532
 # 서버의 기본 주소는 127.0.0.1:8080이라 컨테이너 밖에서 닿지 않는다. 실행할 때 LIFTOFF_LISTEN_ADDR=:8080을 준다.
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/liftoff-server"]
+
+# ---- buildlog ----
+# 빌드 로그 처리기 이미지다. 빌더는 실행하지 않고 바이너리만 꺼낸다(docker create·cp). 태그는 바이너리의 SHA-256이다.
+FROM scratch AS buildlog
+COPY --from=build-buildlog /out/liftoff-buildlog /liftoff-buildlog
+ENTRYPOINT ["/liftoff-buildlog"]
 
 # ---- agent ----
 # 에이전트는 git과 docker CLI를 실행한다. docker:cli(alpine)는 둘과 ca-certificates를 이미 담고 있다.

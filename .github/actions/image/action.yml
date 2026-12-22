@@ -5,7 +5,7 @@ description: >-
   SARIF(trivy-<target>.sarif)와 이미지 파일은 호출한 job이 올린다.
 inputs:
   target:
-    description: Dockerfile의 최종 타깃(server 또는 agent). 이미지 이름은 liftoff-<target>이다.
+    description: Dockerfile의 최종 타깃(server, agent, buildlog). 이미지 이름은 liftoff-<target>이다.
     required: true
 outputs:
   image:

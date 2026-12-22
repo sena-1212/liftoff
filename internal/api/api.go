@@ -51,8 +51,6 @@ type Server struct {
 	AdminGitHubIDs []int64
 	GitHubApp      github.App
 	Limits         store.LimitDefaults
-	// BuildLogHelper는 외부 빌더(CodeBuild)가 받아 실행하는 빌드 로그 처리기(cmd/liftoff-buildlog)다. 비어 있으면 내주지 않는다.
-	BuildLogHelper []byte
 
 	// webTimeout은 webRequestTimeout이다. 시험에서만 줄인다.
 	webTimeout time.Duration
@@ -107,7 +105,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/logs", s.handleAgentBuildLog)
 	mux.HandleFunc("POST /build/v1/logs", s.handleExternalBuildLog)
-	mux.HandleFunc("GET /build/v1/helper", s.handleBuildLogHelper)
 	mux.Handle("/api/", s.webAPI())
 	// 에이전트의 폴링 제한(10초)과 웹훅 본문 읽기 제한(20초)보다 길게 둔다.
 	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

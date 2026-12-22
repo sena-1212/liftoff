@@ -373,47 +373,6 @@ func TestExternalBuildLogRequests(t *testing.T) {
 	}
 }
 
-// 로그 처리기는 아직 로그를 덧붙일 수 있는 시도의 토큰으로만 받는다. 서버 두 대 어느 쪽에서도 같다.
-func TestBuildLogHelper(t *testing.T) {
-	f := newLogFixture(t)
-	helper := []byte("\x7fELF helper binary")
-	f.a.api.BuildLogHelper, f.b.api.BuildLogHelper = helper, helper
-	f.createApp("blog", 2)
-	job := f.start()
-	token := f.externalBuild(job)
-	get := func(s *webServer, token string) *httptest.ResponseRecorder {
-		t.Helper()
-		req := httptest.NewRequest("GET", "/build/v1/helper", nil)
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		w := httptest.NewRecorder()
-		s.Config.Handler.ServeHTTP(w, req)
-		return w
-	}
-	for _, s := range []*webServer{f.a, f.b} {
-		if w := get(s, token); w.Code != 200 || w.Body.String() != string(helper) {
-			t.Fatalf("helper = %d %q", w.Code, w.Body)
-		}
-	}
-	if w := get(f.a, ""); w.Code != 401 {
-		t.Fatalf("no token = %d", w.Code)
-	}
-	if w := get(f.a, "unknown-token"); w.Code != 404 || strings.Contains(w.Body.String(), "ELF") {
-		t.Fatalf("unknown token = %d %q", w.Code, w.Body)
-	}
-	// 같은 시도의 토큰을 다시 받으면 앞 토큰으로는 받지 못한다.
-	renewed := f.externalBuild(job)
-	if w := get(f.a, token); w.Code != 404 {
-		t.Fatalf("replaced token = %d", w.Code)
-	}
-	// 처리기가 없는 서버(이미지에 파일이 없음)는 토큰이 맞아도 404다.
-	f.b.api.BuildLogHelper = nil
-	if w := get(f.b, renewed); w.Code != 404 {
-		t.Fatalf("server without a helper = %d", w.Code)
-	}
-}
-
 // 로그 조회는 배포 상세와 같은 접근 규칙이다.
 func TestBuildLogAccess(t *testing.T) {
 	f := newLogFixture(t)

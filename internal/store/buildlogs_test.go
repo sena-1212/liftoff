@@ -194,45 +194,6 @@ func TestBuildLogTokenAppends(t *testing.T) {
 	}
 }
 
-// 로그 처리기를 받을 수 있는 토큰은 아직 덧붙일 수 있는 시도의 토큰뿐이다.
-func TestBuildLogTokenValid(t *testing.T) {
-	f := newLogFixture(t)
-	ctx := t.Context()
-	valid := func(token string) bool {
-		t.Helper()
-		ok, err := f.st.BuildLogTokenValid(ctx, token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ok
-	}
-	token := f.start(t, 1)
-	if !valid(token) || valid("wrong") || valid("") {
-		t.Fatal("only the current token is valid")
-	}
-	next := f.start(t, 1)
-	if valid(token) || !valid(next) {
-		t.Fatal("the replaced token is still valid")
-	}
-	f.finish(t)
-	if !valid(next) {
-		t.Fatal("the token is invalid right after the deployment finished")
-	}
-	f.clock.Advance(store.LogLateWindow)
-	if valid(next) {
-		t.Fatal("the token is valid after the late window")
-	}
-
-	g := newLogFixture(t)
-	ended := g.start(t, 1)
-	if ok, _ := g.st.AppendBuildLogByToken(ctx, ended, store.LogAppend{Seq: 1, Stage: deploy.LogStageBuild, End: true}); !ok {
-		t.Fatal("end mark was not accepted")
-	}
-	if ok, _ := g.st.BuildLogTokenValid(ctx, ended); ok {
-		t.Fatal("the token is valid after the end mark")
-	}
-}
-
 func TestBuildLogTrimsOldestLinesAtLimit(t *testing.T) {
 	chunk := strings.Repeat(strings.Repeat("a", 1023)+"\n", 256) // 1KiB 줄 256개
 	for _, tc := range []struct {

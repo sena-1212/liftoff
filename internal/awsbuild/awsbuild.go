@@ -3,8 +3,6 @@ package awsbuild
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -16,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	"github.com/sena-1212/liftoff/internal/logship"
 )
 
 const (
@@ -46,11 +45,11 @@ type Builder struct {
 	project  string
 	registry registry
 	timeout  time.Duration
-	// logURL은 빌드가 로그 처리기를 받고 로그 조각을 보내는 서버의 로그 API 주소(https://<서버>/build/v1)다.
-	// helperSHA는 그 서버가 내주는 로그 처리기(cmd/liftoff-buildlog)의 SHA-256(16진수)이다. 둘 중 하나라도 비어 있으면
-	// 빌드 로그를 보내지 않는다.
-	logURL, helperSHA string
-	helper            []byte
+	// logURL은 빌드가 로그 조각을 보내는 서버의 로그 API 주소(https://<서버>/build/v1)다. 비어 있으면 로그를 끈 빌드다.
+	logURL string
+	// helper는 빌드가 pre_build에서 받아 쓰는 로그 처리기 이미지다. 비어 있으면 로그를 켠 빌드도 처리기 없이 돈다(로그를
+	// 보내지 않고 가리기 전 출력을 남기지 않는다).
+	helper logship.Helper
 }
 
 // Option은 New의 선택 설정이다.
@@ -72,20 +71,14 @@ func WithPublicURL(publicURL string) Option {
 	}
 }
 
-// WithLogHelper는 서버가 GET /build/v1/helper로 내주는 빌드 로그 처리기(cmd/liftoff-buildlog, linux/amd64)다. CodeBuild는
-// 받은 파일을 이 파일의 SHA-256으로 확인한다. 비어 있으면 빌드 로그를 보내지 않는다.
-func WithLogHelper(binary []byte) Option {
+// WithLogHelper는 CodeBuild가 받아 쓰는 빌드 로그 처리기 이미지다(cmd/liftoff-buildlog, linux/amd64). pre_build가 ECR에서
+// 받아 바이너리를 꺼내고 helper.SHA256으로 확인한다. 비어 있으면 빌드 로그를 보내지 않는다.
+func WithLogHelper(helper logship.Helper) Option {
 	return func(b *Builder) error {
-		if len(binary) > 0 {
-			sum := sha256.Sum256(binary)
-			b.helper, b.helperSHA = binary, hex.EncodeToString(sum[:])
-		}
+		b.helper = helper
 		return nil
 	}
 }
-
-// LogHelper는 WithLogHelper로 받은 로그 처리기다. 서버가 GET /build/v1/helper로 내준다.
-func (b *Builder) LogHelper() []byte { return b.helper }
 
 var (
 	registryHost   = regexp.MustCompile(`^([0-9]{12})\.dkr\.ecr\.([a-z0-9]+(?:-[a-z0-9]+)+)\.amazonaws\.com$`)

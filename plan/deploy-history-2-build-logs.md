@@ -16,7 +16,7 @@
 CodeBuild 경로
 - `internal/awsbuild/build.sh`, `internal/awsbuild/start_logs.sh`(새 파일), `internal/awsbuild/finish_logs.sh`(새 파일), `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`
 - `cmd/liftoff-buildlog/main.go`(새 파일), `internal/logship/`(새 폴더), `Dockerfile`
-- `.github/workflows/main-ci.yml`, `.github/scripts/`(처리기 이미지 게시)
+- `.github/workflows/main-ci.yml`, `.github/actions/image/action.yml`(처리기 이미지 게시)
 
 서버 API·정리
 - `internal/api/api.go`, `internal/api/buildlogs.go`(새 파일), `internal/api/userhistory.go`, `internal/api/*_test.go`
@@ -147,14 +147,14 @@ e2e·문서
   - 고친 push 뒤 성공 단계를 본다.
   - 파일: `test/e2e/appstatus_test.go`, `test/e2e/relay_test.go`, `test/e2e/testdata/sampleapp/main.go`
   - 확인: `make e2e RUN='TestAppStatus'`
-- [ ] 8. **CodeBuild 처리기 구조 바꾸기(2026-12-22 사용자 결정).** GitHub Actions runner·Buildkite agent처럼 처리기가 명령을 실행하고, 전송은 빌드마다 상주 프로세스 하나가 맡는다.
+- [x] 8. **CodeBuild 처리기 구조 바꾸기(2026-12-22 사용자 결정).** GitHub Actions runner·Buildkite agent처럼 처리기가 명령을 실행하고, 전송은 빌드마다 상주 프로세스 하나가 맡는다.
   - `liftoff-buildlog run --stage --what --timeout -- 명령`: 명령을 직접 실행해 종료값·시간 초과를 재고, 원문 끝 2000B로 분류하고, 가린 끝 2000B를 요약으로 낸다. 네트워크는 쓰지 않는다. build.sh의 `tee`·`PIPESTATUS`·처리기 대기·경과 시간 추정은 없앤다.
   - `serve`(빌드당 하나): seq·개인 키 상태·4MiB 큐를 메모리에 두고 명령 사이에도 보낸다. `run`은 유닉스 소켓으로 막힘 없이 넘기고, 넘치면 seq를 건너뛴다. 가릴 값 등록도 소켓으로 한다. post_build `flush`가 남은 조각과 끝 표시를 10초 안에 보낸다. `state`·`gap`·`spool` 파일은 없앤다.
   - 전송기는 에이전트 `buildLogShipper`와 한 벌로 합친다(`internal/logship`).
   - 처리기는 main-ci가 작은 컨테이너 이미지로 빌드해 빌더가 쓰는 레지스트리에 게시한다. 서버는 이미지 다이제스트만 넘기고, 빌더는 다이제스트로 받아 처리기를 꺼낸다(GitLab Runner helper image·Tekton 방식). 레지스트리는 모든 클라우드에 있고 빌더는 앱 이미지를 올리느라 이미 권한이 있다. 로그 저장·API·가림·전송 규약과 처리기 코드는 클라우드와 무관하고, 받는 방법만 클라우드별 빌더 패키지(지금은 `internal/awsbuild`)가 안다. `GET /build/v1/helper`와 그 토큰·DB 검사는 없앤다. infra `app-runtime/aws/`에는 처리기 이미지 저장소와 게시·CodeBuild 역할 권한을 더한다(별도 PR).
   - 처리기를 받지 못하거나 해시가 다르면 로그 없이 빌드하고, 가리지 않은 출력은 내보내지 않으며, 분류할 수 없는 실패는 면제한다. `run`이 비정상 종료하면 빌더 장애(면제)로 본다.
   - 사용량 구간은 시작이 PRE_BUILD 끝, 끝이 BUILD 단계 끝이다. 로그 때문에 늘어나는 시간은 10초 안이다(spec 16).
-  - 파일: `cmd/liftoff-buildlog/main.go`, `internal/logship/`, `internal/agent/buildlog.go`, `internal/agent/*_test.go`, `internal/awsbuild/build.sh`, `internal/awsbuild/start_logs.sh`, `internal/awsbuild/finish_logs.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`, `internal/api/api.go`, `internal/api/buildlogs.go`, `internal/api/*_test.go`, `cmd/liftoff-server/main.go`, `Dockerfile`, `.github/workflows/main-ci.yml`, `.github/scripts/`, `docs/operations.md`
+  - 파일: `cmd/liftoff-buildlog/main.go`, `internal/logship/`, `internal/agent/buildlog.go`, `internal/agent/*_test.go`, `internal/awsbuild/build.sh`, `internal/awsbuild/start_logs.sh`, `internal/awsbuild/finish_logs.sh`, `internal/awsbuild/builder.go`, `internal/awsbuild/awsbuild.go`, `internal/awsbuild/*_test.go`, `internal/api/api.go`, `internal/api/buildlogs.go`, `internal/api/*_test.go`, `internal/store/buildlogs.go`, `internal/store/*_test.go`, `cmd/liftoff-server/main.go`, `Dockerfile`, `.github/workflows/main-ci.yml`, `.github/actions/image/action.yml`, `docs/operations.md`
   - 확인: `make test`, `make lint`, `make e2e RUN='TestAppStatus'`, `docker buildx build --target server`. build.sh 시험은 실제 buildspec 단계를 별도 셸로 돌리고 가짜 레지스트리·로그 서버를 붙여 바깥에서 보이는 것만 본다.
     - 표식 줄이 10초 안에 조회된다. 명령 사이에도 전송이 이어진다.
     - 처리기 없음·해시 불일치·로그 서버 멈춤·`serve` 종료에서 결과·종료값이 같고 사용량 증가가 10초 안이다. 가리지 않은 출력이 export·stdout에 없다.
@@ -218,4 +218,10 @@ e2e·문서
   - 가리지 않은 출력은 어떤 경우에도 CodeBuild export·stdout(CloudWatch)으로 내보내지 않는다(기준 11). 처리기를 쓰지 못한 빌드의 실패는 분류할 수 없으므로 면제하고 실패 이유는 출력 없는 일반 문구다.
   - 로그를 끈 빌드(`LIFTOFF_PUBLIC_URL` 없음)는 main과 같고, 가리기 전 실패 출력이 export되는 main의 한계도 그대로다. 운영은 언제나 공개 주소를 넣는다.
   - 프로그램이 한 줄 비밀값을 스스로 두 줄로 나눠 출력하면 가리지 못한다(GitHub Actions·Buildkite와 같은 한계).
+  - 구현에서 정한 것.
+    - 처리기 이미지는 다이제스트 대신 바이너리의 SHA-256을 태그로 가리킨다(`저장소:해시`, 저장소는 태그 불변). 서버 이미지에 해시를 넣으면 출시 흐름을 바꾸지 않고 서버마다 자기 처리기를 가리킨다. 다이제스트는 게시 뒤에야 정해져 서버 설정을 출시마다 바꿔야 하고, 버전이 섞인 출시 중에 빌드 스크립트와 처리기가 어긋난다. 무결성은 꺼낸 바이너리의 해시로 확인한다. main-ci는 두 이미지의 해시가 다르면 게시하지 않는다(재현 가능한 빌드).
+    - 저장소 설정은 빌더마다 둔다(`LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY`, `LIFTOFF_AWS_APP_REGISTRY`와 같다). 빌더는 자기 클라우드의 레지스트리에서 이미 가진 권한으로 받는다.
+    - `serve`는 `pre_build`가 처리기를 받은 뒤 띄운다(토큰은 표준 입력). 로그를 이어 갈 수 없으면(전송 프로세스에 닿지 않음, 로그인 값 등록 실패) 빌드 스크립트가 소켓 이름을 `s.halted`로 바꿔 끝 표시 없이 남은 조각만 보내게 한다. 가릴 값은 바이트 그대로(JSON base64) 넘기고, 64KiB를 넘는 값은 등록하지 않는다(잘린 값을 등록하면 나머지가 드러난다).
+    - 사용량 구간(시작 `pre_build` 끝, 끝 build 단계 끝)은 로그를 끈 빌드에도 쓴다. 준비 시간(프로비저닝·소스 받기)이 빠져 기존보다 적게 센다.
+    - 없앤 구조의 시험은 지웠다: `internal/logship/logship_test.go` 전체(파일 상태·gap·스풀·Pipe), `TestBuildScriptSpoolStaysBounded`, `TestBuildTimingWithoutPostBuildTimes`, `TestBuildLogHelper`(API), `TestBuildLogTokenValid`(store).
 - **e2e 중계기는 쿼리를 넘긴다.** 시험용 relay가 경로만 넘겨 로그 API의 `stage`·`seq`가 빠졌다. 실제 프록시처럼 `RequestURI`를 넘긴다. 표식을 내고 기다리는 빌드는 sampleapp의 `fail-after`로 만든다(이미지에 셸이 없다).

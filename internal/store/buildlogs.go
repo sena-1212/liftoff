@@ -176,21 +176,6 @@ func (s *Store) AppendBuildLogByToken(ctx context.Context, token string, a LogAp
 	return s.appendBuildLog(ctx, `l.token_hash = $1`, a, secrets, hashLogToken(token))
 }
 
-// BuildLogTokenValid는 외부 빌더의 토큰으로 아직 로그를 덧붙일 수 있는지다(AppendBuildLogByToken이 받을 시도인지).
-// 로그 처리기를 내줄 때 쓴다.
-func (s *Store) BuildLogTokenValid(ctx context.Context, token string) (bool, error) {
-	if token == "" {
-		return false, nil
-	}
-	var valid bool
-	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM build_logs l JOIN deployments d ON d.id = l.deployment_id
-		WHERE l.token_hash = $1 AND l.ended_seq IS NULL AND d.logs_pruned_at IS NULL
-		  AND NOT coalesce(d.finished_at <= coalesce($3::timestamptz, now()) - make_interval(secs => $2), false))`,
-		hashLogToken(token), LogLateWindow.Seconds(), s.Now()).Scan(&valid)
-	return valid, err
-}
-
 func (s *Store) appendBuildLog(ctx context.Context, match string, a LogAppend, secrets deploy.Secrets, args ...any) (bool, error) {
 	if a.Seq < 1 || !a.Stage.Valid() {
 		return false, errors.New("store: invalid build log chunk")

@@ -19,6 +19,7 @@ import (
 	et "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/logship"
 )
 
 const (
@@ -26,10 +27,13 @@ const (
 	testLogURL    = testPublicURL + "/build/v1"
 )
 
-// testHelper는 서버 이미지의 로그 처리기 대신 쓰는 파일과 그 SHA-256이다(printf 'helper binary' | sha256sum).
-var testHelper = []byte("helper binary")
+// testHelper는 빌드가 받아 쓰는 로그 처리기 이미지다(태그는 바이너리의 SHA-256).
+var testHelper = logship.Helper{Image: testHelperRepository + ":" + testHelperSHA, SHA256: testHelperSHA}
 
-const testHelperSHA = "28f3b5a6288d4af6cab5a22397b674200dcd83833247d874ce1928358dcb2d13"
+const (
+	testHelperRepository = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/liftoff-buildlog"
+	testHelperSHA        = "28f3b5a6288d4af6cab5a22397b674200dcd83833247d874ce1928358dcb2d13"
+)
 
 // logTracker는 빌드 로그 토큰을 주는 추적기다. 부를 때마다 새 토큰을 준다.
 type logTracker struct {
@@ -59,7 +63,7 @@ func withOptions(t *testing.T, b *Builder, opts ...Option) *Builder {
 }
 
 // 로그 토큰은 시도마다 한 번 받고, 대기열에서 만료돼 다시 시작해도 같은 토큰으로 이어 보낸다. 빌드에는 로그 API 주소와
-// 서버가 내줄 로그 처리기의 SHA-256을 함께 넘긴다.
+// 로그 처리기 이미지와 그 바이너리의 SHA-256을 함께 넘긴다.
 func TestBuildPassesLogToken(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var inputs []*codebuild.StartBuildInput
@@ -99,34 +103,33 @@ func TestBuildPassesLogToken(t *testing.T) {
 		token := envValue(inputs[0], "LIFTOFF_LOG_TOKEN")
 		for i, in := range inputs {
 			if envValue(in, "LIFTOFF_LOG_URL") != testLogURL || token == "" || envValue(in, "LIFTOFF_LOG_TOKEN") != token ||
-				envValue(in, "LIFTOFF_LOG_HELPER_SHA256") != testHelperSHA {
-				t.Fatalf("build %d log settings = %q %q %q, want %q, the same token and %q", i, envValue(in, "LIFTOFF_LOG_URL"),
-					envValue(in, "LIFTOFF_LOG_TOKEN"), envValue(in, "LIFTOFF_LOG_HELPER_SHA256"), testLogURL, testHelperSHA)
+				envValue(in, "LIFTOFF_LOG_HELPER_IMAGE") != testHelper.Image || envValue(in, "LIFTOFF_LOG_HELPER_SHA256") != testHelperSHA {
+				t.Fatalf("build %d log settings = %q %q %q %q, want %q, the same token, %q and %q", i, envValue(in, "LIFTOFF_LOG_URL"),
+					envValue(in, "LIFTOFF_LOG_TOKEN"), envValue(in, "LIFTOFF_LOG_HELPER_IMAGE"), envValue(in, "LIFTOFF_LOG_HELPER_SHA256"),
+					testLogURL, testHelper.Image, testHelperSHA)
 			}
 		}
 		if strings.Contains(f.Reason, token) || (f.Detail != nil && strings.Contains(f.Detail.Output, token)) {
 			t.Fatalf("failure exposes the log token: %+v", f)
 		}
-		// 서버는 빌드에 넘긴 SHA-256의 파일을 내준다.
-		if string(b.LogHelper()) != string(testHelper) {
-			t.Fatalf("served helper = %q", b.LogHelper())
-		}
 	})
 }
 
 // 공개 주소가 없으면(로그를 끔) 기존과 같은 빌드다: build 단계만 있고 로그 설정을 넘기지 않는다. 공개 주소가 있으면
-// 로그 처리기가 없거나 토큰을 받지 못해도 로그를 켠 빌드로 시작해(로그 주소만 넘김) 가리기 전 출력을 남기지 않는다.
+// 로그 처리기 이미지가 없거나 토큰을 받지 못해도 로그를 켠 빌드로 시작해 가리기 전 출력을 남기지 않는다. 토큰이 없어도
+// 처리기는 받아 실패를 분류하고 가린 요약을 남긴다.
 func TestBuildWithoutLogToken(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		opts     []Option
 		tracker  deploy.BuildTracker
 		intended bool
+		helper   bool
 	}{
-		{"no public URL", []Option{WithLogHelper(testHelper)}, &logTracker{}, false},
-		{"no log helper", []Option{WithPublicURL(testPublicURL), WithLogHelper(nil)}, &logTracker{}, true},
-		{"token unavailable", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &logTracker{err: errors.New("database unavailable")}, true},
-		{"tracker without logs", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &slowReservation{}, true},
+		{"no public URL", []Option{WithLogHelper(testHelper)}, &logTracker{}, false, false},
+		{"no log helper", []Option{WithPublicURL(testPublicURL), WithLogHelper(logship.Helper{})}, &logTracker{}, true, false},
+		{"token unavailable", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &logTracker{err: errors.New("database unavailable")}, true, true},
+		{"tracker without logs", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &slowReservation{}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -167,6 +170,9 @@ func TestBuildWithoutLogToken(t *testing.T) {
 				if tc.intended {
 					wantEnv, wantPhases = []string{"LIFTOFF_LOG_URL=" + testLogURL}, []string{"build", "post_build", "pre_build"}
 					wantExported = append(wantExported, "LIFTOFF_FAILURE_CLASSIFIED")
+				}
+				if tc.helper {
+					wantEnv = append(wantEnv, "LIFTOFF_LOG_HELPER_IMAGE="+testHelper.Image, "LIFTOFF_LOG_HELPER_SHA256="+testHelperSHA)
 				}
 				if !slices.Equal(logEnv, wantEnv) || !slices.Equal(phases, wantPhases) || !slices.Equal(spec.Env.ExportedVariables, wantExported) {
 					t.Fatalf("log settings %q, phases %q, exported %q; want %q, %q, %q", logEnv, phases, spec.Env.ExportedVariables,
@@ -275,19 +281,26 @@ func TestBuildStoppedDuringPostBuild(t *testing.T) {
 	}
 }
 
-// post_build의 시각이 없어도 로그를 마저 보내는 시간은 사용량에 넣지 않는다. 시간을 알 수 없으면 면제한다.
-func TestBuildTimingWithoutPostBuildTimes(t *testing.T) {
-	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+// 빌드 사용량 구간은 pre_build가 끝난 때부터 build 단계가 끝난 때까지다. 처리기를 받는 시간과 로그를 마저 보내는 시간은
+// 넣지 않고, 사용량의 월은 build 단계가 실제로 끝난 때를 따른다. pre_build 끝을 모르면 기존처럼 QUEUED 시간만 뺀다.
+func TestBuildTimingUsesBuildPhaseInterval(t *testing.T) {
+	// 한국 시간 2026-01-01 00:00:20에 build 단계가 끝났고, 처리기를 받는 데 40초가 걸렸다.
+	start := time.Date(2025, 12, 31, 14, 58, 0, 0, time.UTC)
 	at := func(s int) *time.Time { v := start.Add(time.Duration(s) * time.Second); return &v }
-	build := func(post cb.BuildPhase) cb.Build {
-		post.PhaseType = cb.BuildPhaseTypePostBuild
-		return cb.Build{StartTime: at(0), EndTime: at(70), Phases: []cb.BuildPhase{
-			{PhaseType: cb.BuildPhaseTypeBuild, StartTime: at(2), EndTime: at(55)}, post}}
+	build := cb.Build{StartTime: at(0), EndTime: at(160), Phases: []cb.BuildPhase{
+		{PhaseType: cb.BuildPhaseTypeQueued, StartTime: at(0), EndTime: at(30)},
+		{PhaseType: cb.BuildPhaseTypePreBuild, StartTime: at(40), EndTime: at(80)},
+		{PhaseType: cb.BuildPhaseTypeBuild, StartTime: at(80), EndTime: at(140)},
+		{PhaseType: cb.BuildPhaseTypePostBuild, StartTime: at(140), EndTime: at(150)},
+	}}
+	got := buildTiming(build, nil)
+	if got.Waived || !got.StartedAt.Equal(*at(80)) || !got.FinishedAt.Equal(*at(140)) || got.Minutes() != 1 {
+		t.Fatalf("timing = %+v (%d minutes), want from the end of pre_build to the end of the build phase", got, got.Minutes())
 	}
-	if got := buildTiming(build(cb.BuildPhase{DurationInSeconds: aws.Int64(15)}), nil); got.Waived || got.Minutes() != 1 {
-		t.Fatalf("duration only: %+v (%d minutes)", got, got.Minutes())
-	}
-	if got := buildTiming(build(cb.BuildPhase{StartTime: at(55)}), nil); !got.Waived {
-		t.Fatalf("unknown post_build time: %+v, want waived", got)
+	// 시각 없는 단계만 있으면 기존 계산이다.
+	build.Phases = []cb.BuildPhase{{PhaseType: cb.BuildPhaseTypeQueued, StartTime: at(0), EndTime: at(30)},
+		{PhaseType: cb.BuildPhaseTypePreBuild}, {PhaseType: cb.BuildPhaseTypeBuild}}
+	if got := buildTiming(build, nil); got.Waived || !got.StartedAt.Equal(*at(30)) || !got.FinishedAt.Equal(*at(160)) {
+		t.Fatalf("timing without phase times = %+v, want the queue time left out", got)
 	}
 }

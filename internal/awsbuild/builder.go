@@ -129,11 +129,11 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 	return result, ctx.Err()
 }
 
-// logToken은 빌드 로그를 보낼 토큰을 받는다. 로그를 끄거나(공개 주소 없음) 처리기가 없거나 토큰을 받지 못하면 ""다.
+// logToken은 빌드 로그를 보낼 토큰을 받는다. 로그를 끄거나(공개 주소 없음) 처리기 이미지가 없거나 토큰을 받지 못하면 ""다.
 // 공개 주소가 있으면 토큰이 없어도 로그를 켠 빌드로 시작해 가리기 전 출력을 남기지 않는다(startInput).
 func (b *Builder) logToken(ctx context.Context, req deploy.BuildRequest, tracker deploy.BuildTracker) string {
 	logs, ok := tracker.(deploy.BuildLogTracker)
-	if b.logURL == "" || b.helperSHA == "" || !ok {
+	if b.logURL == "" || b.helper.Image == "" || !ok {
 		return ""
 	}
 	call, cancel := context.WithTimeout(ctx, callTimeout)
@@ -155,9 +155,9 @@ func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason s
 }
 
 // startInput은 StartBuild 요청을 만든다. 로그를 끈 빌드(공개 주소 없음)는 build 단계만 있는 기존 요청이다. 로그를 켠 빌드는
-// 로그 주소를 넘기고, 처리기를 받는 pre_build와 로그를 마저 보내는 post_build를 더한다(둘 다 빌드 사용량에서 뺀다,
-// buildTiming). logToken이 있으면 토큰과 로그 처리기의 SHA-256도 넘긴다. 환경 변수라 BatchGetBuilds와 콘솔에 보이므로,
-// 토큰은 이 시도의 로그에 덧붙이고 처리기를 받는 데만 쓸 수 있고 배포가 끝난 뒤 곧 만료된다.
+// 로그 주소와 처리기 이미지를 넘기고, 처리기를 받아 전송 프로세스를 띄우는 pre_build와 로그를 마저 보내는 post_build를
+// 더한다(둘 다 빌드 사용량 구간 밖이다, buildTiming). 토큰은 환경 변수라 BatchGetBuilds와 콘솔에 보이므로, 이 시도의 로그에
+// 덧붙이는 데만 쓸 수 있고 배포가 끝난 뒤 곧 만료된다.
 func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*codebuild.StartBuildInput, string, error) {
 	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
 	phases := map[string]any{"build": map[string]any{"commands": []string{buildScript}}}
@@ -192,8 +192,11 @@ func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*
 	}
 	if b.logURL != "" {
 		env = append(env, plainEnv("LIFTOFF_LOG_URL", b.logURL))
+		if b.helper.Image != "" {
+			env = append(env, plainEnv("LIFTOFF_LOG_HELPER_IMAGE", b.helper.Image), plainEnv("LIFTOFF_LOG_HELPER_SHA256", b.helper.SHA256))
+		}
 		if logToken != "" {
-			env = append(env, plainEnv("LIFTOFF_LOG_TOKEN", logToken), plainEnv("LIFTOFF_LOG_HELPER_SHA256", b.helperSHA))
+			env = append(env, plainEnv("LIFTOFF_LOG_TOKEN", logToken))
 		}
 	}
 	return &codebuild.StartBuildInput{
@@ -475,27 +478,23 @@ func stoppedAfterBuild(build cb.Build) bool {
 	})
 }
 
-// QUEUED 시간은 사용자가 실행한 빌드에 들지 않는다. 서비스 시작 시각은 대기 전일 수도 있다.
+// buildTiming은 빌드 사용량 구간이다. 시작은 pre_build가 끝난 때(로그를 켠 빌드는 처리기를 받아 띄운 뒤), 끝은 build 단계가
+// 끝난 때다. 로그를 마저 보내는 post_build는 넣지 않는다. 두 시각은 실제 시각이라 사용량의 월은 실제로 빌드가 끝난 때를
+// 따른다. pre_build 끝을 모르면 기존처럼 시작에서 QUEUED 시간을 뺀다.
 func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
 	t := &deploy.BuildTiming{StartedAt: aws.ToTime(build.StartTime), FinishedAt: aws.ToTime(build.EndTime)}
 	var failure *deploy.Failure
 	t.Waived = err != nil && (!errors.As(err, &failure) || failure.Code == "" || failure.Code == deploy.Liftoff)
+	if end := phaseEnd(build, cb.BuildPhaseTypeBuild); end != nil && !t.FinishedAt.IsZero() && !end.After(t.FinishedAt) &&
+		!end.Before(t.StartedAt) {
+		t.FinishedAt = *end
+	}
+	if start := phaseEnd(build, cb.BuildPhaseTypePreBuild); start != nil && !t.StartedAt.IsZero() && !start.Before(t.StartedAt) &&
+		!start.After(t.FinishedAt) {
+		t.StartedAt = *start
+		return t
+	}
 	for _, p := range build.Phases {
-		// pre_build는 로그 처리기를 받기만 하고 post_build는 빌드 로그를 마저 보내기만 한다. 로그 서버가 느려도 사용량이
-		// 늘지 않게 빼고, 시간을 모르면 면제한다.
-		if p.PhaseType == cb.BuildPhaseTypePreBuild || p.PhaseType == cb.BuildPhaseTypePostBuild {
-			switch {
-			case p.StartTime != nil && p.EndTime != nil:
-				if p.EndTime.After(*p.StartTime) {
-					t.FinishedAt = t.FinishedAt.Add(-p.EndTime.Sub(*p.StartTime))
-				}
-			case p.DurationInSeconds != nil:
-				t.FinishedAt = t.FinishedAt.Add(-time.Duration(*p.DurationInSeconds) * time.Second)
-			default:
-				t.Waived = true
-			}
-			continue
-		}
 		if p.PhaseType != cb.BuildPhaseTypeQueued {
 			continue
 		}
@@ -518,6 +517,16 @@ func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
 		}
 	}
 	return t
+}
+
+// phaseEnd는 단계가 끝난 시각이다. 모르면 nil이다.
+func phaseEnd(build cb.Build, phase cb.BuildPhaseType) *time.Time {
+	for _, p := range build.Phases {
+		if p.PhaseType == phase {
+			return p.EndTime
+		}
+	}
+	return nil
 }
 
 const dockerBuildFailed = "docker build failed"

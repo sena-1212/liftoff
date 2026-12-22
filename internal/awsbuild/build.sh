@@ -3,13 +3,23 @@ set -o pipefail
 export LC_ALL=C
 unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF_FAILURE_CLASSIFIED
 
-# 로그 API 주소가 있으면 로그를 켠 빌드다. 토큰을 받지 못했거나 처리기를 받지 못했어도(pre_build, start_logs.sh) 가리기
-# 전 출력은 남기지 않는다. 로그 설정은 자식 환경에서 뺀다.
-logs_wanted="${LIFTOFF_LOG_URL:+1}" log_dir="" helper="" log_stage=source
-unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_HELPER_SHA256
+# 로그 API 주소가 있으면 로그를 켠 빌드다. 처리기(cmd/liftoff-buildlog)는 pre_build(start_logs.sh)가 받아 두고, 빌드마다 하나
+# 뜨는 전송 프로세스(serve)가 소켓으로 가린 줄을 받는다. 처리기를 받지 못했으면 로그 없이 빌드하고, 가리기 전 출력은 남기지
+# 않는다. 로그 설정은 자식 환경에서 뺀다.
+logs_wanted="${LIFTOFF_LOG_URL:+1}" helper="" log_socket="" log_stage=source run_code=""
+unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_HELPER_IMAGE LIFTOFF_LOG_HELPER_SHA256
 if [[ -n "$logs_wanted" ]] && log_dir=$(cat -- "${TMPDIR:-/tmp}/liftoff-build-log" 2>/dev/null) && [[ -x "$log_dir/helper" ]]; then
     helper=$log_dir/helper
+    [[ ! -S "$log_dir/s" ]] || log_socket=$log_dir/s
 fi
+
+# 이 뒤의 명령은 로그를 넘기지 않는다. 소켓 이름을 바꾸면 전송 프로세스는 더 받지 않고 남은 조각을 끝 표시 없이 보낸다
+# (받지 못한 부분이 있다고 보인다). post_build는 바꾼 이름으로 다 보내기를 기다린다. 처리기는 계속 명령을 실행하고
+# 분류하지만, 가릴 값을 받지 못하므로 요약은 남기지 않는다.
+stop_logs() {
+    [[ -z "$log_socket" ]] || mv -f -- "$log_socket" "$log_socket.halted" 2>/dev/null || rm -f -- "$log_socket"
+    log_socket=""
+}
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -26,11 +36,10 @@ remember_login() {
         encoded="${encoded//\//_}"
         secrets+=("$encoded" "${encoded%%=*}")
     done
-    # 로그 처리기에도 넘긴다. 넘기지 못하면 가리지 못하므로 이 뒤로는 로그를 보내지 않는다(끝 표시도 보내지 않아 받지
-    # 못한 부분이 있다고 보인다).
-    if [[ -n "$helper" ]] && ! printf 'basic\0%s\0%s\0' "$user" "$password" >> "$log_dir/secrets"; then
-        helper=""
-        rm -f -- "$log_dir/helper"
+    # 전송 프로세스에도 넘긴다. 넘기지 못하면 가리지 못하므로 이 뒤로는 로그를 넘기지 않는다.
+    if [[ -n "$log_socket" ]] &&
+        ! printf '%s' "$password" | "$helper" secret --socket "$log_socket" --user "$user" > /dev/null 2>&1; then
+        stop_logs
     fi
 }
 
@@ -82,22 +91,21 @@ failure_output() {
     fi
 }
 
-# 빌드 원문은 로그로 보내지 않는다.
+# 명령을 제한 시간 안에서 실행한다. 빌드 원문은 작업 출력(CloudWatch)으로 내보내지 않는다.
 run() {
     local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
-    local timeout_code="" failure_code="" summary
+    local timeout_code="" failure_code="" outcome="" code="" shipped="" summary
+    run_code=""
     if [[ "$what" == "docker build" ]]; then
         timeout_code=build_timeout
         failure_code=build_failed
     fi
     shift 3
-    if [[ -n "$logs_wanted" ]]; then
-        status=0
-        run_logged "$limit" "$what" "$@" || status=$?
-        if [[ "$status" == 0 ]]; then
-            return 0
-        fi
-    elif timeout --kill-after=5s "$limit" "$@" 2>&1 | tail -c 2001 > "$work/output"; then
+    if [[ -n "$helper" ]]; then
+        run_helper "$limit" "$duration" "$what" "$timeout_code" "$failure_code" "$@"
+        return
+    fi
+    if timeout --kill-after=5s "$limit" "$@" 2>&1 | tail -c 2001 > "$work/output"; then
         return 0
     else
         status=$?
@@ -112,52 +120,43 @@ run() {
     # 137은 timeout의 강제 종료일 수도, 메모리 부족 등으로 먼저 죽은 것일 수도 있어 지난 시간으로 가린다.
     if [[ "$status" == 124 ]] || { [[ "$status" == 137 ]] && (( elapsed >= limit_us )); }; then
         fail "$what timed out after $duration" "$timeout_code"
-    elif [[ -z "$logs_wanted" ]]; then
-        fail "$what failed: $(failure_output)" "$failure_code"
-    elif [[ -s "$work/result" ]]; then
-        # 로그 처리기가 원문 끝부분으로 분류한 코드(비어 있으면 Docker·빌드 머신 문제)와 가린 요약을 쓴다.
-        [[ -z "$failure_code" ]] || failure_code=$(head -n 1 "$work/result")
-        summary=$(tail -n +2 "$work/result")
-        fail "$what failed${summary:+: $summary}" "$failure_code"
-        export LIFTOFF_FAILURE_CLASSIFIED=1
-    else
-        # 처리기가 없거나 도중에 끝나 분류하지 못했다. Liftoff 쪽 문제로 보아(면제) 출력 없이 남긴다.
+    elif [[ -n "$logs_wanted" ]]; then
+        # 로그를 켰지만 처리기를 받지 못했다. 가리지 못하므로 출력 없이 남기고, 분류하지 못하므로 Liftoff 쪽 문제로 본다(면제).
         fail "$what failed"
+    else
+        fail "$what failed: $(failure_output)" "$failure_code"
     fi
     return 1
 }
 
-# 로그를 켠 빌드의 명령 실행이다. 원문은 작업 출력(CloudWatch)으로 보내지 않고 tee로 로그 처리기에 넘긴다. 처리기가
-# 죽어도 tee가 계속 읽고, 처리기 안에서 가리기가 멈춰도 처리기가 입력은 계속 읽으므로 명령은 그대로 돈다. 명령이 끝난 뒤
-# 처리기는 곧 끝나고, 10초 안에 끝나지 않으면 죽인다. 종료값은 명령의 것(PIPESTATUS[0])이다.
-run_logged() {
-    local limit="$1" what="$2" logfd logpid="" sink=/dev/null deadline
-    local -a statuses
-    shift 2
+# 처리기가 명령을 자식으로 실행해 종료값과 시간 초과를 직접 재고, 원문 끝으로 분류하고, 가린 줄을 전송 프로세스에 넘긴다.
+# 결과 파일은 결과, 사유 코드, 로그를 끝까지 넘겼는지, 가린 요약 순서다.
+run_helper() {
+    local limit="$1" duration="$2" what="$3" timeout_code="$4" failure_code="$5"
+    shift 5
     rm -f -- "$work/result"
-    if [[ -n "$helper" ]]; then
-        exec {logfd}> >(exec "$helper" pipe --dir "$log_dir" --stage "$log_stage" --what "$what" --result "$work/result" > /dev/null 2>&1)
-        logpid=$! sink=/dev/fd/$logfd
-    else
-        exec {logfd}> /dev/null
+    if ! "$helper" run --socket "$log_socket" --stage "$log_stage" --what "$what" --timeout "$limit" \
+            --result "$work/result" -- "$@" > /dev/null 2>&1 ||
+        ! { read -r outcome && read -r code && read -r shipped; } < "$work/result" 2>/dev/null; then
+        # 처리기가 결과를 내지 못했다(명령을 시작하지 못했거나 처리기가 비정상으로 끝남). 빌더 쪽 문제로 본다(면제).
+        stop_logs
+        fail "$what failed"
+        return 1
     fi
-    # 명령에는 처리기로 가는 fd를 넘기지 않는다. 명령이 남긴 프로세스가 쥐고 있어도 처리기가 입력 끝을 본다.
-    timeout --kill-after=5s "$limit" "$@" {logfd}>&- 2>&1 | tee --output-error=warn "$sink" 2>/dev/null | tail -c 2001 > "$work/output" &&
-        statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
-    exec {logfd}>&-
-    if [[ -n "$logpid" ]]; then
-        deadline=$((SECONDS + 10))
-        while kill -0 "$logpid" 2>/dev/null && (( SECONDS < deadline )); do
-            sleep 0.02
-        done
-        kill -KILL "$logpid" 2>/dev/null || true
-        # 처리기가 끝까지 읽지 못했으면 이 명령의 남은 출력은 로그에 없다. 다음 번호를 건너뛰어 서버가 알게 한다.
-        if ! wait "$logpid"; then
-            rm -f -- "$work/result"
-            : > "$log_dir/gap" 2>/dev/null || true
-        fi
-    fi
-    return "${statuses[0]}"
+    [[ "$shipped" == 1 ]] || stop_logs
+    case "$outcome" in
+    ok)
+        return 0 ;;
+    timeout)
+        fail "$what timed out after $duration" "$timeout_code"
+        return 1 ;;
+    esac
+    run_code=$code
+    [[ -z "$failure_code" ]] || failure_code=$code
+    summary=$(tail -n +4 -- "$work/result")
+    fail "$what failed${summary:+: $summary}" "$failure_code"
+    export LIFTOFF_FAILURE_CLASSIFIED=1
+    return 1
 }
 
 # Git 설정과 작업 트리를 분리해 저장소의 필터·훅을 바깥에서 쓰지 않는다.
@@ -172,7 +171,8 @@ fetch_source() {
     if ! run 300s 5m0s "fetch repository" "${isolated_git[@]}" clone --quiet --no-checkout \
         --no-local --single-branch --no-recurse-submodules --origin origin --template= \
         --separate-git-dir "$work/git" --branch "$LIFTOFF_BRANCH" -- "$LIFTOFF_REPO_URL" "$work/src"; then
-        if grep -Fq -- "Remote branch $LIFTOFF_BRANCH not found" "$work/output"; then
+        if [[ "$run_code" == branch_missing ]] ||
+            grep -Fqs -- "Remote branch $LIFTOFF_BRANCH not found" "$work/output"; then
             fail "branch \"$LIFTOFF_BRANCH\" not found on remote" branch_missing
         fi
         return 1
