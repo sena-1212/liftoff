@@ -99,6 +99,8 @@ function History({ me }: { me: Me }) {
           label="앱"
           isLabelHidden
           width="100%"
+          // 주소의 앱이 목록에 없으면(목록을 읽지 못했거나 삭제된 앱) 기본 문구 대신 이것을 보인다.
+          placeholder="앱"
           startIcon={
             <span className={css.filterIcon}>
               <Icon name="app" />

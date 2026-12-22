@@ -47,6 +47,15 @@ export function AppDetail() {
 
 function Screen({ me, name }: { me: Me; name: string }) {
   const app = useQuery(appDetailQuery(name));
+  const deploy = useDeploy();
+  const detail = app.data;
+  // 같은 이름으로 다시 만든 앱에는 앞 앱에 보낸 요청의 상태를 남기지 않는다.
+  const sending =
+    detail && deploy.isPending && deploy.variables?.app.id === detail.id
+      ? deploy.variables.type
+      : null;
+  const block = detail ? deployBlock(detail, me, detail.usage) : null;
+  const canDeployLatest = detail && block === null && detail.deploy_latest_enabled;
   const retry = (
     <Button label="다시 시도" size="sm" isLoading={app.isFetching} onClick={() => app.refetch()} />
   );
@@ -60,138 +69,152 @@ function Screen({ me, name }: { me: Me; name: string }) {
       />
     </div>
   );
-  if (app.data) {
-    // 같은 이름으로 다시 만든 앱에는 앞 앱에 보낸 요청의 상태를 남기지 않는다.
-    return <Overview key={app.data.id} app={app.data} me={me} stale={stale} />;
-  }
-  return (
-    <AppFrame me={me} title={name}>
-      <title>{`${name} | Liftoff`}</title>
-      {stale && <div className={css.stale}>{stale}</div>}
-      {app.data === null ? (
-        <div className={css.failure}>
-          <EmptyState
-            title="앱을 찾을 수 없습니다"
-            action={<Button label="앱 목록으로" as={Link} href="/" />}
-          />
-        </div>
-      ) : app.errorUpdatedAt > 0 ? (
-        <div role="alert" className={css.failure}>
-          <EmptyState title="앱을 불러오지 못했습니다" action={retry} />
-        </div>
-      ) : (
-        <LoadingCards />
-      )}
-    </AppFrame>
-  );
-}
 
-interface OverviewProps {
-  app: Detail;
-  me: Me;
-  /** 다시 읽지 못했을 때의 안내. */
-  stale: ReactNode;
-}
-
-function Overview({ app, me, stale }: OverviewProps) {
-  const deploy = useDeploy();
-  const block = deployBlock(app, me, app.usage);
-  const last = app.last_deployment;
-  const canDeployLatest = block === null && app.deploy_latest_enabled;
-  const canRedeploy = block === null && last?.redeployable === true;
-  const isSending = deploy.isPending;
-
+  // 앱을 받기 전후로 같은 틀을 그대로 둔다. 틀을 새로 그리면 열어 둔 계정·테마 메뉴가 닫히고 초점을 잃는다.
   return (
     <AppFrame
       me={me}
-      title={app.name}
-      beside={<AppStatus app={app} />}
-      below={
-        <ul className={css.links}>
-          <li>
-            <Icon name="globe" />
-            <TextLink href={app.url} isExternalLink newTabLabel="(새 탭에서 열림)">
-              {app.url.replace(/^https?:\/\//, '')}
-            </TextLink>
-          </li>
-          <li>
-            <GitHubMark />
-            <TextLink href={app.repository.html_url} isExternalLink newTabLabel="(새 탭에서 열림)">
-              {app.repository.full_name}
-            </TextLink>
-          </li>
-          <li>
-            <Icon name="branch" />
-            <span className={css.hidden}>브랜치</span>
-            {app.branch}
-          </li>
-        </ul>
-      }
+      title={name}
+      beside={detail && <AppStatus app={detail} />}
+      below={detail && <Links app={detail} />}
       aside={
-        (app.usage || canDeployLatest) && (
+        detail &&
+        (detail.usage || canDeployLatest) && (
           <div className={css.actions}>
-            {app.usage && <BuildUsage usage={app.usage} />}
+            {detail.usage && <BuildUsage usage={detail.usage} />}
             {canDeployLatest && (
               <Button
                 label="최신 커밋 배포"
                 variant="primary"
-                isLoading={isSending && deploy.variables?.type === 'latest'}
-                isDisabled={isSending}
-                onClick={() => deploy.mutate({ type: 'latest', app })}
+                isLoading={sending === 'latest'}
+                isDisabled={sending !== null}
+                onClick={() => deploy.mutate({ type: 'latest', app: detail })}
               />
             )}
           </div>
         )
       }
     >
-      <title>{`${app.name} | Liftoff`}</title>
-      <div className={css.screen}>
-        {stale}
-        {app.takedown && <TakenDown reason={app.takedown.reason} />}
-        {block && <Blocked block={block} app={app} />}
-        {/* 빌드 시간 소진은 다음 달에 풀리므로, 목록처럼 다시 연결은 그대로 권한다. */}
-        {app.access.lost && (
-          <AccessLost app={app} isBlocked={block !== null && block !== 'exhausted'} />
-        )}
-
-        <div className={css.cards}>
-          <Serving app={app} />
-
-          <section className={css.card} aria-labelledby="last-deployment">
-            <div className={css.head}>
-              <h2 id="last-deployment">마지막 배포</h2>
-              <div className={css.headEnd}>
-                {last && (
-                  <Link to={`/deployments?app=${app.id}`} className={css.more}>
-                    이력 보기
-                  </Link>
-                )}
-                {last && canRedeploy && (
-                  <MoreMenu
-                    label="마지막 배포 메뉴"
-                    size="sm"
-                    alignment="end"
-                    items={[
-                      {
-                        label: '다시 배포',
-                        isDisabled: isSending,
-                        onClick: () =>
-                          deploy.mutate({ type: 'redeploy', app, deploymentId: last.id }),
-                      },
-                    ]}
-                  />
-                )}
-              </div>
+      <title>{`${name} | Liftoff`}</title>
+      {detail ? (
+        <Overview
+          key={detail.id}
+          app={detail}
+          block={block}
+          stale={stale}
+          isSending={sending !== null}
+          onRedeploy={(deploymentId) =>
+            deploy.mutate({ type: 'redeploy', app: detail, deploymentId })
+          }
+        />
+      ) : (
+        <>
+          {stale && <div className={css.stale}>{stale}</div>}
+          {app.data === null ? (
+            <div className={css.failure}>
+              <EmptyState
+                title="앱을 찾을 수 없습니다"
+                action={<Button label="앱 목록으로" as={Link} href="/" />}
+              />
             </div>
-            {last ? (
-              <LastDeployment app={app} last={last} />
-            ) : (
-              <p className={css.none}>아직 배포한 적이 없습니다.</p>
-            )}
-          </section>
-        </div>
-      </div>
+          ) : app.errorUpdatedAt > 0 ? (
+            <div role="alert" className={css.failure}>
+              <EmptyState title="앱을 불러오지 못했습니다" action={retry} />
+            </div>
+          ) : (
+            <LoadingCards />
+          )}
+        </>
+      )}
     </AppFrame>
+  );
+}
+
+/** 제목 아래의 주소·저장소·브랜치. */
+function Links({ app }: { app: Detail }) {
+  return (
+    <ul className={css.links}>
+      <li>
+        <Icon name="globe" />
+        <TextLink href={app.url} isExternalLink newTabLabel="(새 탭에서 열림)">
+          {app.url.replace(/^https?:\/\//, '')}
+        </TextLink>
+      </li>
+      <li>
+        <GitHubMark />
+        <TextLink href={app.repository.html_url} isExternalLink newTabLabel="(새 탭에서 열림)">
+          {app.repository.full_name}
+        </TextLink>
+      </li>
+      <li>
+        <Icon name="branch" />
+        <span className={css.hidden}>브랜치</span>
+        {app.branch}
+      </li>
+    </ul>
+  );
+}
+
+interface OverviewProps {
+  app: Detail;
+  block: DeployBlock | null;
+  /** 다시 읽지 못했을 때의 안내. */
+  stale: ReactNode;
+  /** 이 앱에 보낸 배포 요청을 기다리는 중인지. */
+  isSending: boolean;
+  onRedeploy: (deploymentId: number) => void;
+}
+
+function Overview({ app, block, stale, isSending, onRedeploy }: OverviewProps) {
+  const last = app.last_deployment;
+  const canRedeploy = block === null && last?.redeployable === true;
+
+  return (
+    <div className={css.screen}>
+      {stale}
+      {app.takedown && <TakenDown reason={app.takedown.reason} />}
+      {block && <Blocked block={block} app={app} />}
+      {/* 빌드 시간 소진은 다음 달에 풀리므로, 목록처럼 다시 연결은 그대로 권한다. */}
+      {app.access.lost && (
+        <AccessLost app={app} isBlocked={block !== null && block !== 'exhausted'} />
+      )}
+
+      <div className={css.cards}>
+        <Serving app={app} />
+
+        <section className={css.card} aria-labelledby="last-deployment">
+          <div className={css.head}>
+            <h2 id="last-deployment">마지막 배포</h2>
+            <div className={css.headEnd}>
+              {last && (
+                <Link to={`/deployments?app=${app.id}`} className={css.more}>
+                  이력 보기
+                </Link>
+              )}
+              {last && canRedeploy && (
+                <MoreMenu
+                  label="마지막 배포 메뉴"
+                  size="sm"
+                  alignment="end"
+                  items={[
+                    {
+                      label: '다시 배포',
+                      isDisabled: isSending,
+                      onClick: () => onRedeploy(last.id),
+                    },
+                  ]}
+                />
+              )}
+            </div>
+          </div>
+          {last ? (
+            <LastDeployment app={app} last={last} />
+          ) : (
+            <p className={css.none}>아직 배포한 적이 없습니다.</p>
+          )}
+        </section>
+      </div>
+    </div>
   );
 }
 
