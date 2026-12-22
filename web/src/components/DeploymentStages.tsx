@@ -116,6 +116,7 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
                           <StageLog
                             // 다시 빌드한 로그는 처음 연 것처럼 보인다.
                             key={log.data?.generation}
+                            copyLabel={name === 'source' ? '소스 로그 복사' : '빌드 로그 복사'}
                             rows={lines}
                             fromEnd={stage.status === 'running' || stage.status === 'failed'}
                             markErrors={stage.status === 'failed'}

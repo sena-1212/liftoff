@@ -162,7 +162,7 @@ e2e·문서
 - [x] 9. **전체 확인과 운영 문서.** `docs/operations.md`에 `LIFTOFF_PUBLIC_URL`, 로그 보관·정리, 출시·되돌리기 순서를 적는다.
   - 파일: `docs/operations.md`, `plan/deploy-history-2-build-logs.md`
   - 확인: `make test`, `make lint`, `make web-check`, 필터 없는 `make e2e`, `check-spec`
-- [ ] 10. **운영 확인(사용자 승인).** infra(`liftoff-infra`)의 처리기 이미지 저장소·권한을 적용하고, main-ci가 처리기 이미지를 게시한 뒤 tfvars `aws_build.build_log_helper_repository`를 넣고(서버에 `LIFTOFF_PUBLIC_URL`도 함께 들어간다) 서버·에이전트·화면을 출시한다. spec 검증 방법의 운영 확인을 하고 결과를 결정·메모에 적은 뒤 2단위를 `완료`로 바꾼다.
+- [x] 10. **운영 확인(사용자 승인).** infra(`liftoff-infra`)의 처리기 이미지 저장소·권한을 적용하고, main-ci가 처리기 이미지를 게시한 뒤 tfvars `aws_build.build_log_helper_repository`를 넣고(서버에 `LIFTOFF_PUBLIC_URL`도 함께 들어간다) 서버·에이전트·화면을 출시한다. spec 검증 방법의 운영 확인을 하고 결과를 결정·메모에 적은 뒤 2단위를 `완료`로 바꾼다.
   - 파일: `units/deploy-history.md`, `plan/deploy-history-2-build-logs.md`
   - 확인: 운영 확인 결과와 `check-spec` 통과
 
@@ -235,3 +235,8 @@ e2e·문서
     - 처리기 받기는 공통 `start_logs.sh`가 전체 60초(강제 종료 +5초)로 제한한다. 어댑터는 안에서 `timeout`을 쓰지 않는다(프로세스 그룹이 갈라져 `docker pull`이 살아남는다).
     - 로그를 켠 빌드가 처리기 없이 돌거나 로그가 서버에 다 가지 못하면 분류 단어만 내보내고 서버는 경고 로그만 남긴다(저장소에 지표 수집이 없음).
 - **e2e 중계기는 쿼리를 넘긴다.** 시험용 relay가 경로만 넘겨 로그 API의 `stage`·`seq`가 빠졌다. 실제 프록시처럼 `RequestURI`를 넘긴다. 표식을 내고 기다리는 빌드는 sampleapp의 `fail-after`로 만든다(이미지에 셸이 없다).
+- **운영 확인(2026-12-22).** infra PR 28을 적용하고 `5f2bd55`를 서버 → 서버 VM 재부팅 → 에이전트 → 화면 순서로 출시했다. 공개 저장소 `liftoff-sample-app`에 커밋 두 개를 올려 실제 CodeBuild로 확인했다.
+  - 실패 배포(54): 표식을 5초마다 내는 동안 조각이 약 5초마다 서버에 들어왔다. `build_failed`로 끝났고 로그 158줄이 빠짐없이 끝 표시까지 저장됐다. 가짜 GitHub 토큰·AWS 키는 `[redacted]`로 저장됐고 CodeBuild 기록·CloudWatch에도 없다.
+  - 되돌린 배포(55): 성공, 146줄, 빠진 부분 없음. 빌드하는 동안 앱은 계속 200이었다.
+  - `serve`는 CodeBuild 단계 사이에 살아 있고, 처리기는 CodeBuild 역할로 ECR에서 받는다. `pre_build`는 약 14초다(사용량에 넣지 않음).
+  - 화면은 사용자가 운영 주소에서 확인했다. "로그 복사"와 "전체 로그 복사"를 구분하기 어렵다고 해 단계 버튼을 "소스 로그 복사"·"빌드 로그 복사"로 바꿨다(사용자 결정). 예전 기록의 출력 끝부분은 버튼이 하나뿐이라 "로그 복사"를 그대로 쓴다.

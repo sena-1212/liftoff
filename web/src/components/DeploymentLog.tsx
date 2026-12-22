@@ -80,6 +80,8 @@ export interface LogRow {
 const LINE_HEIGHT = 20;
 
 interface StageLogProps {
+  /** 복사 버튼에 쓰는 이름. 전체 로그 복사와 구분되게 어느 단계의 로그인지 적는다. */
+  copyLabel: string;
   rows: LogRow[];
   /** 끝(최신 줄)부터 보인다. 끝을 보고 있으면 새 줄을 따라간다. */
   fromEnd: boolean;
@@ -88,7 +90,7 @@ interface StageLogProps {
 }
 
 /** 한 단계의 저장된 로그. 로그가 길어도 보이는 줄만 그린다. */
-export function StageLog({ rows, fromEnd, markErrors }: StageLogProps) {
+export function StageLog({ copyLabel, rows, fromEnd, markErrors }: StageLogProps) {
   const copy = useCopy('로그를');
   const box = useRef<HTMLDivElement>(null);
   // 함수가 바뀌면 모든 줄의 위치를 다시 계산하므로 줄이 같은 동안은 그대로 둔다.
@@ -138,7 +140,7 @@ export function StageLog({ rows, fromEnd, markErrors }: StageLogProps) {
       <div className={css.tools}>
         {firstError >= 0 && <Button label="첫 오류로 이동" size="sm" onClick={showFirstError} />}
         <Button
-          label="로그 복사"
+          label={copyLabel}
           size="sm"
           onClick={() => copy(rows.map((row) => row.text).join('\n'))}
         />

@@ -4500,7 +4500,9 @@ describe('배포 상세의 단계와 로그', () => {
     return last;
   };
   const running = () => deployment({ status: 'running', redeployable: false, finished_at: null });
-  const header = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}`) });
+  // 단계를 펼치고 접는 머리글이다. 이름이 같은 말로 시작하는 복사 버튼("빌드 로그 복사")은 뺀다.
+  const header = (name: string) =>
+    screen.getByRole('button', { name: new RegExp(`^${name}(?! 로그 복사)`) });
   const part = (name: string) => within(screen.getByRole('region', { name: `${name} 단계` }));
   const lineTexts = (name: string) =>
     part(name)
@@ -4659,7 +4661,7 @@ describe('배포 상세의 단계와 로그', () => {
     ]);
     expect(screen.getByText('GitHub를 확인하지 못했습니다')).toBeTruthy();
     expect(screen.getAllByText('건너뜀')).toHaveLength(3);
-    expect(screen.queryByRole('button', { name: '로그 복사' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /로그 복사/ })).toBeNull();
   });
 
   test('단계의 로그와 전체 로그를 복사하고, 생략한 앞부분도 표시한다', async () => {
@@ -4669,9 +4671,12 @@ describe('배포 상세의 단계와 로그', () => {
       server.log(id, 'build', ['  step 1', '', 'error: boom'], { complete: true });
     });
     await waitFor(() => expect(lineTexts('빌드')).toHaveLength(3));
-    fireEvent.click(part('빌드').getByRole('button', { name: '로그 복사' }));
+    fireEvent.click(part('빌드').getByRole('button', { name: '빌드 로그 복사' }));
     await screen.findByText('로그를 복사했습니다.');
     expect(writeText).toHaveBeenLastCalledWith('  step 1\n\nerror: boom');
+    fireEvent.click(header('소스 가져오기'));
+    fireEvent.click(part('소스 가져오기').getByRole('button', { name: '소스 로그 복사' }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('cloned'));
     await click('전체 로그 복사');
     await waitFor(() =>
       expect(writeText).toHaveBeenLastCalledWith(
@@ -4693,8 +4698,8 @@ describe('배포 상세의 단계와 로그', () => {
     await waitFor(() =>
       expect(lineTexts('빌드')).toEqual(['1~500번 줄은 생략했습니다', '501kept 1', '502kept 2']),
     );
-    expect(part('소스 가져오기').queryByRole('button', { name: '로그 복사' })).toBeNull();
-    fireEvent.click(part('빌드').getByRole('button', { name: '로그 복사' }));
+    expect(part('소스 가져오기').queryByRole('button', { name: '소스 로그 복사' })).toBeNull();
+    fireEvent.click(part('빌드').getByRole('button', { name: '빌드 로그 복사' }));
     await screen.findByText('로그를 복사했습니다.');
     expect(writeText).toHaveBeenLastCalledWith('1~500번 줄은 생략했습니다\nkept 1\nkept 2');
   });
@@ -4761,7 +4766,7 @@ describe('배포 상세의 단계와 로그', () => {
       server.log(id, 'build', ['c'], { complete: true });
     });
     await waitFor(() => expect(lineTexts('빌드')).toEqual(['1a', '2', '3c']));
-    fireEvent.click(part('빌드').getByRole('button', { name: '로그 복사' }));
+    fireEvent.click(part('빌드').getByRole('button', { name: '빌드 로그 복사' }));
     await screen.findByText('로그를 복사했습니다.');
     expect(writeText).toHaveBeenLastCalledWith('a\n\nc');
   });
