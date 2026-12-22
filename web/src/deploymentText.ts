@@ -58,7 +58,8 @@ const day = new Intl.DateTimeFormat('ko-KR', { month: 'short', day: 'numeric' })
 
 export const formatDay = (iso: string): string => day.format(new Date(iso));
 
-const relative = new Intl.RelativeTimeFormat('ko', { numeric: 'auto' });
+// "어제·지난달" 대신 "1일 전·1개월 전"처럼 숫자로 통일한다.
+const relative = new Intl.RelativeTimeFormat('ko', { numeric: 'always' });
 const UNITS = [
   ['year', 31_536_000],
   ['month', 2_592_000],
@@ -67,7 +68,9 @@ const UNITS = [
   ['minute', 60],
 ] as const;
 
-/** `now`를 기준으로 "8분 전"처럼 보인다. 1분이 안 됐거나 기기의 시계가 늦으면 "방금"이다. */
+/**
+ * `now`를 기준으로 "8분 전", "3시간 전", "2일 전"처럼 보인다. 1분이 안 됐거나 기기의 시계가 늦으면 "방금"이다.
+ */
 export function relativeTime(iso: string, now: number): string {
   const seconds = (now - Date.parse(iso)) / 1000;
   const found = UNITS.find(([, size]) => seconds >= size);

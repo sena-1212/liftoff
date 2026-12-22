@@ -113,9 +113,10 @@
   min-width: 0;
 }
 
+/* 마지막 배포 줄은 카드 높이가 달라도 맨 아래에 붙는다. */
 .card {
-  display: grid;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: var(--spacing-4);
   min-width: 0;
   padding: var(--spacing-4) var(--spacing-5);
@@ -236,8 +237,11 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-1) var(--spacing-3);
-  padding-top: var(--spacing-3);
+  /* 카드의 양옆과 아래 여백까지 채운 맨 아래 줄. */
+  margin: auto calc(-1 * var(--spacing-5)) calc(-1 * var(--spacing-4));
+  padding: var(--spacing-3) var(--spacing-5);
   border-top: 1px solid var(--color-border);
+  border-radius: 0 0 calc(var(--radius-container) - 1px) calc(var(--radius-container) - 1px);
   font-size: 13px;
 }
 
@@ -245,26 +249,36 @@
   color: var(--color-text-secondary);
 }
 
+/* 요약 줄 전체가 상세로 가는 링크다. 밑줄 대신 줄의 바탕과 › 표시로 누를 수 있음을 알린다.
+   바탕이 줄에만 깔려, 카드를 누르는 곳(앱 화면)과 구분된다. */
 a.deploy {
   color: inherit;
   text-decoration: none;
+  transition: background-color 120ms;
 }
 
 a.deploy:focus-visible {
-  border-radius: var(--radius-inner);
   outline: 2px solid var(--focus-outline-color);
-  outline-offset: 4px;
+  outline-offset: -2px;
 }
 
-/* 요약을 누르면 상세로 간다는 표시. */
 a.deploy .label::after {
+  display: inline-block;
   margin-left: var(--spacing-1);
   content: "›" / "";
+  transition: transform 120ms;
+}
+
+a.deploy:hover {
+  background: var(--color-background-muted);
 }
 
 a.deploy:hover .label {
   color: var(--color-text-primary);
-  text-decoration: underline;
+}
+
+a.deploy:hover .label::after {
+  transform: translateX(2px);
 }
 
 /* 마지막 배포의 이유 요약. 결과 아래에 한 줄을 다 쓴다. */
@@ -337,5 +351,17 @@ article.card:hover {
 @media (max-width: 767px) {
   .card {
     padding-inline: var(--spacing-4);
+  }
+
+  .deploy {
+    margin-inline: calc(-1 * var(--spacing-4));
+    padding-inline: var(--spacing-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  a.deploy,
+  a.deploy .label::after {
+    transition: none;
   }
 }

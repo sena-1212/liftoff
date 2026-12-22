@@ -2,12 +2,11 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--spacing-4);
-  max-width: 880px;
-  margin-top: var(--spacing-3);
+  margin-top: var(--spacing-6);
 }
 
 .stale {
-  margin-block: var(--spacing-3);
+  margin-top: var(--spacing-4);
 }
 
 /* 제목 바로 아래에 붙지 않게 띄운다. */
@@ -15,17 +14,11 @@
   margin-top: var(--spacing-6);
 }
 
-.summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-2) var(--spacing-4);
-}
-
+/* 주소·저장소·브랜치. 제목 아래에 한 줄로 두고, 좁으면 줄을 바꾼다. */
 .links {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--spacing-1) var(--spacing-4);
+  gap: var(--spacing-1) var(--spacing-5);
   min-width: 0;
   padding: 0;
   list-style: none;
@@ -34,7 +27,7 @@
 .links li {
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-1);
+  gap: var(--spacing-2);
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -46,16 +39,28 @@
   color: var(--lift-icon);
 }
 
-/* 좁으면 다음 줄로 내려간다. */
-.deploy {
-  margin-inline-start: auto;
+/* 빌드 시간과 배포 버튼. 앱 목록의 도구 줄과 같은 배치다. 좁으면 다음 줄로 내려간다. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing-2) var(--spacing-5);
+}
+
+/* 넓은 화면에서는 서비스 중인 버전과 마지막 배포를 나란히 둔다. */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: var(--spacing-4);
 }
 
 .card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--spacing-3);
-  padding: var(--spacing-4) var(--spacing-5);
+  align-content: start;
+  gap: var(--spacing-4);
+  padding: var(--spacing-4) var(--spacing-5) var(--spacing-5);
   border: 1px solid var(--lift-edge);
   border-radius: var(--radius-container);
   background: var(--color-background-card);
@@ -75,9 +80,42 @@
   line-height: 22px;
 }
 
+.headEnd {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  margin-block: -4px;
+}
+
+/* 이 앱의 배포 이력으로 가는 링크. */
+.more {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding-inline: var(--spacing-2);
+  border-radius: var(--radius-element);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.more::after {
+  margin-left: var(--spacing-1);
+  content: "›" / "";
+}
+
+.more:hover {
+  background: var(--color-overlay-pressed);
+  color: var(--color-text-primary);
+}
+
+.more:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+}
+
 .rows {
   display: grid;
-  gap: var(--spacing-2);
+  gap: var(--spacing-3);
   font-variant-numeric: tabular-nums;
 }
 
@@ -122,6 +160,7 @@
   border-radius: var(--radius-element);
   color: inherit;
   text-decoration: none;
+  transition: background-color 120ms;
 }
 
 .last:hover {
@@ -177,6 +216,10 @@
   font-size: 13px;
 }
 
+.last:hover > .go {
+  color: var(--color-text-primary);
+}
+
 .go::after {
   margin-left: var(--spacing-1);
   content: "›" / "";
@@ -198,6 +241,12 @@
 @keyframes appear {
   from {
     opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .last {
+    transition: none;
   }
 }
 

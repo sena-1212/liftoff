@@ -3,7 +3,6 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
-import { Selector } from '@astryxdesign/core/Selector';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { type UseQueryResult, useIsMutating, useQuery } from '@tanstack/react-query';
@@ -23,6 +22,7 @@ import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
+import { Select } from '../components/Select';
 import { formatResetTime, isExhausted } from '../deploymentText';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import { appsQuery, installationsQuery, meQuery, repositoriesQuery } from '../queries';
@@ -348,10 +348,9 @@ function RepositoryPicker({
   return (
     <div className={css.section} ref={region} tabIndex={-1}>
       <div className={css.filters}>
-        <Selector
+        <Select
           label="GitHub 계정"
           width="100%"
-          placement="below"
           options={accounts.map(({ id, account: { login, avatar_url } }) => ({
             value: String(id),
             label: login,
@@ -792,7 +791,7 @@ function BranchPicker({
         </div>
       ) : (
         (query.data || !error) && (
-          <Selector
+          <Select
             label="브랜치"
             description={fullName}
             width="100%"

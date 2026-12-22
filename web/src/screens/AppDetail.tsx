@@ -4,6 +4,7 @@ import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useQuery } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 import { Link, Navigate, useParams } from 'react-router';
 import type { Deployment, AppDetail as Detail, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
@@ -49,23 +50,25 @@ function Screen({ me, name }: { me: Me; name: string }) {
   const retry = (
     <Button label="다시 시도" size="sm" isLoading={app.isFetching} onClick={() => app.refetch()} />
   );
+  const stale = app.isRefetchError && (
+    <div role="alert">
+      <Banner
+        status="warning"
+        title="앱 상태를 새로 읽지 못했습니다"
+        description="마지막으로 읽은 내용입니다."
+        endContent={retry}
+      />
+    </div>
+  );
+  if (app.data) {
+    // 같은 이름으로 다시 만든 앱에는 앞 앱에 보낸 요청의 상태를 남기지 않는다.
+    return <Overview key={app.data.id} app={app.data} me={me} stale={stale} />;
+  }
   return (
     <AppFrame me={me} title={name}>
       <title>{`${name} | Liftoff`}</title>
-      {app.isRefetchError && (
-        <div role="alert" className={css.stale}>
-          <Banner
-            status="warning"
-            title="앱 상태를 새로 읽지 못했습니다"
-            description="마지막으로 읽은 내용입니다."
-            endContent={retry}
-          />
-        </div>
-      )}
-      {app.data ? (
-        // 같은 이름으로 다시 만든 앱에는 앞 앱에 보낸 요청의 상태를 남기지 않는다.
-        <Overview key={app.data.id} app={app.data} me={me} />
-      ) : app.data === null ? (
+      {stale && <div className={css.stale}>{stale}</div>}
+      {app.data === null ? (
         <div className={css.failure}>
           <EmptyState
             title="앱을 찾을 수 없습니다"
@@ -83,7 +86,14 @@ function Screen({ me, name }: { me: Me; name: string }) {
   );
 }
 
-function Overview({ app, me }: { app: Detail; me: Me }) {
+interface OverviewProps {
+  app: Detail;
+  me: Me;
+  /** 다시 읽지 못했을 때의 안내. */
+  stale: ReactNode;
+}
+
+function Overview({ app, me, stale }: OverviewProps) {
   const deploy = useDeploy();
   const block = deployBlock(app, me, app.usage);
   const last = app.last_deployment;
@@ -92,9 +102,11 @@ function Overview({ app, me }: { app: Detail; me: Me }) {
   const isSending = deploy.isPending;
 
   return (
-    <div className={css.screen}>
-      <div className={css.summary}>
-        <AppStatus app={app} />
+    <AppFrame
+      me={me}
+      title={app.name}
+      beside={<AppStatus app={app} />}
+      below={
         <ul className={css.links}>
           <li>
             <Icon name="globe" />
@@ -114,55 +126,72 @@ function Overview({ app, me }: { app: Detail; me: Me }) {
             {app.branch}
           </li>
         </ul>
-        {canDeployLatest && (
-          <div className={css.deploy}>
-            <Button
-              label="최신 커밋 배포"
-              variant="primary"
-              isLoading={isSending && deploy.variables?.type === 'latest'}
-              isDisabled={isSending}
-              onClick={() => deploy.mutate({ type: 'latest', app })}
-            />
+      }
+      aside={
+        (app.usage || canDeployLatest) && (
+          <div className={css.actions}>
+            {app.usage && <BuildUsage usage={app.usage} />}
+            {canDeployLatest && (
+              <Button
+                label="최신 커밋 배포"
+                variant="primary"
+                isLoading={isSending && deploy.variables?.type === 'latest'}
+                isDisabled={isSending}
+                onClick={() => deploy.mutate({ type: 'latest', app })}
+              />
+            )}
           </div>
+        )
+      }
+    >
+      <title>{`${app.name} | Liftoff`}</title>
+      <div className={css.screen}>
+        {stale}
+        {app.takedown && <TakenDown reason={app.takedown.reason} />}
+        {block && <Blocked block={block} app={app} />}
+        {/* 빌드 시간 소진은 다음 달에 풀리므로, 목록처럼 다시 연결은 그대로 권한다. */}
+        {app.access.lost && (
+          <AccessLost app={app} isBlocked={block !== null && block !== 'exhausted'} />
         )}
-      </div>
 
-      {app.takedown && <TakenDown reason={app.takedown.reason} />}
-      {block && <Blocked block={block} app={app} />}
-      {/* 빌드 시간 소진은 다음 달에 풀리므로, 목록처럼 다시 연결은 그대로 권한다. */}
-      {app.access.lost && (
-        <AccessLost app={app} isBlocked={block !== null && block !== 'exhausted'} />
-      )}
+        <div className={css.cards}>
+          <Serving app={app} />
 
-      <Serving app={app} />
-
-      <section className={css.card} aria-labelledby="last-deployment">
-        <div className={css.head}>
-          <h2 id="last-deployment">마지막 배포</h2>
-          {last && canRedeploy && (
-            <MoreMenu
-              label="마지막 배포 메뉴"
-              size="sm"
-              alignment="end"
-              items={[
-                {
-                  label: '다시 배포',
-                  isDisabled: isSending,
-                  onClick: () => deploy.mutate({ type: 'redeploy', app, deploymentId: last.id }),
-                },
-              ]}
-            />
-          )}
+          <section className={css.card} aria-labelledby="last-deployment">
+            <div className={css.head}>
+              <h2 id="last-deployment">마지막 배포</h2>
+              <div className={css.headEnd}>
+                {last && (
+                  <Link to={`/deployments?app=${app.id}`} className={css.more}>
+                    이력 보기
+                  </Link>
+                )}
+                {last && canRedeploy && (
+                  <MoreMenu
+                    label="마지막 배포 메뉴"
+                    size="sm"
+                    alignment="end"
+                    items={[
+                      {
+                        label: '다시 배포',
+                        isDisabled: isSending,
+                        onClick: () =>
+                          deploy.mutate({ type: 'redeploy', app, deploymentId: last.id }),
+                      },
+                    ]}
+                  />
+                )}
+              </div>
+            </div>
+            {last ? (
+              <LastDeployment app={app} last={last} />
+            ) : (
+              <p className={css.none}>아직 배포한 적이 없습니다.</p>
+            )}
+          </section>
         </div>
-        {last ? (
-          <LastDeployment app={app} last={last} />
-        ) : (
-          <p className={css.none}>아직 배포한 적이 없습니다.</p>
-        )}
-      </section>
-
-      {app.usage && <BuildUsage usage={app.usage} />}
-    </div>
+      </div>
+    </AppFrame>
   );
 }
 

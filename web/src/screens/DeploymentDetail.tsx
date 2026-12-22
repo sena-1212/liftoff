@@ -182,7 +182,10 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
         <dl className={css.facts}>
           <div>
             <dt>앱</dt>
-            <dd>
+            <dd className={css.app}>
+              <span className={css.mark}>
+                <Icon name="app" />
+              </span>
               <Link to={`/app/${app.name}`}>{app.name}</Link>
             </dd>
           </div>
