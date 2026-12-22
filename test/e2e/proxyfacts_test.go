@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,21 @@ import (
 )
 
 // 이 파일은 plan의 "결정·메모"가 전제하는 kamal-proxy와 Docker의 동작을 확인한다.
-// 프록시 이미지를 올릴 때 다시 돌려, 전제가 깨졌는지 본다.
+// TestProxyFacts로 시작하는 시험은 Liftoff가 아니라 외부 구성 요소의 동작을 보므로 기본 실행에서 건너뛰고,
+// LIFTOFF_E2E_PROXY_FACTS=1(make e2e-proxyfacts)일 때만 돈다. 다음 경우에 돌린다:
+// kamal-proxy 이미지나 Docker Engine·SDK를 바꿀 때, 전환 셸·결과 파싱이나 internal/kamalproxy의 대상 처리를 바꿀 때,
+// 컨테이너 여러 개 배포를 켜기 전.
+// TestProxyCallRecordsTheProxyItRanIn(proxyinstance_test.go)은 Liftoff 드라이버의 동작이라 늘 돈다.
+
+// skipUnlessProxyFacts는 외부 구성 요소의 동작을 보는 시험을 LIFTOFF_E2E_PROXY_FACTS=1일 때만 돌린다.
+func skipUnlessProxyFacts(t *testing.T) {
+	t.Helper()
+	if os.Getenv("LIFTOFF_E2E_PROXY_FACTS") != "1" {
+		t.Skip("kamal-proxy/Docker behavior check; run with LIFTOFF_E2E_PROXY_FACTS=1 (make e2e-proxyfacts) " +
+			"after changing the kamal-proxy image, Docker Engine/SDK, the switch shell or result parsing, " +
+			"internal/kamalproxy target handling, or before enabling multi-container deploys")
+	}
+}
 
 // deployScript는 전환 명령의 종료 코드와 출력을 프록시 컨테이너 안의 파일로 남긴다.
 // 인자: $1 = 명령 ID, 나머지 = kamal-proxy deploy의 인자.
@@ -306,6 +321,7 @@ func waitProxyAnswers(t *testing.T, proxy, what string) {
 }
 
 func TestProxyFactsExecInspect(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFacts(t)
 	ctx := testContext(t)
 	slow := f.container("slow", sampleConfig{HealthHeld: true})
@@ -344,6 +360,7 @@ func TestProxyFactsExecInspect(t *testing.T) {
 }
 
 func TestProxyFactsFailureOutputs(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFacts(t)
 	good := f.container("good", sampleConfig{})
 	bad := f.container("bad", sampleConfig{HealthFail: true})
@@ -374,6 +391,7 @@ func TestProxyFactsFailureOutputs(t *testing.T) {
 
 // 같은 서비스의 전환이 겹치면 나중에 설치된 쪽이 남는다. 순서는 Liftoff가 보장해야 한다.
 func TestProxyFactsOverlappingDeploysLastInstallWins(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFacts(t)
 	a := f.container("aaa", sampleConfig{})
 	slow := f.container("slow", sampleConfig{HealthHeld: true})
@@ -398,6 +416,7 @@ func TestProxyFactsOverlappingDeploysLastInstallWins(t *testing.T) {
 
 // 헬스체크 대기 중에 프록시를 재시작하면 그 전환은 사라지고 이전 대상이 복원된다.
 func TestProxyFactsRestartDuringHealthWait(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFactsOwnProxy(t)
 	a := f.container("aaa", sampleConfig{})
 	slow := f.container("slow", sampleConfig{HealthHeld: true})
@@ -441,6 +460,7 @@ func TestProxyFactsRestartDuringHealthWait(t *testing.T) {
 
 // 드레인 중에 프록시를 재시작하면 이미 설치된 새 대상이 복원된다.
 func TestProxyFactsRestartDuringDrain(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFactsOwnProxy(t)
 	a := f.container("aaa", sampleConfig{})
 	b := f.container("bbb", sampleConfig{})

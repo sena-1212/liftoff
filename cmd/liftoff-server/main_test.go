@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/queue"
 )
 
 // 시험에서 쓰는 식별 가능한 토큰 값. 오류에 이 값이 들어 있으면 안 된다.
@@ -153,6 +155,20 @@ func TestReadLimits(t *testing.T) {
 	got, err = readLimits()
 	if want := (limits{1, 3, 0, 10 * time.Minute}); err != nil || got != want {
 		t.Fatalf("readLimits() = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// 요구 7·10: 서버가 돌리는 Runner는 설정한 동시 작업 상한과 이미지 보관 개수를 쓴다.
+func TestNewRunnerUsesConfiguredLimits(t *testing.T) {
+	t.Setenv("LIFTOFF_PROXY_CHECK_INTERVAL", "")
+	t.Setenv("LIFTOFF_SHUTDOWN_GRACE", "")
+	// 기본값(16, 16, 5)과도 0과도 다른 값이라 대입이 빠지면 드러난다.
+	r, err := newRunner(&queue.Queue{}, nil, discardLogger(), "", limits{maxDeployments: 1, maxMaintenance: 3, imageRetain: 2, pruneInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.MaxDeployments != 1 || r.MaxMaintenance != 3 || r.ImageRetain != 2 {
+		t.Fatalf("runner limits = deployments %d, maintenance %d, retain %d; want 1, 3, 2", r.MaxDeployments, r.MaxMaintenance, r.ImageRetain)
 	}
 }
 

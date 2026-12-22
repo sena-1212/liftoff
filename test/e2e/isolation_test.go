@@ -20,7 +20,10 @@ import (
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
-// 이 파일은 앱 격리·자원 한도·서버 상한·이미지 정리(spec/app-isolation-limits.md)를 실제 Docker와 kamal-proxy로 시험한다.
+// 이 파일은 앱 격리·자원 한도·이미지 정리(spec/app-isolation-limits.md)를 실제 Docker와 kamal-proxy로 시험한다.
+// 서버의 배포 상한(완료 기준 10)은 remote의 TestRunnerDeploymentLimit이 확인한다.
+// 완료 기준 17(공용 네트워크에서 서비스하던 옛 컨테이너를 앱 네트워크로 옮기는 재배포)은 시험하지 않는다. 2026-12-22 운영에서
+// 공용 네트워크에 붙은 앱 컨테이너가 없음을 확인해 이전 경로가 더 필요 없다.
 // 이름이 모두 TestIsolation으로 시작하므로 make e2e RUN='Isolation'으로 고른다.
 
 // inspected는 docker inspect 결과에서 시험이 보는 값이다.
@@ -72,6 +75,21 @@ func onlyNetwork(t *testing.T, container string) string {
 	return names[0]
 }
 
+// wantLimits는 컨테이너의 메모리 한도(스왑 포함 같은 값), CPU, 프로세스 수 한도가 그 값인지 본다(완료 기준 5).
+// 설정값을 읽는 규칙은 liftoff-agent의 TestAppLimits, 한도를 컨테이너 설정에 넣는 것은 dockerrt의 단위 시험이 본다.
+func wantLimits(t *testing.T, container string, memory, nanoCPUs, pids int64) {
+	t.Helper()
+	got := inspectContainer(t, container).HostConfig
+	if got.Memory != memory || got.MemorySwap != memory || got.NanoCpus != nanoCPUs || got.PidsLimit == nil || *got.PidsLimit != pids {
+		gotPids := int64(-1)
+		if got.PidsLimit != nil {
+			gotPids = *got.PidsLimit
+		}
+		t.Fatalf("limits of %s are memory %d swap-inclusive %d cpus %d pids %d, want memory and swap-inclusive %d cpus %d pids %d",
+			container, got.Memory, got.MemorySwap, got.NanoCpus, gotPids, memory, nanoCPUs, pids)
+	}
+}
+
 // wantAppNetwork는 네트워크가 그 앱의 라벨을 달고 있는지 본다. 에이전트는 앱 ID와 앱 이름 라벨로 네트워크를 찾는다.
 func wantAppNetwork(t *testing.T, network, app string) {
 	t.Helper()
@@ -104,6 +122,7 @@ func probeFrom(t *testing.T, image string, dockerArgs []string, mode, target str
 // 완료 기준 1, 2: 두 앱의 컨테이너는 각자의 앱 네트워크에만 붙고 프록시는 둘 다에 붙는다. 한 앱의 네트워크 안에서
 // 다른 앱 컨테이너의 이름과 IP:실제 포트로는 연결되지 않고 프록시를 거친 요청은 성공한다. 앱 네트워크 안에서도
 // 네트워크 밖(호스트의 시험 서버)으로는 연결된다.
+// 완료 기준 5: 한도를 설정하지 않은 에이전트의 앱 컨테이너는 기본 한도(메모리·스왑 포함 512MiB, CPU 1개, 프로세스 512개)로 실행된다.
 func TestIsolationAppNetworks(t *testing.T) {
 	s := newSystem(t, systemOptions{checkInterval: "60s"})
 	repoA, repoB := newRepo(t), newRepo(t)
@@ -113,6 +132,7 @@ func TestIsolationAppNetworks(t *testing.T) {
 	a := s.deployed(appA, repoA, vA)
 	b := s.deployed(appB, repoB, vB)
 	ctrA, ctrB := deploy.ContainerName(appA, a), deploy.ContainerName(appB, b)
+	wantLimits(t, ctrA, 512<<20, 1_000_000_000, 512)
 
 	netA, netB := onlyNetwork(t, ctrA), onlyNetwork(t, ctrB)
 	if netA == netB || netA == proxyNetwork || netB == proxyNetwork {
@@ -179,13 +199,17 @@ func TestIsolationAppNetworks(t *testing.T) {
 
 // 완료 기준 3: 프록시를 앱 네트워크에서 떼어 낸 경우와, 프록시를 다시 만들어 연결과 대상 등록이 모두 사라진 경우
 // 모두 새 배포 없이 정기 점검 뒤 앱이 프록시로 응답한다. 공용 프록시를 지우지 않도록 이 시험만 쓰는 프록시를 쓴다.
+// 기준 21: 진행 중인 작업이 없는 앱의 프록시가 상태를 잃으면 사람 손 없이 기록된 버전이 다시 응답한다. 이 복구는 배포 이력
+// 항목을 만들지 않고 불일치로 표시되지 않으며, 이미 있던 컨테이너로 서비스한다.
+// 완료 기준 5: 에이전트에 CPU와 프로세스 수 한도를 설정하면 앱 컨테이너가 그 값으로 실행된다.
 func TestIsolationProxyReattach(t *testing.T) {
 	p := newOwnProxy(t)
-	s := newSystem(t, systemOptions{checkInterval: "2s", proxy: p})
+	s := newSystem(t, systemOptions{checkInterval: "2s", proxy: p, appCPUs: "0.5", appPIDs: "128"})
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
 	a := s.deployed(app, repo, v1)
+	wantLimits(t, deploy.ContainerName(app, a), 512<<20, 500_000_000, 128)
 	host := app + ".localhost"
 	network := onlyNetwork(t, deploy.ContainerName(app, a))
 	answers := func() bool {
@@ -196,7 +220,7 @@ func TestIsolationProxyReattach(t *testing.T) {
 	if !attached() || !answers() {
 		t.Fatalf("the app does not answer through its own proxy after the deployment (attached %t)", attached())
 	}
-	records := len(s.history(app))
+	before := s.state(app)
 
 	// 프록시만 떼어 낸다. 정기 점검이 새 배포 없이 앱 네트워크에 다시 붙여 앱이 응답해야 한다.
 	// 점검(2초)이 단정보다 먼저 고칠 수 있으므로 고장 난 상태는 단정하지 않고, docker 명령의 성공으로 장애를 만들었음을 본다.
@@ -210,43 +234,13 @@ func TestIsolationProxyReattach(t *testing.T) {
 	if !attached() {
 		t.Fatal("the app answers but the proxy is not attached to its network")
 	}
-	if got := len(s.history(app)); got != records {
-		t.Fatalf("history has %d records, want the %d from before the repairs", got, records)
+	if after := s.state(app); after != before {
+		t.Fatalf("the repairs changed the app:\n before %s\n after  %s", before, after)
+	}
+	if s.proxyMismatch(app) {
+		t.Fatal("proxy mismatch is shown after the repairs")
 	}
 	wantContainers(t, app, a)
-}
-
-// 완료 기준 5: 새 컨테이너의 메모리·스왑 포함 한도, CPU, 프로세스 수 한도가 설정값과 같고, 에이전트 환경 변수를 바꾸면 그 값이 쓰인다.
-func TestIsolationResourceLimits(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		opts     systemOptions
-		memory   int64
-		nanoCPUs int64
-		pids     int64
-	}{
-		{"defaults", systemOptions{}, 512 << 20, 1_000_000_000, 512},
-		{"from env", systemOptions{appMemory: "256m", appCPUs: "0.5", appPIDs: "128"}, 256 << 20, 500_000_000, 128},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			c.opts.checkInterval = "60s"
-			s := newSystem(t, c.opts)
-			repo := newRepo(t)
-			v1 := repo.commitApp(sampleConfig{})
-			app := s.registerApp(repo, appPort, appHealthPath)
-			a := s.deployed(app, repo, v1)
-
-			got := inspectContainer(t, deploy.ContainerName(app, a)).HostConfig
-			if got.Memory != c.memory || got.MemorySwap != c.memory || got.NanoCpus != c.nanoCPUs || got.PidsLimit == nil || *got.PidsLimit != c.pids {
-				pids := int64(-1)
-				if got.PidsLimit != nil {
-					pids = *got.PidsLimit
-				}
-				t.Fatalf("limits are memory %d swap-inclusive %d cpus %d pids %d, want memory and swap-inclusive %d cpus %d pids %d",
-					got.Memory, got.MemorySwap, got.NanoCpus, pids, c.memory, c.nanoCPUs, c.pids)
-			}
-		})
-	}
 }
 
 // loop는 stop이 켜질 때까지 interval마다 fn을 부르는 goroutine이다. 시험 함수(t)는 goroutine에서 쓰지 않는다.
@@ -309,8 +303,10 @@ func (r *requestStats) firstFailure() string {
 	return s
 }
 
+// 완료 기준 5: 앱 컨테이너는 에이전트에 설정한 메모리 한도(스왑 포함 같은 값)와 기본 CPU·프로세스 수 한도로 실행된다.
 // 완료 기준 6: 한 앱이 메모리 한도를 넘겨 죽고 다시 뜨기를 반복하는 동안 다른 앱은 프록시로 계속 응답하고, 에이전트는 다른
-// 앱의 배포를 끝낸다. 죽은 앱은 요청을 멈추면 같은 컨테이너가 같은 버전으로 다시 응답한다.
+// 앱의 배포를 끝낸다.
+// 기준 15: 죽은 앱은 사람 손 없이, 요청을 멈추면 같은 컨테이너가 같은 버전으로 다시 응답한다.
 func TestIsolationMemoryExhaustion(t *testing.T) {
 	s := newSystem(t, systemOptions{appMemory: "64m", checkInterval: "60s"})
 	repoA, repoB := newRepo(t), newRepo(t)
@@ -321,6 +317,8 @@ func TestIsolationMemoryExhaustion(t *testing.T) {
 	b := s.deployed(appB, repoB, vB)
 	ctrA := deploy.ContainerName(appA, a)
 	idA := inspectContainer(t, ctrA).ID
+	// 메모리는 설정한 64MiB, CPU 1개와 프로세스 512개는 기본값이다.
+	wantLimits(t, ctrA, 64<<20, 1_000_000_000, 512)
 	vB2 := repoB.commit("second")
 
 	var stop atomic.Bool
@@ -378,60 +376,6 @@ func TestIsolationMemoryExhaustion(t *testing.T) {
 	eventuallyAnswers(t, appA, vA, a)
 	wantContainers(t, appA, a)
 	wantAnswer(t, appB, vB2, id)
-}
-
-// 완료 기준 10: 서버의 배포 자리가 하나이고 다른 앱의 배포가 그 자리를 쓰는 동안 또 다른 앱의 배포는 시작하지 않고 대기로
-// 남으며, 그동안 세 번째 앱의 점검(프록시 등록 복구)은 계속된다. 자리가 나면 대기 배포가 시작된다.
-func TestIsolationDeploymentCap(t *testing.T) {
-	s := newSystem(t, systemOptions{maxDeployments: "1", checkInterval: "2s"})
-	repos := []*gitRepo{newRepo(t), newRepo(t), newRepo(t)}
-	apps := make([]string, len(repos))
-	shas := make([]string, len(repos))
-	ids := make([]int64, len(repos))
-	for i, repo := range repos {
-		shas[i] = repo.commitApp(sampleConfig{})
-		apps[i] = s.registerApp(repo, appPort, appHealthPath)
-		ids[i] = s.deployed(apps[i], repo, shas[i])
-	}
-	holder, waiter, checked := 0, 1, 2
-
-	// 첫 앱의 빌드를 붙잡아 배포 자리를 차지하게 하고, 두 번째 앱의 배포를 넣는다.
-	s.hold("build")
-	holding := s.push(repos[holder], repos[holder].commit("second"))
-	eventually(t, deployWait, "the first app's build to be held", func() bool { return s.buildHeld(holding) })
-	waiterSHA := repos[waiter].commit("second")
-	waiting := s.push(repos[waiter], waiterSHA)
-
-	// 대기 배포를 접수한 뒤에 시작한 그 앱의 점검 차례가 끝까지 갔다. 앱의 차례는 한 번에 하나이므로, 지금부터 세 번째 조회가
-	// 에이전트에 갔으면 두 번째 조회의 차례는 접수 뒤에 시작해 이미 놓였다(첫 조회는 접수 전에 만든 것일 수 있다).
-	// 그 차례가 배포를 시작하지 않았다.
-	s.waitChecks(apps[waiter], 3)
-
-	// 세 번째 앱은 프록시가 등록을 잃게 한다. 점검이 사람 손 없이 되살린다(고장 난 순간은 점검이 먼저 고칠 수 있어 단정하지 않는다).
-	docker(t, "exec", proxyContainer, "kamal-proxy", "remove", apps[checked])
-	eventuallyAnswers(t, apps[checked], shas[checked], ids[checked])
-
-	// 그 점검 차례들이 지난 뒤에도 대기 배포는 시작하지 않았다.
-	if got := s.record(apps[waiter], waiting).Status; got != "queued" {
-		t.Fatalf("the second app's deployment is %s while the only deployment slot is in use, want queued", got)
-	}
-	if n := s.commandTotal(waiting); n != 0 {
-		t.Fatalf("%d commands were created for the queued deployment", n)
-	}
-	if got := s.record(apps[holder], holding).Status; got != "running" {
-		t.Fatalf("the first app's deployment is %s, want running", got)
-	}
-	wantAnswer(t, apps[waiter], shas[waiter], ids[waiter])
-
-	// 자리가 나면 대기 배포가 시작된다.
-	s.release("build")
-	s.waitStatus(apps[holder], holding, "succeeded", deployWait)
-	s.waitStatus(apps[waiter], waiting, "succeeded", deployWait)
-	if got := s.record(apps[waiter], waiting).CommitSHA; got != waiterSHA {
-		t.Fatalf("the queued deployment recorded commit %s, want the pushed %s", got, waiterSHA)
-	}
-	wantAnswer(t, apps[waiter], waiterSHA, waiting)
-	wantAnswer(t, apps[checked], shas[checked], ids[checked])
 }
 
 // labeledImages는 앱의 라벨이 붙은 이미지의 ID(중복 없이)다.
@@ -533,6 +477,8 @@ func wantImageGone(t *testing.T, app string, deployment int64, id string) {
 // 완료 기준 13: 7번 배포한 뒤 정리가 끝나면 서비스 중인 이미지와 그 전 5개만 남는다. 빌드 뒤 실패한 배포의 이미지와 취소 뒤
 // 늦게 끝난 빌드의 이미지도 남지 않는다. 같은 이미지로 되돌린 이력은 한 번만 센다. 정리된 이미지의 기록으로 롤백하면
 // 완료 기준 15처럼 409 image_not_retained이고 아무것도 바뀌지 않는다.
+// 롤백 기준 11: 빌드가 붙잡힌 배포는 롤백이 취소하고 대기 중이던 배포는 건너뛰며, 빌드가 끝나지 않아도 롤백이 끝난다.
+// 붙잡힌 빌드의 결과가 늦게 와도 취소된 배포는 취소로 남고 그 배포의 컨테이너는 생기지 않으며, 자동 배포는 멈춰 있다.
 func TestIsolationImageRetention(t *testing.T) {
 	s := newSystem(t, systemOptions{checkInterval: "2s", imagePruneInterval: "3s", deployTimeout: "6s"})
 	repo := newRepo(t)
@@ -602,15 +548,32 @@ func TestIsolationImageRetention(t *testing.T) {
 	s.hold("build")
 	canceled := s.push(repo, healthy)
 	eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(canceled) })
-	s.waitStatus(app, s.mustRollback(app, ids[5]), "succeeded", deployWait)
+	queued := s.push(repo, repo.commit("pushed while the build is held"))
+	firstRollback := s.mustRollback(app, ids[5])
+	// 롤백을 접수하면 진행 중이던 배포는 취소, 대기 중이던 배포는 건너뜀이 된다.
 	if got := s.record(app, canceled).Status; got != "canceled" {
-		t.Fatalf("running deployment is %s after the rollback was accepted, want canceled", got)
+		t.Fatalf("running deployment is %s right after the rollback was accepted, want canceled", got)
 	}
+	if got := s.record(app, queued).Status; got != "skipped" {
+		t.Fatalf("queued deployment is %s right after the rollback was accepted, want skipped", got)
+	}
+	s.waitStatus(app, firstRollback, "succeeded", deployWait)
 	wantAnswer(t, app, shas[5], ids[5])
 	rb := s.mustRollback(app, ids[6])
 	s.waitStatus(app, rb, "succeeded", deployWait)
 	wantAnswer(t, app, shas[6], ids[6])
+	// 붙잡힌 빌드를 풀기 전에도 남은 컨테이너는 마지막 롤백의 것뿐이다.
+	wantContainers(t, app, rb)
 	s.releaseCanceledBuild(canceled)
+	if got := s.record(app, canceled).Status; got != "canceled" {
+		t.Fatalf("canceled deployment became %s after the result of its build arrived", got)
+	}
+	if n := s.commandCount(canceled, "start") + s.commandCount(canceled, "switch") + s.commandCount(queued, "build"); n != 0 {
+		t.Fatalf("%d commands were created for the canceled and skipped deployments", n)
+	}
+	if !s.paused(app) {
+		t.Fatal("auto deploy is not paused after the rollbacks")
+	}
 	// 남은 이미지가 이 기록들의 이미지와 정확히 같아질 때까지 기다리므로, 취소된 배포의 이미지가 남지 않는 것도 함께 확인한다.
 	s.wantImages(app, ids[1:]...)
 	if got := labeledImages(t, app); len(got) != 6 {
@@ -618,81 +581,4 @@ func TestIsolationImageRetention(t *testing.T) {
 	}
 	wantAnswer(t, app, shas[6], ids[6])
 	wantContainers(t, app, rb)
-}
-
-// 완료 기준 17: 이 변경 전처럼 공용 네트워크에서 서비스 중인 컨테이너를 새 코드로 다시 배포하면, 전환 동안 반복 요청이
-// 하나도 실패하지 않고 새 컨테이너는 앱 네트워크에서 서비스한다.
-//
-// 변경 전의 컨테이너는 만들 수 없으므로, 새 코드로 배포한 컨테이너를 공용 네트워크로 옮기고 앱 네트워크를 지워 같은 상태로 만든다.
-func TestIsolationLegacyContainerRedeploy(t *testing.T) {
-	s := newSystem(t, systemOptions{checkInterval: "60s", drainTimeout: "5s"})
-	repo := newRepo(t)
-	v1 := repo.commitApp(sampleConfig{})
-	app := s.registerApp(repo, appPort, appHealthPath)
-	a := s.deployed(app, repo, v1)
-	host := app + ".localhost"
-	legacy := deploy.ContainerName(app, a)
-	v2 := repo.commit("second") // 지금 커밋해 두고 푸시는 반복 요청을 켠 뒤에 한다
-
-	// 이름은 그대로 두고 공용 네트워크에 붙인 뒤 앱 네트워크에서 뗀다. 프록시도 앱 네트워크에서 떼고 그 네트워크를 지운다.
-	appNet := onlyNetwork(t, legacy)
-	docker(t, "network", "connect", proxyNetwork, legacy)
-	docker(t, "network", "disconnect", appNet, legacy)
-	docker(t, "network", "disconnect", "-f", appNet, proxyContainer)
-	docker(t, "network", "rm", appNet)
-	if got := inspectContainer(t, legacy).networkNames(); !slices.Equal(got, []string{proxyNetwork}) {
-		t.Fatalf("legacy container is attached to %v, want only %s", got, proxyNetwork)
-	}
-	// 프록시가 새 주소로 연결을 다시 맺을 때까지 기다리고, 한동안 계속 응답하는지 본다.
-	healthy := func() bool {
-		got, err := fetchApp(proxyURL, host, "/")
-		return err == nil && got.Status == http.StatusOK && got.SHA == v1
-	}
-	eventually(t, 30*time.Second, "the legacy container to answer through the proxy", healthy)
-	for i := 0; i < 10; i++ {
-		if !healthy() {
-			t.Fatal("the legacy container stopped answering before the redeployment")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	var stop atomic.Bool
-	var wg sync.WaitGroup
-	t.Cleanup(func() { stop.Store(true); wg.Wait() })
-	var stats requestStats
-	var next seenDeployments // 새 버전이 응답한 배포 ID. 새 배포의 ID를 안 뒤에 대조한다.
-	allow := func(got appResponse) bool {
-		if got.SHA == v2 {
-			next.add(got.Deployment)
-			return true
-		}
-		return got.SHA == v1 && got.Deployment == strconv.FormatInt(a, 10)
-	}
-	loop(&wg, &stop, 25*time.Millisecond, func() { stats.request(proxyURL, host, allow) })
-
-	b := s.push(repo, v2)
-	s.waitStatus(app, b, "succeeded", deployWait)
-	// 이전 컨테이너가 드레인 뒤 지워질 때까지 요청을 이어 간다.
-	wantContainers(t, app, b)
-	wantAnswer(t, app, v2, b)
-	time.Sleep(time.Second)
-	stop.Store(true)
-	wg.Wait()
-	if stats.total.Load() < 20 || stats.failed.Load() != 0 {
-		t.Fatalf("%d of %d requests failed during the redeployment (first failure %s), want 0 of at least 20",
-			stats.failed.Load(), stats.total.Load(), stats.firstFailure())
-	}
-	if others := next.others(b); len(others) != 0 {
-		t.Fatalf("the new version answered with deployments %v, want only %d", others, b)
-	}
-
-	fresh := deploy.ContainerName(app, b)
-	newNet := onlyNetwork(t, fresh)
-	if newNet == proxyNetwork {
-		t.Fatalf("the new container is on the common network %s", proxyNetwork)
-	}
-	wantAppNetwork(t, newNet, app)
-	if !slices.Contains(inspectContainer(t, proxyContainer).networkNames(), newNet) {
-		t.Fatalf("proxy is not attached to the new app network %s", newNet)
-	}
 }

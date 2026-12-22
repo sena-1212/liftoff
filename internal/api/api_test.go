@@ -714,8 +714,8 @@ func TestRedeployReportsPauseSeenWhenAccepted(t *testing.T) {
 }
 
 // 기준 10·12·14: 롤백·재개·다시 배포를 거절할 때는 까닭에 맞는 HTTP 상태와 오류 코드를 주고 아무것도 바꾸지 않는다.
-// 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRedeployRejectsSources, TestRedeployDuringRollback)이 확인하고, 여기서는 오류가
-// 응답으로 바뀌는 것을 본다. 전환 중(switch_in_progress)은 e2e TestRollbackRejections가 실제 전환으로 확인한다.
+// 어떤 요청을 거절하는지는 queue 시험(TestRollbackTargetRules, TestRollbackRejectedOnceSwitchIsSent, TestRedeployRejectsSources,
+// TestRedeployDuringRollback)이 확인하고, 여기서는 오류가 응답으로 바뀌는 것을 본다.
 func TestActionRejections(t *testing.T) {
 	srv, st, dsn, _ := newAuthServerWithStore(t)
 	const shopURL = "https://github.com/acme/shop.git"
@@ -737,19 +737,24 @@ func TestActionRejections(t *testing.T) {
 		status           int
 		code             string
 	}
-	check := func(rows []rejection) {
+	// checkWith는 거절 응답의 상태와 코드를 보고, 요청 전후의 state가 같은지 본다.
+	checkWith := func(state func() string, rows []rejection) {
 		t.Helper()
 		for _, r := range rows {
-			before := dbSnapshot(t, dsn)
+			before := state()
 			status, _, raw := sendTokenAPI(t, srv, http.MethodPost, r.path, r.body, "Bearer "+testOperatorToken)
 			var body map[string]any
 			if err := json.Unmarshal(raw, &body); err != nil || status != r.status || errorCode(body) != r.code {
 				t.Errorf("%s: %d %s, want %d %s", r.name, status, raw, r.status, r.code)
 			}
-			if after := dbSnapshot(t, dsn); after != before {
-				t.Errorf("%s: the rejected request changed the database\nbefore:\n%s\nafter:\n%s", r.name, before, after)
+			if after := state(); after != before {
+				t.Errorf("%s: the rejected request changed the app\nbefore:\n%s\nafter:\n%s", r.name, before, after)
 			}
 		}
+	}
+	check := func(rows []rejection) {
+		t.Helper()
+		checkWith(func() string { return dbSnapshot(t, dsn) }, rows)
 	}
 	const rollbacks, resume = "/apps/blog/rollbacks", "/apps/blog/auto-deploy/resume"
 	check([]rejection{
@@ -762,15 +767,87 @@ func TestActionRejections(t *testing.T) {
 		{"redeploy of a missing deployment", "/apps/blog/deployments/987654321/redeploy", "", http.StatusNotFound, "deployment_not_found"},
 	})
 
+	// 진행 중인 배포나 롤백 때문에 거절할 때는 앱 조회와 배포 이력 API의 결과가 그대로인지 본다.
+	apiState := func() string {
+		t.Helper()
+		status, app := get(t, srv.URL+"/apps/blog")
+		if status != http.StatusOK {
+			t.Fatalf("get app: %d %v", status, app)
+		}
+		return fmt.Sprint(app, history(t, srv, "blog"))
+	}
+	checkAPI := func(rows []rejection) {
+		t.Helper()
+		checkWith(apiState, rows)
+	}
+
+	// 기준 10: 진행 중인 배포가 전환 명령을 만든 뒤에는 롤백을 받지 않고, 그 배포는 그대로 끝나 서비스한다.
+	pushBlog(t, srv, sha1)
+	turn, err := q.ClaimTurn(t.Context(), queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil {
+		t.Fatalf("claim: %v, %v", turn, err)
+	}
+	job, err := q.StartNext(t.Context(), *turn)
+	if err != nil || job == nil {
+		t.Fatalf("start: %v, %v", job, err)
+	}
+	if _, err := q.CreateCommand(t.Context(), *job, queue.CommandSwitch, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	checkAPI([]rejection{
+		{"rollback after the switch command", rollbacks, `{"deployment_id":1}`, http.StatusConflict, "switch_in_progress"},
+	})
+	if err := q.Finish(t.Context(), *job, deploy.Result{Outcome: deploy.Succeeded, Image: "sha256:image-5",
+		Containers: []string{deploy.ContainerName(job.AppName, job.DeploymentID)}}); err != nil {
+		t.Fatalf("finish the deployment after the rejected rollback: %v", err)
+	}
+	releaseTurn(t, q, turn)
+	if newest := history(t, srv, "blog")[0]; newest["id"] != float64(job.DeploymentID) || newest["status"] != "succeeded" || newest["serving"] != true {
+		t.Fatalf("newest record = %v, want deployment %d succeeded and serving", newest, job.DeploymentID)
+	}
+	if _, app := get(t, srv.URL+"/apps/blog"); app["auto_deploy_paused"] != false {
+		t.Fatalf("app = %v, want auto deploy not paused by the rejected rollback", app)
+	}
+
 	// 끝나지 않은 롤백이 있는 동안.
 	if status, body := postJSON(t, srv.URL+rollbacks, `{"deployment_id":1}`); status != http.StatusAccepted {
 		t.Fatalf("rollback: %d %v", status, body)
 	}
-	check([]rejection{
+	unfinished := []rejection{
 		{"second rollback", rollbacks, `{"deployment_id":1}`, http.StatusConflict, "rollback_unfinished"},
 		{"resume during a rollback", resume, `{"deploy_latest":true}`, http.StatusConflict, "rollback_unfinished"},
 		{"redeploy during a rollback", "/apps/blog/deployments/3/redeploy", "", http.StatusConflict, "rollback_unfinished"},
-	})
+	}
+	check(unfinished)
+	// 롤백이 대기에서 실행으로 넘어간 뒤에도 같다.
+	turn, err = q.ClaimTurn(t.Context(), queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil {
+		t.Fatalf("claim the rollback: %v, %v", turn, err)
+	}
+	rollback, err := q.StartNext(t.Context(), *turn)
+	if err != nil || rollback == nil || rollback.Kind != store.KindRollback {
+		t.Fatalf("start the rollback: %+v, %v", rollback, err)
+	}
+	if newest := history(t, srv, "blog")[0]; newest["kind"] != "rollback" || newest["status"] != "running" {
+		t.Fatalf("newest record = %v, want a running rollback", newest)
+	}
+	checkAPI(append(unfinished,
+		rejection{"rollback to another target during a running rollback", rollbacks, `{"deployment_id":2}`, http.StatusConflict, "rollback_unfinished"}))
+	if _, app := get(t, srv.URL+"/apps/blog"); app["auto_deploy_paused"] != true {
+		t.Fatalf("app = %v, want auto deploy paused while the rollback runs", app)
+	}
+	// 거절한 요청들은 실행 중인 롤백을 막지 않는다. 롤백은 끝나서 서비스하고 자동 배포는 멈춘 채다.
+	if err := q.Finish(t.Context(), *rollback, deploy.Result{Outcome: deploy.Succeeded,
+		Containers: []string{deploy.ContainerName(rollback.AppName, rollback.DeploymentID)}}); err != nil {
+		t.Fatalf("finish the rollback after the rejected requests: %v", err)
+	}
+	releaseTurn(t, q, turn)
+	if newest := history(t, srv, "blog")[0]; newest["id"] != float64(rollback.DeploymentID) || newest["status"] != "succeeded" || newest["serving"] != true {
+		t.Fatalf("newest record = %v, want the rollback %d succeeded and serving", newest, rollback.DeploymentID)
+	}
+	if _, app := get(t, srv.URL+"/apps/blog"); app["auto_deploy_paused"] != true {
+		t.Fatalf("app = %v, want auto deploy still paused after the rollback", app)
+	}
 }
 
 // sendTokenAPI는 토큰 API 경로에 auth를 Authorization 헤더로 보낸다(빈 값이면 헤더 없음). 응답 헤더도 돌려준다.
@@ -915,6 +992,32 @@ func TestTokenRoutesRequireOperatorToken(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// 요구 5: 운영 토큰은 서버 설정으로만 받는다. 같은 DB로 서버를 새 토큰과 함께 다시 띄우면 이전 토큰은
+// 401 invalid_operator_token이고, 새 토큰으로는 이전 서버가 등록한 앱을 읽는다.
+func TestOperatorTokenChangeOnSameDatabase(t *testing.T) {
+	st, _ := storetest.New(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	before := httptest.NewServer(api.New(st, queue.New(st, "api"), []byte(testSecret), testOperatorToken, logger).Handler())
+	t.Cleanup(before.Close)
+	registerBlog(t, before)
+	before.Close()
+
+	const newToken = "rotated-operator-token"
+	after := httptest.NewServer(api.New(st, queue.New(st, "api"), []byte(testSecret), newToken, logger).Handler())
+	t.Cleanup(after.Close)
+	status, header, raw := sendTokenAPI(t, after, http.MethodGet, "/apps/blog", "", "Bearer "+testOperatorToken)
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil || status != http.StatusUnauthorized ||
+		header.Get("WWW-Authenticate") != "Bearer" || errorCode(body) != "invalid_operator_token" {
+		t.Fatalf("get app with the previous token: %d %s, want 401 invalid_operator_token", status, raw)
+	}
+	status, _, raw = sendTokenAPI(t, after, http.MethodGet, "/apps/blog", "", "Bearer "+newToken)
+	body = nil
+	if err := json.Unmarshal(raw, &body); err != nil || status != http.StatusOK || body["name"] != "blog" {
+		t.Fatalf("get app with the new token: %d %s, want 200 with the app registered before the change", status, raw)
 	}
 }
 

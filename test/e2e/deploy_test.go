@@ -16,6 +16,7 @@ import (
 )
 
 // 기준 1: 등록 브랜치의 직접 push와 merge 결과 각각에 대해, 앱 주소가 그 push의 after 커밋으로 응답한다.
+// 기준 15: 서비스 중인 앱 프로세스가 비정상 종료되면 사람 손 없이 같은 버전이 다시 응답한다.
 func TestDeployDirectPushAndMerge(t *testing.T) {
 	s := newSystem(t, systemOptions{})
 	repo := newRepo(t)
@@ -64,13 +65,42 @@ func TestDeployDirectPushAndMerge(t *testing.T) {
 	if images := splitFields(docker(t, "images", "-q", "liftoff-"+app)); len(images) != 2 {
 		t.Fatalf("%d images kept for the app, want 2", len(images))
 	}
+
+	// 기준 15: 앱 프로세스가 비정상 종료되면 사람 손 없이 같은 버전이 다시 응답한다.
+	container := containers(t, app)[0]
+	crashAt := time.Now().Add(-time.Second)
+	if got := requestApp(t, host, "/crash"); got.Status != http.StatusOK {
+		t.Fatalf("crash request answered %d", got.Status)
+	}
+	// 앱 프로세스가 실제로 비정상 종료됐는지는 Docker의 종료 이벤트로 본다. 복구 방식(재시작·새 컨테이너)은 보지 않는다.
+	eventually(t, 10*time.Second, "the app process to exit with code 1", func() bool {
+		out := docker(t, "events", "--since", fmt.Sprint(crashAt.Unix()), "--until", fmt.Sprint(time.Now().Add(time.Second).Unix()),
+			"--filter", "type=container", "--filter", "event=die", "--filter", "container="+container,
+			"--format", "{{.Actor.Attributes.exitCode}}")
+		return slices.Contains(strings.Fields(out), "1")
+	})
+	eventually(t, 30*time.Second, "the app to answer again after the crash", func() bool {
+		got, err := fetchApp(proxyURL, host, "/")
+		return err == nil && got.Status == http.StatusOK && got.SHA == merged
+	})
+	if got := containers(t, app); len(got) != 1 {
+		t.Fatalf("containers = %v after the recovery, want one", got)
+	}
 }
 
+// 놓친 웹훅 복구: 웹훅 없이 최신 커밋 배포를 요청하면 등록 브랜치의 마지막 커밋이 배포된다.
+// 앱 도메인을 정한 서버에서는 API가 그 도메인의 호스트를 알려 주고, 앱은 그 호스트로 응답한다.
+// 재등록도 같은 호스트를 쓰는 것은 remote의 TestRunnerSwitchAndRegisterUseAppDomain이 확인한다.
 func TestDeployLatestWithoutWebhook(t *testing.T) {
-	s := newSystem(t, systemOptions{})
+	const domain = "apps.example.test"
+	s := newSystem(t, systemOptions{appDomain: domain})
 	repo := newRepo(t)
 	repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
+	host := app + "." + domain
+	if status, body := s.api(http.MethodGet, "/apps/"+app, nil); status != http.StatusOK || body["host"] != host {
+		t.Fatalf("get app = %d %v, want 200 with host %q", status, body, host)
+	}
 
 	latest := repo.commit("push missed while the server was down")
 	repo.git("checkout", "--quiet", "-b", "other")
@@ -85,7 +115,10 @@ func TestDeployLatestWithoutWebhook(t *testing.T) {
 	if !rec.Serving || rec.Kind != "deploy_latest" || rec.CommitSHA != latest {
 		t.Fatalf("deploy latest record = %+v, want serving commit %s", rec, latest)
 	}
-	wantAnswer(t, app, latest, id)
+	got := requestAppAt(t, proxyURL, host, "/")
+	if !matchesAppAnswer(got, latest, id) {
+		t.Fatalf("app at %s answered %+v, want sha %s built by deployment %d", host, got, latest, id)
+	}
 }
 
 func splitFields(s string) []string {
@@ -174,57 +207,78 @@ func (s *sampler) waitSamples(t *testing.T, since time.Time, n int, sha string) 
 	})
 }
 
+// snapshot은 지금까지 받은 응답의 사본이다. 요청은 계속 보낸다.
+func (s *sampler) snapshot() []sample {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.samples)
+}
+
 func (s *sampler) finish() []sample {
 	s.once.Do(func() { close(s.stop) })
 	<-s.done
 	return s.samples
 }
 
-// 기준 6: 새 컨테이너가 헬스체크를 통과하기 전에는 기존 버전만 응답하고, 통과한 뒤에 새 버전이 응답한다.
-// 기본값이 아닌 포트와 헬스체크 경로를 등록한 앱으로 확인한다.
-func TestDeploySwitchesOnlyAfterHealthCheck(t *testing.T) {
-	s := newSystem(t, systemOptions{deployTimeout: heldLimit.String()})
+// 기준 6: 새 컨테이너가 헬스체크를 통과하기 전에는 기존 버전만 응답하고, 통과한 뒤에는 새 버전이 응답하며 기존 버전으로
+// 되돌아가지 않는다. 기본값이 아닌 포트와 헬스체크 경로를 등록한 앱으로 확인한다.
+// 기준 7(배포): 전환을 가로지른 짧은 요청은 모두 성공하고, 이전 대상이 받은 긴 요청은 드레인 시간 안에 끝까지 응답하며,
+// 드레인 뒤 이전 컨테이너는 종료된다.
+func TestDrainFinishesRequestsDuringDeploy(t *testing.T) {
+	s := newSystem(t, systemOptions{deployTimeout: heldLimit.String(), drainTimeout: heldLimit.String()})
 	repo := newRepo(t)
 	const port, healthPath = 9090, "/ready"
 	v1 := repo.commitApp(sampleConfig{Port: port, HealthPath: healthPath})
 	app := s.registerApp(repo, port, healthPath)
 	host := app + ".localhost"
-	s.waitStatus(app, s.push(repo, v1), "succeeded", 90*time.Second)
+	oldID := s.deployed(app, repo, v1)
 
+	// 새 버전은 시험이 허용할 때까지 헬스체크를 통과하지 못한다.
 	v2 := repo.commitApp(sampleConfig{Port: port, HealthPath: healthPath, HealthHeld: true})
-	held := startSampler(t, host, 100*time.Millisecond)
+	smp := startSampler(t, host, 50*time.Millisecond)
 	id := s.push(repo, v2)
 	eventually(t, 60*time.Second, "the new container to start", func() bool { return len(containers(t, app)) == 2 })
-	name := deploy.ContainerName(app, id)
-	sampleControl(t, name, port, "checked")
-	newContainerAt := time.Now()
-	// 헬스체크를 닫아 둔 채로 요청 20개를 받고, 마지막 요청의 응답까지 끝난 뒤에야 헬스체크를 연다.
-	// 그래서 이 구간의 응답은 모두 헬스체크를 통과하기 전의 것이다.
-	held.waitSamples(t, newContainerAt, 20, "")
-	oldAfterNewStarted := 0
-	for _, x := range held.finish() {
+	newContainer := deploy.ContainerName(app, id)
+	// 프록시가 등록한 포트와 경로로 새 컨테이너의 헬스체크를 시작했다.
+	sampleControl(t, newContainer, port, "checked")
+	checkedAt := time.Now()
+
+	// 헬스체크를 닫아 둔 채 짧은 요청 20개의 응답까지 받는다. 이 구간의 응답은 모두 헬스체크를 통과하기 전의 것이다.
+	smp.waitSamples(t, checkedAt, 20, "")
+	beforeHealthy := 0
+	for _, x := range smp.snapshot() {
 		if x.err != nil || x.status != http.StatusOK || x.sha != v1 {
 			t.Fatalf("request at %s before the health check passed: status %d, sha %q, error %v; want 200 from %s",
 				x.at.Format(time.StampMilli), x.status, x.sha, x.err, v1)
 		}
-		if x.at.After(newContainerAt) {
-			oldAfterNewStarted++
+		if x.at.After(checkedAt) {
+			beforeHealthy++
 		}
 	}
-	if oldAfterNewStarted < 20 {
-		t.Fatalf("only %d responses after the new container started; want at least 20", oldAfterNewStarted)
+	if beforeHealthy < 20 {
+		t.Fatalf("only %d responses while the new container was unhealthy; want at least 20", beforeHealthy)
 	}
 
-	// 헬스체크를 열면 기존 버전에서 새 버전으로 넘어가고, 되돌아가지 않는다.
-	smp := startSampler(t, host, 100*time.Millisecond)
-	released := time.Now()
-	sampleControl(t, name, port, "ready-now")
+	// 이전 대상이 긴 요청을 받은 뒤 새 버전의 헬스체크를 허용한다.
+	resp := holdSlowRequest(t, proxyURL, host)
+	headersAt := time.Now()
+	sampleControl(t, newContainer, port, "ready-now")
+	// 새 버전의 응답 본문까지 받은 뒤에만 이전 버전이 긴 응답을 끝낼 수 있다.
+	smp.waitSamples(t, headersAt, 1, v2)
+	sampleControl(t, deploy.ContainerName(app, oldID), port, "finish-slow")
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body["end"] != "done" || body["sha"] != v1 {
+		t.Fatalf("long request: body %v, error %v, want a complete answer from %s", body, err, v1)
+	}
 	s.waitStatus(app, id, "succeeded", 90*time.Second)
-	smp.waitSamples(t, released, 1, v2)
+	// 이전 컨테이너가 드레인 뒤 지워질 때까지 짧은 요청을 이어 간다.
+	eventually(t, 30*time.Second, "the previous container to be removed", func() bool {
+		return len(containers(t, app)) == 1
+	})
 	seenNew := false
 	for _, x := range smp.finish() {
 		if x.err != nil || x.status != http.StatusOK {
-			t.Fatalf("request at %s failed: status %d, error %v", x.at.Format(time.StampMilli), x.status, x.err)
+			t.Fatalf("short request at %s failed: status %d, error %v", x.at.Format(time.StampMilli), x.status, x.err)
 		}
 		switch x.sha {
 		case v1:
@@ -234,49 +288,9 @@ func TestDeploySwitchesOnlyAfterHealthCheck(t *testing.T) {
 		case v2:
 			seenNew = true
 		default:
-			t.Fatalf("unexpected sha %q", x.sha)
+			t.Fatalf("unexpected sha %q at %s", x.sha, x.at.Format(time.StampMilli))
 		}
 	}
-	if !seenNew {
-		t.Fatal("the new version never answered")
-	}
-}
-
-// 기준 7(배포): 전환을 가로지른 짧은 요청은 모두 성공하고, 이전 대상이 받은 긴 요청은 드레인 시간 안에 끝까지 응답하며,
-// 드레인 뒤 이전 컨테이너는 종료된다.
-func TestDrainFinishesRequestsDuringDeploy(t *testing.T) {
-	s := newSystem(t, systemOptions{deployTimeout: heldLimit.String(), drainTimeout: heldLimit.String()})
-	repo := newRepo(t)
-	v1 := repo.commitApp(sampleConfig{})
-	app := s.registerApp(repo, appPort, appHealthPath)
-	host := app + ".localhost"
-	oldID := s.deployed(app, repo, v1)
-
-	// 이전 대상이 긴 요청을 받으면 새 버전의 헬스체크를 허용한다.
-	v2 := repo.commitApp(sampleConfig{HealthHeld: true})
-	smp := startSampler(t, host, 50*time.Millisecond)
-	id := s.push(repo, v2)
-	eventually(t, 60*time.Second, "the new container to start", func() bool { return len(containers(t, app)) == 2 })
-
-	resp := holdSlowRequest(t, proxyURL, host)
-	headersAt := time.Now()
-	sampleControl(t, deploy.ContainerName(app, id), appPort, "ready-now")
-	// 새 버전의 응답 본문까지 받은 뒤에만 이전 버전이 긴 응답을 끝낼 수 있다.
-	smp.waitSamples(t, headersAt, 1, v2)
-	sampleControl(t, deploy.ContainerName(app, oldID), appPort, "finish-slow")
-	var body map[string]string
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body["end"] != "done" || body["sha"] != v1 {
-		t.Fatalf("long request: body %v, error %v, want a complete answer from %s", body, err, v1)
-	}
-	s.waitStatus(app, id, "succeeded", 90*time.Second)
-	for _, x := range smp.finish() {
-		if x.err != nil || x.status != http.StatusOK {
-			t.Fatalf("short request at %s failed: status %d, error %v", x.at.Format(time.StampMilli), x.status, x.err)
-		}
-	}
-	eventually(t, 30*time.Second, "the previous container to be removed", func() bool {
-		return len(containers(t, app)) == 1
-	})
 	if got := requestApp(t, host, "/"); got.SHA != v2 {
 		t.Fatalf("app answered %+v, want sha %s", got, v2)
 	}
@@ -352,47 +366,5 @@ func TestFailureKeepsCurrentVersion(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// 기준 15: 앱 프로세스가 비정상 종료되면 사람 손 없이 같은 버전이 다시 응답한다.
-func TestCrashedAppRestarts(t *testing.T) {
-	s := newSystem(t, systemOptions{})
-	repo := newRepo(t)
-	sha := repo.commitApp(sampleConfig{})
-	app := s.registerApp(repo, appPort, appHealthPath)
-	host := app + ".localhost"
-	s.waitStatus(app, s.push(repo, sha), "succeeded", 90*time.Second)
-	container := containers(t, app)[0]
-
-	// Docker는 10초 넘게 떠 있던 컨테이너의 재시작 간격을 처음 값으로 되돌린다.
-	time.Sleep(11 * time.Second)
-	crashAt := time.Now().Add(-time.Second)
-	if got := requestApp(t, host, "/crash"); got.Status != http.StatusOK {
-		t.Fatalf("crash request answered %d", got.Status)
-	}
-	// 앱 프로세스가 실제로 비정상 종료됐는지는 Docker의 종료 이벤트로 본다. 복구 방식(재시작·새 컨테이너)은 보지 않는다.
-	eventually(t, 10*time.Second, "the app process to exit", func() bool {
-		out := docker(t, "events", "--since", fmt.Sprint(crashAt.Unix()), "--until", fmt.Sprint(time.Now().Add(time.Second).Unix()),
-			"--filter", "type=container", "--filter", "event=die", "--filter", "container="+container,
-			"--format", "{{.Actor.Attributes.exitCode}}")
-		return slices.Contains(strings.Fields(out), "1")
-	})
-	eventually(t, 30*time.Second, "the app to answer again", func() bool {
-		req, _ := http.NewRequest(http.MethodGet, proxyURL+"/", nil)
-		req.Host = host
-		resp, err := appClient.Do(req)
-		if err != nil {
-			return false
-		}
-		defer resp.Body.Close()
-		var body struct {
-			SHA string `json:"sha"`
-		}
-		json.NewDecoder(resp.Body).Decode(&body)
-		return resp.StatusCode == http.StatusOK && body.SHA == sha
-	})
-	if got := containers(t, app); len(got) != 1 {
-		t.Fatalf("containers = %v after the recovery, want one", got)
 	}
 }

@@ -14,6 +14,7 @@ import (
 // 전환 명령을 죽여도 프록시 안의 전환은 끝까지 진행된다. CLI만 죽으면 셸이 종료 코드 137을 결과 파일에 남기고 exec는 0으로
 // 끝나므로, 0이 아닌 종료 코드가 모두 "프록시가 전환을 버렸다"는 뜻은 아니다. 셸까지 죽으면 결과 파일이 남지 않는다.
 func TestProxyFactsKilledCLILeavesResultFile(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	for _, tt := range []struct {
 		name     string
 		killAll  bool   // 셸까지 죽인다(killDeployScript). 아니면 CLI만 죽인다(killCLIScript)
@@ -57,6 +58,7 @@ func TestProxyFactsKilledCLILeavesResultFile(t *testing.T) {
 // 전환은 분리(detach)해 시작하므로 시작한 쪽의 Docker 연결이 끊겨도 끝까지 진행되고,
 // 다른 연결에서 exec를 조회할 수 있다.
 func TestProxyFactsSwitchSurvivesClosedDockerConnection(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	f := newProxyFacts(t)
 	a := f.container("aaa", sampleConfig{})
 	slow := f.container("slow", sampleConfig{HealthHeld: true})
@@ -86,6 +88,7 @@ func TestProxyFactsSwitchSurvivesClosedDockerConnection(t *testing.T) {
 
 // CLI가 없어도 프록시가 배포 제한 시간을 적용한다. 제한 시간이 지난 뒤 건강해져도 새 명령 없이는 전환되지 않는다.
 func TestProxyFactsDeployTimeoutSurvivesKilledCLI(t *testing.T) {
+	skipUnlessProxyFacts(t)
 	const timeout = 30 * time.Second
 	f := newProxyFacts(t)
 	a := f.container("aaa", sampleConfig{})

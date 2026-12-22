@@ -14,7 +14,7 @@ import (
 
 // 전환 호출은 요청을 보내기 전에 자기가 도는 프록시를 남기고, 그 값은 그때의 프록시와 같다.
 // 프록시가 재시작하면 프록시의 값이 바뀌어, 재시작 전에 돈 호출을 가려낼 수 있다.
-func TestProxyFactsCallRecordsTheProxyItRanIn(t *testing.T) {
+func TestProxyCallRecordsTheProxyItRanIn(t *testing.T) {
 	f := newProxyFactsOwnProxy(t)
 	ctx := testContext(t)
 	driver := kamalproxy.New(f.cli, f.proxy)

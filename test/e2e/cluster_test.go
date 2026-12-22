@@ -146,68 +146,55 @@ func TestTwoServersRouteCommandsByMachine(t *testing.T) {
 	check(app2, id2, secondRelay, s.relay)
 }
 
-// 기준 5: 한 앱의 배포 중에 push 세 건을 서버 두 대에 나눠 보내면, 실행이 겹치지 않고
-// 마지막 커밋만 이어서 배포되며 앞의 둘은 건너뜀으로 기록된다.
-func TestSupersedeKeepsOnlyLastPush(t *testing.T) {
-	s := newSystem(t, systemOptions{servers: 2, lease: "3s"})
-	a, b := s.servers[0].url, s.servers[1].url
-	repo := newRepo(t)
-	v1 := repo.commitApp(sampleConfig{})
-	app := s.registerApp(repo, appPort, appHealthPath)
-
-	s.hold("build")
-	id1 := s.push(repo, v1)
-	eventually(t, 30*time.Second, "the first deployment to reach its build", func() bool {
-		return s.record(app, id1).Status == "running" && s.commandCount(id1, "build") == 1
-	})
-
-	v2, v3, v4 := repo.commit("second"), repo.commit("third"), repo.commit("fourth")
-	id2 := s.pushVia(a, repo, v2)
-	id3 := s.pushVia(b, repo, v3)
-	id4 := s.pushVia(a, repo, v4)
-
-	// 임대 시간(3초)보다 오래 붙잡는다. 차례를 잡은 서버가 임대를 갱신하므로 첫 배포는 진행 중으로 남는다.
-	time.Sleep(5 * time.Second)
-	for id, want := range map[int64]string{id1: "running", id2: "skipped", id3: "skipped", id4: "queued"} {
-		if got := s.record(app, id).Status; got != want {
-			t.Fatalf("deployment %d is %s while the build is held, want %s", id, got, want)
-		}
-	}
-
-	s.release("build")
-	first := s.waitStatus(app, id1, "succeeded", 90*time.Second)
-	last := s.waitStatus(app, id4, "succeeded", 90*time.Second)
-	if first.FinishedAt == nil || last.StartedAt == nil || last.StartedAt.Before(*first.FinishedAt) {
-		t.Fatalf("the last deployment started at %v, before the first finished at %v", last.StartedAt, first.FinishedAt)
-	}
-	if got := requestApp(t, app+".localhost", "/"); got.SHA != v4 {
-		t.Fatalf("app answered %+v, want the last commit %s", got, v4)
-	}
-	for _, id := range []int64{id2, id3} {
-		if got := s.record(app, id).Status; got != "skipped" {
-			t.Fatalf("deployment %d is %s, want skipped", id, got)
-		}
-		if n := s.commandCount(id, "build"); n != 0 {
-			t.Fatalf("skipped deployment %d has %d build commands", id, n)
-		}
-	}
-}
-
-// 다시 배포 요구 5: 같은 DB를 쓰는 서버 두 대에 다시 배포와 다른 커밋의 push를 동시에 보내면 둘 다 접수되지만,
-// 어느 쪽이 먼저 잠그든 대기 기록은 하나만 남고 다른 하나는 건너뜀이 된다. 앞선 배포가 끝난 뒤 대기 기록만 실행된다.
+// 같은 DB를 쓰는 서버 두 대가 한 앱의 배포 중에 들어온 요청을 나눠 받아도 앱의 실행은 겹치지 않고 대기 기록은 하나만 남는다.
+// 기준 5: 배포 중에 push 세 건을 두 서버에 차례로 나눠 보내면 마지막 커밋만 이어서 배포되고 앞의 둘은 건너뜀으로 기록된다.
+// 차례를 잡은 서버는 임대를 갱신하므로, 임대 시간보다 오래 붙잡힌 배포도 진행 중으로 남는다.
+// 다시 배포 요구 5: 다시 배포와 다른 커밋의 push를 두 서버에 동시에 보내면 둘 다 접수되지만, 어느 쪽이 먼저 잠그든 대기
+// 기록은 하나만 남고 다른 하나는 건너뜀이 된다. 앞선 배포가 끝난 뒤 대기 기록만 실행된다.
 func TestTwoServersRedeployAndPushKeepOneQueued(t *testing.T) {
-	s := newSystem(t, systemOptions{servers: 2})
+	s := newSystem(t, systemOptions{servers: 2, lease: "3s"})
 	serverA, serverB := s.servers[0].url, s.servers[1].url
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
 	source := s.deployed(app, repo, v1)
 
+	// 차례로 온 push: 빌드를 붙잡은 배포 뒤에 두 서버로 push 세 건을 나눠 보낸다.
 	s.hold("build")
-	running := s.push(repo, repo.commit("second"))
+	holding := s.push(repo, repo.commit("second"))
+	eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(holding) })
+	pushA1, pushB, pushA2 := repo.commit("third"), repo.commit("fourth"), repo.commit("fifth")
+	early1 := s.pushVia(serverA, repo, pushA1)
+	early2 := s.pushVia(serverB, repo, pushB)
+	latest := s.pushVia(serverA, repo, pushA2)
+	// 임대 시간(3초)보다 오래 지켜보는 동안 붙잡힌 배포는 진행 중, 앞의 두 push는 건너뜀, 마지막 push만 대기로 남는다.
+	holdsFor(t, 5*time.Second, "while the build is held past the lease", func() error {
+		for id, want := range map[int64]string{holding: "running", early1: "skipped", early2: "skipped", latest: "queued"} {
+			if got := s.record(app, id).Status; got != want {
+				return fmt.Errorf("deployment %d is %s, want %s", id, got, want)
+			}
+		}
+		return nil
+	})
+	s.release("build")
+	held := s.waitStatus(app, holding, "succeeded", deployWait)
+	next := s.waitStatus(app, latest, "succeeded", deployWait)
+	if held.FinishedAt == nil || next.StartedAt == nil || next.StartedAt.Before(*held.FinishedAt) {
+		t.Fatalf("the latest push started at %v, before the held deployment finished at %v", next.StartedAt, held.FinishedAt)
+	}
+	wantAnswer(t, app, pushA2, latest)
+	for _, id := range []int64{early1, early2} {
+		if got := s.record(app, id).Status; got != "skipped" || s.commandCount(id, "build") != 0 {
+			t.Fatalf("skipped deployment %d is %s with %d build commands", id, got, s.commandCount(id, "build"))
+		}
+	}
+
+	// 동시에 온 다시 배포와 push: 빌드를 붙잡은 배포 뒤에 두 서버로 동시에 보낸다.
+	s.hold("build")
+	running := s.push(repo, repo.commit("sixth"))
 	eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(running) })
 
-	v3 := repo.commit("third")
+	v3 := repo.commit("seventh")
 	var (
 		redeployStatus int
 		redeployBody   map[string]any
@@ -257,6 +244,22 @@ func TestTwoServersRedeployAndPushKeepOneQueued(t *testing.T) {
 	}
 }
 
+// holdsFor는 d 동안 check가 계속 nil을 돌려주는지 지켜본다. 시간이 지나도 상태가 유지되는지(임대 갱신 등) 볼 때 쓰고,
+// 어떤 일이 일어나기를 기다리는 데는 쓰지 않는다.
+func holdsFor(t *testing.T, d time.Duration, what string, check func() error) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		if err := check(); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // postTo는 serverURL의 서버에 운영 토큰으로 본문 없는 POST를 보낸다. 고루틴에서 부를 수 있게 오류를 돌려준다.
 func (s *system) postTo(serverURL, path string) (int, map[string]any, error) {
 	req, err := http.NewRequest(http.MethodPost, serverURL+path, nil)
@@ -279,7 +282,7 @@ func (s *system) postTo(serverURL, path string) (int, map[string]any, error) {
 // 기준 16: Liftoff 서버를 모두 멈춰도 앱은 계속 응답한다. 다시 켜면 그 전에 대기 중이던 작업이 실행되고
 // 다음 배포도 성공한다.
 // 기준 17: 에이전트가 연결되지 않은 머신의 앱에 온 push는 사유와 함께 대기로 남고, 에이전트가 연결되면 배포된다.
-// (대기 중에는 마지막 push만 남는 것은 TestSupersedeKeepsOnlyLastPush가 확인한다.)
+// (대기 중에는 마지막 push만 남는 것은 TestTwoServersRedeployAndPushKeepOneQueued가 확인한다.)
 func TestServersDownAppKeepsServing(t *testing.T) {
 	s := newSystem(t, systemOptions{servers: 2})
 	repo := newRepo(t)
