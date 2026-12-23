@@ -1346,6 +1346,17 @@ describe('저장소 선택', () => {
       expect(screen.queryByText(WAITING)).toBeNull();
       expect(screen.queryByText(REQUESTED)).toBeNull();
     });
+
+    test('연결한 계정이 없는 채로 다시 불러오지 못해도 안내는 하나만 보인다', async () => {
+      server.installations = [];
+      open('/apps/new?setup_action=request');
+      await screen.findByRole('heading', { name: WAITING });
+      server.fail(INSTALLATIONS, 503, 'github_unavailable');
+      comeBack();
+      await screen.findByText('GitHub에 연결할 수 없습니다');
+      expect(screen.getByRole('heading', { name: WAITING })).toBeTruthy();
+      expect(screen.queryByText(REQUESTED)).toBeNull();
+    });
   });
 
   test('저장소를 보이고, 비공개는 표시하고, 저장소와 계정을 바꾸러 갈 수 있다', async () => {
@@ -3541,6 +3552,39 @@ describe('배포 요청', () => {
     await openDetail({ last_deployment: lastMonthExhausted() });
     expect(page().getByText(/^지금은 빌드 시간이 남아 있습니다\. 다시 배포하려면/)).toBeTruthy();
     expect(page().queryByText(/에 초기화됩니다|잠시 후/)).toBeNull();
+  });
+
+  test('접근이 끊긴 앱은 까닭과 다시 연결하면 배포된다는 안내를 보인다', async () => {
+    openApp({
+      access: { lost: true, reason: 'installation_suspended', reconnect_url: 'https://x' },
+    });
+    await screen.findByText('저장소 연결이 끊겨 배포가 중지되었습니다');
+    expect(
+      screen.getByText(
+        'GitHub에서 Liftoff 앱 설치가 정지되었습니다. 다시 연결하면 다음 push부터 배포합니다.',
+      ),
+    ).toBeTruthy();
+  });
+
+  test('승인이 취소된 주인의 접근이 끊긴 앱은 까닭만 알리고 다시 연결을 권하지 않는다', async () => {
+    server.me = me('revoked');
+    openApp({
+      access: { lost: true, reason: 'installation_suspended', reconnect_url: 'https://x' },
+    });
+    await screen.findByText('저장소 연결이 끊겼습니다');
+    expect(screen.getByText('GitHub에서 Liftoff 앱 설치가 정지되었습니다.')).toBeTruthy();
+    expect(screen.queryByText(/다음 push부터 배포/)).toBeNull();
+    expect(screen.queryByRole('link', { name: '다시 연결' })).toBeNull();
+  });
+
+  test('일시 중지된 앱은 관리자가 적은 이유를 줄바꿈까지 보인다', async () => {
+    openApp({
+      state: 'down',
+      serving: false,
+      takedown: { reason: '약관 위반\n신고 3건', at: '2026-12-19T01:00:00Z' },
+    });
+    await screen.findByText('관리자가 이 앱을 일시 중지했습니다');
+    expect(screen.getByText(/약관 위반/).textContent).toBe('약관 위반\n신고 3건');
   });
 
   test('빌드 시간을 다 써도 접근이 끊긴 앱에는 목록처럼 다시 연결을 권한다', async () => {

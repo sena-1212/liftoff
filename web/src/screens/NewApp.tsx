@@ -95,8 +95,8 @@ function Source({ me }: { me: Me }) {
   // 빌드할 시간이 없으면 만들 수 없으므로, 저장소를 고르게 하지 않는다.
   const cannotBuild = usage !== undefined && isExhausted(usage);
   // 연결한 계정이 없으면 목록 자리의 안내가 대신하고, 불러오는 동안에는 아직 정하지 않는다.
-  const showsRequest =
-    isAwaiting && (cannotBuild || needsReconnect || !!installationsError || !!account);
+  const hasNoList = installationsError !== null && !installations.data;
+  const showsRequest = isAwaiting && (cannotBuild || needsReconnect || hasNoList || !!account);
 
   return (
     <AppFrame me={me} title="저장소 가져오기">
