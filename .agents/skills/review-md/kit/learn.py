@@ -1,8 +1,8 @@
-"""Build and condense REVIEW.md, write the PR history file, and check the reviewer against saved cases.
+"""Build and condense REVIEW.md, write the incident file, and check the reviewer against saved cases.
 
 REVIEW.md holds only what steers a review (severity, what not to report, rules, checks): that is all
-the review agent reads. PR history, risky paths and incidents go to .github/pr-review/history.md, which
-the risk score reads.
+the review agent reads. Incidents and reverts go to .github/pr-review/history.md, which the risk score
+reads.
 
 Python 3.11+, standard library only. Run next to review.py.
 The REVIEW.md layout follows pr-review-lite (MIT, github.com/jha0313/skills_repo).
@@ -177,10 +177,8 @@ def review_text(previous=""):
     ]) + "\n"
 
 
-def history_text(prs, source, incidents=(), reverts=(), config=None):
-    """history.md: risky paths, recent PRs and incidents. The risk score reads the risky paths."""
-    scored = [(kit.score(pr["files"], config), pr) for pr in prs]
-    scored.sort(key=lambda item: (-item[0]["score"], item[1]["number"]))
+def history_text(incidents, reverts, days):
+    """history.md: the paths that had an incident or a revert, which the risk score reads, and what happened."""
     hurt = {}
     for record in incidents:
         for path in record["paths"]:
@@ -188,48 +186,25 @@ def history_text(prs, source, incidents=(), reverts=(), config=None):
     for revert in reverts:
         for path in revert["paths"]:
             hurt.setdefault(path, []).append(f"revert {revert['reverted'][:7]} {revert.get('date', '')}".strip())
-    risky = {}
-    for risk, pr in scored:
-        if risk["grade"] != "low":
-            signal = kit.SIGNALS[kit.RISK_SIGNALS[risk["grade"]]].split()[0]
-            for file in pr["files"]:
-                entry = risky.setdefault(file["filename"], [risk["score"], signal, []])
-                entry[2].append(f"#{pr['number']}")
-    risky_lines = [f"- `{path}` · {', '.join(dict.fromkeys(refs))}" for path, refs in sorted(hurt.items())
-                   if "`" not in path]
-    risky_lines += [f"- `{path}` · {signal} {points} · {', '.join(numbers)}"
-                    for path, (points, signal, numbers) in risky.items()
-                    if path not in hurt and "`" not in path]
-    rows = []
-    for risk, pr in scored:
-        signal = kit.SIGNALS[kit.RISK_SIGNALS[risk["grade"]]].split()[0]
-        description = next((line for line in (pr.get("body") or "").splitlines() if line.strip()), "")
-        paths = ", ".join(kit.safe_md(file["filename"]) for file in pr["files"]) or "—"
-        rows.append(f"| #{pr['number']} {kit.safe_md(pr['title'])} | {pr['state']} | {signal} {risk['score']} "
-                    f"| {paths} | {kit.safe_md(description or pr['title'])} |")
-    trouble = [f"| {kit.safe_md(str(r.get('date', '')))} | {kit.safe_md(str(r.get('symptom', '')))} "
-               f"| {kit.safe_md(str(r.get('action', '')))} | {kit.safe_md(str(r.get('missed_by', '')))} |"
-               for r in incidents]
-    trouble += [f"| {r.get('date', '—')} | {kit.safe_md(r['subject'])} | revert | — |" for r in reverts]
-    lines = [
-        "# PR 이력 / PR history", "",
+    risky = [f"- `{path}` · {', '.join(dict.fromkeys(refs))}" for path, refs in sorted(hurt.items())
+             if "`" not in path]
+    rows = [f"| {kit.safe_md(str(r.get('date', '')))} | {kit.safe_md(str(r.get('symptom', '')))} "
+            f"| {kit.safe_md(str(r.get('action', '')))} | {kit.safe_md(str(r.get('missed_by', '')))} |"
+            for r in incidents]
+    rows += [f"| {r.get('date', '—')} | {kit.safe_md(r['subject'])} | revert | — |" for r in reverts]
+    return "\n".join([
+        "# 장애·revert 기록 / Incidents and reverts", "",
         "스크립트가 만드는 파일이에요. 손으로 고치지 않아요. 리뷰 에이전트는 이 파일을 읽지 않고, "
         "위험 점수 계산이 위험 경로 칸을 읽어요.",
         "Generated. The review agent does not read this file; the risk score reads the risky paths.", "",
         RISKY, "",
-        "장애나 revert가 있었던 경로는 그 날짜부터 정해진 기간 동안 HIGH로 봐요. / "
-        "Paths with an incident or revert score HIGH for a set period after its date.", "",
-        *(risky_lines or ["- 최근 PR에 MEDIUM 이상 경로 없음 / None"]),
+        "그 날짜부터 정해진 기간 동안 HIGH로 봐요. / HIGH for a set period after the date.", "",
+        *(risky or ["- 없음 / None"]),
         "", HISTORY, "",
-        "| PR | 상태 / State | 위험 / Risk | 바뀐 곳 / Files | 의도 / Intent |",
-        "| --- | --- | --- | --- | --- |", *rows,
-    ]
-    if trouble:
-        lines += ["", "| 날짜 / Date | 증상 / Symptom | 조치 / Action | 잡았어야 할 단계 / Missed by |",
-                  "| --- | --- | --- | --- |", *trouble]
-    lines += ["", "## 근거 / Source", "",
-              f"PR {len(prs)}건, 장애 기록 {len(incidents)}건, revert {len(reverts)}건 · {source}"]
-    return "\n".join(lines) + "\n"
+        "| 날짜 / Date | 증상 / Symptom | 조치 / Action | 잡았어야 할 단계 / Missed by |",
+        "| --- | --- | --- | --- |", *rows, "",
+        f"최근 {days}일 / Last {days} days",
+    ]) + "\n"
 
 
 def read_recent(repo, days):
@@ -423,16 +398,14 @@ def revert_ratio(repo_dir, days):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    build = actions.add_parser("build", help="write REVIEW.md (how to review) and history.md (PRs, reverts, incidents)")
-    inputs = build.add_mutually_exclusive_group(required=True)
-    inputs.add_argument("--repo", help="GitHub owner/repo; read-only")
-    inputs.add_argument("--local-json", nargs="+", type=Path, help="saved PR snapshots")
-    build.add_argument("--days", type=int, default=30)
-    build.add_argument("--git", type=Path, help="local checkout to read revert commits from")
-    build.add_argument("--incidents", type=Path, help="incidents.jsonl written by post-deploy-watch")
+    build = actions.add_parser("build", help="write REVIEW.md (how to review), and history.md when there were "
+                                                "incidents or reverts")
+    build.add_argument("--git", type=Path, required=True, help="local checkout with its history, to read reverts from")
+    build.add_argument("--incidents", type=Path, help="incidents.jsonl written by post-deploy-watch "
+                       "(default: .github/pr-review/incidents.jsonl in --git)")
     build.add_argument("--incident-days", type=int,
                        help="how far back reverts and incidents are read (default: incident_days in "
-                            ".github/pr-review/config.json next to --out, else 90)")
+                            ".github/pr-review/config.json next to --out)")
     build.add_argument("--force", action="store_true",
                        help="rebuild even when it drops hand-written sections of the existing REVIEW.md")
     build.add_argument("--out", type=Path, default=Path("REVIEW.md"))
@@ -464,14 +437,10 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "build":
-            if args.days < 0:
-                parser.error("--days must be nonnegative")
-            if args.local_json:
-                prs = [json.loads(path.read_text(encoding="utf-8")) for path in args.local_json]
-                source = "로컬 스냅숏 / local snapshots"
-            else:
-                prs = read_recent(args.repo, args.days)
-                source = f"`{args.repo}` 열린 PR 전체와 최근 {args.days}일 안에 업데이트된 닫힌 PR"
+            if args.incidents and not args.incidents.is_file():
+                parser.error(f"--incidents: {args.incidents} was not found")
+            if kit.git(args.git, "rev-parse", "--is-shallow-repository").strip() == b"true":
+                sys.exit("This clone is shallow, so older reverts would be missed. Run git fetch --unshallow first.")
             previous = args.out.read_text(encoding="utf-8") if args.out.is_file() else ""
             if previous.strip() and section_body(previous, RULES) is None and not args.force:
                 sys.exit(f"{args.out} has no '## 규칙 / Rules' section, so its content would be replaced by an "
@@ -484,15 +453,21 @@ def main():
                 settings = args.out.resolve().parent / ".github/pr-review/config.json"
                 args.incident_days = (kit.load_config(settings)["incident_days"] if settings.is_file()
                                       else kit.DEFAULTS["incident_days"])
+            incidents = read_incidents(args.incidents or args.git / ".github/pr-review/incidents.jsonl", args.incident_days)
+            reverts = read_reverts(args.git, args.incident_days)
             content = review_text(previous)
             args.out.write_text(content, encoding="utf-8")
             history = args.history or args.out.resolve().parent / kit.HISTORY_PATH
-            history.parent.mkdir(parents=True, exist_ok=True)
-            history.write_text(history_text(prs, source, read_incidents(args.incidents, args.incident_days),
-                                            read_reverts(args.git, args.incident_days)), encoding="utf-8")
             size = len(content.encode())
             print(f"WRITE {args.out} · {size} bytes / {kit.MAX_RULES_BYTES} · rules {len(parse_rules(content))}")
-            print(f"WRITE {history}")
+            if incidents or reverts:
+                history.parent.mkdir(parents=True, exist_ok=True)
+                history.write_text(history_text(incidents, reverts, args.incident_days), encoding="utf-8")
+                print(f"WRITE {history} · incidents {len(incidents)} · reverts {len(reverts)}")
+            else:
+                removed = history.is_file()
+                history.unlink(missing_ok=True)
+                print(f"{'REMOVE' if removed else 'SKIP'} {history} · no incident or revert in {args.incident_days} days")
             if size > kit.MAX_RULES_BYTES:
                 print("REVIEW.md가 20 KB를 넘어요. 리뷰 에이전트는 앞 20 KB만 읽어요. condense로 줄일 곳을 찾으세요.")
         elif args.action == "feedback":

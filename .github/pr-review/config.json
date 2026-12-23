@@ -9,7 +9,7 @@
     ".github/scripts/**"
   ],
   "max_rounds": 3,
-  "incident_days": 90,
+  "incident_days": 30,
   "split_lines": 500,
   "split_files": 10,
   "max_model_kb": 400,

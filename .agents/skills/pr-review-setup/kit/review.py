@@ -52,7 +52,7 @@ DEFAULTS = {
     "skip_labels": [],        # PRs carrying one of these labels are skipped the same way
     "skip_title_keywords": [],  # and PRs whose title contains one of these words
     "max_rounds": 3,          # model review rounds per PR before a person is asked
-    "incident_days": 90,      # how long a path with an incident or revert stays HIGH
+    "incident_days": 30,      # how long a path with an incident or revert stays HIGH
     "split_lines": 200,
     "split_files": 10,
     "max_model_kb": 100,      # largest model input (kB); a bigger PR gets no model review and goes to a person
@@ -109,7 +109,7 @@ SENSITIVE_FILES = (
     "*.tf", "*.tfvars", "*.hcl",
 )
 SENSITIVE_FOLDERS = (".circleci/", ".github/actions/")
-HISTORY_PATH = ".github/pr-review/history.md"  # written by learn.py; REVIEW.md holds no history
+HISTORY_PATH = ".github/pr-review/history.md"  # incidents and reverts, written by learn.py; missing when there are none
 RISKY_HEADING = "## 위험 경로 / Risky paths"
 INCIDENT_WORDS = ("장애", "incident", "revert", "rollback", "롤백")
 
@@ -155,6 +155,8 @@ def load_config(source):
     for key in ("max_model_kb", "max_output_tokens", "model_timeout_sec"):
         if type(config[key]) is not int or config[key] < 1:
             raise ValueError(f"{key} must be a whole number, 1 or more.")
+    if type(config["incident_days"]) is not int or config["incident_days"] < 0:
+        raise ValueError("incident_days must be a whole number of days, 0 or more.")
     return config
 
 
@@ -180,7 +182,7 @@ def glob_regex(pattern):
     return re.compile("".join(out) + r"\Z", re.IGNORECASE)
 
 
-def incident_paths(history, days=90, today=None):
+def incident_paths(history, days=DEFAULTS["incident_days"], today=None):
     """Paths in history.md's risky-paths section marked with an incident or revert in the last `days`.
 
     A mark carries its date (YYYY-MM-DD). Marks older than the window no longer raise the grade.

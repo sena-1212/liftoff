@@ -1,6 +1,6 @@
 ---
 name: review-md
-description: "저장소의 리뷰 규칙 파일 REVIEW.md(심각도 기준, 보고하지 않을 것, 규칙, 검사)를 만들고, 머지된 PR·revert·장애 기록·사람 리뷰 코멘트로 갱신하고, 20 KB 안으로 응축한다. PR 이력 파일과 리뷰어 평가 세트도 다룬다. 'REVIEW.md 만들어', '리뷰 규칙 갱신', '리뷰 규칙 정리'에 쓴다."
+description: "저장소의 리뷰 규칙 파일 REVIEW.md(심각도 기준, 보고하지 않을 것, 규칙, 검사)를 만들고, 머지된 PR·revert·장애 기록·사람 리뷰 코멘트로 갱신하고, 20 KB 안으로 응축한다. 장애·revert 기록 파일과 리뷰어 평가 세트도 다룬다. 'REVIEW.md 만들어', '리뷰 규칙 갱신', '리뷰 규칙 정리'에 쓴다."
 license: MIT
 compatibility: "Python 3.11+, git. PR 이력과 코멘트를 읽을 때는 로그인된 gh."
 ---
@@ -18,12 +18,13 @@ compatibility: "Python 3.11+, git. PR 이력과 코멘트를 읽을 때는 로�
 
 **1. 만들거나 다시 만든다.**
 ```bash
-python3 -I <skill>/kit/learn.py build --repo OWNER/REPO --days 30 --git REPO_DIR \
-  --incidents REPO_DIR/.github/pr-review/incidents.jsonl --out REPO_DIR/REVIEW.md
+python3 -I <skill>/kit/learn.py build --git REPO_DIR --out REPO_DIR/REVIEW.md
 ```
-파일 두 개를 쓴다. `REVIEW.md`에는 **심각도**, **보고하지 않을 것**, **규칙**, **검사** 네 칸만 있고, 다시 실행해도 손으로 쓴 내용이 그대로 남는다. `.github/pr-review/history.md`에는 **위험 경로**와 **있었던 일**(PR, revert, 장애)이 들어간다. 리뷰 에이전트는 이력 파일을 읽지 않고 위험 점수 계산만 읽는다. 장애나 revert가 있었던 경로는 그 날짜부터 90일 동안 HIGH다(`config.json`의 `incident_days`).
+- `REVIEW.md`: **심각도**, **보고하지 않을 것**, **규칙**, **검사** 네 칸만 있다. 다시 실행해도 손으로 쓴 내용이 그대로 남는다.
+- `.github/pr-review/history.md`: 최근에 장애나 revert가 있었던 경로와 그 사건. 기록이 없으면 만들지 않고, 예전 파일이 있으면 지운다. 리뷰 에이전트는 읽지 않고 위험 점수 계산만 읽는다. 적힌 경로는 그 날짜부터 30일 동안 HIGH다(`config.json`의 `incident_days`로 바꾼다).
+
 기존 REVIEW.md에 `## 규칙 / Rules` 칸이 없거나 네 칸에 들지 않는 손으로 쓴 칸이 있으면 멈춘다. 내용을 옮긴 뒤 다시 돌리고, 버려도 되면 `--force`를 붙인다.
-완료: `WRITE` 줄 두 개와 REVIEW.md 바이트 수.
+완료: REVIEW.md 바이트 수와, `history.md`를 썼는지(`WRITE`) 만들지 않았는지(`SKIP`, `REMOVE`).
 
 **2. 네 칸을 채운다.** 저장소의 CI 설정, 테스트, 민감한 코드를 읽고 적는다.
 - 심각도: 이 저장소에서 무엇이 실패인지 한두 줄로 적는다(예: "다른 사용자의 데이터가 보이면 blocking"). 아무리 커도 minor인 것도 적는다. "심각한 것만 보고하라"처럼 찾는 것 자체를 줄이는 말은 쓰지 않는다. 리뷰어가 그대로 따라 진짜 문제까지 빠뜨린다.
@@ -88,7 +89,7 @@ revert 비율이 기준선의 3배를 넘으면 종료 코드 3과 함께 자동
 
 - 규칙을 근거 없이 쓰지 않는다. 일반적인 코딩 조언을 규칙으로 넣지 않는다.
 - 네 칸을 스크립트로 덮어쓰지 않는다. `build`는 네 칸을 보존한다.
-- REVIEW.md에 PR 이력, 날짜가 붙은 사건 기록, 표를 넣지 않는다. 과거 문제는 규칙 문장으로 바꿔 적고 사건 자체는 이력 파일에 둔다.
+- REVIEW.md에 PR 이력, 날짜가 붙은 사건 기록, 표를 넣지 않는다. 과거 문제는 규칙 문장으로 바꿔 적고 사건 자체는 `history.md`에 둔다.
 - `history.md`를 손으로 고치지 않는다. `build`가 다시 만든다.
 - 기본 브랜치의 REVIEW.md를 PR 없이 바로 바꾸지 않는다.
 - 삭제 후보를 묻지 않고 한꺼번에 지우지 않는다. 지울 규칙과 이유를 먼저 보인다.

@@ -16,7 +16,7 @@
 | `skip_labels` | `[]` | 이 라벨이 붙은 PR은 건너뛴다 |
 | `skip_title_keywords` | `[]` | 제목에 이 단어가 있는 PR은 건너뛴다 |
 | `max_rounds` | `3` | PR 하나에 모델 리뷰를 몇 번까지 하고 사람에게 넘길지 |
-| `incident_days` | `90` | 장애나 revert가 있었던 경로를 HIGH로 두는 기간(일) |
+| `incident_days` | `30` | 장애나 revert가 있었던 경로를 HIGH로 두는 기간(일). 배포가 드물거나 장애의 피해가 큰 저장소는 늘린다 |
 | `split_lines` | `200` | 이 줄 수를 넘으면 PR을 나눌 수 있는지 묻는다 |
 | `split_files` | `10` | 이 파일 수를 넘으면 PR을 나눌 수 있는지 묻는다 |
 | `max_model_kb` | `100` | 모델에 주는 입력 한도(KB). 넘는 PR은 모델 리뷰 없이 사람에게 간다. 올리면 그만큼 큰 PR도 자동 머지 대상이 된다 |

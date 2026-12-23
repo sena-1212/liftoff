@@ -55,7 +55,7 @@ def config_bytes(args, existing=None):
     """config.json for a new install, or with --update the existing one with only the given options changed."""
     config = {"auto_merge": "off", "provider": "auto", "model": "", "openai_model": "", "anthropic_model": "",
               "language": "Korean", "sensitive_paths": [],
-              "max_rounds": 3, "incident_days": 90, "split_lines": 200, "split_files": 10,
+              "max_rounds": 3, "incident_days": 30, "split_lines": 200, "split_files": 10,
               "max_model_kb": 100, "max_output_tokens": 16000, "model_timeout_sec": 180,
               "verify_blocking": True}
     if existing:
