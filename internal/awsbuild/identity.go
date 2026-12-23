@@ -98,16 +98,20 @@ func proofQuery(proof string) (string, error) {
 	if err != nil {
 		return "", malformed
 	}
+	// 이름의 대소문자만 다른 값도 중복이다. 서버가 본 값과 STS가 쓰는 값이 갈리지 않게 한다(aws-iam-authenticator의 CVE-2022-2385).
+	seen := map[string]bool{}
 	for name, values := range query {
-		switch strings.ToLower(name) {
+		name = strings.ToLower(name)
+		switch name {
 		case "action", "version", "x-amz-algorithm", "x-amz-credential", "x-amz-date", "x-amz-expires", "x-amz-security-token",
 			"x-amz-signature", "x-amz-signedheaders":
 		default:
 			return "", errors.New("unexpected parameter")
 		}
-		if len(values) != 1 {
+		if len(values) != 1 || seen[name] {
 			return "", errors.New("repeated parameter")
 		}
+		seen[name] = true
 	}
 	signed := strings.Split(query.Get("X-Amz-SignedHeaders"), ";")
 	if query.Get("Action") != "GetCallerIdentity" || !slices.Contains(signed, proofHeader) {

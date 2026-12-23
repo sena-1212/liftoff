@@ -105,16 +105,18 @@ func TestVerifyBuildRejectsOtherRequests(t *testing.T) {
 	b.stsURL = sts.URL + "/"
 	const host = "https://sts.ap-northeast-2.amazonaws.com/?"
 	for name, proof := range map[string]string{
-		"empty":             "",
-		"not a proof":       "build-token",
-		"not base64":        "k8s-aws-v1.***",
-		"not a URL":         signedURL("://"),
-		"no query":          signedURL("https://sts.ap-northeast-2.amazonaws.com/"),
-		"another action":    signedURL(host + strings.Replace(proofValues, "GetCallerIdentity", "GetSessionToken", 1)),
-		"repeated action":   signedURL(host + proofValues + "&Action=AssumeRole"),
-		"unknown parameter": signedURL(host + proofValues + "&RoleArn=x"),
-		"no server header":  signedURL(host + strings.Replace(proofValues, "%3Bx-k8s-aws-id", "", 1)),
-		"too long":          signedURL(host + proofValues + "&X-Amz-Extra=" + strings.Repeat("x", maxProof)),
+		"empty":                            "",
+		"not a proof":                      "build-token",
+		"not base64":                       "k8s-aws-v1.***",
+		"not a URL":                        signedURL("://"),
+		"no query":                         signedURL("https://sts.ap-northeast-2.amazonaws.com/"),
+		"another action":                   signedURL(host + strings.Replace(proofValues, "GetCallerIdentity", "GetSessionToken", 1)),
+		"repeated action":                  signedURL(host + proofValues + "&Action=AssumeRole"),
+		"repeated action in another case":  signedURL(host + proofValues + "&action=AssumeRole"),
+		"repeated headers in another case": signedURL(host + proofValues + "&x-amz-signedheaders=host"),
+		"unknown parameter":                signedURL(host + proofValues + "&RoleArn=x"),
+		"no server header":                 signedURL(host + strings.Replace(proofValues, "%3Bx-k8s-aws-id", "", 1)),
+		"too long":                         signedURL(host + proofValues + "&X-Amz-Extra=" + strings.Repeat("x", maxProof)),
 	} {
 		if id, err := b.VerifyBuild(t.Context(), proof); id != "" || !errors.Is(err, deploy.ErrBuildIdentity) {
 			t.Errorf("%s: VerifyBuild = %q, %v", name, id, err)
