@@ -16,6 +16,8 @@ export interface Listing<P extends ListPage<unknown>> {
   pages: (P | undefined)[];
 }
 
+/** 읽은 GitHub 목록은 이 시간 안에는 새로 읽지 않는다. 미리 읽기와 화면이 같은 값을 쓴다. */
+export const GITHUB_FRESH_MS = 30_000;
 /** 함께 읽는 쪽의 수. 차례로 읽으면 큰 조직의 목록이 너무 오래 걸린다. */
 const AT_ONCE = 5;
 /** 읽는 중에 개수가 바뀌어 처음부터 다시 읽는 횟수. 계속 바뀌는 목록에서 끝없이 요청하지 않게 한다. */
@@ -45,15 +47,19 @@ function toListing<T extends string | { id: number }, P extends ListPage<T>>(
 
 /**
  * 목록을 끝까지 읽는다. 처음 읽는 동안에는 읽은 것까지 바로 보이고, 실패해도 남겨 다음에 이어 읽는다.
- * 다 읽은 목록을 다시 읽을 때는 끝난 뒤에 한 번에 바꾼다.
+ * 처음부터 다시 읽을 때는 끝난 뒤에 한 번에 바꾼다.
  */
 export async function readListing<T extends string | { id: number }, P extends ListPage<T>>(
   { client, queryKey, signal }: Pick<QueryFunctionContext, 'client' | 'queryKey' | 'signal'>,
   read: (page: number, signal: AbortSignal) => Promise<P>,
 ): Promise<Listing<P>> {
-  const previous = client.getQueryData<Listing<P>>(queryKey);
-  let pages = previous && !previous.isComplete ? [...previous.pages] : [];
-  let isShown = !previous?.isComplete;
+  const state = client.getQueryState<Listing<P>>(queryKey);
+  const previous = state?.data;
+  // 실패한 뒤에는 이어 읽는다. 읽다가 떠난 지 오래됐으면 그사이 바뀌었을 수 있어 처음부터 읽는다.
+  const canResume =
+    state?.status === 'error' || Date.now() - (state?.dataUpdatedAt ?? 0) < GITHUB_FRESH_MS;
+  let pages = previous && !previous.isComplete && canResume ? [...previous.pages] : [];
+  let isShown = !previous || pages.length > 0;
 
   for (let restarts = 0; ; restarts += 1) {
     const reading = new Set<number>();

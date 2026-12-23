@@ -19,7 +19,7 @@ import {
   logout,
   type Me,
 } from './api';
-import { readListing } from './listing';
+import { GITHUB_FRESH_MS, readListing } from './listing';
 
 export const meQuery = queryOptions({
   queryKey: ['me'],
@@ -72,9 +72,6 @@ export const appsQuery = queryOptions({
   refetchOnWindowFocus: isNotWaiting,
   refetchOnReconnect: isNotWaiting,
 });
-
-/** 읽은 GitHub 목록은 이 시간 안에는 새로 읽지 않는다. 미리 읽기와 화면이 같은 값을 쓴다. */
-export const GITHUB_FRESH_MS = 30_000;
 
 // 창으로 돌아오면 GitHub에서 권한을 바꾸고 온 것일 수 있어 신선해도 다시 읽는다. 실패한 뒤에는 누를 때만 읽는다.
 const refetchUnlessFailed = (query: Pick<Query, 'state'>) =>

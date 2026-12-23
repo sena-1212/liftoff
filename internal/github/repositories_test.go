@@ -254,7 +254,6 @@ func TestPagesWithoutLast(t *testing.T) {
 	}
 }
 
-// 저장소는 대소문자를 가리지 않는 이름순이다.
 // 쪽 하나는 그 쪽만 GitHub의 순서로 읽고, 전체 개수와 마지막 쪽 번호를 함께 준다. 열 번째 뒤의 쪽도 같다.
 func TestReadOnePage(t *testing.T) {
 	const total = 1201
@@ -290,6 +289,7 @@ func TestReadOnePage(t *testing.T) {
 	}
 }
 
+// 저장소는 대소문자를 가리지 않는 이름순이다.
 func TestRepositories(t *testing.T) {
 	login, _ := listServer(t, "/user/installations/7/repositories", 1, func(int, int) string {
 		return `{"total_count":3,"repositories":[

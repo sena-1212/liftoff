@@ -1,7 +1,8 @@
 import { type QueryClient, type QueryKey, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import type { Installation } from './api';
-import { GITHUB_FRESH_MS, installationsQuery, repositoriesQuery } from './queries';
+import { GITHUB_FRESH_MS } from './listing';
+import { installationsQuery, repositoriesQuery } from './queries';
 
 // 가져오기 화면이 처음 보일 GitHub 계정. 첫 화면도 미리 읽을 때 쓰므로, 따로 받는 가져오기 화면 코드와 나눠 둔다.
 

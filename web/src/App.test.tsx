@@ -1630,6 +1630,29 @@ describe('저장소 선택', () => {
       await waitFor(async () => expect((await branch()).textContent).toContain('branch-1499'));
     });
 
+    test('읽다가 떠난 지 30초가 지난 브랜치 목록은 처음부터 다시 읽는다', async () => {
+      let now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      server.repositories[1] = {
+        repositories: [repository(11, 'haneul-dev/blog'), repository(12, 'haneul-dev/my-app')],
+      };
+      const names = Array.from({ length: 150 }, (_, i) => `branch-${i + 1}`);
+      server.branches['haneul-dev/my-app'] = { branches: ['main', ...names] };
+      const second = BRANCHES.replace('page=1', 'page=2');
+      server.override.set(second, () => new Promise(() => undefined));
+      open('/apps/new');
+      await pick('my-app');
+      await waitFor(() => expect(count(second)).toBe(1));
+      await pick('blog');
+      server.override.clear();
+      server.branches['haneul-dev/my-app'] = { branches: ['a-new', 'main', ...names] };
+      now += 31_000;
+      await pick('my-app');
+      await waitFor(() => expect([count(BRANCHES), count(second)]).toEqual([2, 2]));
+      fireEvent.click(await branch());
+      await screen.findByRole('option', { name: 'a-new' });
+    });
+
     test('1,001번째 계정의 저장소도 고를 수 있다', async () => {
       server.installations = [
         ...Array.from({ length: 1000 }, (_, i) => installation(i + 100, `org-${i + 1}`)),
