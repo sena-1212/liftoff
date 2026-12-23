@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 import css from './EntryPage.module.css';
 
 interface EntryPageProps {
-  /** 제목 위의 `Tile`들. 여럿이면 선으로 잇는다. */
   mark: ReactNode;
   title: string;
   body: string;
@@ -10,7 +9,7 @@ interface EntryPageProps {
   children: ReactNode;
 }
 
-/** 앱 틀 밖의 화면(로그인, 전체 오류). 가운데 상자 하나로 둔다. */
+/** 앱 틀 밖의 화면(로그인, 전체 오류). */
 export function EntryPage({ mark, title, body, footer, children }: EntryPageProps) {
   return (
     <main className={css.page}>

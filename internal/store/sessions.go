@@ -6,15 +6,14 @@ import (
 )
 
 const (
-	// SessionLifetime은 로그인한 뒤 세션이 끝나는 시간이다. 계속 써도 늘어나지 않는다.
-	SessionLifetime = 30 * 24 * time.Hour
-	// sessionIdleTimeout은 쓰지 않은 세션이 끝나는 시간이다.
+	// SessionLifetime은 로그인한 뒤 세션이 끝나는 시간이다. 계속 써도 늘지 않는다.
+	SessionLifetime    = 30 * 24 * time.Hour
 	sessionIdleTimeout = 7 * 24 * time.Hour
-	// sessionTouchInterval은 마지막 사용 시각을 갱신하는 간격이다. 요청마다 DB에 쓰지 않게 한다.
+	// 요청마다 DB에 쓰지 않게 마지막 사용 시각은 이 간격으로만 갱신한다.
 	sessionTouchInterval = time.Hour
 )
 
-// CreateSession은 사용자의 새 세션을 만들고 세션 값을 돌려준다. DB에는 해시만 남으므로 값은 이때만 볼 수 있다.
+// CreateSession은 새 세션을 만들고 세션 값을 돌려준다. DB에는 해시만 남는다.
 func (s *Store) CreateSession(ctx context.Context, userID int64) (string, error) {
 	token, err := newToken()
 	if err != nil {
@@ -27,8 +26,7 @@ func (s *Store) CreateSession(ctx context.Context, userID int64) (string, error)
 	return token, nil
 }
 
-// UserBySession은 세션 값에 맞는 사용자를 돌려준다. 세션이 없거나 끝났으면 ErrNotFound다.
-// 서버마다 시계가 달라도 같게 판단하도록 만료는 DB 시각으로 검사한다.
+// UserBySession은 세션 값에 맞는 사용자다. 세션이 없거나 끝났으면 ErrNotFound다. 만료는 DB 시각으로 본다.
 func (s *Store) UserBySession(ctx context.Context, token string) (User, error) {
 	hash := HashToken(token)
 	var touch bool
@@ -60,7 +58,7 @@ func (s *Store) DeleteSession(ctx context.Context, token string) error {
 	return err
 }
 
-// PruneSessions는 끝난 세션을 지우고 지운 수를 돌려준다. 서버 여러 대가 동시에 불러도 된다.
+// PruneSessions는 끝난 세션을 지우고 지운 수를 돌려준다.
 func (s *Store) PruneSessions(ctx context.Context) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `
 		DELETE FROM sessions

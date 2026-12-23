@@ -11,7 +11,6 @@ import (
 	"github.com/sena-1212/liftoff/internal/webhook"
 )
 
-// App은 등록된 앱이다.
 type App struct {
 	ID                  int64
 	Name                string
@@ -22,35 +21,32 @@ type App struct {
 	Port                int
 	ServingDeploymentID *int64
 	ProxyMismatch       bool
-	// AutoDeployPaused가 true면 push를 받아도 배포하지 않고 건너뜀으로 기록한다.
+	// AutoDeployPaused면 push를 배포하지 않고 건너뜀으로 적는다.
 	AutoDeployPaused bool
-	// DeployTimeoutSeconds와 StopTimeoutSeconds는 앱마다 정한 헬스체크 대기와 이전 컨테이너 종료 대기(초)다.
-	// 0이면 정하지 않은 것이라 에이전트의 설정을 따른다.
+	// 헬스체크 대기와 종료 대기(초). 0이면 에이전트의 설정을 따른다.
 	DeployTimeoutSeconds int
 	StopTimeoutSeconds   int
 	CreatedAt            time.Time
-	// Container는 주기 점검이 마지막으로 본 서비스 중인 컨테이너의 상태다. 본 적이 없으면 nil이다.
+	// Container는 점검이 마지막으로 본 컨테이너의 상태다. 본 적이 없으면 nil이다.
 	Container *ContainerCheck
 }
 
-// ContainerCheck는 주기 점검이 본 컨테이너 상태다.
 type ContainerCheck struct {
 	Name      string
 	State     string
 	CheckedAt time.Time
-	// RestartAt은 마지막으로 restart 명령의 실행을 허락한 시각이다. 허락한 적이 없으면 nil이다.
+	// RestartAt은 마지막으로 restart를 허락한 시각이다. 없으면 nil이다.
 	RestartAt *time.Time
 }
 
-// NewApp은 앱 등록에 필요한 값이다. 형식 검증은 호출하는 쪽에서 끝낸다.
+// NewApp은 앱 등록에 필요한 값이다. 형식은 호출하는 쪽에서 검증한다.
 type NewApp struct {
-	Name       string
-	RepoURL    string
-	RepoKey    string
-	Branch     string
-	HealthPath string
-	Port       int
-	// DeployTimeoutSeconds와 StopTimeoutSeconds는 0이면 정하지 않는다.
+	Name                 string
+	RepoURL              string
+	RepoKey              string
+	Branch               string
+	HealthPath           string
+	Port                 int
 	DeployTimeoutSeconds int
 	StopTimeoutSeconds   int
 }
@@ -88,27 +84,22 @@ func scanApp(row pgx.Row) (App, error) {
 	return a, err
 }
 
-// AppNameReservation은 삭제가 끝난 앱의 이름을 같은 주인만 다시 쓸 수 있는 기간이다(spec의 제품 결정).
+// AppNameReservation은 삭제한 앱의 이름을 같은 주인만 다시 쓸 수 있는 기간이다.
 const AppNameReservation = 7 * 24 * time.Hour
 
-// SQLAppDeployable은 앱 a가 배포를 받을 수 있는지다: 관리자가 일시 중지하지 않았고 주인이 삭제를 요청하지 않았다.
-// push 접수(CreateAutoDeployments)와 queue의 접수·시작이 같은 조건을 쓴다.
+// SQLAppDeployable은 앱 a가 배포를 받을 수 있는지다. 일시 중지했거나 삭제를 요청했으면 아니다.
 const SQLAppDeployable = `(a.taken_down_at IS NULL AND a.deleted_at IS NULL)`
 
-// appNameLockClass는 앱 이름 잠금이 쓰는 advisory lock의 첫 번째 키다. 두 번째 키는 이름의 해시다.
+// 앱 이름 advisory lock의 첫 번째 키. 두 번째 키는 이름의 해시다.
 const appNameLockClass = 0x6c66746f
 
-// LockAppName은 tx가 끝날 때까지 그 이름의 생성과 삭제 완료를 한 번에 하나씩만 하게 한다. 앱을 만드는 두 경로와
-// 삭제 완료가 트랜잭션의 첫 문장으로 부른다. 잠근 뒤의 문장부터 앞선 쪽이 커밋한 결과를 본다.
-// 해시가 겹친 다른 이름은 함께 기다릴 뿐이다.
+// LockAppName은 tx가 끝날 때까지 그 이름의 생성과 삭제 완료를 하나씩만 하게 한다. 트랜잭션의 첫 문장으로 부른다.
 func LockAppName(ctx context.Context, tx pgx.Tx, name string) error {
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1::integer, hashtext($2))`, appNameLockClass, name)
 	return err
 }
 
-// reserveAppName은 이름을 잠그고, 삭제가 끝난 지 AppNameReservation이 지나지 않은 같은 이름의 앱 가운데 주인이
-// 다른 것이 있으면 ErrAppNameTaken을 돌려준다. owner가 nil이면 토큰으로 등록한 앱이다(사용자 앱과는 언제나 주인이 다르다).
-// 삭제가 끝나지 않은 같은 이름의 앱은 이름 인덱스(apps_name_key)가 막는다.
+// reserveAppName은 이름을 잠근다. 다른 주인에게 예약된 이름이면 ErrAppNameTaken이다. 토큰으로 등록하면 owner가 nil이다.
 func (s *Store) reserveAppName(ctx context.Context, tx pgx.Tx, name string, owner *int64) error {
 	if err := LockAppName(ctx, tx, name); err != nil {
 		return err
@@ -128,14 +119,13 @@ func (s *Store) reserveAppName(ctx context.Context, tx pgx.Tx, name string, owne
 	return nil
 }
 
-// nameTaken은 err가 삭제가 끝나지 않은 같은 이름의 앱이 있어서 난 유일성 위반인지다.
+// nameTaken은 err가 같은 이름의 앱이 있어서 난 유일성 위반인지다.
 func nameTaken(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "apps_name_key"
 }
 
-// CreateApp은 앱을 등록해 기본 머신에 배치한다. 같은 이름의 앱이 있거나 그 이름이 삭제한 주인에게 예약돼 있으면
-// ErrAppNameTaken을 돌려준다.
+// CreateApp은 앱을 등록해 기본 머신에 배치한다. 쓸 수 없는 이름이면 ErrAppNameTaken이다.
 func (s *Store) CreateApp(ctx context.Context, in NewApp) (App, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -159,13 +149,12 @@ func (s *Store) CreateApp(ctx context.Context, in NewApp) (App, error) {
 	return app, tx.Commit(ctx)
 }
 
-// AppByName은 이름으로 앱을 찾는다. 없거나 삭제가 끝났으면 ErrNotFound를 돌려준다.
+// AppByName은 이름으로 앱을 찾는다. 없거나 삭제가 끝났으면 ErrNotFound다.
 func (s *Store) AppByName(ctx context.Context, name string) (App, error) {
 	return scanApp(s.pool.QueryRow(ctx, `SELECT `+appColumns+` FROM apps WHERE name = $1 AND delete_finished_at IS NULL`, name))
 }
 
-// UpdateApp은 앱의 설정을 바꾸고 바뀐 앱을 돌려준다. 없거나 삭제가 끝났으면 ErrNotFound를 돌려준다.
-// 진행 중인 배포는 작업 차례를 잡을 때 읽은 값으로 끝까지 가고, 바뀐 값은 다음 작업 차례부터 쓴다.
+// UpdateApp은 앱의 설정을 바꾸고 바뀐 앱을 돌려준다. 진행 중인 배포에는 영향이 없다. 없으면 ErrNotFound다.
 func (s *Store) UpdateApp(ctx context.Context, name string, in AppUpdate) (App, error) {
 	return scanApp(s.pool.QueryRow(ctx, `
 		UPDATE apps SET
@@ -178,7 +167,7 @@ func (s *Store) UpdateApp(ctx context.Context, name string, in AppUpdate) (App, 
 
 var ErrAppLimit = errors.New("store: app limit reached")
 
-// AppState는 앱의 일시 중지·삭제가 어디까지 갔는지다. 화면과 API에 그대로 나간다.
+// AppState는 일시 중지·삭제가 어디까지 갔는지다. 화면과 API에 그대로 나간다.
 type AppState string
 
 const (
@@ -189,11 +178,9 @@ const (
 	AppDeleting   AppState = "deleting"    // 주인이 삭제를 요청했고 정리가 끝나지 않았다
 )
 
-// Takedown은 관리자가 앱을 일시 중지한 기록이다.
 type Takedown struct {
-	Reason string
-	At     time.Time
-	// ByLogin은 일시 중지한 관리자의 GitHub 계정이다.
+	Reason  string
+	At      time.Time
 	ByLogin string
 }
 
@@ -201,14 +188,13 @@ type UserApp struct {
 	NewApp
 	ID, OwnerID, RepoID, InstallationID int64
 	FullName, AccessLostReason          string
-	// Serving은 서비스 중으로 보일지다. 일시 중지한 앱은 경로를 지우기 전에도 서비스 중이 아니다.
+	// Serving은 서비스 중으로 보일지다. 일시 중지한 앱은 경로를 지우기 전에도 아니다.
 	Serving        bool
 	ServingVersion *Deployment
 	Last           *Deployment
 	State          AppState
-	// Takedown은 일시 중지한 앱에만 있다.
-	Takedown *Takedown
-	// CountsTowardLimit은 주인의 앱 수 상한에 드는지다. 삭제를 요청했어도 주소가 응답하지 않게 된 것을 확인하기 전에는 든다.
+	Takedown       *Takedown
+	// CountsTowardLimit은 앱 수 상한에 드는지다. 삭제 중인 앱은 주소가 응답하지 않는 것을 확인할 때까지 든다.
 	CountsTowardLimit bool
 }
 
@@ -216,20 +202,18 @@ type UserApp struct {
 type AdminApp struct {
 	UserApp
 	OwnerLogin string
-	// Version은 일시 중지·재개마다 오르는 값이다. 요청이 이 값을 함께 보내, 화면이 본 뒤에 바뀐 앱을 다시 바꾸지 않게 한다.
+	// Version은 일시 중지·재개마다 오른다. 화면이 본 뒤에 바뀐 앱을 다시 바꾸지 않게 한다.
 	Version int64
 }
 
 const (
-	// sqlCountsTowardLimit은 앱 a가 주인의 상한에 드는지다.
 	sqlCountsTowardLimit = `NOT (a.deleted_at IS NOT NULL AND a.offline_at IS NOT NULL)`
 	sqlAppState          = `CASE WHEN a.deleted_at IS NOT NULL THEN 'deleting'
 	     WHEN a.taken_down_at IS NOT NULL AND a.offline_at IS NULL THEN 'taking_down'
 	     WHEN a.taken_down_at IS NOT NULL THEN 'down'
 	     WHEN a.restore_wanted THEN 'restoring'
 	     ELSE 'active' END`
-	sqlServing = `a.serving_deployment_id IS NOT NULL AND NOT a.proxy_mismatch AND a.taken_down_at IS NULL AND a.deleted_at IS NULL AND NOT a.restore_wanted`
-	// userAppSelect는 scanUserApp이 읽는 사용자 앱이다. 앱마다 마지막 배포를 함께 읽는다.
+	sqlServing    = `a.serving_deployment_id IS NOT NULL AND NOT a.proxy_mismatch AND a.taken_down_at IS NULL AND a.deleted_at IS NULL AND NOT a.restore_wanted`
 	userAppSelect = `SELECT a.id,a.owner_id,a.name,a.repo_url,a.repo_key,a.branch,a.health_path,a.port,
  a.github_repo_id,a.github_installation_id,a.repo_full_name,COALESCE(a.access_lost_reason,''),
  ` + sqlServing + `,
@@ -243,7 +227,7 @@ const (
  LEFT JOIN LATERAL (SELECT * FROM deployments WHERE app_id=a.id ORDER BY id DESC LIMIT 1) d ON true`
 )
 
-// scanUserApp은 userAppSelect를 읽는다. 마지막 배포가 보관 기간이 지났으면 출력 끝부분을 내지 않는다.
+// scanUserApp은 userAppSelect를 읽는다. 보관 기간이 지난 출력은 내지 않는다.
 func (s *Store) scanUserApp(row pgx.Row) (AdminApp, error) {
 	var (
 		a             AdminApp
@@ -282,8 +266,8 @@ func (s *Store) scanUserApp(row pgx.Row) (AdminApp, error) {
 	return a, nil
 }
 
-// CreateUserApp은 사용자 앱과 첫 배포를 만든다. 같은 이름의 앱이 있거나 그 이름이 다른 주인에게 예약돼 있으면
-// ErrAppNameTaken, 주인의 앱이 사용자별 상한(기본 limit) 이상이면 ErrAppLimit이다. 같은 주인의 요청은 주인 행을 잠가 차례로 처리한다.
+// CreateUserApp은 사용자 앱과 첫 배포를 만든다. 상한은 주인 행을 잠그고 확인한다.
+// 쓸 수 없는 이름이면 ErrAppNameTaken, 상한을 넘으면 ErrAppLimit이다.
 func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit int, messages ...string) (UserApp, error) {
 	defaults := DefaultLimits()
 	defaults.AppLimit = limit
@@ -334,7 +318,7 @@ func (s *Store) CreateUserAppWithLimits(ctx context.Context, a UserApp, sha, mes
 	return a, tx.Commit(ctx)
 }
 
-// ListUserApps는 주인의 앱 가운데 삭제가 끝나지 않은 것을 최근에 만든 순서로 돌려준다.
+// ListUserApps는 주인의 앱을 최근에 만든 순서로 돌려준다. 삭제가 끝난 앱은 뺀다.
 func (s *Store) ListUserApps(ctx context.Context, owner int64) ([]UserApp, error) {
 	rows, err := s.pool.Query(ctx, userAppSelect+` WHERE a.owner_id=$1 AND a.delete_finished_at IS NULL ORDER BY a.id DESC`, owner)
 	if err != nil {
@@ -346,28 +330,25 @@ func (s *Store) ListUserApps(ctx context.Context, owner int64) ([]UserApp, error
 	})
 }
 
-// UserAppByName은 주인의 앱 가운데 삭제가 끝나지 않은 것을 이름으로 찾는다. 없으면 ErrNotFound다.
+// UserAppByName은 주인의 앱을 이름으로 찾는다. 없거나 삭제가 끝났으면 ErrNotFound다.
 func (s *Store) UserAppByName(ctx context.Context, owner int64, name string) (UserApp, error) {
 	a, err := s.scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.owner_id=$1 AND a.name=$2 AND a.delete_finished_at IS NULL`, owner, name))
 	return a.UserApp, err
 }
 
-// AdminAppByID는 사용자 앱을 ID로 찾는다. 요청을 처리한 뒤의 모습을 답하는 데 쓰므로 그 사이 삭제가 끝난 앱도 돌려준다.
-// 토큰으로 등록한 앱이거나 없으면 ErrNotFound다.
+// AdminAppByID는 사용자 앱을 ID로 찾는다. 삭제가 끝난 앱도 돌려준다. 토큰으로 등록했거나 없으면 ErrNotFound다.
 func (s *Store) AdminAppByID(ctx context.Context, id int64) (AdminApp, error) {
 	return s.scanUserApp(s.pool.QueryRow(ctx, userAppSelect+` WHERE a.id=$1`, id))
 }
 
-// AdminAppFilter는 관리자 앱 목록의 조건이다.
 type AdminAppFilter struct {
-	// TakenDown이 true면 일시 중지한 앱만 고른다.
 	TakenDown bool
 	Offset    int64
 	Limit     int
 }
 
-// ListAllUserApps는 모든 사용자의 앱 가운데 삭제가 끝나지 않은 것을 최근에 만든 순서로 Offset부터 Limit개, 조건에 맞는
-// 전체 수와 함께 돌려준다. 토큰으로 등록한 앱은 없다. 둘을 같은 스냅숏에서 읽어 목록과 수가 어긋나지 않는다(ListUsers와 같다).
+// ListAllUserApps는 모든 사용자 앱의 한 쪽과 전체 수를 돌려준다. 삭제가 끝난 앱은 뺀다.
+// 목록과 수가 어긋나지 않게 같은 스냅숏에서 읽는다.
 func (s *Store) ListAllUserApps(ctx context.Context, f AdminAppFilter) ([]AdminApp, int, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -396,7 +377,7 @@ type AccessCheck struct {
 	Attempts                      int
 }
 
-// RequestAccessCheck는 설치나 저장소에 맞는 사용자 앱에 접근 확인을 요청한다. 삭제를 요청한 앱은 확인하지 않는다.
+// RequestAccessCheck는 설치나 저장소에 맞는 앱에 접근 확인을 요청한다.
 func (s *Store) RequestAccessCheck(ctx context.Context, installation int64, repos []int64) error {
 	_, err := s.pool.Exec(ctx, `UPDATE apps SET access_check_requested_at=coalesce($3::timestamptz, clock_timestamp()),
  access_check_after=NULL,access_check_attempts=0
@@ -426,7 +407,7 @@ func (s *Store) RetryAccessCheck(ctx context.Context, c AccessCheck, delay time.
 	return err
 }
 
-// SaveAccess는 확인을 시작한 순서로 결과를 반영한다. 새 요청은 남겨 둔다.
+// SaveAccess는 접근 확인의 결과를 적는다. 그사이 들어온 새 요청은 남긴다.
 func (s *Store) SaveAccess(ctx context.Context, c AccessCheck, reason string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -456,7 +437,7 @@ type AppUsage struct {
 	ResetAt      time.Time `json:"reset_at"`
 }
 
-// AppOverview는 배포와 한도, 사용량을 같은 스냅숏에서 읽는다. 이름을 비우면 전체 목록이다.
+// AppOverview는 앱, 한도, 사용량을 같은 스냅숏에서 읽는다. 이름을 비우면 전체 목록이다.
 func (s *Store) AppOverview(ctx context.Context, owner int64, name string, defaults LimitDefaults) ([]UserApp, LimitDefaults, AppUsage, error) {
 	var usage AppUsage
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})

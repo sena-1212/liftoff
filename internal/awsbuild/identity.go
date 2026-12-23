@@ -19,10 +19,8 @@ import (
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
-// 빌드의 신원 증명은 빌드가 자기 역할로 미리 서명한 STS GetCallerIdentity 주소다. EKS 로그인 토큰(aws eks get-token)과 형식이
-// 같고, 서버가 그 주소를 STS에 보내 누가 서명했는지 묻는다. 서명은 서버의 호스트를 넣은 헤더도 덮어, 다른 서비스에 보낸 증명을
-// 여기에 쓰거나 그 반대로 쓸 수 없다. STS는 서명한 지 15분이 지난 주소를 거절한다.
-// https://github.com/kubernetes-sigs/aws-iam-authenticator#api-authorization-from-outside-a-cluster
+// 신원 증명은 빌드가 자기 역할로 미리 서명한 STS GetCallerIdentity 주소다. aws eks get-token과 형식이 같다.
+// 서명이 서버의 호스트를 덮어 다른 서비스의 증명을 쓸 수 없고, STS는 15분이 지난 주소를 거절한다.
 const (
 	proofPrefix = "k8s-aws-v1."
 	proofHeader = "x-k8s-aws-id"
@@ -30,17 +28,17 @@ const (
 )
 
 var (
-	// CodeBuild는 역할의 세션 이름을 AWSCodeBuild-<빌드 ID의 UUID>로 정한다. 문서에는 없고 실제 빌드에서 확인했다(2026-12-23).
+	// CodeBuild 역할의 세션 이름은 AWSCodeBuild-<빌드 ID의 UUID>다. 문서에 없고 실제 빌드에서 확인했다.
 	buildSession = regexp.MustCompile(`^arn:aws:sts::([0-9]{12}):assumed-role/([^/]+)/AWSCodeBuild-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
 	serviceRole  = regexp.MustCompile(`^arn:aws:iam::([0-9]{12}):role/(?:.+/)?([^/]+)$`)
-	// stsClient는 넘겨받은 서명을 다른 주소로 다시 보내지 않게 이동 응답을 따르지 않는다.
+	// 서명을 다른 주소로 다시 보내지 않게 이동 응답을 따르지 않는다.
 	stsClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 )
 
 var _ deploy.BuildVerifier = (*Builder)(nil)
 
-// VerifyBuild는 증명에 서명한 것이 이 프로젝트에서 지금 도는 빌드인지 확인하고 그 빌드 ID를 돌려준다. 세션 이름은 역할을 맡는
-// 쪽이 정하므로, 역할도 CodeBuild가 그 빌드에 쓴 것과 같아야 한다. 그 역할은 CodeBuild만 맡을 수 있다(liftoff-infra).
+// VerifyBuild는 증명에 서명한 것이 이 프로젝트에서 지금 도는 빌드인지 확인하고 빌드 ID를 돌려준다.
+// 세션 이름은 역할을 맡는 쪽이 정하므로, 역할도 CodeBuild의 것과 같아야 한다. 그 역할은 CodeBuild만 맡을 수 있다(liftoff-infra).
 func (b *Builder) VerifyBuild(ctx context.Context, proof string) (string, error) {
 	query, err := proofQuery(proof)
 	if err != nil {
@@ -72,19 +70,19 @@ func (b *Builder) VerifyBuild(ctx context.Context, proof string) (string, error)
 	return id, nil
 }
 
-// refuse는 거절한 까닭을 붙인 ErrBuildIdentity다. 서버 로그에 남으므로 증명이나 서명을 넣지 않는다.
+// refuse는 거절한 까닭이다. 로그에 남으므로 증명이나 서명을 넣지 않는다.
 func refuse(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", deploy.ErrBuildIdentity, fmt.Sprintf(format, args...))
 }
 
-// proofQuery는 증명에서 STS에 보낼 쿼리만 꺼낸다. 주소는 서버가 정하므로 증명이 다른 곳을 가리켜도 그곳에 보내지 않고,
-// GetCallerIdentity가 아닌 요청이나 서버 헤더를 서명하지 않은 요청은 받지 않는다.
+// proofQuery는 증명에서 STS에 보낼 쿼리만 꺼낸다. 보낼 주소는 서버가 정한다.
+// GetCallerIdentity가 아니거나 서버 헤더를 서명하지 않은 요청은 거절한다.
 func proofQuery(proof string) (string, error) {
 	encoded, ok := strings.CutPrefix(proof, proofPrefix)
 	if !ok || len(proof) > maxProof {
 		return "", errors.New("not a signed caller identity request")
 	}
-	// 디코딩·주소 오류의 원문에는 서명이 들어갈 수 있어 쓰지 않는다.
+	// 원래 오류에는 서명이 들어갈 수 있다.
 	malformed := errors.New("malformed caller identity request")
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
@@ -98,7 +96,7 @@ func proofQuery(proof string) (string, error) {
 	if err != nil {
 		return "", malformed
 	}
-	// 이름의 대소문자만 다른 값도 중복이다. 서버가 본 값과 STS가 쓰는 값이 갈리지 않게 한다(aws-iam-authenticator의 CVE-2022-2385).
+	// 대소문자만 다른 이름도 중복이다. 서버와 STS가 다른 값을 보지 않게 한다(CVE-2022-2385).
 	seen := map[string]bool{}
 	for name, values := range query {
 		name = strings.ToLower(name)
@@ -120,7 +118,7 @@ func proofQuery(proof string) (string, error) {
 	return u.RawQuery, nil
 }
 
-// callerARN은 서명한 요청을 STS에 보내 서명한 역할 세션을 묻는다. 오류에는 서명이 든 주소를 넣지 않는다.
+// callerARN은 서명한 역할 세션을 STS에 묻는다. 오류에는 서명이 든 주소를 넣지 않는다.
 func (b *Builder) callerARN(ctx context.Context, query string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.stsURL+"?"+query, nil)
 	if err != nil {

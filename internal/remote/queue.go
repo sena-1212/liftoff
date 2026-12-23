@@ -9,7 +9,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/queue"
 )
 
-// ExecutionQueue는 한 배포를 실행하며 명령과 결과를 주고받는 경계다.
+// ExecutionQueue는 배포 하나를 실행하며 명령과 결과를 주고받는 큐다.
 type ExecutionQueue interface {
 	CreateCommand(ctx context.Context, job queue.Job, kind queue.CommandKind, payload any) (string, error)
 	WaitCommandWithin(ctx context.Context, id string, deliverWithin time.Duration) (queue.Command, error)
@@ -17,7 +17,7 @@ type ExecutionQueue interface {
 	Finish(ctx context.Context, job queue.Job, res deploy.Result) error
 }
 
-// RunnerQueue는 Runner가 작업 차례를 관리하고 그 차례에 사용하는 작업들이다.
+// RunnerQueue는 Runner가 작업 차례를 관리하는 큐다.
 type RunnerQueue interface {
 	Removal(context.Context, queue.Turn) (queue.Removal, error)
 	BeginOffline(context.Context, queue.Turn) (queue.Removal, error)

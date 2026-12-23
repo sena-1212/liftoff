@@ -1,7 +1,7 @@
 import { Spinner } from '@astryxdesign/core/Spinner';
 import css from './Loading.module.css';
 
-/** 내 정보나 화면의 파일을 읽는 동안의 화면. 금방 끝나면 보이지 않게, 조금 늦게 나타난다. */
+/** 읽는 동안의 화면. 금방 끝나면 보이지 않게 조금 늦게 나타난다. */
 export function Loading() {
   return (
     <main className={css.loading}>

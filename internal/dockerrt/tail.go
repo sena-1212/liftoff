@@ -7,7 +7,7 @@ import (
 
 const outputTailBytes = 2000
 
-// outputTail은 출력이 커져도 실패 기록에 필요한 끝부분만 보관한다.
+// outputTail은 출력의 끝부분만 보관한다.
 type outputTail struct {
 	buf       [outputTailBytes]byte
 	next      int
@@ -36,7 +36,7 @@ func (t *outputTail) String() string {
 	start := (t.next + outputTailBytes - t.size) % outputTailBytes
 	first := min(t.size, outputTailBytes-start)
 	s := string(t.buf[start:start+first]) + string(t.buf[:t.size-first])
-	// 링 경계에서 잘린 UTF-8 문자가 실패 기록의 시작에 남지 않게 한다.
+	// 경계에서 잘린 UTF-8 문자를 뺀다.
 	for len(s) > 0 && !utf8.RuneStart(s[0]) {
 		s = s[1:]
 	}

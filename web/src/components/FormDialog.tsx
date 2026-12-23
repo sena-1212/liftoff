@@ -8,7 +8,6 @@ interface FormDialogProps {
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
   submitLabel: string;
-  /** 되돌릴 수 없는 작업이면 `destructive`. */
   submitVariant?: 'primary' | 'destructive';
   isSubmitDisabled?: boolean;
   isSubmitting?: boolean;
@@ -17,7 +16,7 @@ interface FormDialogProps {
   children: ReactNode;
 }
 
-/** 입력을 받아 한 가지 일을 하는 대화상자. 바깥을 눌러도 닫히지 않아 쓰던 입력을 잃지 않는다. */
+/** 입력을 받는 대화상자. 쓰던 입력을 잃지 않게 바깥을 눌러도 닫히지 않는다. */
 export function FormDialog({
   title,
   isOpen,
@@ -63,7 +62,7 @@ export function FormDialog({
   );
 }
 
-/** 대화상자를 닫고, 닫히는 것이 끝날 때까지 기다린다. 닫히기 전에는 바깥에 초점을 줄 수 없다. */
+/** 대화상자가 다 닫힐 때까지 기다린다. 닫히기 전에는 바깥에 초점을 줄 수 없다. */
 export async function closeDialog(dialog: HTMLDialogElement | null, close: () => void) {
   const closed =
     dialog?.open &&

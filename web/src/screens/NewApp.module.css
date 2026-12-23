@@ -20,7 +20,6 @@
   outline: none;
 }
 
-/* 긴 이름이 칸을 넓히지 않게 한다. */
 .panel > *,
 .section > * {
   min-width: 0;
@@ -155,7 +154,6 @@
   }
 }
 
-/* 저장소를 고르면 아래에 열리는 앱 설정. */
 .form {
   display: grid;
   gap: var(--spacing-5);
@@ -196,7 +194,6 @@
   padding-top: var(--spacing-3);
 }
 
-/* 다른 칸의 이름과 같은 크기로, 열고 닫는 줄이 제목처럼 커 보이지 않게 한다. */
 .trigger {
   font-size: 14px;
   font-weight: 500;

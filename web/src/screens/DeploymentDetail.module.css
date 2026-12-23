@@ -48,7 +48,6 @@
   color: inherit;
 }
 
-/* 앱 이름 앞의 그림. 배포 이력 목록의 앱 그림과 같다. */
 .app {
   display: inline-flex;
   align-items: center;

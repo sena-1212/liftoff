@@ -7,7 +7,6 @@ interface StatusTextProps {
   children: ReactNode;
 }
 
-/** 색 점과 글자로 보이는 상태. */
 export function StatusText({ tone, children }: StatusTextProps) {
   return (
     <span className={css.status} data-tone={tone}>

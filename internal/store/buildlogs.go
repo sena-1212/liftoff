@@ -15,16 +15,15 @@ import (
 )
 
 const (
-	// LogRetention은 끝난 배포의 빌드 로그와 출력 끝부분을 보여 주는 기간이다. 지나면 바로 숨기고 정리에서 지운다.
+	// LogRetention은 끝난 배포의 빌드 로그를 보여 주는 기간이다.
 	LogRetention = 30 * 24 * time.Hour
-	// MaxBuildLogBytes는 한 배포의 로그(가린 뒤 단계 합계) 상한이다. 넘으면 앞부분을 줄 경계에서 지운다.
+	// MaxBuildLogBytes는 한 배포의 로그 상한이다. 넘으면 앞부분을 줄 단위로 지운다.
 	MaxBuildLogBytes = 4 << 20
-	// LogLateWindow는 배포가 끝난 뒤에도 남은 조각과 끝 표시를 받는 시간이다. 지나면 외부 빌더의 토큰도 쓸 수 없다.
+	// LogLateWindow는 배포가 끝난 뒤에도 남은 조각을 받는 시간이다.
 	LogLateWindow = 2 * time.Minute
 	// MaxBuildLogRead는 로그 조회 한 번에 돌려주는 본문의 상한이다. 조각 하나는 넘어도 돌려준다.
 	MaxBuildLogRead = 1 << 20
-	// pruneLogBatch는 로그 정리가 한 트랜잭션에서 다루는 배포 수다.
-	pruneLogBatch = 1000
+	pruneLogBatch   = 1000
 )
 
 // BuildLogRef는 로그를 쓰는 빌드 시도다. 세대가 다른 시도의 조각은 버린다.
@@ -33,7 +32,7 @@ type BuildLogRef struct {
 	Generation   int64
 }
 
-// LogAppend는 빌더가 보낸 조각 하나다. Body는 보내는 쪽이 가린 줄이고, 서버가 형식 규칙으로 한 번 더 가린다.
+// LogAppend는 빌더가 보낸 로그 조각이다.
 type LogAppend struct {
 	Seq   int64
 	Stage deploy.LogStage
@@ -41,18 +40,16 @@ type LogAppend struct {
 	End   bool // 이 시도의 마지막 조각이다
 }
 
-// BuildLogState는 배포 상세가 보이는 로그 상태다.
 type BuildLogState struct {
 	BuildStageAt      *time.Time
 	Ended             bool
 	Gap               bool
 	TrimmedBeforeLine int64
-	// Missing은 받지 못한 부분이 있다는 뜻이다: 빠진 조각 번호가 있었거나, 배포가 끝나고 LogLateWindow가 지나도록
-	// 끝 표시가 오지 않았다. 크기 상한으로 지운 앞부분(TrimmedBeforeLine)과는 다르다.
+	// Missing은 받지 못한 부분이 있다는 뜻이다. 크기 상한으로 지운 앞부분은 TrimmedBeforeLine이다.
 	Missing bool
 }
 
-// BuildLogChunk는 저장한 조각 하나다. Text는 줄바꿈으로 나눈 줄이며 끝에 줄바꿈이 없다.
+// BuildLogChunk는 저장한 조각이다. Text의 끝에는 줄바꿈이 없다.
 type BuildLogChunk struct {
 	Seq       int64
 	Stage     deploy.LogStage
@@ -60,7 +57,7 @@ type BuildLogChunk struct {
 	Text      string
 }
 
-// BuildLogPage는 로그 조회 한 번의 결과다. Next가 있으면 그 값 뒤를 이어 읽는다.
+// BuildLogPage는 로그 조회의 결과다. Next가 있으면 그 뒤를 이어 읽는다.
 type BuildLogPage struct {
 	Generation int64
 	Chunks     []BuildLogChunk
@@ -68,7 +65,6 @@ type BuildLogPage struct {
 	Complete   bool
 }
 
-// logsExpired는 보관 기간이 지났는지다. 상세·로그·토큰 API가 모두 이 판단을 쓴다.
 func (s *Store) logsExpired(finishedAt, prunedAt *time.Time) bool {
 	if prunedAt != nil {
 		return true
@@ -79,7 +75,6 @@ func (s *Store) logsExpired(finishedAt, prunedAt *time.Time) bool {
 	return !s.clockNow().Before(finishedAt.Add(LogRetention))
 }
 
-// clockNow는 시험 시계가 있으면 그 시각, 없으면 지금이다.
 func (s *Store) clockNow() time.Time {
 	if t := s.Now(); t != nil {
 		return *t
@@ -87,7 +82,7 @@ func (s *Store) clockNow() time.Time {
 	return time.Now()
 }
 
-// hideExpiredOutput은 보관 기간이 지난 배포의 출력 끝부분(실패 사유 세부값과 실패 문구 속 출력)을 지운다.
+// hideExpiredOutput은 보관 기간이 지난 배포의 출력을 지운다.
 func (s *Store) hideExpiredOutput(d *Deployment) {
 	if !s.logsExpired(d.FinishedAt, d.LogsPrunedAt) {
 		return
@@ -103,7 +98,7 @@ func (s *Store) hideExpiredOutput(d *Deployment) {
 	}
 }
 
-// withoutOutput은 "<명령> failed: <출력>" 꼴의 실패 문구에서 출력을 뺀다. 정리의 SQL(sqlWithoutOutput)과 같다.
+// withoutOutput은 "<명령> failed: <출력>"에서 출력을 뺀다. 정리의 SQL(sqlWithoutOutput)과 같아야 한다.
 func withoutOutput(reason string) string {
 	if i := strings.Index(reason, "failed: "); i >= 0 {
 		return reason[:i+len("failed")]
@@ -120,9 +115,8 @@ func hashLogToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// StartBuildLog는 빌드 시도의 로그를 시작하고, 외부 빌더가 그 로그에 덧붙일 때 쓰는 새 토큰을 돌려준다(DB에는 해시만 둔다).
-// 더 새 세대면 앞 시도의 조각을 지우고 바꾼다. 같은 세대면 조각과 번호를 그대로 두고 토큰만 바꾼다.
-// 이미 더 새 세대가 시작했으면 빈 토큰을 돌려준다.
+// StartBuildLog는 빌드 로그를 시작하고 외부 빌더가 쓸 토큰을 돌려준다. DB에는 토큰의 해시만 둔다.
+// 더 새 세대면 앞의 조각을 지우고, 같은 세대면 토큰만 바꾼다. 이미 더 새 세대가 있으면 빈 토큰이다.
 func (s *Store) StartBuildLog(ctx context.Context, tx pgx.Tx, deploymentID, generation int64) (string, error) {
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -158,19 +152,18 @@ func (s *Store) StartBuildLog(ctx context.Context, tx pgx.Tx, deploymentID, gene
 	return token, err
 }
 
-// AppendBuildLog는 조각을 덧붙인다. 세대가 다르거나, 배포가 끝난 지 LogLateWindow가 지났거나, 보관 기간이 지났으면
-// 버리고 false를 돌려준다. 이미 받은 번호면 버리고 true를 돌려준다(다시 보낼 필요가 없다).
-// 로그 행만 잠그고 배포 행은 잠그지 않으므로 배포의 결과 기록과 겹쳐도 서로 기다리지 않는다.
+// AppendBuildLog는 조각을 덧붙인다. 더 받지 않는 로그면 false, 이미 받은 번호면 버리고 true다.
+// 배포의 결과 기록과 서로 기다리지 않게 로그 행만 잠근다.
 func (s *Store) AppendBuildLog(ctx context.Context, ref BuildLogRef, a LogAppend) (bool, error) {
 	return s.appendBuildLog(ctx, `l.deployment_id = $1 AND l.generation = $2`, a, deploy.Secrets{}, ref.DeploymentID, ref.Generation)
 }
 
-// AppendBuildLogByToken은 외부 빌더의 토큰으로 시도를 찾아 덧붙인다. 토큰이 없거나 만료됐으면 false다.
+// AppendBuildLogByToken은 토큰으로 시도를 찾아 덧붙인다. 토큰이 없거나 만료됐으면 false다.
 func (s *Store) AppendBuildLogByToken(ctx context.Context, token string, a LogAppend) (bool, error) {
 	if token == "" {
 		return false, nil
 	}
-	// 빌드 출력에 토큰이나 그 인코딩이 나와도 저장하지 않는다.
+	// 빌드 출력에 나온 토큰은 저장하지 않는다.
 	var secrets deploy.Secrets
 	secrets.Add(token)
 	return s.appendBuildLog(ctx, `l.token_hash = $1`, a, secrets, hashLogToken(token))
@@ -210,7 +203,7 @@ func (s *Store) appendBuildLog(ctx context.Context, match string, a LogAppend, s
 		return true, nil
 	}
 
-	// 보내는 쪽이 모르는 형식 규칙의 값이 있을 수 있어 서버도 가린다. 개인 키 상태는 앞 조각에서 잇는다.
+	// 보내는 쪽이 모르는 비밀값 형식이 있을 수 있어 서버도 가린다.
 	var body strings.Builder
 	lines := 0
 	stream := deploy.NewLogStream(secrets, func(line string) {
@@ -248,8 +241,7 @@ func (s *Store) appendBuildLog(ctx context.Context, match string, a LogAppend, s
 	return true, tx.Commit(ctx)
 }
 
-// trimBuildLog는 합계가 MaxBuildLogBytes를 넘으면 가장 오래된 조각부터 줄 경계로 지운다. 남은 첫 줄 번호(지운 것이
-// 없으면 0)와 지운 뒤의 합계를 돌려준다. 줄 번호는 원래 번호를 그대로 둔다.
+// trimBuildLog는 상한을 넘은 로그의 앞부분을 지우고, 남은 첫 줄 번호(지우지 않았으면 0)와 합계를 돌려준다.
 func trimBuildLog(ctx context.Context, tx pgx.Tx, deploymentID, size int64) (int64, int64, error) {
 	var trimmed int64
 	for size > MaxBuildLogBytes {
@@ -276,7 +268,7 @@ func trimBuildLog(ctx context.Context, tx pgx.Tx, deploymentID, size int64) (int
 			dropped++
 		}
 		if cut == len(body) {
-			// 줄 경계까지 지우면 남는 줄이 없다. 빈 조각을 남기면 다음 조각과 줄 번호가 겹친다.
+			// 빈 조각을 남기면 다음 조각과 줄 번호가 겹친다.
 			if _, err := tx.Exec(ctx, `DELETE FROM build_log_chunks WHERE deployment_id = $1 AND seq = $2`, deploymentID, seq); err != nil {
 				return 0, 0, err
 			}
@@ -294,8 +286,7 @@ func trimBuildLog(ctx context.Context, tx pgx.Tx, deploymentID, size int64) (int
 	return trimmed, size, nil
 }
 
-// AgentBuildLog는 머신의 빌드 명령이 쓰는 로그 시도를 찾는다. 그 머신의 빌드 명령이 아니면 ErrNotFound,
-// 무효가 된 명령이면 void가 true다.
+// AgentBuildLog는 빌드 명령이 쓰는 로그 시도를 찾는다. 그 머신의 명령이 아니면 ErrNotFound, 무효가 된 명령이면 void다.
 func (s *Store) AgentBuildLog(ctx context.Context, machineID int64, commandID string) (ref BuildLogRef, void bool, err error) {
 	var deploymentID *int64
 	err = s.pool.QueryRow(ctx, `SELECT deployment_id, generation, status = 'void' FROM commands
@@ -310,8 +301,7 @@ func (s *Store) AgentBuildLog(ctx context.Context, machineID int64, commandID st
 	return ref, void, nil
 }
 
-// ReadBuildLog는 주인의 배포 로그에서 afterSeq 뒤의 조각을 MaxBuildLogRead까지 읽는다. 접근 규칙은 GetUserDeployment와 같다.
-// 보관 기간이 지났으면 조각 없이 끝났다고 돌려준다.
+// ReadBuildLog는 주인의 배포 로그에서 afterSeq 뒤를 읽는다. 보관 기간이 지났으면 조각 없이 끝났다고 돌려준다.
 func (s *Store) ReadBuildLog(ctx context.Context, owner, id, afterSeq int64) (BuildLogPage, error) {
 	var page BuildLogPage
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -374,10 +364,8 @@ func (s *Store) ReadBuildLog(ctx context.Context, owner, id, afterSeq int64) (Bu
 	return page, nil
 }
 
-// PruneBuildLogs는 끝난 지 LogRetention이 지난 배포의 로그와 출력 끝부분(실패 사유 세부값, 빌드 단계 실패 문구와 그 배포
-// 빌드 명령의 출력)을 지우고 지운 배포 수를 돌려준다. 배포 기록·결과·사유 코드·빌드 시간 사용량은 그대로 둔다.
-// pruneLogBatch건씩 트랜잭션마다 지우고 남은 대상이 없을 때까지 되풀이한다. 서버 여러 대가 함께 불러도 잠금을 잡은
-// 한 대만 지우고, 잡지 못한 쪽은 기다리지 않고 ran=false로 돌아온다.
+// PruneBuildLogs는 보관 기간이 지난 로그와 출력을 나눠서 지우고 지운 배포 수를 돌려준다.
+// 다른 서버가 지우고 있으면 기다리지 않고 ran=false다.
 func (s *Store) PruneBuildLogs(ctx context.Context) (pruned int64, ran bool, err error) {
 	for {
 		n, ok, err := s.pruneBuildLogBatch(ctx)
@@ -396,11 +384,11 @@ func (s *Store) pruneBuildLogBatch(ctx context.Context) (int64, bool, error) {
 	}
 	defer tx.Rollback(ctx)
 	var locked bool
-	// 잠금 키는 테이블의 OID다. 같은 DB의 다른 스키마(시험)와 겹치지 않는다.
+	// 테이블의 OID를 잠금 키로 써, 같은 DB의 다른 스키마와 겹치지 않는다.
 	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock('build_logs'::regclass::oid::bigint)`).Scan(&locked); err != nil || !locked {
 		return 0, false, err
 	}
-	// 지울 본문이 많으면 요청 처리용 제한 시간(15초)을 넘을 수 있다. 이 트랜잭션만 늘린다.
+	// 요청용 제한(15초)을 넘을 수 있어 이 트랜잭션만 늘린다.
 	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '5min'`); err != nil {
 		return 0, false, err
 	}
@@ -415,7 +403,7 @@ func (s *Store) pruneBuildLogBatch(ctx context.Context) (int64, bool, error) {
 		return 0, true, err
 	}
 	for _, q := range []string{
-		// 로그를 지운 뒤에도 진행 단계가 바뀌지 않게 단계를 정하는 값은 남긴다.
+		// 진행 단계를 정하는 값은 남긴다.
 		`UPDATE deployments d SET pruned_log = true, pruned_build_stage_at = l.build_stage_at
 		FROM build_logs l WHERE l.deployment_id = d.id AND d.id = ANY($1)`,
 		`DELETE FROM build_log_chunks WHERE deployment_id = ANY($1)`,

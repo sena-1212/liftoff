@@ -23,7 +23,7 @@ function Crashed() {
   );
 }
 
-// 다른 화면의 파일을 받는 동안 보던 화면을 바로 지우지 않아, 금방 받으면 깜박이지 않는다.
+// 다른 화면의 파일을 받는 동안 보던 화면을 남겨 깜박이지 않게 한다.
 function Screens() {
   const isLoading = useNavigation().state === 'loading';
   return (
@@ -38,14 +38,13 @@ export const routes: RouteObject[] = [
   {
     element: <Screens />,
     hydrateFallbackElement: <Loading />,
-    // 새 버전을 배포해 옛 파일이 없어졌을 때도 새로고침하면 새 파일을 받는다.
+    // 새 버전이 배포돼 옛 파일이 없어졌을 때도 새로고침하면 된다.
     errorElement: <Crashed />,
     children: [
       { path: '/', element: <Root /> },
       { path: '/login', element: <Login /> },
       {
         path: '/apps/new',
-        // 첫 화면을 빨리 열도록 따로 받는다.
         lazy: async () => ({ Component: (await loadNewApp()).NewApp }),
       },
       {
@@ -65,7 +64,6 @@ export const routes: RouteObject[] = [
       },
       {
         path: '/admin/users',
-        // 관리자만 쓰므로 따로 받는다.
         lazy: async () => ({ Component: (await import('./screens/Users')).Users }),
       },
       {

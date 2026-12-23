@@ -2,7 +2,6 @@
   outline: none;
 }
 
-/* 짧은 이유를 적는 칸이라 크기 조절 손잡이를 두지 않는다. */
 .reason textarea {
   resize: none;
 }
@@ -11,7 +10,7 @@
   margin-bottom: var(--spacing-4);
 }
 
-/* 모서리를 둥글게 하려면 테두리를 합치지 않아야 한다. */
+/* border-radius는 테두리를 합치면 적용되지 않는다. */
 .table {
   width: 100%;
   border: 1px solid var(--lift-edge);
@@ -50,7 +49,7 @@
   width: 160px;
 }
 
-/* 버튼 글자("일시 중지")가 잘리지 않을 만큼 넓힌다. 글꼴에 따라 글자 폭이 달라지므로 여유를 둔다. */
+/* 글꼴에 따라 버튼 글자가 잘리지 않게 여유를 둔다. */
 .table th:nth-child(5) {
   width: 8rem;
 }
@@ -91,7 +90,6 @@
   white-space: nowrap;
 }
 
-/* 저장소와 브랜치는 한 줄에 둔다. 좁으면 저장소 이름을 줄임표로 줄인다. */
 .source {
   display: flex;
   align-items: center;
@@ -103,7 +101,6 @@
   white-space: nowrap;
 }
 
-/* 링크의 글자 부분. 바깥 링크 아이콘은 그대로 두고 글자만 줄인다. */
 .source > a > :first-child {
   min-width: 0;
   overflow: hidden;
@@ -148,7 +145,7 @@
   margin-top: var(--spacing-4);
 }
 
-/* 다음 페이지를 읽는 데 오래 걸릴 때만, 보이는 것이 이전 내용임을 알린다. */
+/* 늦게 읽힐 때만 보이는 것이 이전 내용임을 알린다. */
 .table[aria-busy="true"] tbody {
   opacity: 0.5;
   transition: opacity 150ms 300ms;
@@ -167,7 +164,6 @@
   white-space: nowrap;
 }
 
-/* 넓은 화면에서는 머리글이 이미 알려 준다. */
 .ownerLabel {
   display: none;
 }
@@ -178,14 +174,13 @@
   }
 }
 
-/* 좁은 화면에서는 한 줄을 여러 줄짜리 목록으로 바꾼다. */
 @media (max-width: 767px) {
   .table,
   .table tbody {
     display: block;
   }
 
-  /* 화면에서만 숨긴다. 보조 기술에는 머리글이 남는다. */
+  /* 보조 기술에는 머리글을 남긴다. */
   .table thead {
     position: absolute;
     width: 1px;
@@ -194,7 +189,6 @@
     clip-path: inset(50%);
   }
 
-  /* 머리글이 보이지 않으므로 값 앞에 무엇인지 붙인다. */
   .ownerLabel {
     display: inline;
     margin-right: var(--spacing-2);

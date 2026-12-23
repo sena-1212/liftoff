@@ -15,57 +15,50 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// webRequestTimeout은 화면의 요청 하나를 처리하는 시간 상한이다. DB가 응답 없이 멈춰도 오류로 답한다.
-// GitHub 로그인의 10초보다 길고, 화면이 기다리는 시간과 서버가 종료할 때 기다리는 시간(각각 15초)을 넘지 않는다.
+// 화면 요청의 제한 시간. GitHub 로그인(10초)보다 길고, 화면과 서버 종료가 기다리는 시간(15초)을 넘지 않는다.
 const webRequestTimeout = 15 * time.Second
 
 // Server는 HTTP 요청을 처리한다. 상태는 모두 DB에 있어 여러 인스턴스를 함께 띄울 수 있다.
 type Server struct {
-	store *store.Store
-	// logins는 로그인 콜백이 사용자·토큰·세션을 저장하는 곳이다. 운영에서는 store다.
-	// 시험이 단계별 저장 실패를 내려고 다른 구현을 넣는다.
+	store                                           *store.Store
 	logins                                          loginStore
 	requests                                        DeploymentRequests
 	commands                                        AgentCommands
 	webhookSecret                                   []byte
 	AppWebhookSecret                                []byte
 	PreviousWebhookSecret, PreviousAppWebhookSecret []byte
-	// operatorTokenHash는 토큰 API 경로가 받는 운영 토큰의 SHA-256 값이다. 토큰 값 자체는 두지 않는다.
+	// 토큰 API가 받는 운영 토큰의 SHA-256.
 	operatorTokenHash []byte
 	log               *slog.Logger
-	// ClientIPHeader는 요청 로그의 client_ip를 읽을 헤더 이름이다. 서버 앞의 프록시가 실제 클라이언트 IP를 넣어 주고
-	// 그 프록시를 거치지 않은 요청은 서버에 닿지 않을 때만 설정한다. 비어 있으면 연결한 쪽의 IP를 쓴다.
+	// ClientIPHeader는 요청 로그의 IP를 읽을 헤더다. 비어 있으면 연결한 쪽의 IP다.
+	// 프록시가 이 값을 넣고, 프록시를 거치지 않은 요청은 서버에 닿지 않을 때만 설정한다. 아니면 IP를 속일 수 있다.
 	ClientIPHeader string
-	// AppDomain은 앱 호스트의 도메인이다. 비어 있으면 localhost를 쓴다.
-	AppDomain string
-	// DeployLatestEnabled는 서버와 에이전트 업그레이드가 끝난 뒤 최신 배포 접수를 연다.
+	// AppDomain은 앱 호스트의 도메인이다. 비어 있으면 localhost다.
+	AppDomain           string
 	DeployLatestEnabled bool
 	AppRemovalEnabled   bool
 
-	// WebURL은 화면의 주소(스킴과 호스트, 경로 없음)다. 로그인은 이 주소로만 돌아가고, 화면의 요청은 이 주소에서 온 것만 받는다.
-	// WebURL, GitHubLogin, Secrets 중 하나라도 비어 있으면 로그인을, AdminGitHubIDs가 비어 있으면 관리자 권한을 모두 거절한다.
+	// WebURL은 화면의 주소다. 로그인은 이 주소로만 돌아가고, 변경 요청은 이 주소에서 온 것만 받는다.
+	// WebURL, GitHubLogin, Secrets 중 하나라도 비어 있으면 로그인을 거절한다.
 	WebURL      string
 	GitHubLogin github.Login
-	// Secrets는 사용자의 GitHub 토큰을 암호화한다. 모든 인스턴스에 같은 키를 넣는다.
+	// Secrets는 사용자의 GitHub 토큰을 암호화한다. 모든 인스턴스가 같은 키를 쓴다.
 	Secrets *secretbox.Box
-	// AdminGitHubIDs는 관리자의 GitHub 숫자 ID다. 모든 인스턴스에 같은 값을 넣는다.
+	// AdminGitHubIDs는 관리자의 GitHub 숫자 ID다. 비어 있으면 관리자가 없다.
 	AdminGitHubIDs []int64
 	GitHubApp      github.App
 	Limits         store.LimitDefaults
-	// Builds는 외부 빌드의 신원 증명을 확인한다. nil이면(에이전트가 빌드하는 서버) 외부 빌드의 자격 증명 요청을 모두 거절한다.
+	// Builds는 외부 빌드의 신원 증명을 확인한다. nil이면 외부 빌드의 요청을 모두 거절한다.
 	Builds deploy.BuildVerifier
 
-	// webTimeout은 webRequestTimeout이다. 시험에서만 줄인다.
-	webTimeout time.Duration
-	// githubTimeout과 refreshTimeout은 githubReadTimeout과 tokenRefreshTimeout이다. 시험에서만 줄인다.
+	webTimeout     time.Duration
 	githubTimeout  time.Duration
 	refreshTimeout time.Duration
-	// refreshWaitStarted는 요청이 다른 요청의 토큰 갱신을 기다리기 시작할 때 한 번 불린다. 시험에서만 넣는다.
+	// refreshWaitStarted는 다른 요청의 토큰 갱신을 기다리기 시작할 때 불린다. 시험에서만 넣는다.
 	refreshWaitStarted func()
 }
 
-// New는 Server를 만든다. webhookSecret과 operatorToken은 비어 있으면 안 된다.
-// operatorToken이 비어 있으면 토큰 API 경로는 모든 요청을 거부한다.
+// New는 Server를 만든다. operatorToken이 비어 있으면 토큰 API는 모든 요청을 거부한다.
 func New(st *store.Store, q interface {
 	DeploymentRequests
 	AgentCommands
@@ -85,9 +78,8 @@ func New(st *store.Store, q interface {
 	}
 }
 
-// Handler는 API의 경로를 묶은 핸들러를 돌려준다. 요청마다 로그 한 줄을 남긴다(logRequests).
-// 토큰 API 경로는 운영 토큰(requireAPIToken)으로, 웹훅은 서명으로, 에이전트 API는 에이전트 토큰으로, 화면의 API는 세션 쿠키로 검사한다.
-// 외부 빌더의 로그 API는 빌드 시도마다 만든 토큰으로, 자격 증명 API는 빌드의 신원 증명(Builds)으로 검사한다.
+// Handler는 API의 경로를 묶은 핸들러다.
+// 인증: 토큰 API는 운영 토큰, 웹훅은 서명, 에이전트는 머신 토큰, 화면은 세션 쿠키, 외부 빌더는 로그 토큰과 신원 증명.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +112,7 @@ func (s *Server) Handler() http.Handler {
 	}))
 }
 
-// webAPI는 화면이 부르는 /api/ 경로다. 쿠키로 인증하므로, 다른 출처의 화면이 사용자 몰래 보낸 변경 요청을 거절한다.
+// webAPI는 화면이 부르는 /api/ 경로다. 쿠키로 인증하므로 다른 출처의 변경 요청을 거절한다.
 func (s *Server) webAPI() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/auth/github/login", s.requireLoginConfig(s.handleLogin))
@@ -177,7 +169,7 @@ type errorDetail struct {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	// 상태 줄을 이미 보냈으므로 인코딩 실패(연결 끊김 등)는 응답으로 알릴 방법이 없다.
+	// 상태 줄을 이미 보내 인코딩 실패를 알릴 방법이 없다.
 	_ = json.NewEncoder(w).Encode(v)
 }
 
@@ -185,7 +177,7 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: message}})
 }
 
-// internalError는 원인을 로그에만 남기고 요청한 쪽에는 일반 문구를 준다.
+// internalError는 원인을 로그에만 남기고 일반 문구로 답한다.
 func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error) {
 	s.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	writeError(w, http.StatusInternalServerError, "internal", "internal server error")

@@ -30,13 +30,13 @@ import { meQuery } from '../queries';
 import css from './AppDetail.module.css';
 import { appDetailQuery, useDeploy } from './appDetailQueries';
 
-/** `/app/:name`. 로그인하지 않았으면 `/login`으로, 승인 전이면 `/`로 보낸다. */
+/** `/app/:name`. 승인된 사용자와 승인이 취소된 주인이 본다. */
 export function AppDetail() {
   const me = useQuery(meQuery);
   const { name = '' } = useParams();
 
   if (me.data === null) return <Navigate to="/login" replace />;
-  // 내 정보를 읽지 못했을 때의 안내도 `/`에 있다.
+  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
   if (me.data === undefined ? me.isError : me.data.status === 'pending' && !me.data.admin) {
     return <Navigate to="/" replace />;
   }
@@ -48,7 +48,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
   const app = useQuery(appDetailQuery(name));
   const deploy = useDeploy();
   const detail = app.data;
-  // 같은 이름으로 다시 만든 앱에는 앞 앱에 보낸 요청의 상태를 남기지 않는다.
+  // 같은 이름으로 다시 만든 앱에 앞 앱의 요청 상태를 남기지 않는다.
   const sending =
     detail && deploy.isPending && deploy.variables?.app.id === detail.id
       ? deploy.variables.type
@@ -69,7 +69,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
     </div>
   );
 
-  // 앱을 받기 전후로 같은 틀을 그대로 둔다. 틀을 새로 그리면 열어 둔 계정·테마 메뉴가 닫히고 초점을 잃는다.
+  // 틀을 새로 그리면 열어 둔 메뉴가 닫히고 초점을 잃는다.
   return (
     <AppFrame
       me={me}
@@ -129,7 +129,6 @@ function Screen({ me, name }: { me: Me; name: string }) {
   );
 }
 
-/** 제목 아래의 주소·저장소·브랜치. */
 function Links({ app }: { app: Detail }) {
   return (
     <ul className={css.links}>
@@ -157,9 +156,7 @@ function Links({ app }: { app: Detail }) {
 interface OverviewProps {
   app: Detail;
   block: DeployBlock | null;
-  /** 다시 읽지 못했을 때의 안내. */
   stale: ReactNode;
-  /** 이 앱에 보낸 배포 요청을 기다리는 중인지. */
   isSending: boolean;
   onRedeploy: (deploymentId: number) => void;
 }
@@ -173,7 +170,7 @@ function Overview({ app, block, stale, isSending, onRedeploy }: OverviewProps) {
       {stale}
       {app.takedown && <TakenDown reason={app.takedown.reason} />}
       {block && <Blocked block={block} app={app} />}
-      {/* 빌드 시간 소진은 초기화되면 풀리므로, 목록처럼 다시 연결은 그대로 권한다. */}
+      {/* 빌드 시간 소진은 초기화되면 풀리므로 다시 연결을 그대로 권한다. */}
       {app.access.lost && (
         <AccessLost app={app} isBlocked={block !== null && block !== 'exhausted'} />
       )}
@@ -217,7 +214,7 @@ function Overview({ app, block, stale, isSending, onRedeploy }: OverviewProps) {
   );
 }
 
-/** 마지막 배포의 결과와 이유 요약. 빌드 로그와 자세한 안내는 누르면 가는 상세에 있다. */
+/** 마지막 배포의 결과와 이유 요약. */
 function LastDeployment({ app, last }: { app: Detail; last: Deployment }) {
   const { id, status, trigger, commit_sha: sha, created_at: createdAt } = last;
   const reason = reasonText(app, last);
@@ -255,7 +252,7 @@ function TakenDown({ reason }: { reason: string }) {
   );
 }
 
-/** 배포가 다른 이유로 막혀 있으면(`isBlocked`) 접근이 끊긴 사실만 알린다. 다시 연결해도 배포되지 않는다. */
+/** 배포가 다른 이유로 막혀 있으면 다시 연결해도 배포되지 않아, 끊긴 사실만 알린다. */
 function AccessLost({ app, isBlocked }: { app: Detail; isBlocked: boolean }) {
   const { reason, reconnect_url: reconnect } = app.access;
   const why = reason && Object.hasOwn(ACCESS_LOST, reason) ? ACCESS_LOST[reason] : undefined;
@@ -271,7 +268,7 @@ function AccessLost({ app, isBlocked }: { app: Detail; isBlocked: boolean }) {
   );
 }
 
-/** 배포 버튼 대신 보이는 안내. 일시 중지한 앱은 관리자가 적은 이유를 따로 보인다. */
+/** 배포 버튼 대신 보이는 안내. */
 function Blocked({ block, app }: { block: DeployBlock; app: Detail }) {
   if (block === 'taken_down') return null;
   if (block === 'deleting') return <Banner status="info" title="앱을 삭제하고 있습니다" />;
@@ -297,7 +294,7 @@ function Blocked({ block, app }: { block: DeployBlock; app: Detail }) {
   );
 }
 
-/** 주소에서 응답하는 버전. 일시 중지·재개·삭제 중이거나 서비스한 적이 없으면 그 상태를 보인다. */
+/** 주소에서 응답하는 버전. */
 function Serving({ app }: { app: Detail }) {
   const version = app.state === 'active' && app.service_state !== 'none' && app.serving_version;
   return (

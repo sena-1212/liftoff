@@ -16,13 +16,11 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// buildIdentityTimeout은 외부 빌드의 신원을 빌드 서비스에 확인하는 시간 상한이다.
 const buildIdentityTimeout = 10 * time.Second
 
-// 저장소 자격 증명. 빌더가 소스를 받기 직전에 요청하면 그 앱의 저장소 하나를 읽는 설치 토큰을 새로 만들어 준다.
-// 서버는 토큰을 저장하거나 로그에 남기지 않는다.
+// 저장소 자격 증명은 요청마다 저장소 하나를 읽는 토큰을 새로 만든다. 서버는 저장하거나 로그에 남기지 않는다.
 
-// handleAgentSourceCredential은 인증한 머신이 실행 중인 빌드 명령에 자격 증명을 준다.
+// handleAgentSourceCredential은 머신이 실행 중인 빌드 명령에 자격 증명을 준다.
 func (s *Server) handleAgentSourceCredential(w http.ResponseWriter, r *http.Request) {
 	machine, ok := s.machineID(w, r)
 	if !ok {
@@ -41,8 +39,7 @@ func (s *Server) handleAgentSourceCredential(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// verifyBuild는 외부 빌더(CodeBuild)의 빌드가 보낸 신원 증명을 확인하고 그 빌드의 ID를 돌려준다. 빌드에 미리 넘긴 토큰이 없으므로
-// 빌드 서비스의 콘솔에 보일 비밀값도 없다. 확인하지 못했으면 응답을 쓰고 false다.
+// verifyBuild는 외부 빌드의 신원 증명을 확인하고 빌드 ID를 돌려준다. 확인하지 못했으면 응답을 쓰고 false다.
 func (s *Server) verifyBuild(w http.ResponseWriter, r *http.Request) (string, bool) {
 	proof, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || proof == "" || s.Builds == nil {
@@ -65,7 +62,7 @@ func (s *Server) verifyBuild(w http.ResponseWriter, r *http.Request) (string, bo
 	return id, true
 }
 
-// writeBuildError는 저장소 자격 증명이나 로그 토큰을 받을 빌드를 찾지 못한 까닭을 답한다. 빌드가 없으면 notFound와 code다.
+// writeBuildError는 자격 증명이나 토큰을 받을 빌드를 찾지 못한 까닭을 답한다. 빌드가 없으면 notFound와 code다.
 func (s *Server) writeBuildError(w http.ResponseWriter, r *http.Request, err error, notFound int, code string) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -77,7 +74,7 @@ func (s *Server) writeBuildError(w http.ResponseWriter, r *http.Request, err err
 	}
 }
 
-// 외부 빌드는 시작 응답보다 먼저 요청할 수 있다. 503으로 답해 빌드가 다시 묻게 한다.
+// 외부 빌드는 시작 응답보다 먼저 요청할 수 있다. 503으로 답해 다시 묻게 한다.
 const (
 	unrecordedStatus = http.StatusServiceUnavailable
 	unrecordedCode   = "build_not_recorded"
@@ -94,7 +91,7 @@ func (s *Server) handleExternalSourceCredential(w http.ResponseWriter, r *http.R
 	})
 }
 
-// handleExternalLogToken은 신원을 증명한 외부 빌드에 로그 토큰을 준다. 조각마다 신원을 다시 확인하지 않도록 이 토큰으로 바꿔 쓴다.
+// handleExternalLogToken은 신원을 증명한 외부 빌드에 로그 토큰을 준다.
 func (s *Server) handleExternalLogToken(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.verifyBuild(w, r)
 	if !ok {
@@ -109,8 +106,8 @@ func (s *Server) handleExternalLogToken(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, protocol.LogTokenResponse{Token: token})
 }
 
-// writeSourceCredential은 build가 찾은 빌드의 저장소 토큰을 만들어 답한다. GitHub를 기다리는 동안 빌드가 끝나거나 취소될 수
-// 있으므로 토큰을 받은 뒤 한 번 더 찾는다. build가 빌드를 찾지 못하면 notFound와 code로 답한다.
+// writeSourceCredential은 build가 찾은 저장소의 토큰을 만들어 답한다.
+// GitHub를 기다리는 동안 빌드가 끝났을 수 있어 토큰을 받은 뒤 한 번 더 찾는다.
 func (s *Server) writeSourceCredential(w http.ResponseWriter, r *http.Request, notFound int, code string,
 	build func(context.Context) (store.AccessCheck, error)) {
 	running := func() (store.AccessCheck, bool) {

@@ -12,8 +12,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
-// appWork는 에이전트가 받아서 아직 끝내지 않은 명령을 앱 ID와 함께 적어 둔다. 실행 자리를 기다리는 명령도 들어 있다.
-// 삭제하는 앱의 retire가 그 앱의 다른 명령을 멈추고 끝나기를 기다리는 데 쓴다.
+// appWork는 받아서 아직 끝내지 않은 명령(자리를 기다리는 것 포함)을 앱 ID와 함께 적어 둔다.
 type appWork struct {
 	mu      sync.Mutex
 	entries map[string]*workEntry // 명령 ID → 진행 중인 명령
@@ -25,11 +24,10 @@ type workEntry struct {
 	done   chan struct{}
 }
 
-// errCommandCanceled는 서버의 취소나 retire가 그 명령만 멈췄다는 표시다. 에이전트가 멈춰서 끝난 것과 구분한다.
+// 서버의 취소나 retire가 그 명령만 멈췄다는 표시. 에이전트가 멈춰서 끝난 것과 구분한다.
 var errCommandCanceled = errors.New("command canceled")
 
-// appOf는 명령의 내용에서 앱 ID를 읽는다. build와 start는 "AppID", 그 밖의 명령은 "app_id"로 싣는다.
-// 앱 ID를 싣지 않는 명령(전환, 삭제, 조회 등)이면 0이다.
+// appOf는 명령의 내용에서 앱 ID를 읽는다(build·start는 "AppID", 나머지는 "app_id"). 없으면 0이다.
 func appOf(cmd protocol.CommandMessage) int64 {
 	var payload struct {
 		AppID  int64 `json:"app_id"`
@@ -44,7 +42,7 @@ func appOf(cmd protocol.CommandMessage) int64 {
 	return payload.Legacy
 }
 
-// begin은 받은 명령을 적고 그 명령만 따로 취소할 수 있는 컨텍스트를 돌려준다. 앱 ID를 모르는 명령은 적지 않는다.
+// begin은 받은 명령을 적고 그 명령만 취소할 수 있는 ctx를 돌려준다. 앱 ID를 모르는 명령은 적지 않는다.
 func (w *appWork) begin(ctx context.Context, cmd protocol.CommandMessage) context.Context {
 	appID := appOf(cmd)
 	if appID == 0 {
@@ -60,7 +58,7 @@ func (w *appWork) begin(ctx context.Context, cmd protocol.CommandMessage) contex
 	return ctx
 }
 
-// end는 명령의 실행이 끝났다고 적는다. 적지 않은 명령이면 아무것도 하지 않는다.
+// end는 명령의 실행이 끝났다고 적는다.
 func (w *appWork) end(commandID string) {
 	w.mu.Lock()
 	entry := w.entries[commandID]
@@ -72,7 +70,7 @@ func (w *appWork) end(commandID string) {
 	}
 }
 
-// stopOthers는 그 앱의 다른 명령(except 제외)을 취소하고 모두 끝날 때까지 기다린다. ctx가 먼저 끝나면 그 오류를 돌려준다.
+// stopOthers는 그 앱의 다른 명령(except 제외)을 취소하고 모두 끝날 때까지 기다린다. ctx가 먼저 끝나면 오류다.
 func (w *appWork) stopOthers(ctx context.Context, appID int64, except string) error {
 	w.mu.Lock()
 	var waiting []*workEntry
@@ -93,13 +91,9 @@ func (w *appWork) stopOthers(ctx context.Context, appID int64, except string) er
 	return nil
 }
 
-// retire는 관리자가 일시 중지했거나 주인이 삭제하는 앱을 머신에서 치운다. 프록시 경로를 먼저 지워 주소가 더는 그 앱으로 가지 않게
-// 하고, 앱의 컨테이너를 라벨(앱 ID와 앱 이름)로 찾아 모두 멈추고 지운다. 삭제하는 앱이면(RemoveImages) 이미지와 앱
-// 네트워크도 지운다. 끝에 남은 것을 다시 읽어 알린다. DryRun이면 지우지 않고 읽기만 한다.
-//
-// 이미 없는 것은 지운 것으로 보므로 일부만 지워진 뒤 다시 받아도 이어서 끝낸다. 서버는 남은 것이 없을 때까지 다시 보낸다.
-// 허락을 물은 때부터 grantWindow 안에 지우기를 시작하지 못하면 아무것도 지우지 않는다. 시작한 뒤에는 그 시간을 넘겨도
-// 끝까지 한다: 서버는 허락한 retire가 끝나기 전에는 그 앱의 다음 일(복원, 삭제 완료)을 시작하지 않는다.
+// retire는 일시 중지하거나 삭제하는 앱의 경로와 컨테이너를, RemoveImages면 이미지와 네트워크도 지우고 남은 것을 알린다.
+// 이미 없는 것은 지운 것으로 보므로 다시 받아도 이어서 끝낸다. DryRun이면 읽기만 한다.
+// grantWindow 안에 시작하지 못하면 지우지 않고, 시작했으면 시간을 넘겨도 끝까지 한다.
 func (a *Agent) retire(ctx context.Context, cmd protocol.CommandMessage) (result any, skipped bool, err error) {
 	var payload protocol.RetirePayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
@@ -133,8 +127,7 @@ func (a *Agent) retire(ctx context.Context, cmd protocol.CommandMessage) (result
 		return res, false, nil
 	}
 	if payload.RemoveImages {
-		// 서버가 무효로 한 이 앱의 명령이 이 에이전트에 남아 있을 수 있다(허락 전에 이미지를 받는 컨테이너 실행, 자리를
-		// 기다리는 명령). 그 일이 이 정리 뒤에 끝나 이미지를 남기지 않게 먼저 멈추고 끝나기를 기다린다.
+		// 무효가 된 명령이 이 정리 뒤에 끝나 이미지를 남기지 않게 먼저 멈춘다.
 		stopCtx, cancel := context.WithDeadline(ctx, asked.Add(grantWindow))
 		err := a.work.stopOthers(stopCtx, payload.AppID, cmd.ID)
 		cancel()
@@ -146,7 +139,7 @@ func (a *Agent) retire(ctx context.Context, cmd protocol.CommandMessage) (result
 		return nil, false, deploy.Failf("nothing removed: more than %s passed since permission was requested", grantWindow)
 	}
 	a.hold(ctx, "retire")
-	// 여기부터는 일부만 지워졌을 수 있으므로 오류를 확실한 실패로 알리지 않는다(결과 모름). 서버가 다시 보낸다.
+	// 일부만 지워졌을 수 있어 오류를 확실한 실패로 알리지 않는다. 서버가 다시 보낸다.
 	if err := a.retireApp(ctx, payload, remove); err != nil {
 		return nil, false, err
 	}
@@ -157,8 +150,8 @@ func (a *Agent) retire(ctx context.Context, cmd protocol.CommandMessage) (result
 	return res, false, nil
 }
 
-// retireApp은 경로, 컨테이너, (삭제하는 앱이면) 이미지와 네트워크 순서로 지운다. 경로를 지우지 못하면 거기서 멈춘다.
-// 컨테이너는 하나가 실패해도 나머지를 지우고, 하나라도 남으면 이미지와 네트워크는 다음에 지운다.
+// retireApp은 경로, 컨테이너, 이미지와 네트워크 순서로 지운다. 경로를 지우지 못하면 멈춘다.
+// 컨테이너가 하나라도 남으면 이미지와 네트워크는 다음에 지운다.
 func (a *Agent) retireApp(ctx context.Context, payload protocol.RetirePayload, remove func(context.Context) error) error {
 	call := func(what string, f func(context.Context) error) error {
 		callCtx, cancel := context.WithTimeout(ctx, callTimeout)
@@ -205,7 +198,7 @@ func (a *Agent) retireApp(ctx context.Context, payload protocol.RetirePayload, r
 	})
 }
 
-// retireRemaining은 그 앱의 남은 경로·컨테이너·이미지·네트워크를 읽는다.
+// retireRemaining은 앱의 남은 경로·컨테이너·이미지·네트워크를 읽는다.
 func (a *Agent) retireRemaining(ctx context.Context, payload protocol.RetirePayload) (protocol.RetireResult, error) {
 	res := protocol.RetireResult{Targets: []string{}, Containers: []string{}, Images: []string{}, Networks: []string{}}
 	read := func(what string, into *[]string, f func(context.Context) ([]string, error)) error {
@@ -244,7 +237,7 @@ func (a *Agent) retireRemaining(ctx context.Context, payload protocol.RetirePayl
 	return res, err
 }
 
-// cancel은 취소를 다시 받아도 이미 끝난 명령에 영향을 주지 않는다.
+// cancel은 명령을 취소한다. 이미 끝난 명령에는 영향이 없다.
 func (w *appWork) cancel(id string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

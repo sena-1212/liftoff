@@ -3,7 +3,7 @@ import type { Usage } from '../api';
 import { formatDay, isExhausted } from '../deploymentText';
 import css from './BuildUsage.module.css';
 
-/** 지금 주기에 쓴 빌드 시간과 상한, 초기화 날짜를 한 줄로 보인다. */
+/** 지금 주기에 쓴 빌드 시간과 상한, 초기화 날짜. */
 export function BuildUsage({ usage }: { usage: Usage }) {
   const { used_minutes: used, limit_minutes: limit, reset_at: resetAt } = usage;
   return (
@@ -23,7 +23,6 @@ export function BuildUsage({ usage }: { usage: Usage }) {
           variant={isExhausted(usage) ? 'warning' : 'accent'}
         />
       </div>
-      {/* 화면에서는 막대가 두 값을 가른다. */}
       <span className={css.hidden}> · </span>
       <span>{formatDay(resetAt)} 초기화</span>
     </section>

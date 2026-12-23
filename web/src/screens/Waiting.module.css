@@ -40,7 +40,6 @@
   gap: var(--spacing-2);
 }
 
-/* 아직 끝나지 않은 단계의 동그라미. */
 .steps li:not([data-done])::before {
   box-sizing: border-box;
   width: 16px;

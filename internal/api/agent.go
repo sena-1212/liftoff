@@ -12,9 +12,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// 에이전트용 API. 에이전트가 서버로 연결해 명령을 가져가고 결과를 보낸다.
-
-// AgentCommands는 머신 인증 뒤 에이전트가 쓰는 명령 API다.
+// AgentCommands는 에이전트가 쓰는 명령 API다.
 type AgentCommands interface {
 	CanceledBuilds(context.Context, int64, string, []string) ([]string, error)
 	Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *protocol.Capacity) ([]queue.Command, error)
@@ -22,8 +20,7 @@ type AgentCommands interface {
 	FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error)
 }
 
-// machineID는 요청의 토큰으로 에이전트의 머신을 찾는다. 토큰이 없거나 틀리면 401을 쓴다.
-// 에이전트는 자기 머신의 명령만 받는다.
+// machineID는 요청의 토큰으로 머신을 찾는다. 토큰이 없거나 틀리면 401을 쓴다.
 func (s *Server) machineID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
@@ -65,7 +62,6 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "instance_id is required")
 		return
 	}
-	// 남은 자리를 알리지 않는 옛 에이전트에는 지금처럼 넘긴다(nil).
 	commands, err := s.commands.Poll(r.Context(), machine, req.InstanceID, req.Running, req.Capacity)
 	if err != nil {
 		s.internalError(w, r, err)
@@ -73,7 +69,7 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := protocol.PollResponse{Commands: make([]protocol.CommandMessage, 0, len(commands))}
 	if len(req.Running) > 0 {
-		// Poll이 이미 명령을 delivered로 바꿨으므로 실패해도 받은 명령은 돌려준다. 취소는 다음 폴링에서 다시 알린다.
+		// 받은 명령은 이미 delivered라 실패해도 돌려준다. 취소는 다음 폴링에서 다시 알린다.
 		if resp.Cancel, err = s.commands.CanceledBuilds(r.Context(), machine, req.InstanceID, req.Running); err != nil {
 			s.log.WarnContext(r.Context(), "canceled builds lookup failed", "machine", machine, "error", err)
 		}
@@ -129,11 +125,11 @@ func (s *Server) handleAgentResult(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	// 무효가 된 명령의 결과는 반영하지 않지만, 에이전트가 다시 보낼 이유는 없으므로 성공으로 답한다.
+	// 무효가 된 명령의 결과도 다시 보내지 않게 성공으로 답한다.
 	writeJSON(w, http.StatusOK, map[string]bool{"accepted": accepted})
 }
 
-// commandIDFromPath는 경로의 명령 ID가 UUID 형식인지 본다.
+// commandIDFromPath는 경로의 명령 ID를 읽는다. UUID가 아니면 404를 쓰고 false다.
 func commandIDFromPath(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
 	if len(id) != 36 {

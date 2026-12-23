@@ -77,7 +77,7 @@ func (s *Server) userApp(a store.UserApp) userAppResponse {
 		}
 		out.ServingVersion = &servingVersion{CommitSHA: v.CommitSHA, CommitMessage: v.CommitMessage, StartedAt: v.FinishedAt}
 	}
-	// 출시하는 동안 옛 서버가 private_repository를 다시 적을 수 있다. 비공개는 접근이 끊긴 것이 아니다.
+	// 출시하는 동안 옛 서버가 private_repository를 적을 수 있다. 접근이 끊긴 것이 아니다.
 	if a.AccessLostReason != "" && a.AccessLostReason != "private_repository" {
 		out.Access.Lost = true
 		out.Access.Reason = a.AccessLostReason
@@ -236,7 +236,7 @@ func (s *Server) deleteUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		return
 	}
 	s.log.InfoContext(r.Context(), "app change accepted", "action", "delete", "actor", u.ID, "app", id)
-	// 접수 뒤 이미 삭제가 끝나고 이름을 다시 썼을 수도 있어 원래 ID로 읽는다.
+	// 그사이 삭제가 끝나고 이름을 다시 썼을 수 있어 ID로 읽는다.
 	updated, err := s.store.AdminAppByID(r.Context(), id)
 	if err != nil {
 		s.writeActionError(w, r, err)

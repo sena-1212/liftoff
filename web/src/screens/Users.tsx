@@ -27,16 +27,15 @@ const EMPTY: Record<Status, string> = {
 };
 const ORDER: Status[] = ['pending', 'approved', 'revoked'];
 
-/** `/admin/users`. 로그인하지 않았으면 `/login`으로, 관리자가 아니면 `/`로 보낸다. */
+/** `/admin/users`. 관리자만 볼 수 있다. */
 export function Users() {
   const me = useQuery(meQuery);
   const [params, setParams] = useSearchParams();
   const status = ORDER.find((s) => s === params.get('status')) ?? 'pending';
 
   if (me.data === null) return <Navigate to="/login" replace />;
-  // 내 정보를 읽지 못했을 때의 안내도 `/`에 있다.
+  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
   if (me.data === undefined ? me.isError : !me.data.admin) return <Navigate to="/" replace />;
-  // 관리자인지 알기 전에는 관리 화면의 틀을 보이지 않는다.
   if (!me.data) return <Loading />;
   return (
     <AppFrame me={me.data} title="사용자">
@@ -60,7 +59,7 @@ function UserList({ status }: { status: Status }) {
   const list = useQuery(usersQuery(status, page));
   const { total, panel, isStale, onPageChange } = usePager(page, list);
 
-  // 인원이 있는데 비어 있으면 마지막 페이지를 넘은 것이다. 빈 화면 대신 마지막 페이지로 간다.
+  // 마지막 페이지를 넘었으면 빈 화면 대신 마지막 페이지로 간다.
   const users = list.data?.users.length === 0 && list.data.total > 0 ? undefined : list.data?.users;
 
   return (
@@ -158,7 +157,7 @@ const day = new Intl.DateTimeFormat('ko-KR', {
 
 interface UserRowProps {
   user: User;
-  /** 목록을 다시 읽지 못해 이 줄이 지금도 맞는지 모르는 상태. */
+  /** 목록을 다시 읽지 못해 이 줄이 맞는지 모르는 상태. */
   isStale: boolean;
   onMoved: () => void;
 }
@@ -166,7 +165,7 @@ interface UserRowProps {
 function UserRow({ user, isStale, onMoved }: UserRowProps) {
   const toast = useToast();
   const [confirming, setConfirming] = useState(false);
-  // 처리했는데 목록을 다시 읽지 못했으면 이 줄은 이미 바뀌었을 수 있어 다시 누르지 못하게 한다.
+  // 처리한 뒤 목록을 읽지 못했으면 다시 누르지 못하게 한다.
   const [isHandled, setHandled] = useState(false);
   const revoking = user.status === 'approved';
   const dialog = useRef<HTMLDialogElement>(null);
@@ -174,7 +173,7 @@ function UserRow({ user, isStale, onMoved }: UserRowProps) {
   const change = useChangeStatus(user, revoking ? 'revoke' : 'approve', {
     onSuccess: async () => {
       setHandled(true);
-      // 확인창이 닫히기 전에는 바깥에 초점을 줄 수 없고, 닫힐 때 초점이 곧 사라질 버튼으로 돌아간다.
+      // 확인창이 닫힐 때 초점이 곧 사라질 버튼으로 돌아가므로, 다 닫힌 뒤에 옮긴다.
       const closed =
         dialog.current?.open &&
         new Promise((resolve) =>
@@ -216,7 +215,6 @@ function UserRow({ user, isStale, onMoved }: UserRowProps) {
         <UserStatus status={user.status} />
       </td>
       <td className={css.joined}>
-        {/* 좁은 화면에서는 표 머리글이 보이지 않아, 날짜가 무엇인지 값에 붙여 읽게 한다. */}
         <span className={css.compactLabel}>가입일 </span>
         {day.format(new Date(user.created_at))}
       </td>

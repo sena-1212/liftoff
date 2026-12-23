@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { Logo } from './Logo';
 import css from './SiteHeader.module.css';
 
-/** 로그인 전 화면의 위 막대. 로고를 누르면 소개 화면으로 간다. */
+/** 로그인 전 화면의 위 막대. */
 export function SiteHeader({ children }: { children?: ReactNode }) {
   return (
     <header className={css.header}>

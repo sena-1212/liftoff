@@ -76,7 +76,7 @@ func (a App) installation(ctx context.Context, path string) (int64, error) {
 	return result.ID, nil
 }
 
-// installationToken은 설치 토큰을 만든다. body가 nil이면 그 설치의 저장소와 권한 전체를 쓰는 토큰이다.
+// installationToken은 설치 토큰을 만든다. body가 nil이면 설치의 저장소와 권한 전체를 쓴다.
 func (a App) installationToken(ctx context.Context, installation int64, body any) (string, error) {
 	jwt, err := a.jwt(time.Now())
 	if err != nil {
@@ -87,7 +87,7 @@ func (a App) installationToken(ctx context.Context, installation int64, body any
 	if errors.Is(err, ErrNotFound) {
 		return "", ErrInstallationNotFound
 	}
-	// 토큰 발급의 403만으로는 설치 중지를 알 수 없어 설치 ID로 확인한다.
+	// 403만으로는 설치 중지를 알 수 없어 설치 ID로 확인한다.
 	if errors.Is(err, errForbidden) {
 		_, checkErr := a.installation(ctx, fmt.Sprintf("/app/installations/%d", installation))
 		if errors.Is(checkErr, ErrSuspended) {
@@ -109,9 +109,8 @@ func (a App) installationToken(ctx context.Context, installation int64, body any
 	return auth.Token, nil
 }
 
-// SourceToken은 저장소 하나의 내용 읽기만 할 수 있는 설치 토큰을 만든다. GitHub가 정한 만료는 1시간이다.
-// 설치에서 빠진 저장소를 적으면 GitHub가 422로 답하므로 ErrNotFound로 돌려준다. 문서에 없는 동작이라, 부르는 쪽은
-// 이 오류만으로 접근이 끊겼다고 정하지 않고 저장소를 다시 확인한다.
+// SourceToken은 저장소 하나의 내용을 읽는 설치 토큰을 만든다. 1시간 뒤 만료된다.
+// 설치에서 빠진 저장소면 GitHub가 422로 답한다(문서에 없음). ErrNotFound로 돌려주며, 부르는 쪽이 접근을 다시 확인한다.
 func (a App) SourceToken(ctx context.Context, installation, repo int64) (string, error) {
 	token, err := a.installationToken(ctx, installation, map[string]any{
 		"repository_ids": []int64{repo},
@@ -123,8 +122,8 @@ func (a App) SourceToken(ctx context.Context, installation, repo int64) (string,
 	return token, err
 }
 
-// UserCanRead는 GitHub 계정이 지금 저장소를 읽을 수 있는지 설치 토큰으로 확인한다. 이름은 바뀌고 다른 계정이 옛 이름을
-// 가져갈 수 있으므로, 숫자 ID로 지금 이름을 얻고 응답의 ID도 같은지 본다. 확인하지 못했으면 false가 아니라 오류다.
+// UserCanRead는 GitHub 계정이 저장소를 읽을 수 있는지 확인한다. 확인하지 못하면 오류다.
+// 이름은 바뀌고 다른 계정이 가져갈 수 있어 숫자 ID로 맞춰 본다.
 func (a App) UserCanRead(ctx context.Context, token, fullName string, userID int64) (bool, error) {
 	var user struct {
 		ID    int64
@@ -146,7 +145,7 @@ func (a App) UserCanRead(ctx context.Context, token, fullName string, userID int
 	}
 	_, err = a.get(ctx, token, "read repository permission", "/repos/"+fullName+"/collaborators/"+url.PathEscape(user.Login)+"/permission", &result)
 	if errors.Is(err, ErrNotFound) {
-		// 권한이 없는 계정은 200과 none이다. 404는 두 요청 사이에 계정이나 저장소의 이름이 바뀌었다는 뜻일 수 있다.
+		// 404는 두 요청 사이에 이름이 바뀌었다는 뜻일 수 있다. 권한이 없는 계정은 200과 none이다.
 		return false, errors.New("github: read repository permission: status 404")
 	}
 	if err != nil {
@@ -158,8 +157,8 @@ func (a App) UserCanRead(ctx context.Context, token, fullName string, userID int
 	return result.Permission != "none", nil
 }
 
-// RepositoryByID는 설치 토큰으로 현재 이름을 읽는다. 공개 저장소는 설치에서 빠져도
-// 읽을 수 있으므로 접근을 허용하기 전에 현재 이름으로 InstallationID를 확인해야 한다.
+// RepositoryByID는 설치 토큰으로 저장소의 현재 이름을 읽는다.
+// 공개 저장소는 설치에서 빠져도 읽히므로, 접근은 InstallationID로 따로 확인해야 한다.
 func (a App) RepositoryByID(ctx context.Context, installation, repo int64) (Repository, string, error) {
 	token, err := a.installationToken(ctx, installation, nil)
 	if err != nil {

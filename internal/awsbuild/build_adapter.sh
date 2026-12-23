@@ -1,4 +1,4 @@
-# AWS CodeBuild의 build 단계 어댑터다. 함수의 약속은 internal/buildscript의 Build에 있다.
+# AWS CodeBuild의 build 단계 어댑터다. 함수의 약속은 buildscript.Build에 있다.
 secret_store_name=SSM
 registry_name=ECR
 registry_user=AWS
@@ -12,8 +12,7 @@ read_registry_password() {
     aws ecr get-login-password --region "$AWS_REGION" 2>/dev/null
 }
 
-# CodeBuild 빌더의 자격 증명은 169.254.170.2에서 온다. 인스턴스 메타데이터(169.254.169.254)는 빌더 셸에도 필요 없어
-# 빌드 내내 막는다.
+# CodeBuild의 자격 증명은 169.254.170.2에서 온다. 인스턴스 메타데이터(169.254.169.254)는 빌드 내내 막는다.
 block_build_credentials() {
     iptables -w 5 -I DOCKER-USER -d 169.254.170.2 -j DROP &&
         iptables -w 5 -I OUTPUT -d 169.254.169.254 -j DROP

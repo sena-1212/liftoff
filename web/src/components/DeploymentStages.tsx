@@ -12,7 +12,7 @@ import { StatusText } from './StatusText';
 
 type Rows = Record<LogChunk['stage'], LogRow[]>;
 
-/** 조각을 단계별 줄로 나눈다. 줄 번호가 건너뛴 곳은 버린 줄이므로 생략했다고 알린다. */
+/** 조각을 단계별 줄로 나눈다. 줄 번호가 건너뛰면 생략했다고 알린다. */
 function stageRows(chunks: LogChunk[]): Rows {
   const rows: Rows = { source: [], build: [] };
   let expected = 1;
@@ -43,13 +43,13 @@ interface Props {
   reason: ReasonText | null;
 }
 
-/** 진행 단계별 결과와 로그. 실패한 이유를 어디에 보일지도 여기서 정한다. */
+/** 진행 단계별 결과와 로그. */
 export function DeploymentStages({ deployment: { id, status }, stages, logs, reason }: Props) {
   const title = useId();
   const client = useQueryClient();
   const isStored = logs.state === 'stored';
   const log = useQuery({ ...buildLogQuery(client, id), enabled: isStored });
-  // 읽어 둔 로그는 서버에 저장돼 있는 동안만 쓴다. 보관 기간이 지나면 보이지도 복사하지도 않고 버린다.
+  // 보관 기간이 지나면 읽어 둔 로그도 버린다.
   const chunks = isStored ? log.data?.chunks : undefined;
   const rows = useMemo(() => stageRows(chunks ?? []), [chunks]);
   const isExpired = logs.state === 'expired';
@@ -59,14 +59,14 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
   const copy = useCopy('로그를');
 
   const failed = stages.find((stage) => stage.status === 'failed')?.name;
-  // 실패한 단계의 로그에서 오류 줄을 찾을 수 없으면 이유를 그 단계에 둔다. 예전 기록은 출력 끝부분이 따로 있다.
+  // 실패한 단계의 로그에서 오류 줄을 찾을 수 없으면 이유를 그 단계에 둔다.
   const reasonInStage =
     reason !== null &&
     failed !== undefined &&
     logs.state !== 'legacy' &&
     (!isStored ||
       failed === 'deploy' ||
-      // 처음부터 읽지 못한 것도 오류 줄을 찾을 수 없는 것이다. 다시 읽는 동안에도 이유를 둔다.
+      // 로그를 읽지 못했을 때도 이유를 둔다.
       ((log.data !== undefined || log.errorUpdatedAt > 0) &&
         !rows[failed].some((row) => isError(row.text))));
   const banner = reason && (
@@ -180,7 +180,7 @@ function Reason({
   );
 }
 
-/** 한 단계. 보일 것이 있으면 펼칠 수 있고, 진행 중이거나 실패한 단계는 펼쳐진 채 보인다. */
+/** 진행 중이거나 실패한 단계는 펼쳐진 채 보인다. */
 function Stage({
   stage: { name, status, started_at: started, finished_at: finished },
   children,
@@ -190,7 +190,7 @@ function Stage({
 }) {
   const [isOpen, setOpen] = useState<boolean | null>(null);
   const [seen, setSeen] = useState(status);
-  // 저절로 펼친 단계는 끝나도 접지 않는다. 읽던 로그가 사라지지 않아야 한다.
+  // 읽던 로그가 사라지지 않게, 저절로 펼친 단계는 끝나도 접지 않는다.
   if (isOpen === null && (status === 'running' || status === 'failed')) setOpen(true);
   // 진행 중에 접었어도 실패하면 한 번 펼친다.
   if (seen !== status) {

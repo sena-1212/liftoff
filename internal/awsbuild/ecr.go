@@ -17,7 +17,7 @@ import (
 const (
 	imageGrace  = time.Hour
 	deleteLimit = 100
-	// 이미 끝난 빌드를 순간 오류로 버리지 않게 다이제스트 조회를 다시 시도하는 한도다.
+	// 이미 끝난 빌드를 순간 오류로 버리지 않게 다이제스트 조회를 다시 시도하는 한도.
 	digestDeadline = time.Minute
 )
 
@@ -51,7 +51,7 @@ func (b *Builder) ensureRepository(ctx context.Context, repo string) error {
 	return nil
 }
 
-// imageDigest는 올린 이미지의 다이제스트를 조회한다. 권한 거부가 아니면 digestDeadline까지 다시 시도한다.
+// imageDigest는 올린 이미지의 다이제스트를 조회한다. 권한 거부가 아니면 다시 시도한다.
 func (b *Builder) imageDigest(ctx context.Context, repo, tag string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, digestDeadline)
 	defer cancel()
@@ -91,7 +91,7 @@ func (b *Builder) findDigest(ctx context.Context, repo, tag string) (string, err
 	return "", fmt.Errorf("no valid image digest for %s:%s", repo, tag)
 }
 
-// Prune은 앱의 보관 집합을 지키고 정리 대상과 오래된 이미지의 다이제스트를 지운다.
+// Prune은 keep을 남기고 retired와 오래된 이미지를 지운다.
 func (b *Builder) Prune(ctx context.Context, appID int64, appName string, keep, retired []string) ([]string, error) {
 	repo, err := b.registry.repository(appID, appName)
 	if err != nil {
@@ -130,7 +130,7 @@ func (b *Builder) Prune(ctx context.Context, appID int64, appName string, keep, 
 		input.NextToken = out.NextToken
 	}
 
-	// 페이지를 다 읽은 뒤 지워야 삭제로 다음 페이지가 달라지지 않는다.
+	// 다 읽은 뒤 지워야 다음 쪽이 달라지지 않는다.
 	var removed []string
 	var pruneErr error
 	batch := make([]types.ImageIdentifier, 0, len(ids))
@@ -186,7 +186,7 @@ func (b *Builder) deleteImages(ctx context.Context, repo, prefix string, batch [
 	return removed, deleteErr
 }
 
-// RemoveRepository는 앱 ID가 들어간 저장소만 지운다. 응답을 잃고 다시 지워도 성공이다.
+// RemoveRepository는 앱의 저장소를 지운다. 이미 없어도 성공이다.
 func (b *Builder) RemoveRepository(ctx context.Context, appID int64, appName string) error {
 	repo, err := b.registry.repository(appID, appName)
 	if err != nil {

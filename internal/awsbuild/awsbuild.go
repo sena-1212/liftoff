@@ -45,21 +45,17 @@ type Builder struct {
 	project  string
 	registry registry
 	timeout  time.Duration
-	// logURL은 빌드가 로그 토큰을 받아 조각을 보내고 저장소 자격 증명을 받는 서버의 빌드 API 주소(https://<서버>/build/v1)다. 비어 있으면
-	// 로그를 끈 빌드이고, 저장소를 인증 없이 받는다.
+	// logURL은 빌드가 로그 토큰과 저장소 자격 증명을 받는 서버의 주소다. 비어 있으면 로그 없이 인증 없는 저장소만 받는다.
 	logURL string
-	// stsURL은 빌드의 신원을 묻는 AWS STS 주소다.
 	stsURL string
-	// helper는 빌드가 pre_build에서 받아 쓰는 로그 처리기 이미지다. 비어 있으면 로그를 켠 빌드도 처리기 없이 돈다(로그를
-	// 보내지 않고 가리기 전 출력을 남기지 않는다).
+	// helper는 로그 처리기 이미지다. 비어 있으면 로그를 보내지 않는다.
 	helper logship.Helper
 }
 
-// Option은 New의 선택 설정이다.
 type Option func(*Builder) error
 
-// WithPublicURL은 CodeBuild가 빌드 로그를 보내고 저장소 자격 증명을 받을 Liftoff 서버의 공개 주소(https, 경로 없음)다. 모든
-// 인스턴스에 같은 값을 넣는다. 비어 있으면 빌드 로그를 보내지 않고 비공개 저장소를 받지 못한다.
+// WithPublicURL은 빌드가 로그를 보내고 저장소 자격 증명을 받을 서버의 공개 주소(https, 경로 없음)를 정한다.
+// 비어 있으면 로그를 보내지 않고 비공개 저장소를 받지 못한다.
 func WithPublicURL(publicURL string) Option {
 	return func(b *Builder) error {
 		if publicURL == "" {
@@ -74,8 +70,7 @@ func WithPublicURL(publicURL string) Option {
 	}
 }
 
-// WithLogHelper는 CodeBuild가 받아 쓰는 빌드 로그 처리기 이미지다(cmd/liftoff-buildlog, linux/amd64). pre_build가 ECR에서
-// 받아 바이너리를 꺼내고 helper.SHA256으로 확인한다. 비어 있으면 빌드 로그를 보내지 않는다.
+// WithLogHelper는 빌드가 받아 쓰는 로그 처리기 이미지(linux/amd64)를 정한다. 바이너리는 helper.SHA256으로 확인한다.
 func WithLogHelper(helper logship.Helper) Option {
 	return func(b *Builder) error {
 		b.helper = helper
@@ -110,7 +105,7 @@ func (r registry) repository(appID int64, appName string) (string, error) {
 	return fmt.Sprintf("%s/%d-%s", r.prefix, appID, appName), nil
 }
 
-// New는 AWS 클라이언트를 구성한다. 자격 증명은 첫 호출부터 SDK가 읽고 갱신한다.
+// New는 AWS 클라이언트를 구성한다. 자격 증명은 SDK가 읽고 갱신한다.
 func New(ctx context.Context, region, project, appRegistry string, timeout time.Duration, log *slog.Logger, opts ...Option) (*Builder, error) {
 	if region == "" || strings.TrimSpace(region) != region {
 		return nil, fmt.Errorf("AWS_REGION is required")

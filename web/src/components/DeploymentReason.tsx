@@ -13,7 +13,7 @@ const BANNER = {
   canceled: 'info',
 } as const;
 
-/** 배포가 왜 그렇게 됐는지와 다음에 할 일. 빌드 출력은 `DeploymentLog`가 따로 보인다. */
+/** 배포가 왜 그렇게 됐는지와 다음에 할 일. */
 export function DeploymentReason({
   status,
   reason: { title, body, checks },
@@ -23,7 +23,7 @@ export function DeploymentReason({
 }) {
   return (
     <Banner status={BANNER[status]} title={title} description={body} collapsible={false}>
-      {/* 덧붙일 것이 없으면 아무것도 넘기지 않는다. 빈 값을 넘기면 Banner가 빈 상자를 그린다. */}
+      {/* 빈 값을 넘기면 Banner가 빈 상자를 그린다. */}
       {checks ? (
         <div className={css.more}>
           <p>아래 내용을 확인해 주세요.</p>

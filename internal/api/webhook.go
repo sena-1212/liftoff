@@ -22,8 +22,7 @@ func ignored(w http.ResponseWriter, reason string) {
 	writeJSON(w, http.StatusOK, webhookResponse{Result: "ignored", Reason: reason})
 }
 
-// handleGitHubWebhook은 서명이 맞는 push에서 등록된 저장소의 배포 브랜치가 갱신됐을 때
-// after 커밋의 자동 배포를 대기 상태로 만든다.
+// handleGitHubWebhook은 서명이 맞는 push에서 등록된 브랜치가 갱신됐으면 자동 배포를 대기시킨다.
 func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	body := signedPayload(w, r, s.webhookSecret, s.PreviousWebhookSecret)
 	if body == nil {
@@ -41,7 +40,7 @@ func signedPayload(w http.ResponseWriter, r *http.Request, secret, previous []by
 		writeError(w, http.StatusBadRequest, "invalid_request", "webhook payload could not be read")
 		return nil
 	}
-	// 서명을 가장 먼저 확인한다. 서명이 틀린 요청의 내용은 해석하지 않는다.
+	// 서명이 틀린 요청의 내용은 해석하지 않는다.
 	sig := r.Header.Get(webhook.HeaderSignature)
 	currentOK := webhook.Verify(secret, body, sig) == nil
 	previousOK := len(previous) > 0 && webhook.Verify(previous, body, sig) == nil

@@ -15,7 +15,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
-// httpSender는 외부 빌더의 로그 API(POST <url>/logs?stage&seq&end, 빌드 시도의 토큰)로 조각을 보낸다.
+// httpSender는 외부 빌더의 로그 API로 조각을 보낸다.
 type httpSender struct {
 	url, token string
 	client     *http.Client
@@ -42,7 +42,7 @@ func (h httpSender) Send(ctx context.Context, c protocol.LogChunk) (bool, error)
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		// 토큰이 만료됐거나 무효다. 뒤의 조각도 받지 않는다.
+		// 토큰이 만료됐거나 무효라 뒤의 조각도 받지 않는다.
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		return false, nil
 	default:
@@ -56,7 +56,7 @@ func (h httpSender) Send(ctx context.Context, c protocol.LogChunk) (bool, error)
 	return out.Accepted, nil
 }
 
-// httpRetryable은 에이전트와 같은 기준이다: 네트워크 오류와 408·429·5xx.
+// httpRetryable은 다시 보내 볼 오류인지다: 네트워크 오류와 408·429·5xx.
 func httpRetryable(err error) bool {
 	var status *statusError
 	if errors.As(err, &status) {

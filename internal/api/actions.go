@@ -13,9 +13,6 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// 사용자가 앱의 서비스 버전을 바꾸는 요청: 롤백, 자동 배포 재개, 다시 배포, 최신 배포.
-// 접수하면 기록만 만들고 바로 답한다. 실행은 작업 차례에 따라 서버가 한다.
-
 // DeploymentRequests는 사용자가 접수할 수 있는 배포 요청이다.
 type DeploymentRequests interface {
 	TakeDown(ctx context.Context, appID int64, reason string, by, version int64) error
@@ -28,12 +25,11 @@ type DeploymentRequests interface {
 }
 
 type rollbackRequest struct {
-	// DeploymentID는 되돌아갈 버전을 서비스했던 기록이다.
 	DeploymentID int64 `json:"deployment_id"`
 }
 
 type resumeRequest struct {
-	// DeployLatest가 true면, 멈춘 동안 배포하지 않은 자동 배포 가운데 마지막 커밋을 함께 배포한다.
+	// DeployLatest면 멈춘 동안 받은 마지막 커밋을 함께 배포한다.
 	DeployLatest bool `json:"deploy_latest"`
 }
 
@@ -43,7 +39,7 @@ type actionResponse struct {
 	AutoDeployPaused bool   `json:"auto_deploy_paused"`
 }
 
-// decodeOptionalBody는 본문이 있으면 JSON으로 읽는다. 본문이 없으면 v를 그대로 둔다.
+// decodeOptionalBody는 본문이 있으면 JSON으로 읽는다. 없으면 v를 그대로 둔다.
 func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(limitBody(w, r, maxRequestBody))
 	dec.DisallowUnknownFields()
@@ -51,7 +47,7 @@ func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	if errors.Is(err, io.EOF) {
 		return true
 	}
-	// 첫 값 뒤에 다른 것이 붙어 있어도 거절한다(앱 등록과 같다).
+	// 첫 값 뒤에 다른 것이 붙어 있어도 거절한다.
 	if err == nil {
 		err = dec.Decode(&struct{}{})
 		if errors.Is(err, io.EOF) {
@@ -68,7 +64,7 @@ func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return false
 }
 
-// writeActionError는 요청을 거절한 까닭을 오류 응답으로 쓴다. 거절한 요청은 아무것도 바꾸지 않았다.
+// writeActionError는 요청을 거절한 까닭을 오류 응답으로 쓴다.
 func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, err error) {
 	var exhausted *store.ErrBuildMinutesExhausted
 	switch {
@@ -108,8 +104,7 @@ func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, err er
 	}
 }
 
-// handleRollback은 이력에서 고른 기록이 서비스했던 이미지로 되돌리는 롤백을 접수한다.
-// 접수하면 그 앱의 자동 배포가 멈추고, 재개 요청을 받을 때까지 멈춰 있다.
+// handleRollback은 고른 기록의 이미지로 되돌리는 롤백을 접수한다. 자동 배포는 재개할 때까지 멈춘다.
 func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	var req rollbackRequest
 	if !decodeOptionalBody(w, r, &req) {
@@ -132,7 +127,6 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, actionResponse{DeploymentID: &id, AutoDeployPaused: true})
 }
 
-// handleResumeAutoDeploy는 멈춘 자동 배포를 재개한다.
 func (s *Server) handleResumeAutoDeploy(w http.ResponseWriter, r *http.Request) {
 	var req resumeRequest
 	if !decodeOptionalBody(w, r, &req) {
@@ -151,7 +145,6 @@ func (s *Server) handleResumeAutoDeploy(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, actionResponse{DeploymentID: id, AutoDeployPaused: false})
 }
 
-// handleDeployLatest는 등록한 브랜치의 최신 커밋을 배포하도록 접수한다.
 func (s *Server) handleDeployLatest(w http.ResponseWriter, r *http.Request) {
 	if !s.DeployLatestEnabled {
 		writeError(w, http.StatusServiceUnavailable, "deploy_latest_disabled", "latest deployments are disabled")
@@ -173,7 +166,7 @@ func (s *Server) handleDeployLatest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, actionResponse{DeploymentID: &id, AutoDeployPaused: paused})
 }
 
-// handleRedeploy는 끝난 기록의 커밋을 새 push 없이 다시 배포하도록 접수한다. 앞선 작업이 있으면 대기한다.
+// handleRedeploy는 끝난 기록의 커밋을 다시 배포하도록 접수한다.
 func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 	sourceID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || sourceID <= 0 {

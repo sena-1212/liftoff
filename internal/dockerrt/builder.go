@@ -20,16 +20,14 @@ import (
 
 // Builder는 git으로 저장소를 받아 docker build로 이미지를 만든다. deploy.Builder를 구현한다.
 type Builder struct {
-	// SecretEnv에 등록한 설정은 자식 환경에서 빼고 실패 출력에서도 가린다.
+	// 자식 프로세스의 환경에서 빼고 출력에서도 가릴 설정.
 	SecretEnv map[string]string
-	// CloneTimeout과 BuildTimeout을 넘기면 그 작업을 중단하고 빌드 단계 실패로 돌려준다.
-	// 멈춘 빌드가 그 앱의 작업 차례를 계속 잡지 않게 한다.
+	// 넘기면 그 작업을 중단하고 빌드 단계 실패로 돌려준다.
 	CloneTimeout time.Duration
 	BuildTimeout time.Duration
-	// QueryTimeout은 빌드 안의 짧은 조회(커밋 확인) 한 번을 기다리는 시간이다. 조회가 돌아오지 않아도
-	// 빌드 명령이 실행 중으로 계속 남지 않게 한다.
+	// 커밋 확인 같은 짧은 조회 한 번의 제한 시간.
 	QueryTimeout time.Duration
-	// WorkDir은 저장소를 받을 임시 폴더를 만드는 곳이다. 비어 있으면 시스템 임시 폴더를 쓴다.
+	// 저장소를 받을 임시 폴더를 만드는 곳. 비어 있으면 시스템 임시 폴더다.
 	WorkDir string
 }
 
@@ -38,9 +36,9 @@ var _ deploy.Builder = (*Builder)(nil)
 const (
 	defaultCloneTimeout = 5 * time.Minute
 	defaultBuildTimeout = 20 * time.Minute
-	// kubelet runtimeRequestTimeout의 기본값, 에이전트의 호출당 제한 시간과 같다.
+	// kubelet runtimeRequestTimeout의 기본값과 같다.
 	defaultQueryTimeout = 2 * time.Minute
-	// accessCheckTimeout은 소스를 받지 못했을 때 접근이 끊긴 것인지 확인하는 시간이다.
+	// 소스를 받지 못했을 때 접근이 끊긴 것인지 확인하는 시간.
 	accessCheckTimeout = 30 * time.Second
 )
 
@@ -66,10 +64,8 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 		return result, fmt.Errorf("stat Dockerfile: %w", err)
 	}
 
-	// 같은 배포의 빌드가 둘 돌 수 있다(차례를 잃은 서버의 빌드가 에이전트에서 이어지는 동안 다시 시도한 빌드).
-	// 태그는 빌드마다 새로 만들어 다른 빌드가 같은 태그를 옮기지 못하게 한다. Docker는 ID로 지울 때도 그 ID의 태그를
-	// 이름으로 지우므로, 태그가 겹치면 정리가 다른 빌드의 새 이미지에서 태그를 뗄 수 있다.
-	// 이미지 ID도 태그로 조회하지 않고 이 빌드가 --iidfile로 적은 파일에서 읽는다.
+	// 같은 배포의 빌드가 둘 돌 수 있어 태그를 빌드마다 새로 만들고, 이미지 ID는 --iidfile에서 읽는다.
+	// Docker는 ID로 지울 때도 태그를 이름으로 지우므로, 겹치면 다른 빌드의 태그를 뗄 수 있다.
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
 		return result, fmt.Errorf("generate image tag: %w", err)
@@ -84,7 +80,7 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 		"--label", LabelApp + "=" + req.AppName,
 		"--label", LabelDeploymentID + "=" + strconv.FormatInt(req.DeploymentID, 10),
 	}
-	// 옛 서버가 보내지 않은 앱 ID는 이미지에 기록하지 않는다.
+	// 옛 서버는 앱 ID를 보내지 않는다.
 	if req.AppID != 0 {
 		args = append(args, "--label", LabelAppID+"="+strconv.FormatInt(req.AppID, 10))
 	}
@@ -106,7 +102,7 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	return result, nil
 }
 
-// gitProtocols는 등록 때 허용한 전송 방식(http, https, file)만 쓰게 하는 git 설정이다.
+// gitProtocols는 등록 때 허용한 전송 방식만 쓰게 하는 git 설정이다.
 var gitProtocols = []string{
 	"-c", "protocol.allow=never",
 	"-c", "protocol.file.allow=always",
@@ -114,13 +110,13 @@ var gitProtocols = []string{
 	"-c", "protocol.https.allow=always",
 }
 
-// fetchSource는 req의 브랜치를 src에 받고, 지정한 커밋이나 받은 브랜치의 HEAD로 checkout한다.
+// fetchSource는 브랜치를 src에 받고, 지정한 커밋이나 브랜치의 HEAD로 checkout한다.
 func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src string) (string, error) {
 	access, err := newSourceAccess(ctx, req)
 	if err != nil {
 		return "", err
 	}
-	// 저장소 주소와 브랜치는 "--" 뒤의 독립 인자로 넘겨 옵션으로 읽히지 않게 한다.
+	// 저장소 주소와 브랜치가 옵션으로 읽히지 않게 "--" 뒤에 넘긴다.
 	if err := b.runGit(ctx, req, access, "fetch repository", "",
 		slices.Concat(gitProtocols, access.args, []string{
 			"clone", "--quiet", "--no-checkout", "--single-branch", "--origin", "origin", "--branch", req.Branch,
@@ -129,7 +125,7 @@ func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src 
 	}
 	commitSHA := req.CommitSHA
 	if commitSHA == "" {
-		// --branch는 같은 이름의 태그도 받으므로, 받은 브랜치의 원격 추적 ref로 확인한다.
+		// --branch는 같은 이름의 태그도 받으므로 원격 추적 ref로 확인한다.
 		head, err := b.query(ctx, "git", "-C", src, "rev-parse", "--verify", "refs/remotes/origin/"+req.Branch+"^{commit}")
 		if err != nil {
 			var exitErr *exec.ExitError
@@ -140,10 +136,9 @@ func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src 
 		}
 		commitSHA = strings.TrimSpace(string(head))
 	}
-	// 단일 브랜치 clone에는 지금 그 브랜치에서 닿는 커밋만 온다. 대기하는 동안 브랜치가 강제 푸시되면 배포할 커밋이
-	// 빠지므로 그 커밋을 SHA로 더 받는다. 원격이 주지 않으면 git의 오류와 함께 빌드 단계 실패가 된다.
+	// 브랜치가 강제 푸시되면 배포할 커밋이 clone에 없으므로 SHA로 더 받는다.
 	if _, err := b.query(ctx, "git", "-C", src, "cat-file", "-e", commitSHA+"^{commit}"); err != nil {
-		// 제한 시간을 넘겼거나 중단됐으면 커밋이 없다는 뜻이 아니다.
+		// 시간 초과나 중단은 커밋이 없다는 뜻이 아니다.
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return "", fmt.Errorf("check commit %s: %w", commitSHA, err)
 		}
@@ -160,8 +155,8 @@ func (b *Builder) fetchSource(ctx context.Context, req deploy.BuildRequest, src 
 	return commitSHA, nil
 }
 
-// sourceAccess는 저장소를 받는 git에만 주는 자격 증명이다. 값은 그 프로세스의 환경에만 있어 주소, 명령 인자, .git/config에
-// 남지 않고 docker build에도 넘어가지 않는다.
+// sourceAccess는 저장소를 받는 git에만 주는 자격 증명이다.
+// 그 프로세스의 환경에만 둬 주소, 명령 인자, .git/config에 남지 않고 docker build에도 넘어가지 않는다.
 type sourceAccess struct {
 	credential string
 	args       []string // credential helper 설정
@@ -169,7 +164,7 @@ type sourceAccess struct {
 
 const credentialEnv = "LIFTOFF_SOURCE_CREDENTIAL"
 
-// newSourceAccess는 자격 증명을 새로 받는다. 받을 필요가 없거나 서버가 주지 않으면 인증 없이 받는다.
+// newSourceAccess는 자격 증명을 새로 받는다. 필요 없거나 서버가 주지 않으면 인증 없이 받는다.
 func newSourceAccess(ctx context.Context, req deploy.BuildRequest) (sourceAccess, error) {
 	if req.SourceCredential == nil {
 		return sourceAccess{}, nil
@@ -183,14 +178,14 @@ func newSourceAccess(ctx context.Context, req deploy.BuildRequest) (sourceAccess
 		return sourceAccess{}, err
 	}
 	return sourceAccess{credential: credential, args: []string{
-		// 호스트에 설정한 helper를 비운다. 두면 받은 값을 저장할 수 있다. 다른 호스트로 넘어가면(리다이렉트) 주지 않는다.
+		// 호스트의 helper가 받은 값을 저장하지 않게 비운다. 다른 호스트로 리다이렉트되면 주지 않는다.
 		"-c", "credential.helper=",
 		"-c", "credential." + u.Scheme + "://" + u.Host + `.helper=!f() { [ "$1" != get ] || printf 'username=` + deploy.SourceUser + `\npassword=%s\n' "$` + credentialEnv + `"; }; f`,
 	}}, nil
 }
 
-// runGit은 원격에 접속하는 git을 자격 증명과 함께 실행한다. 받은 뒤에 접근이 끊겨 실패했을 수 있으므로, 실패하면 자격 증명을 한 번
-// 더 요청해 접근이 끊긴 것이면 그 사유로 바꾼다. 브랜치 없음과 시간 초과는 그대로 둔다.
+// runGit은 원격에 접속하는 git을 자격 증명과 함께 실행한다.
+// 실패하면 자격 증명을 한 번 더 요청해, 접근이 끊긴 것이면 그 사유로 바꾼다.
 func (b *Builder) runGit(ctx context.Context, req deploy.BuildRequest, access sourceAccess, what, dir string, args ...string) error {
 	err := b.runCommand(ctx, command{log: req.Log, credential: access.credential}, b.cloneTimeout(), what, dir, "git", args...)
 	var failure, lost *deploy.Failure
@@ -248,22 +243,20 @@ func setStage(log deploy.BuildLog, stage deploy.LogStage) {
 	}
 }
 
-// run은 명령을 제한 시간 안에서 실행한다. 명령이 실패하거나 시간을 넘기면 확실한 실패(deploy.Failure)로,
-// 호출한 쪽이 중단했으면 일반 오류로 돌려준다.
+// run은 명령을 제한 시간 안에서 실행한다. 실패나 시간 초과는 deploy.Failure, 호출한 쪽의 중단은 일반 오류다.
 func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, name string, args ...string) error {
 	return b.runTo(ctx, nil, timeout, what, dir, name, args...)
 }
 
-// logHeader는 빌드 로그에서 명령 하나의 시작을 알리는 머리 줄의 앞부분이다. 두 빌더가 같은 모양을 쓴다(build.sh의 run).
+// logHeader는 빌드 로그에서 명령의 시작을 알리는 표시다. build.sh의 run과 같아야 한다.
 const logHeader = "==> "
 
-// runTo는 run과 같고, 명령의 출력 원문을 log에도 쓴다(nil이면 쓰지 않는다). 실패 이유에는 분류용 원문 끝부분 대신
-// 줄 단위로 가린 끝부분을 남겨, 끝부분의 경계에 걸친 비밀값이 조각으로 남지 않게 한다.
+// runTo는 run과 같고, 명령의 출력을 log에도 쓴다(nil이면 쓰지 않는다). 실패 이유에는 가린 끝부분만 남긴다.
 func (b *Builder) runTo(ctx context.Context, log deploy.BuildLog, timeout time.Duration, what, dir, name string, args ...string) error {
 	return b.runCommand(ctx, command{log: log}, timeout, what, dir, name, args...)
 }
 
-// command는 명령 하나의 출력을 쓸 곳과, 그 명령에만 환경 변수로 주고 출력에서 가릴 저장소 자격 증명이다.
+// command는 명령 하나의 출력을 쓸 곳과, 그 명령에만 환경 변수로 줄 자격 증명이다.
 type command struct {
 	log        deploy.BuildLog
 	credential string
@@ -283,7 +276,7 @@ func (b *Builder) runCommand(ctx context.Context, c command, timeout time.Durati
 	}
 	output := &commandOutput{summary: deploy.NewLogStream(secrets, nil), log: log}
 	if log != nil {
-		// 조용한 명령(git --quiet 등)도 단계 로그에서 무엇을 했는지 보이게 명령마다 머리 줄을 쓴다.
+		// 조용한 명령(git --quiet 등)도 로그에 보이게 머리 줄을 쓴다.
 		_, _ = log.Write([]byte(logHeader + what + "\n"))
 	}
 	cmd.Stdout = output
@@ -320,8 +313,8 @@ func (b *Builder) runCommand(ctx context.Context, c command, timeout time.Durati
 	return fmt.Errorf("%s: %w", what, err) // 명령을 시작하지 못했다(git이나 docker가 없음)
 }
 
-// commandOutput은 명령 하나의 출력을 분류용 원문 끝부분, 가린 실패 요약, 빌드 로그에 함께 쓴다.
-// 표준 출력과 오류에 같은 값을 넣으므로 exec가 Write를 한 번에 하나씩 부른다.
+// commandOutput은 명령의 출력을 분류용 원문 끝부분, 가린 실패 요약, 빌드 로그에 함께 쓴다.
+// 잠금이 없으므로 Stdout과 Stderr에 같은 값을 넣는다. 그래야 exec가 Write를 한 번에 하나씩 부른다.
 type commandOutput struct {
 	tail    outputTail
 	summary *deploy.LogStream
@@ -339,15 +332,14 @@ func (o *commandOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// finish는 줄바꿈 없이 끝난 출력을 로그에서 끝낸다. 다음 명령의 출력이 같은 줄에 붙지 않는다.
+// finish는 줄바꿈 없이 끝난 출력을 끝낸다. 다음 명령의 출력이 같은 줄에 붙지 않게 한다.
 func (o *commandOutput) finish() {
 	if o.log != nil && o.last != 0 && o.last != '\n' {
 		_, _ = o.log.Write([]byte{'\n'})
 	}
 }
 
-// query는 아무것도 바꾸지 않는 조회 명령을 QueryTimeout 안에서 실행하고 표준 출력을 돌려준다.
-// 시간을 넘기거나 호출한 쪽이 중단했으면 그 context 오류를 돌려준다.
+// query는 조회 명령을 QueryTimeout 안에서 실행하고 표준 출력을 돌려준다. 시간 초과와 중단은 context 오류다.
 func (b *Builder) query(ctx context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, b.queryTimeout())
 	defer cancel()

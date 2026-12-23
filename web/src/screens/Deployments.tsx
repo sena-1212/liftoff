@@ -37,7 +37,7 @@ import { historyAppsQuery, historyQuery, useMoreDeployments } from './deployment
 export function SignedIn({ children }: { children: (me: Me) => ReactNode }) {
   const me = useQuery(meQuery);
   if (me.data === null) return <Navigate to="/login" replace />;
-  // 내 정보를 읽지 못했을 때의 안내도 `/`에 있다.
+  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
   if (me.data === undefined ? me.isError : me.data.status === 'pending' && !me.data.admin) {
     return <Navigate to="/" replace />;
   }
@@ -55,7 +55,6 @@ const STATUS_FILTER: Record<
   canceled: { label: '취소', tone: 'off' },
 };
 
-/** 상태 선택지 앞의 색 점. 목록의 상태 표시와 같은 색이다. 톤이 없으면 빈 동그라미다. */
 function Dot({ tone }: { tone?: string }) {
   return <span className={css.dot} data-tone={tone} aria-hidden="true" />;
 }
@@ -99,7 +98,7 @@ function History({ me }: { me: Me }) {
           label="앱"
           isLabelHidden
           width="100%"
-          // 주소의 앱이 목록에 없으면(목록을 읽지 못했거나 삭제된 앱) 기본 문구 대신 이것을 보인다.
+          // 주소의 앱이 목록에 없을 때 보인다.
           placeholder="앱"
           startIcon={
             <span className={css.filterIcon}>
@@ -147,7 +146,6 @@ interface ListProps {
   onReset: () => void;
 }
 
-/** 목록 위에 보일 읽기 실패 안내. 한 번에 하나만 보이고, 이력의 것이 먼저다. */
 function readFailure(list: UseQueryResult, apps: UseQueryResult<Apps>) {
   const stale = { status: 'warning', description: '이전에 불러온 내용입니다.' } as const;
   if (list.isRefetchError) return { ...stale, title: '배포 이력을 새로 불러오지 못했습니다' };
@@ -257,14 +255,13 @@ function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }
   const short = sha.slice(0, 7);
   const took = elapsed(deployment);
   const to = `/deployments/${id}`;
-  // 줄의 빈 곳을 눌러도 상세로 간다. 링크와 글자 선택은 그대로 둔다.
+  // 링크와 글자 선택은 그대로 둔다.
   const openRow = ({ target, metaKey, ctrlKey, shiftKey }: MouseEvent) => {
     if (metaKey || ctrlKey || shiftKey || window.getSelection()?.toString()) return;
     if (target instanceof Element && target.closest('a')) return;
     navigate(to);
   };
   return (
-    // 키보드로는 커밋 링크로 간다.
     <tr onClick={openRow}>
       <td>
         <StatusText tone={STATUS[status].tone}>{STATUS[status].label}</StatusText>

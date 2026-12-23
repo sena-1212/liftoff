@@ -45,7 +45,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "liftoff-server:", err)
 		os.Exit(1)
 	}
-	// 표준 log 패키지로 남기는 줄(라이브러리 등)도 같은 형식으로 나간다.
+	// 라이브러리가 표준 log로 남기는 줄도 같은 형식으로 낸다.
 	slog.SetDefault(logger)
 	if err := run(logger); err != nil {
 		logger.Error("liftoff-server stopped", "error", err)
@@ -54,8 +54,7 @@ func main() {
 }
 
 // runCommand는 관리용 하위 명령을 실행한다.
-//
-//	liftoff-server machine add <이름>   머신을 만들고(이미 있으면 토큰만 바꾸고) 에이전트 토큰을 출력한다
+// liftoff-server machine add <이름>: 머신을 만들거나 토큰을 바꾸고 에이전트 토큰을 출력한다.
 func runCommand(args []string) error {
 	if len(args) != 3 || args[0] != "machine" || args[1] != "add" || args[2] == "" {
 		return errors.New("usage: liftoff-server machine add <name>")
@@ -78,7 +77,7 @@ func runCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	// 토큰은 해시만 저장되므로 지금만 볼 수 있다. 에이전트의 LIFTOFF_AGENT_TOKEN으로 준다.
+	// 토큰은 해시만 저장되므로 지금만 볼 수 있다.
 	fmt.Println(token)
 	return nil
 }
@@ -137,8 +136,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	// 앱마다 작업 차례를 잡아 배포 기록을 실행하고, 중단된 작업을 확정하고, 프록시를 점검한다.
-	// 서버 프로세스마다 다른 ID를 쓴다. 앱의 작업 차례를 누가 잡았는지 구별한다.
+	// 앱의 작업 차례를 누가 잡았는지 구별하도록 서버 프로세스마다 다른 ID를 쓴다.
 	serverID := os.Getenv("LIFTOFF_SERVER_ID")
 	if serverID == "" {
 		random := make([]byte, 8)
@@ -211,7 +209,7 @@ func run(logger *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 	}
-	// 새 작업은 가져가지 않는다. 진행 중인 작업이 결과를 기록할 수 있게, 에이전트가 쓰는 API는 그동안 열어 둔다.
+	// 진행 중인 작업이 결과를 기록할 수 있게 에이전트가 쓰는 API는 그동안 열어 둔다.
 	logger.Info("shutting down; waiting for the work in progress", "limit", runner.Grace)
 	workers.Wait()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -219,8 +217,7 @@ func run(logger *slog.Logger) error {
 	return srv.Shutdown(shutdownCtx)
 }
 
-// logHelperSum은 서버 이미지(Dockerfile)에 든 빌드 로그 처리기의 SHA-256(16진수)이다. 처리기 이미지는 이 값을 태그로
-// 게시한다(main-ci). 서버마다 자기 버전의 처리기를 가리키므로 출시 중 버전이 섞여도 빌드 스크립트와 처리기가 맞는다.
+// logHelperSum은 빌드 로그 처리기의 SHA-256이 든 파일이다. 처리기 이미지의 태그로 쓴다.
 const logHelperSum = "/usr/local/lib/liftoff/liftoff-buildlog.sha256"
 
 func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error) {
@@ -236,7 +233,7 @@ func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error
 		if os.Getenv("LIFTOFF_PUBLIC_URL") == "" {
 			log.Warn("LIFTOFF_PUBLIC_URL is not set; CodeBuild builds run without logs and cannot fetch private repositories")
 		} else {
-			// 처리기 이미지 저장소나 해시가 없으면(로컬 실행 등) CodeBuild는 로그 없이 빌드한다.
+			// 처리기 이미지 저장소나 해시가 없으면(로컬 실행 등) 로그 없이 빌드한다.
 			sum, err := os.ReadFile(logHelperSum)
 			if err == nil {
 				helper, err = logship.NewHelper(os.Getenv("LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY"), string(sum))
@@ -253,29 +250,26 @@ func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error
 	}
 }
 
-// 요청을 읽는 시간 상한이다. readTimeout은 헤더와 본문을 합친 값이며, 웹훅이 서명 검사 전에 본문을 최대 25 MiB까지
-// 읽으므로 느리게 보내는 연결을 끊는다. keep-alive 대기는 IdleTimeout이 없어 readTimeout을 따른다.
+// readTimeout은 헤더와 본문을 합친 시간이다. 웹훅은 서명 검사 전에 본문을 최대 25 MiB까지 읽는다.
 const (
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 20 * time.Second
 )
 
-// newHTTPServer는 handler를 listenAddr에서 받는 서버를 만든다. errorLog는 net/http가 스스로 남기는
-// 오류(핸들러의 panic, 잘못된 연결)를 받는다.
+// newHTTPServer는 handler를 listenAddr에서 받는 서버를 만든다. errorLog는 net/http의 오류를 받는다.
 func newHTTPServer(listenAddr string, handler http.Handler, errorLog *log.Logger) *http.Server {
 	return &http.Server{
 		Addr:              listenAddr,
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
-		WriteTimeout:      time.Minute, // 요청 처리 후 응답을 보낼 여유를 둔다.
+		WriteTimeout:      time.Minute,
 		ErrorLog:          errorLog,
 	}
 }
 
-// listen은 addr에서 연결을 받기 시작한다. addr의 포트가 0이면 OS가 빈 포트를 고른다.
-// addrFile이 있으면 실제로 받는 주소(host:port)를 그 파일에 쓴다. 다른 이름으로 쓴 뒤 바꿔 달아
-// 읽는 쪽이 덜 쓴 내용을 보지 않는다. 파일이 생기면 그 주소로 연결을 받고 있다는 뜻이다.
+// listen은 addr에서 연결을 받기 시작한다. 포트가 0이면 OS가 고른다.
+// addrFile이 있으면 연결을 받기 시작한 뒤 실제 주소를 그 파일에 쓴다.
 func listen(addr, addrFile string) (net.Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -304,13 +298,12 @@ func listen(addr, addrFile string) (net.Listener, error) {
 	return ln, nil
 }
 
-// operatorToken은 토큰 API가 받는 운영 토큰(LIFTOFF_OPERATOR_TOKEN)을 읽는다.
 func operatorToken(getenv func(string) string) (string, error) {
 	return requiredToken(getenv, "LIFTOFF_OPERATOR_TOKEN")
 }
 
-// requiredToken은 필수인 토큰이나 비밀값을 읽는다. 없거나 비었거나 앞뒤에 공백·개행이 있거나
-// 제어 문자(CR·LF·탭 등)가 들어 있으면 오류다(HTTP 헤더로 보낼 수 없어 인증이 영원히 실패한다). 오류에는 값을 넣지 않는다(시작 실패 로그에 남지 않게).
+// requiredToken은 필수인 토큰을 읽는다. 없거나, 앞뒤 공백이나 제어 문자가 있어 헤더로 보낼 수 없으면 오류다.
+// 오류에는 값을 넣지 않는다.
 func requiredToken(getenv func(string) string, key string) (string, error) {
 	v := getenv(key)
 	if v == "" {
@@ -333,8 +326,7 @@ func optionalToken(getenv func(string) string, key string) (string, error) {
 	return requiredToken(getenv, key)
 }
 
-// clientIPHeader는 요청 로그의 client_ip를 읽을 헤더 이름(LIFTOFF_CLIENT_IP_HEADER)을 읽는다. 비어 있으면
-// 쓰지 않는다는 뜻이다. 값이 HTTP 헤더 이름(RFC 9110 token)으로 쓸 수 없으면 오류다. 오류에는 값을 넣지 않는다.
+// clientIPHeader는 요청 로그의 IP를 읽을 헤더 이름(LIFTOFF_CLIENT_IP_HEADER)을 읽는다. 비어 있으면 쓰지 않는다.
 func clientIPHeader(getenv func(string) string) (string, error) {
 	v := getenv("LIFTOFF_CLIENT_IP_HEADER")
 	for i := 0; i < len(v); i++ {
@@ -345,7 +337,7 @@ func clientIPHeader(getenv func(string) string) (string, error) {
 	return v, nil
 }
 
-// isTokenChar는 c가 RFC 9110 token에 쓸 수 있는 문자(영문자, 숫자, !#$%&'*+-.^_`|~)인지 본다.
+// isTokenChar는 HTTP 헤더 이름(RFC 9110 token)에 쓸 수 있는 문자인지 본다.
 func isTokenChar(c byte) bool {
 	switch {
 	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':

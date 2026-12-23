@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	// LabelAppID와 LabelDeploymentID로 Liftoff가 만든 컨테이너를 찾는다.
-	// 이름으로 찾지 않는 것은 Docker의 이름 필터가 부분 일치이기 때문이다.
+	// Liftoff가 만든 컨테이너를 찾는 라벨. Docker의 이름 필터는 부분 일치라 쓰지 않는다.
 	LabelAppID        = "dev.liftoff.app-id"
 	LabelApp          = "dev.liftoff.app"
 	LabelDeploymentID = "dev.liftoff.deployment-id"
@@ -36,11 +35,11 @@ type Runtime struct {
 	limits         Limits
 	log            *slog.Logger
 	RegistryConfig string
-	// AllowPrivilegeEscalation은 운영팀이 머신의 앱 컨테이너에서 no-new-privileges를 끌 때만 켠다.
+	// 켜면 앱 컨테이너에서 no-new-privileges를 끈다.
 	AllowPrivilegeEscalation bool
 }
 
-// Limits는 개별 앱 컨테이너에 적용할 자원 한도다.
+// Limits는 앱 컨테이너 하나의 자원 한도다.
 type Limits struct {
 	Memory   int64
 	NanoCPUs int64
@@ -60,7 +59,7 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	if err != nil {
 		return deploy.Failf("prepare app network for %s: %v", spec.AppName, err)
 	}
-	// 옛 서버는 포트를 보내지 않는다. 이때는 이미지의 기본값을 유지한다.
+	// 옛 서버는 포트를 보내지 않는다. 이때는 이미지의 기본값을 쓴다.
 	var env []string
 	if spec.Port > 0 {
 		env = []string{"PORT=" + strconv.Itoa(spec.Port)}
@@ -118,7 +117,7 @@ func appLabelFilters(appID, appName string) client.Filters {
 	return make(client.Filters).Add("label", LabelAppID+"="+appID, LabelApp+"="+appName)
 }
 
-// appNetworks는 앱 ID와 앱 이름 라벨이 둘 다 맞는 네트워크다. 필터가 무시되는 경우에 대비해 라벨을 다시 확인한다.
+// appNetworks는 앱 ID와 이름 라벨이 모두 맞는 네트워크다. 필터가 무시되는 경우에 대비해 다시 확인한다.
 func (r *Runtime) appNetworks(ctx context.Context, appID, appName string) ([]network.Summary, error) {
 	networks, err := r.cli.NetworkList(ctx, client.NetworkListOptions{Filters: appLabelFilters(appID, appName)})
 	if err != nil {
@@ -143,7 +142,7 @@ func (r *Runtime) findAppNetwork(ctx context.Context, appID, appName string) (st
 
 var _ agent.AppResources = (*Runtime)(nil)
 
-// AppNetworks는 그 앱의 네트워크 이름을 돌려준다.
+// AppNetworks는 앱의 네트워크 이름을 돌려준다.
 func (r *Runtime) AppNetworks(ctx context.Context, appID int64, appName string) ([]string, error) {
 	networks, err := r.appNetworks(ctx, strconv.FormatInt(appID, 10), appName)
 	if err != nil {
@@ -156,9 +155,8 @@ func (r *Runtime) AppNetworks(ctx context.Context, appID int64, appName string) 
 	return names, nil
 }
 
-// RemoveAppNetworks는 그 앱의 네트워크를 지운다. Docker는 컨테이너가 연결된 네트워크를 지우지 않으므로 프록시를 그
-// 네트워크에서만 먼저 뗀다. 프록시의 다른 앱 네트워크 연결은 건드리지 않는다. 앱의 컨테이너가 아직 연결돼 있으면
-// Docker가 거절하고, 호출한 쪽이 컨테이너를 지운 뒤 다시 부른다. 네트워크가 이미 없으면 성공이다.
+// RemoveAppNetworks는 앱의 네트워크에서 프록시를 떼고 지운다. 이미 없으면 성공이다.
+// 앱의 컨테이너가 아직 연결돼 있으면 Docker가 거절한다.
 func (r *Runtime) RemoveAppNetworks(ctx context.Context, appID int64, appName string) error {
 	networks, err := r.appNetworks(ctx, strconv.FormatInt(appID, 10), appName)
 	if err != nil {
@@ -172,7 +170,7 @@ func (r *Runtime) RemoveAppNetworks(ctx context.Context, appID int64, appName st
 			return fmt.Errorf("inspect proxy %s: %w", r.proxyContainer, err)
 		case attachedTo(proxy, net.ID, net.Name):
 			if _, err := r.cli.NetworkDisconnect(ctx, net.ID, client.NetworkDisconnectOptions{Container: proxy.Container.ID}); err != nil {
-				// 다른 명령이 먼저 뗐으면 Docker의 오류 문구 대신 실제 연결 상태로 판단한다.
+				// 다른 명령이 먼저 뗐을 수 있어 실제 연결 상태로 판단한다.
 				current, inspectErr := r.cli.ContainerInspect(ctx, r.proxyContainer, client.ContainerInspectOptions{})
 				if inspectErr != nil || attachedTo(current, net.ID, net.Name) {
 					return fmt.Errorf("detach proxy %s from network %s: %w", r.proxyContainer, net.Name, err)
@@ -197,7 +195,7 @@ func (r *Runtime) appNetwork(ctx context.Context, appID, appName string) (string
 		Labels: resourceLabels(map[string]string{LabelAppID: appID, LabelApp: appName}),
 	})
 	if errdefs.IsConflict(err) {
-		// 동시에 만든 네트워크라도 라벨이 맞을 때만 사용한다.
+		// 동시에 만든 네트워크라도 라벨이 맞을 때만 쓴다.
 		id, lookupErr := r.findAppNetwork(ctx, appID, appName)
 		if lookupErr != nil || id != "" {
 			return id, lookupErr
@@ -212,7 +210,7 @@ func (r *Runtime) appNetwork(ctx context.Context, appID, appName string) (string
 	return created.ID, nil
 }
 
-// EnsureProxyAttached는 프록시가 대상 컨테이너의 앱 네트워크에 닿게 한다.
+// EnsureProxyAttached는 프록시를 대상 컨테이너의 앱 네트워크에 붙인다.
 func (r *Runtime) EnsureProxyAttached(ctx context.Context, name string) error {
 	target, err := r.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err != nil {
@@ -249,7 +247,7 @@ func (r *Runtime) attachProxy(ctx context.Context, networkID, networkName string
 		return nil
 	}
 	if _, err := r.cli.NetworkConnect(ctx, networkID, client.NetworkConnectOptions{Container: proxy.Container.ID}); err != nil {
-		// 다른 명령이 먼저 붙였으면 Docker의 오류 문구 대신 실제 연결 상태로 판단한다.
+		// 다른 명령이 먼저 붙였을 수 있어 실제 연결 상태로 판단한다.
 		current, inspectErr := r.cli.ContainerInspect(ctx, r.proxyContainer, client.ContainerInspectOptions{})
 		if inspectErr != nil || !attachedTo(current, networkID, networkName) {
 			return fmt.Errorf("attach proxy %s to network %s: %w", r.proxyContainer, networkID, err)
@@ -270,7 +268,7 @@ func attachedTo(info client.ContainerInspectResult, networkID, networkName strin
 	return false
 }
 
-// appImages는 앱 ID와 앱 이름 라벨이 둘 다 맞는 이미지다. 필터가 무시되는 경우에 대비해 라벨을 다시 확인한다.
+// appImages는 앱 ID와 이름 라벨이 모두 맞는 이미지다. 필터가 무시되는 경우에 대비해 다시 확인한다.
 func (r *Runtime) appImages(ctx context.Context, appID int64, appName string) ([]image.Summary, error) {
 	id := strconv.FormatInt(appID, 10)
 	images, err := r.cli.ImageList(ctx, client.ImageListOptions{All: true, Filters: appLabelFilters(id, appName)})
@@ -286,7 +284,7 @@ func (r *Runtime) appImages(ctx context.Context, appID int64, appName string) ([
 	return matched, nil
 }
 
-// PlanImagePrune은 허락을 받기 전에 삭제 후보의 ID를 정한다.
+// PlanImagePrune은 허락을 받기 전에 지울 이미지의 ID를 정한다.
 func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName string, keep []string) (func(context.Context) (protocol.PruneResult, error), error) {
 	images, err := r.appImages(ctx, appID, appName)
 	if err != nil {
@@ -306,7 +304,7 @@ func (r *Runtime) PlanImagePrune(ctx context.Context, appID int64, appName strin
 	}, nil
 }
 
-// AppImages는 앱 라벨이 맞으면 외부 태그나 사용 중인 컨테이너 때문에 지우지 못한 이미지도 알린다.
+// AppImages는 앱의 이미지를 돌려준다. 외부 태그나 컨테이너 때문에 지우지 못한 것도 들어 있다.
 func (r *Runtime) AppImages(ctx context.Context, appID int64, appName string) ([]string, error) {
 	images, err := r.appImages(ctx, appID, appName)
 	if err != nil {
@@ -319,8 +317,7 @@ func (r *Runtime) AppImages(ctx context.Context, appID int64, appName string) ([
 	return ids, nil
 }
 
-// RemoveAppImages는 그 앱의 이미지를 모두 지운다. 정리(prune)에서 남길 이미지가 없는 경우와 같다: 컨테이너가 쓰는 이미지와
-// Liftoff가 붙이지 않은 태그가 있는 이미지는 지우지 않는다. 지우지 못한 것은 AppImages로 다시 읽으면 남아 있다.
+// RemoveAppImages는 앱의 이미지를 지운다. 컨테이너가 쓰거나 Liftoff가 붙이지 않은 태그가 있는 이미지는 남긴다.
 func (r *Runtime) RemoveAppImages(ctx context.Context, appID int64, appName string) error {
 	images, err := r.appImages(ctx, appID, appName)
 	if err != nil {
@@ -368,7 +365,7 @@ func isLiftoffTag(appName, ref string) bool {
 	return i >= 0 && ref[:i] == "liftoff-"+appName
 }
 
-// hasForeignTag는 운영팀이 붙인 것처럼 Liftoff가 만들지 않은 태그가 있는지다. 그런 이미지는 지우지 않는다.
+// hasForeignTag는 Liftoff가 만들지 않은 태그가 있는지다. 그런 이미지는 지우지 않는다.
 func hasForeignTag(appName string, img image.Summary) bool {
 	for _, ref := range img.RepoTags {
 		// containerd 이미지 저장소는 다이제스트 참조도 RepoTags에 넣는다.
@@ -382,7 +379,7 @@ func hasForeignTag(appName string, img image.Summary) bool {
 	return false
 }
 
-// removeImage는 여러 참조가 붙은 이미지도 지울 수 있게 Liftoff 태그와 다이제스트를 먼저 뗀다.
+// removeImage는 Liftoff 태그와 다이제스트를 먼저 떼고 이미지를 지운다.
 func (r *Runtime) removeImage(ctx context.Context, appName string, img image.Summary) (bool, error) {
 	var refs []string
 	for _, tag := range img.RepoTags {
@@ -409,7 +406,7 @@ func (r *Runtime) removeImage(ctx context.Context, appName string, img image.Sum
 		if err != nil {
 			return false, err
 		}
-		// 마지막 참조를 떼는 요청에서 Docker가 이미지 자체를 지울 수도 있다.
+		// 마지막 참조를 떼면 Docker가 이미지까지 지울 수 있다.
 		for _, item := range deleted.Items {
 			if item.Deleted == img.ID {
 				return true, nil
@@ -426,9 +423,7 @@ func pruneExpired(ctx context.Context) bool {
 }
 
 // Remove는 컨테이너를 멈추고 지운다. 이미 없으면 성공이다.
-// 일시 정지된 컨테이너는 종료 신호 없이 바로 지운다. 멈추려고 하면 Docker가 신호를 전하려고 정지를 풀어,
-// 끝나기 전에 헬스체크에 응답할 수 있다(끝났는지 모르는 전환을 막으려고 정지해 둔 컨테이너다).
-// 종료 대기는 WithStopTimeout이 정한 시간이고, 정하지 않았으면 deploy.DefaultStopTimeout이다.
+// 일시 정지된 컨테이너는 바로 지운다. 멈추려고 하면 정지가 풀려 헬스체크에 응답할 수 있다.
 func (r *Runtime) Remove(ctx context.Context, name string, opts ...deploy.RemoveOption) error {
 	info, err := r.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
@@ -453,8 +448,8 @@ func (r *Runtime) Remove(ctx context.Context, name string, opts ...deploy.Remove
 	return nil
 }
 
-// Pause는 컨테이너의 프로세스를 일시 정지한다. 이미 정지돼 있거나 컨테이너가 없으면 성공이다(어느 쪽이든 응답하지 못한다).
-// 멈춰 있는 컨테이너는 오류다. 재시작 정책으로 다시 뜰 수 있어서다.
+// Pause는 컨테이너를 일시 정지한다. 이미 정지했거나 없으면 성공이다.
+// 멈춰 있으면 재시작 정책으로 다시 뜰 수 있어 오류다.
 func (r *Runtime) Pause(ctx context.Context, name string) error {
 	_, err := r.cli.ContainerPause(ctx, name, client.ContainerPauseOptions{})
 	if err == nil || errdefs.IsNotFound(err) || r.paused(ctx, name) == pausedYes {
@@ -463,7 +458,7 @@ func (r *Runtime) Pause(ctx context.Context, name string) error {
 	return fmt.Errorf("pause container %s: %w", name, err)
 }
 
-// Unpause는 일시 정지를 푼다. 정지돼 있지 않으면 성공이다. 컨테이너가 없으면 오류다.
+// Unpause는 일시 정지를 푼다. 정지돼 있지 않으면 성공이고, 컨테이너가 없으면 오류다.
 func (r *Runtime) Unpause(ctx context.Context, name string) error {
 	_, err := r.cli.ContainerUnpause(ctx, name, client.ContainerUnpauseOptions{})
 	if err == nil || r.paused(ctx, name) == pausedNo {
@@ -480,8 +475,7 @@ const (
 	pausedNo
 )
 
-// paused는 Docker가 정지·해제를 오류로 답했을 때, 오류 문구 대신 컨테이너의 현재 상태로 성공 여부를 판단하려고 읽는다.
-// 컨테이너가 없거나 읽지 못하면 알 수 없다.
+// paused는 Docker가 정지·해제를 오류로 답했을 때 실제 상태를 읽는다. 없거나 읽지 못하면 알 수 없음이다.
 func (r *Runtime) paused(ctx context.Context, name string) pausedState {
 	info, err := r.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err != nil || info.Container.State == nil {
@@ -493,7 +487,7 @@ func (r *Runtime) paused(ctx context.Context, name string) pausedState {
 	return pausedNo
 }
 
-// State는 컨테이너의 상태를 Liftoff의 상태 값으로 돌려준다. 컨테이너가 없으면 protocol.ContainerMissing이다.
+// State는 컨테이너의 상태를 Liftoff의 값으로 돌려준다. 없으면 protocol.ContainerMissing이다.
 func (r *Runtime) State(ctx context.Context, name string) (string, error) {
 	info, err := r.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
@@ -508,9 +502,8 @@ func (r *Runtime) State(ctx context.Context, name string) (string, error) {
 	return containerState(info.Container.State.Status), nil
 }
 
-// containerState는 Docker의 컨테이너 상태를 Liftoff의 상태 값으로 바꾼다. 다시 시작할 수 있는 만들기만 한 것(created)과
-// 끝난 것(exited)만 멈춤이다. 지우다 실패한 것(dead)은 지우는 것만 되고, 지우는 중인 것(removing)도 시작할 수 없다.
-// Docker가 새로 더한 상태는 그대로 돌려준다(서버는 아무것도 하지 않는다).
+// containerState는 Docker의 상태를 Liftoff의 값으로 바꾼다. 다시 시작할 수 있는 created와 exited만 멈춤이다.
+// Docker가 새로 더한 상태는 그대로 돌려준다.
 func containerState(status container.ContainerState) string {
 	switch status {
 	case container.StateRunning:
@@ -530,9 +523,8 @@ func containerState(status container.ContainerState) string {
 	}
 }
 
-// StartStopped는 멈춘 컨테이너를 만들 때의 설정(재시작 정책, 자원 한도, 네트워크) 그대로 시작한다.
-// 시작 요청은 Docker 안에서 동기로 끝나므로, 데몬이 500으로 답했으면(포트 충돌, OCI 런타임 오류) 시작은 실패로 끝났다.
-// 결과를 모른다고 알리면 서버가 그 앱의 배포를 계속 막으므로 확실한 실패로 알린다.
+// StartStopped는 멈춘 컨테이너를 만들 때의 설정 그대로 시작한다.
+// 시작 요청은 Docker 안에서 동기로 끝나므로 500도 확실한 실패다. 결과를 모른다고 하면 배포가 계속 막힌다.
 func (r *Runtime) StartStopped(ctx context.Context, name string) error {
 	if _, err := r.cli.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
 		if errdefs.IsInternal(err) {
@@ -545,8 +537,8 @@ func (r *Runtime) StartStopped(ctx context.Context, name string) error {
 
 var _ agent.ContainerStates = (*Runtime)(nil)
 
-// List는 Liftoff가 만든 그 앱의 컨테이너 이름을 돌려준다(멈춘 것 포함).
-// 앱 ID와 앱 이름 라벨이 둘 다 맞는 것만 고른다. 한 Docker 엔진을 다른 Liftoff DB와 함께 쓰면 앱 ID가 겹칠 수 있어서다.
+// List는 앱의 컨테이너 이름을 돌려준다(멈춘 것 포함).
+// 한 Docker를 다른 Liftoff DB와 함께 쓰면 앱 ID가 겹칠 수 있어 이름 라벨도 본다.
 func (r *Runtime) List(ctx context.Context, appID int64, appName string) ([]string, error) {
 	id := strconv.FormatInt(appID, 10)
 	res, err := r.cli.ContainerList(ctx, client.ContainerListOptions{
@@ -558,7 +550,7 @@ func (r *Runtime) List(ctx context.Context, appID int64, appName string) ([]stri
 	}
 	names := make([]string, 0, len(res.Items))
 	for _, c := range res.Items {
-		// 필터가 무시되는 경우에 대비해 라벨을 다시 확인한다. 다른 컨테이너를 지우는 것보다 남기는 쪽이 안전하다.
+		// 필터가 무시되는 경우에 대비해 라벨을 다시 확인한다.
 		if c.Labels[LabelAppID] != id || c.Labels[LabelApp] != appName || len(c.Names) == 0 {
 			continue
 		}
@@ -567,8 +559,7 @@ func (r *Runtime) List(ctx context.Context, appID int64, appName string) ([]stri
 	return names, nil
 }
 
-// definite는 Docker가 요청을 거절한 오류(이미지 없음, 이름 충돌, 잘못된 설정)를 확실한 실패로 바꾼다.
-// 연결 오류처럼 요청이 처리됐는지 알 수 없는 오류는 그대로 돌려준다.
+// definite는 Docker가 거절한 오류를 확실한 실패로 바꾼다. 처리됐는지 모르는 오류는 그대로 돌려준다.
 func definite(err error, format string, args ...any) error {
 	what := fmt.Sprintf(format, args...)
 	if errdefs.IsNotFound(err) || errdefs.IsConflict(err) || errdefs.IsInvalidArgument(err) {

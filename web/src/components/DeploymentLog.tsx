@@ -12,7 +12,7 @@ import {
 } from 'react';
 import css from './DeploymentLog.module.css';
 
-// 뒤의 두 문구는 Dockerfile 단계가 실패했다는 표시다. 서버의 `deploy.BuildError`와 같다.
+// 뒤의 두 문구는 서버의 `deploy.BuildError`와 같다.
 const ERROR_MARKS = [
   'error',
   'did not complete successfully: exit code',
@@ -41,7 +41,7 @@ export function useCopy(what: string) {
   };
 }
 
-/** 저장된 빌드 출력의 끝부분. 줄 번호를 붙이고 오류가 든 줄을 강조한다. */
+/** 저장된 빌드 출력의 끝부분. */
 export function DeploymentLog({ output }: { output: string }) {
   const title = useId();
   const copy = useCopy('로그를');
@@ -59,7 +59,7 @@ export function DeploymentLog({ output }: { output: string }) {
         {lines.map((line, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: 저장된 출력의 줄은 순서가 바뀌지 않는다.
           <li key={index}>
-            {/* 줄 번호는 목록이 이미 알려 주고, 골라서 복사할 때 섞이지 않아야 한다. */}
+            {/* 골라서 복사할 때 줄 번호가 섞이지 않게 한다. */}
             <span className={css.number} aria-hidden="true">
               {index + 1}
             </span>
@@ -71,7 +71,7 @@ export function DeploymentLog({ output }: { output: string }) {
   );
 }
 
-/** 로그의 한 줄. 번호가 없으면 생략한 줄을 알리는 자리다. */
+/** 번호가 없으면 생략한 줄을 알리는 자리다. */
 export interface LogRow {
   number: number | null;
   text: string;
@@ -80,12 +80,10 @@ export interface LogRow {
 const LINE_HEIGHT = 20;
 
 interface StageLogProps {
-  /** 복사 버튼에 쓰는 이름. 전체 로그 복사와 구분되게 어느 단계의 로그인지 적는다. */
   copyLabel: string;
   rows: LogRow[];
-  /** 끝(최신 줄)부터 보인다. 끝을 보고 있으면 새 줄을 따라간다. */
+  /** 끝부터 보이고, 끝을 보고 있으면 새 줄을 따라간다. */
   fromEnd: boolean;
-  /** 오류 줄을 강조하고 첫 오류로 갈 수 있게 한다. */
   markErrors: boolean;
 }
 
@@ -93,7 +91,7 @@ interface StageLogProps {
 export function StageLog({ copyLabel, rows, fromEnd, markErrors }: StageLogProps) {
   const copy = useCopy('로그를');
   const box = useRef<HTMLDivElement>(null);
-  // 함수가 바뀌면 모든 줄의 위치를 다시 계산하므로 줄이 같은 동안은 그대로 둔다.
+  // 함수가 바뀌면 모든 줄의 위치를 다시 계산한다.
   const getItemKey = useCallback(
     (index: number) => rows[index]?.number ?? `omitted-${index}`,
     [rows],
@@ -109,7 +107,6 @@ export function StageLog({ copyLabel, rows, fromEnd, markErrors }: StageLogProps
     scrollEndThreshold: 2 * LINE_HEIGHT,
     useFlushSync: false,
   });
-  // 처음 펼칠 때만 정한다. 그 뒤의 위치는 사용자가 고른다.
   const start = useRef(fromEnd);
   useLayoutEffect(() => {
     if (start.current) virtualizer.scrollToEnd();
@@ -165,7 +162,6 @@ export function StageLog({ copyLabel, rows, fromEnd, markErrors }: StageLogProps
                 data-index={index}
                 aria-setsize={rows.length}
                 aria-posinset={index + 1}
-                // 첫 오류 줄은 초점을 받고, 원래 줄 번호를 함께 읽어 준다.
                 {...(index === firstError && {
                   tabIndex: -1,
                   'aria-label': `${number}번 줄: ${text}`,
