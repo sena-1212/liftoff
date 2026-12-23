@@ -308,56 +308,102 @@ func TestRepositories(t *testing.T) {
 	}
 }
 
-// 쓸 수 있는 설치를 찾으면 남은 쪽을 읽지 않고, 1,000번째 뒤의 설치도 찾는다. 일시 중지된 설치는 없는 것과 같다.
+// findInstallation은 쪽마다 설치가 100개(번호는 0부터)인 13쪽에서 id를 찾고, 요청한 쪽을 번호순으로 돌려준다.
+// 1번 설치는 일시 중지됐다. 쪽마다 1초 뒤에 답하고, special에 있는 쪽은 그 함수가 대신 답한다.
+func findInstallation(t *testing.T, id int64, special map[int]roundTripFunc) (found bool, requested []int, err error) {
+	t.Helper()
+	const pages = 13
+	var mu sync.Mutex
+	useTransport(t, func(r *http.Request) (*http.Response, error) {
+		number, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		mu.Lock()
+		requested = append(requested, number)
+		mu.Unlock()
+		if respond := special[number]; respond != nil {
+			return respond(r)
+		}
+		select {
+		case <-time.After(time.Second):
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+		return answer(r, func(w http.ResponseWriter, r *http.Request) {
+			if number < pages {
+				w.Header().Set("Link", pageLink(number, pages))
+			}
+			list := items(`{"id":%d,"account":{"login":"octo"}}`, (number-1)*100, number*100)
+			list = strings.Replace(list, `{"id":1,`, `{"id":1,"suspended_at":"2026-12-01T00:00:00Z",`, 1)
+			reply(200, jsonType, `{"installations":[`+list+`]}`)(w, r)
+		}), nil
+	})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		found, err = Login{APIURL: "https://api.github.test"}.HasInstallation(ctx, testToken, id)
+		if ctx.Err() != nil {
+			t.Error("did not answer before the deadline")
+		}
+	})
+	slices.Sort(requested)
+	return found, requested, err
+}
+
+// 1,000번째 뒤의 설치도 찾고, 찾으면 끝까지 읽지 않는다. 일시 중지된 설치는 없는 것과 같다.
 func TestHasInstallation(t *testing.T) {
+	all := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
 	for _, c := range []struct {
+		name  string
 		id    int64
 		found bool
-		calls int32
-	}{{0, true, 1}, {599, true, 6}, {1200, true, 13}, {1, false, 13}, {9999, false, 13}} {
-		login, calls := listServer(t, "/user/installations", 1201, func(from, to int) string {
-			body := items(`{"id":%d,"account":{"login":"octo"}}`, from, to)
-			return `{"installations":[` + strings.Replace(body, `{"id":1,`, `{"id":1,"suspended_at":"2026-12-01T00:00:00Z",`, 1) + `]}`
+	}{
+		{"first page", 0, true},
+		{"middle page", 599, true},
+		{"after 1,000", 1299, true},
+		{"suspended", 1, false},
+		{"unknown", 9999, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			found, requested, err := findInstallation(t, c.id, nil)
+			if err != nil || found != c.found {
+				t.Fatalf("found = %t, %v, want %t", found, err, c.found)
+			}
+			switch c.name {
+			case "first page":
+				if !slices.Equal(requested, []int{1}) {
+					t.Errorf("requested pages %v, want only the first", requested)
+				}
+			case "middle page":
+				if slices.Contains(requested, 13) {
+					t.Errorf("requested pages %v, want to stop before the last", requested)
+				}
+			default:
+				if !slices.Equal(requested, all) {
+					t.Errorf("requested pages %v, want each page once", requested)
+				}
+			}
 		})
-		found, err := login.HasInstallation(t.Context(), testToken, c.id)
-		if err != nil || found != c.found || calls.Load() != c.calls {
-			t.Errorf("installation %d = %t in %d calls, %v; want %t in %d", c.id, found, calls.Load(), err, c.found, c.calls)
-		}
 	}
 }
 
-// 함께 읽은 다른 쪽이 실패하거나 답하지 않아도 찾은 설치는 있다고 하고, 찾지 못했으면 오류를 돌려준다.
-func TestHasInstallationDespiteFailedPage(t *testing.T) {
+// 다른 쪽이 먼저 실패하거나 답하지 않아도 찾은 설치는 있다고 하고, 찾지 못했으면 없다고 하지 않고 오류를 돌려준다.
+func TestHasInstallationWithBrokenPage(t *testing.T) {
+	fails := func(r *http.Request) (*http.Response, error) { return answer(r, reply(503, jsonType, "")), nil }
+	hangs := func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
 	for _, c := range []struct {
 		name  string
-		hangs bool
 		id    int64
+		page3 roundTripFunc
 		found bool
-	}{{"failed", false, 2, true}, {"hanging", true, 2, true}, {"not found", false, 9, false}} {
+	}{
+		{"found while another page fails", 150, fails, true},
+		{"found while another page hangs", 150, hangs, true},
+		{"not found and a page failed", 9999, fails, false},
+	} {
 		t.Run(c.name, func(t *testing.T) {
-			failed := make(chan struct{})
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				number := r.URL.Query().Get("page")
-				if number == "3" {
-					if c.hangs {
-						<-r.Context().Done()
-						return
-					}
-					reply(503, jsonType, "")(w, r)
-					close(failed)
-					return
-				}
-				if number == "2" && !c.hangs {
-					<-failed
-					time.Sleep(50 * time.Millisecond) // 실패가 먼저 닿게 한다.
-				}
-				w.Header().Set("Link", pageLink(1, 3))
-				reply(200, jsonType, `{"installations":[{"id":`+number+`,"account":{"login":"octo"}}]}`)(w, r)
-			}))
-			defer srv.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			found, err := Login{APIURL: srv.URL}.HasInstallation(ctx, testToken, c.id)
+			found, _, err := findInstallation(t, c.id, map[int]roundTripFunc{3: c.page3})
 			if found != c.found || (err == nil) != c.found {
 				t.Errorf("found = %t, %v, want %t", found, err, c.found)
 			}
