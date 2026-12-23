@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import html from '../index.html?raw';
 import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
-import type { DeploymentStage } from './api';
+import type { DeploymentStage, Repository } from './api';
 import { createQueryClient, refetchOnWindowReturn } from './queries';
 import {
   adminApp,
@@ -583,9 +583,9 @@ describe('내 정보 확인과 로그인한 사람', () => {
     server.me = me('approved');
     server.installations = [installation(1, 'haneul-dev')];
     server.repositories = {
-      1: { repositories: [repository(12, 'haneul-dev/my-app')], truncated: false },
+      1: { repositories: [repository(12, 'haneul-dev/my-app')] },
     };
-    server.branches = { 'haneul-dev/my-app': { branches: ['main'], truncated: false } };
+    server.branches = { 'haneul-dev/my-app': { branches: ['main'] } };
     open('/apps/new');
     fireEvent.click(await screen.findByRole('radio', { name: 'my-app' }));
     await screen.findByRole('textbox', { name: '앱 이름' });
@@ -1063,9 +1063,9 @@ describe('사용자 페이지', () => {
 });
 
 describe('저장소 선택', () => {
-  const INSTALLATIONS = 'GET /api/github/installations';
-  const REPOSITORIES = 'GET /api/github/installations/1/repositories';
-  const BRANCHES = 'GET /api/github/repositories/haneul-dev/my-app/branches';
+  const INSTALLATIONS = 'GET /api/github/installations?page=1';
+  const REPOSITORIES = 'GET /api/github/installations/1/repositories?page=1';
+  const BRANCHES = 'GET /api/github/repositories/haneul-dev/my-app/branches?page=1';
   const RECONNECT = '/api/auth/github/login?to=new-app';
 
   const count = (request: string) => server.requests.filter((each) => each === request).length;
@@ -1098,13 +1098,12 @@ describe('저장소 선택', () => {
           repository(12, 'haneul-dev/my-app'),
           repository(13, 'haneul-dev/secret', true),
         ],
-        truncated: false,
       },
     };
     server.branches = {
-      'haneul-dev/blog': { branches: ['main'], truncated: false },
-      'haneul-dev/my-app': { branches: ['develop', 'feat/login', 'main'], truncated: false },
-      'haneul-dev/secret': { branches: ['develop', 'main'], truncated: false },
+      'haneul-dev/blog': { branches: ['main'] },
+      'haneul-dev/my-app': { branches: ['develop', 'feat/login', 'main'] },
+      'haneul-dev/secret': { branches: ['develop', 'main'] },
     };
   });
 
@@ -1189,7 +1188,7 @@ describe('저장소 선택', () => {
 
   test('가져오기 화면에서 보던 계정의 저장소를 미리 읽는다', async () => {
     server.installations = [installation(1, 'haneul-dev'), installation(2, 'moon-labs')];
-    server.repositories[2] = { repositories: [repository(21, 'moon-labs/site')], truncated: false };
+    server.repositories[2] = { repositories: [repository(21, 'moon-labs/site')] };
     // 가져오기 화면에서 계정을 고른 뒤, 처음부터 다시 열어 첫 화면에서 미리 읽는다.
     open('/apps/new');
     await chooseAccount('moon-labs');
@@ -1198,7 +1197,9 @@ describe('저장소 선택', () => {
     server.requests = [];
     open();
     fireEvent.focus(await screen.findByRole('link', { name: '저장소 가져오기' }));
-    await waitFor(() => expect(count('GET /api/github/installations/2/repositories')).toBe(1));
+    await waitFor(() =>
+      expect(count('GET /api/github/installations/2/repositories?page=1')).toBe(1),
+    );
     expect(count(REPOSITORIES)).toBe(0);
   });
 
@@ -1289,7 +1290,6 @@ describe('저장소 선택', () => {
       server.installations.push(installation(2, 'moon-labs'));
       server.repositories[2] = {
         repositories: [repository(21, 'moon-labs/site')],
-        truncated: false,
       };
       const router = await requested();
       expect((await alert(REQUESTED))?.textContent).toContain(
@@ -1390,11 +1390,9 @@ describe('저장소 선택', () => {
     const numbers = Array.from({ length: 101 }, (_, i) => i + 1);
     server.repositories[1] = {
       repositories: numbers.map((n) => repository(n, `haneul-dev/repo-${n}`)),
-      truncated: false,
     };
     server.branches['haneul-dev/repo-101'] = {
       branches: ['main', ...numbers.map((n) => `branch-${n}`)],
-      truncated: false,
     };
     open('/apps/new');
     await search(' REPO-101 ');
@@ -1403,7 +1401,6 @@ describe('저장소 선택', () => {
     fireEvent.click(await branch());
     fireEvent.click(await screen.findByRole('option', { name: 'branch-101' }));
     await waitFor(async () => expect((await branch()).textContent).toContain('branch-101'));
-    expect(screen.queryByText(/1,000개만 표시합니다/)).toBeNull();
   });
 
   test('찾는 이름이 없으면 알리고, 지우면 다시 모두 보인다', async () => {
@@ -1431,32 +1428,284 @@ describe('저장소 선택', () => {
   });
 
   test('볼 수 있는 저장소가 없는 계정이면 없다고 알린다', async () => {
-    server.repositories[1] = { repositories: [], truncated: false };
+    server.repositories[1] = { repositories: [] };
     open('/apps/new');
     await screen.findByRole('heading', { name: '표시할 저장소가 없습니다' });
     await link('GitHub에서 권한 설정');
   });
 
-  test('1,000개를 넘으면 일부만 보인다고 알리고, 빠진 기본 브랜치도 고를 수 있다', async () => {
-    server.repositories[1] = {
-      repositories: [repository(12, 'haneul-dev/my-app')],
-      truncated: true,
+  describe('긴 목록', () => {
+    const TOTAL = 1500;
+    const name = (n: number) => `repo-${String(n).padStart(4, '0')}`;
+    /** 번호가 클수록 이름은 뒤이고, 최근에 푸시한 순서는 앞이다. */
+    const many = (total = TOTAL) =>
+      Array.from({ length: total }, (_, i) => ({
+        ...repository(i + 1, `haneul-dev/${name(i + 1)}`),
+        pushed_at: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString(),
+      }));
+    const at = (page: number) => REPOSITORIES.replace('page=1', `page=${page}`);
+    const listed = () => screen.queryAllByRole('radio').map((each) => each.getAttribute('value'));
+    const goTo = (page: number) => click(`${page} 페이지로 이동`);
+    const loaded = (count: string) =>
+      screen.findByText(`저장소 1,500개 중 ${count}개를 불러왔습니다.`);
+    const isDone = async () => {
+      await screen.findAllByRole('radio');
+      await waitFor(() => expect(screen.queryByText(/개를 불러왔습니다/)).toBeNull());
     };
-    server.branches['haneul-dev/my-app'] = { branches: ['a-first'], truncated: true };
-    open('/apps/new');
-    await screen.findByText(/^저장소가 많아 1,000개만 표시합니다/);
-    await pick('my-app');
-    await screen.findByText('브랜치가 많아 1,000개만 표시합니다.');
-    expect((await branch()).textContent).toContain('main');
+    const chooseOrder = async (label: string) => {
+      fireEvent.click(await screen.findByRole('combobox', { name: /^정렬/ }));
+      fireEvent.click(await screen.findByRole('option', { name: label, hidden: true }));
+    };
+    /** `pages`의 답을 `release`를 부를 때까지 붙잡는다. */
+    const hold = (...pages: number[]) => {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      for (const page of pages) {
+        server.override.set(at(page), async (url) => {
+          await gate;
+          return server.github(url.pathname, page);
+        });
+      }
+      return () => release();
+    };
+
+    beforeEach(() => {
+      // GitHub의 순서는 정해져 있지 않다.
+      server.repositories[1] = { repositories: many().reverse() };
+    });
+
+    test('마지막 저장소를 페이지로도 검색으로도 찾아 고르고, 페이지를 옮겨도 고른 것이 남는다', async () => {
+      server.branches[`haneul-dev/${name(TOTAL)}`] = { branches: ['main'] };
+      open('/apps/new');
+      await isDone();
+      expect(listed()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+      await goTo(150);
+      await pick(name(TOTAL));
+      expect(listed()).toHaveLength(10);
+      await goTo(1);
+      await repo(name(1));
+      await screen.findByText(/^haneul-dev\/repo-1500 · main 브랜치의/);
+      await search('REPO-1500');
+      await waitFor(() => expect(listed()).toEqual(['1500']));
+      expect(screen.getByRole<HTMLInputElement>('radio').checked).toBe(true);
+    });
+
+    test('최근 푸시순은 전체에서 정렬하고, 검색과 정렬을 바꾸면 1페이지로 간다', async () => {
+      open('/apps/new');
+      await isDone();
+      await goTo(150);
+      await repo(name(TOTAL));
+      await chooseOrder('최근 푸시순');
+      await waitFor(() => expect(listed().slice(0, 2)).toEqual(['1500', '1499']));
+      await goTo(150);
+      await repo(name(1));
+      await search('repo-00');
+      await waitFor(() => expect(listed().slice(0, 2)).toEqual(['99', '98']));
+    });
+
+    test('읽는 동안에도 읽은 것은 찾아 고르고, 없다는 안내는 다 읽은 뒤에만 보인다', async () => {
+      const release = hold(...Array.from({ length: 14 }, (_, i) => i + 2));
+      open('/apps/new');
+      await loaded('100');
+      await search(name(1450));
+      await pick(name(1450));
+      await search(name(1));
+      await screen.findByText('불러오는 중');
+      expect(screen.queryByText('검색 결과가 없습니다')).toBeNull();
+      release();
+      await waitFor(() => expect(listed()).toEqual(['1']));
+      await search('없는-이름');
+      await screen.findByRole('heading', { name: '검색 결과가 없습니다' });
+    });
+
+    test.each([
+      ['실패', 503, 'github_unavailable'],
+      ['한도 초과', 429, 'github_rate_limited'],
+    ])(
+      '%s로 멈추면 읽은 것을 남기고, 다시 시도하면 읽지 못한 쪽부터 읽는다',
+      async (_, code, reason) => {
+        server.fail(at(3), code, reason, { 'Retry-After': '60' });
+        open('/apps/new');
+        await button('다시 시도');
+        expect(listed()).toHaveLength(10);
+        expect(screen.getByText(/^저장소 1,500개 중 .*개를 불러왔습니다/)).toBeTruthy();
+        server.override.clear();
+        await click('다시 시도');
+        await isDone();
+        expect([count(at(1)), count(at(2)), count(at(3)), count(at(15))]).toEqual([1, 1, 2, 1]);
+        expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+      },
+    );
+
+    test('한도가 풀리기 전에 다시 시도해 또 실패해도, 그다음에 이어 읽는다', async () => {
+      let now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      server.repositories[1] = { repositories: many(300) };
+      server.fail(at(3), 429, 'github_rate_limited', { 'Retry-After': '60' });
+      open('/apps/new');
+      await button('다시 시도');
+      now += 40_000;
+      await click('다시 시도');
+      await waitFor(() => expect(count(at(3))).toBe(2));
+      await waitFor(async () => expect((await button('다시 시도')).ariaBusy).not.toBe('true'));
+      now += 40_000;
+      server.override.clear();
+      await click('다시 시도');
+      await isDone();
+      expect([count(at(1)), count(at(2)), count(at(3))]).toEqual([1, 1, 3]);
+    });
+
+    test('저장소가 100개면 한 번만 요청한다', async () => {
+      server.repositories[1] = { repositories: many(100) };
+      open('/apps/new');
+      await repo(name(1));
+      expect(server.requests.filter((each) => each.includes('/repositories?'))).toEqual([at(1)]);
+    });
+
+    test('계정을 바꾸면 앞 계정의 남은 쪽을 요청하지 않고 1페이지부터 보인다', async () => {
+      server.installations.push(installation(2, 'moon-labs'));
+      server.repositories[2] = {
+        repositories: many(30).map((each) => ({ ...each, id: each.id + 5000 })),
+      };
+      const release = hold(2, 3, 4, 5, 6);
+      open('/apps/new');
+      await loaded('100');
+      await goTo(5);
+      await chooseAccount('moon-labs');
+      await waitFor(() => expect(listed()[0]).toBe('5001'));
+      release();
+      await act(async () => {});
+      expect(server.requests.some((each) => each === at(7))).toBe(false);
+      // 돌아오면 이어서 끝까지 읽는다.
+      await chooseAccount('haneul-dev');
+      await isDone();
+      expect(count(at(1))).toBe(1);
+      expect(count(at(15))).toBe(1);
+    });
+
+    test.each([
+      ['늘어도', (all: Repository[]) => all.unshift(repository(9001, 'haneul-dev/zz-new')), 1501],
+      ['줄어도', (all: Repository[]) => all.splice(0, 1), 1499],
+    ])('읽는 중에 저장소가 하나 %s 빠지거나 겹치지 않는다', async (_, change, total) => {
+      const release = hold(...Array.from({ length: 12 }, (_, i) => i + 4));
+      open('/apps/new');
+      await loaded('300');
+      server.override.clear();
+      change(server.repositories[1]?.repositories ?? []);
+      release();
+      await isDone();
+      await search('e');
+      await search('');
+      const last = Math.ceil(total / 10);
+      await goTo(last);
+      await waitFor(() => expect(listed()).toHaveLength(total % 10 || 10));
+      const expected = [...(server.repositories[1]?.repositories ?? [])]
+        .sort((a, b) => (a.name < b.name ? -1 : 1))
+        .slice((last - 1) * 10)
+        .map(({ id }) => String(id));
+      expect(listed()).toEqual(expected);
+    });
+
+    test('승인 요청 안내는 그대로면 남고, 하나가 빠지고 하나가 들어와도 사라진다', async () => {
+      const asked = '조직 관리자에게 승인을 요청했습니다';
+      const release = hold(9, 15);
+      open('/apps/new?setup_action=request');
+      await loaded('1,300');
+      release();
+      await isDone();
+      expect(screen.getByText(asked)).toBeTruthy();
+      comeBack();
+      await waitFor(() => expect(count(at(15))).toBe(2));
+      expect(screen.getByText(asked)).toBeTruthy();
+      server.repositories[1]?.repositories.splice(1400, 1, repository(9001, 'haneul-dev/approved'));
+      comeBack();
+      await waitFor(() => expect(screen.queryByText(asked)).toBeNull());
+    });
+
+    test('읽는 동안 기본 브랜치가 골라져 있고, 마지막 브랜치도 고를 수 있다', async () => {
+      server.repositories[1] = { repositories: [repository(12, 'haneul-dev/my-app')] };
+      const names = Array.from({ length: 1499 }, (_, i) => `branch-${i + 1}`);
+      server.branches['haneul-dev/my-app'] = { branches: [...names, 'main'] };
+      let release = () => {};
+      server.override.set(
+        BRANCHES.replace('page=1', 'page=15'),
+        (url) =>
+          new Promise((resolve) => {
+            release = () => resolve(server.github(url.pathname, 15));
+          }),
+      );
+      open('/apps/new');
+      await pick('my-app');
+      await waitFor(() =>
+        expect(server.requests.some((each) => each.endsWith('page=15'))).toBe(true),
+      );
+      expect((await branch()).textContent).toContain('main');
+      release();
+      fireEvent.click(await branch());
+      fireEvent.click(await screen.findByRole('option', { name: 'branch-1499' }));
+      await waitFor(async () => expect((await branch()).textContent).toContain('branch-1499'));
+    });
+
+    test.each([
+      ['', 0],
+      [' 첫 쪽부터 실패했다가 다시 시도해도 같다.', 1],
+      [' 둘째 쪽에서 실패했다가 다시 시도해도 같다.', 2],
+    ])('읽다가 떠난 지 30초가 지난 브랜치 목록은 처음부터 다시 읽는다.%s', async (_, failed) => {
+      let now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      server.repositories[1] = {
+        repositories: [repository(11, 'haneul-dev/blog'), repository(12, 'haneul-dev/my-app')],
+      };
+      const names = Array.from({ length: 150 }, (_, i) => `branch-${i + 1}`);
+      server.branches['haneul-dev/my-app'] = { branches: ['main', ...names] };
+      const second = BRANCHES.replace('page=1', 'page=2');
+      server.override.set(second, () => new Promise(() => undefined));
+      open('/apps/new');
+      await pick('my-app');
+      await waitFor(() => expect(count(second)).toBe(1));
+      await pick('blog');
+      server.override.clear();
+      server.branches['haneul-dev/my-app'] = { branches: ['a-new', 'main', ...names] };
+      now += 31_000;
+      if (failed) server.fail(failed === 1 ? BRANCHES : second, 503, 'github_unavailable');
+      await pick('my-app');
+      if (failed) {
+        await button('다시 시도');
+        server.override.clear();
+        await click('다시 시도');
+      }
+      fireEvent.click(await branch());
+      await screen.findByRole('option', { name: 'branch-150' });
+      expect(screen.getByRole('option', { name: 'a-new' })).toBeTruthy();
+    });
+
+    test('1,001번째 계정의 저장소도 고를 수 있다', async () => {
+      server.installations = [
+        ...Array.from({ length: 1000 }, (_, i) => installation(i + 100, `org-${i + 1}`)),
+        installation(1, 'haneul-dev'),
+      ];
+      sessionStorage.setItem(
+        'liftoff-github-accounts',
+        JSON.stringify({
+          account: 100,
+          all: server.installations.slice(0, 1000).map(({ id }) => id),
+        }),
+      );
+      open('/apps/new');
+      await repo(name(1));
+      expect((await account()).textContent).toContain('haneul-dev');
+    });
   });
 
   test('브랜치가 없는 저장소면 할 일을 알리고, 푸시하고 돌아오면 브랜치가 보인다', async () => {
-    server.branches['haneul-dev/my-app'] = { branches: [], truncated: false };
+    server.branches['haneul-dev/my-app'] = { branches: [] };
     open('/apps/new');
     await pick('my-app');
     await screen.findByText('브랜치가 없습니다');
     expect(screen.queryByRole('button', { name: /^브랜치/ })).toBeNull();
-    server.branches['haneul-dev/my-app'] = { branches: ['main'], truncated: false };
+    server.branches['haneul-dev/my-app'] = { branches: ['main'] };
     comeBack();
     expect((await branch()).textContent).toContain('main');
   });
@@ -1497,9 +1746,8 @@ describe('저장소 선택', () => {
     ])('저장소 이름 %s는 앱 이름 %s로 채운다', async (name, expected) => {
       server.repositories[1] = {
         repositories: [repository(30, `haneul-dev/${name}`)],
-        truncated: false,
       };
-      server.branches[`haneul-dev/${name}`] = { branches: ['main'], truncated: false };
+      server.branches[`haneul-dev/${name}`] = { branches: ['main'] };
       open('/apps/new');
       await pick(name);
       expect(((await nameInput()) as HTMLInputElement).value).toBe(expected);
@@ -1623,7 +1871,7 @@ describe('저장소 선택', () => {
       await heading('앱');
       expect(server.posted).toHaveLength(1);
       expect(server.requests).not.toContain(
-        'GET /api/github/repositories/haneul-dev/blog/branches',
+        'GET /api/github/repositories/haneul-dev/blog/branches?page=1',
       );
     });
 
@@ -1633,7 +1881,7 @@ describe('저장소 선택', () => {
       fireEvent.click(await branch());
       fireEvent.click(await screen.findByRole('option', { name: 'develop' }));
       await waitFor(async () => expect((await branch()).textContent).toContain('develop'));
-      server.branches['haneul-dev/my-app'] = { branches: ['feat/login', 'main'], truncated: false };
+      server.branches['haneul-dev/my-app'] = { branches: ['feat/login', 'main'] };
       comeBack();
       await screen.findByText('선택한 브랜치를 찾을 수 없습니다. 다른 브랜치를 선택해 주세요.');
       expect((await branch()).textContent).not.toMatch(/develop|main/);
@@ -1871,9 +2119,8 @@ describe('저장소 선택', () => {
       server.installations.push(installation(2, 'moonlight-labs'));
       server.repositories[2] = {
         repositories: [repository(21, 'moonlight-labs/site')],
-        truncated: false,
       };
-      server.branches['moonlight-labs/site'] = { branches: ['main'], truncated: false };
+      server.branches['moonlight-labs/site'] = { branches: ['main'] };
     });
 
     test('계정을 바꾸면 그 계정의 저장소만 보이고, 고른 것과 찾던 말은 지워진다', async () => {
@@ -3618,7 +3865,7 @@ describe('배포 요청', () => {
     exhaust();
     server.installations = [installation(1, 'haneul-dev')];
     server.repositories = {
-      1: { repositories: [repository(10, 'haneul-dev/my-app')], truncated: false },
+      1: { repositories: [repository(10, 'haneul-dev/my-app')] },
     };
     open('/apps/new');
     await screen.findByText('빌드 시간을 모두 써서 앱을 만들 수 없습니다');
@@ -3630,9 +3877,9 @@ describe('배포 요청', () => {
   test('만들기가 429로 거절되면 다시 읽어 소진 안내를 보인다', async () => {
     server.installations = [installation(1, 'haneul-dev')];
     server.repositories = {
-      1: { repositories: [repository(10, 'haneul-dev/my-app')], truncated: false },
+      1: { repositories: [repository(10, 'haneul-dev/my-app')] },
     };
-    server.branches = { 'haneul-dev/my-app': { branches: ['main'], truncated: false } };
+    server.branches = { 'haneul-dev/my-app': { branches: ['main'] } };
     open('/apps/new');
     fireEvent.click(await screen.findByRole('radio', { name: 'my-app' }));
     const submit = await button('배포하기');

@@ -19,6 +19,7 @@ import {
   logout,
   type Me,
 } from './api';
+import { GITHUB_FRESH_MS, readListing } from './listing';
 
 export const meQuery = queryOptions({
   queryKey: ['me'],
@@ -72,9 +73,6 @@ export const appsQuery = queryOptions({
   refetchOnReconnect: isNotWaiting,
 });
 
-/** 읽은 GitHub 목록은 이 시간 안에는 새로 읽지 않는다. 미리 읽기와 화면이 같은 값을 쓴다. */
-export const GITHUB_FRESH_MS = 30_000;
-
 // 창으로 돌아오면 GitHub에서 권한을 바꾸고 온 것일 수 있어 신선해도 다시 읽는다. 실패한 뒤에는 누를 때만 읽는다.
 const refetchUnlessFailed = (query: Pick<Query, 'state'>) =>
   query.state.status !== 'error' && 'always';
@@ -82,21 +80,24 @@ const refetchUnlessFailed = (query: Pick<Query, 'state'>) =>
 export const GITHUB = {
   // 실패하면 사용자가 다시 시도할 때까지 GitHub를 부르지 않는다.
   retry: false,
-  staleTime: GITHUB_FRESH_MS,
+  // 읽다가 멈춘 목록은 다시 열 때 이어 읽는다.
+  staleTime: ({ state }: Pick<Query, 'state'>) =>
+    (state.data as { isComplete: boolean } | undefined)?.isComplete === false ? 0 : GITHUB_FRESH_MS,
   refetchOnWindowFocus: refetchUnlessFailed,
   refetchOnReconnect: refetchUnlessFailed,
 } as const;
 
 export const installationsQuery = queryOptions({
   queryKey: ['github', 'installations'],
-  queryFn: ({ signal }) => listInstallations(signal),
+  queryFn: (context) => readListing(context, listInstallations),
   ...GITHUB,
 });
 
 export const repositoriesQuery = (installationId: number) =>
   queryOptions({
     queryKey: ['github', 'repositories', installationId],
-    queryFn: ({ signal }) => listRepositories(installationId, signal),
+    queryFn: (context) =>
+      readListing(context, (page, signal) => listRepositories(installationId, page, signal)),
     ...GITHUB,
   });
 

@@ -2,6 +2,8 @@
 
 # user-onboarding-3-connect-repo
 
+> 이후 바뀜: 목록의 1,000개 상한을 없애기로 했다(2026-12-23 사용자 결정 → `spec/repo-list-paging.md`). 아래의 최대 10쪽, 5쪽씩 읽기, 상한 안내와 시험, `truncated`는 상한이 있던 때의 기록이다.
+
 승인된 사용자가 GitHub에서 저장소를 고르고, 고른 저장소와 브랜치를 화면에서 본다. 4단위의 앱 만들기가 이 화면에서 이어진다.
 목록은 저장하지 않고 사용자의 GitHub 토큰으로 매번 읽는다. 토큰은 암호화해 DB에 두고 만료되면 서버가 갱신한다.
 
@@ -139,6 +141,8 @@
 | `/api/github/installations` | `{installations: [{id, account: {login, avatar_url}}], install_url}`. `install_url`은 연결한 것이 없어도 준다 |
 | `/api/github/installations/{id}/repositories` | `{repositories: [{id, name, full_name, private, default_branch}], truncated}`. 이름순 |
 | `/api/github/repositories/{owner}/{repo}/branches` | `{branches: [이름], truncated}` |
+
+`truncated`는 없애기로 한 1,000개 상한의 표시다(→ `spec/repo-list-paging.md`).
 
 | 상태 | `error.code` | 화면 |
 |---|---|---|

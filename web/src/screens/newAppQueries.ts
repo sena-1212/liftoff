@@ -1,5 +1,6 @@
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiError, createApp, getApp, listBranches, type NewApp } from '../api';
+import { readListing } from '../listing';
 import { appsQuery, GITHUB } from '../queries';
 
 // 가져오기 화면에서만 쓰는 요청이라, 첫 화면 묶음에 넣지 않고 이 화면 파일과 함께 받는다.
@@ -7,7 +8,8 @@ import { appsQuery, GITHUB } from '../queries';
 export const branchesQuery = (fullName: string) =>
   queryOptions({
     queryKey: ['github', 'branches', fullName],
-    queryFn: ({ signal }) => listBranches(fullName, signal),
+    queryFn: (context) =>
+      readListing(context, (page, signal) => listBranches(fullName, page, signal)),
     ...GITHUB,
   });
 

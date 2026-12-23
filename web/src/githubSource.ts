@@ -1,7 +1,8 @@
 import { type QueryClient, type QueryKey, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import type { Installation } from './api';
-import { GITHUB_FRESH_MS, installationsQuery, repositoriesQuery } from './queries';
+import { GITHUB_FRESH_MS } from './listing';
+import { installationsQuery, repositoriesQuery } from './queries';
 
 // 가져오기 화면이 처음 보일 GitHub 계정. 첫 화면도 미리 읽을 때 쓰므로, 따로 받는 가져오기 화면 코드와 나눠 둔다.
 
@@ -38,7 +39,7 @@ function recentlyFailed(client: QueryClient, queryKey: QueryKey): boolean {
 async function prefetch(client: QueryClient): Promise<void> {
   // 읽은 목록은 화면이 같은 신선도로 이어 쓴다. 실패했어도 그동안은 다시 부르지 않는다.
   if (recentlyFailed(client, installationsQuery.queryKey)) return;
-  const { installations } = await client.query(installationsQuery);
+  const { items: installations } = await client.query(installationsQuery);
   const account = firstAccount(installations, readSeen());
   if (!account) return;
   const repositories = repositoriesQuery(account.id);

@@ -26,7 +26,7 @@ func listServer(t *testing.T, path string, total int, body func(from, to int) st
 		query := r.URL.Query()
 		size, _ := strconv.Atoi(query.Get("per_page"))
 		number, _ := strconv.Atoi(query.Get("page"))
-		if size != 100 || number < 1 || number > 10 || r.Header.Get("Authorization") != "Bearer "+testToken {
+		if size != 100 || number < 1 || r.Header.Get("Authorization") != "Bearer "+testToken {
 			t.Errorf("request %s with Authorization %q", r.URL, r.Header.Get("Authorization"))
 		}
 		from, to := min((number-1)*size, total), min(number*size, total)
@@ -250,6 +250,41 @@ func TestPagesWithoutLast(t *testing.T) {
 		srv.Close()
 		if err != nil || len(branches) != c.want || truncated != c.truncated || !slices.Equal(branches, read) {
 			t.Errorf("%d pages: branches = %v, truncated = %t, %v after reading %v", c.pages, branches, truncated, err, read)
+		}
+	}
+}
+
+// 쪽 하나는 그 쪽만 GitHub의 순서로 읽고, 전체 개수와 마지막 쪽 번호를 함께 준다. 열 번째 뒤의 쪽도 같다.
+func TestReadOnePage(t *testing.T) {
+	const total = 1201
+	for _, c := range []struct{ number, from, count, last int }{{1, 0, 100, 13}, {12, 1100, 100, 13}, {13, 1200, 1, 13}} {
+		login, calls := listServer(t, "/user/installations/7/repositories", total, func(from, to int) string {
+			return `{"total_count":1201,"repositories":[` + items(`{"id":%[1]d,"name":"repo-%[1]d","pushed_at":"2026-12-01T00:00:00Z"}`, from, to) + `]}`
+		})
+		repositories, err := login.RepositoriesPage(t.Context(), testToken, 7, c.number)
+		if err != nil || len(repositories.Items) != c.count || repositories.Items[0].ID != int64(c.from) ||
+			repositories.Items[0].PushedAt.IsZero() || repositories.Total != total || repositories.Last != c.last || calls.Load() != 1 {
+			t.Errorf("repositories page %d = %d items, total %d, last %d in %d calls, %v", c.number, len(repositories.Items), repositories.Total, repositories.Last, calls.Load(), err)
+		}
+
+		login, _ = listServer(t, "/repos/octo/blog/branches", total, func(from, to int) string {
+			return `[` + items(`{"name":"branch-%d"}`, from, to) + `]`
+		})
+		branches, err := login.BranchesPage(t.Context(), testToken, "octo", "blog", c.number)
+		if err != nil || len(branches.Items) != c.count || branches.Items[0] != fmt.Sprintf("branch-%d", c.from) || branches.Last != c.last {
+			t.Errorf("branches page %d = %d items, last %d, %v", c.number, len(branches.Items), branches.Last, err)
+		}
+
+		login, _ = listServer(t, "/user/installations", total, func(from, to int) string {
+			return `{"installations":[` + items(`{"id":%d,"account":{"login":"octo"}}`, from, to) + `]}`
+		})
+		installations, err := login.InstallationsPage(t.Context(), testToken, c.number)
+		if err != nil || len(installations.Items) != c.count || installations.Items[0].ID != int64(c.from) || installations.Last != c.last {
+			t.Errorf("installations page %d = %d items, last %d, %v", c.number, len(installations.Items), installations.Last, err)
+		}
+		// 사용자의 설치인지 확인하는 데 쓰는 전체 목록은 개수 상한이 없다.
+		if all, err := login.Installations(t.Context(), testToken); err != nil || len(all) != total {
+			t.Errorf("installations = %d, %v, want %d", len(all), err, total)
 		}
 	}
 }

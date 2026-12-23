@@ -6,15 +6,23 @@ import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { type UseQueryResult, useIsMutating, useQuery } from '@tanstack/react-query';
-import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
+import {
+  type FormEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
 import {
   ApiError,
-  type Branches,
   type Installation,
+  type InstallationPage,
   type Me,
   NEW_APP_LOGIN_URL,
-  type Repositories,
+  PAGE_SIZE,
   type Repository,
 } from '../api';
 import { AppFrame } from '../components/AppFrame';
@@ -25,6 +33,7 @@ import { Loading } from '../components/Loading';
 import { Select } from '../components/Select';
 import { formatResetTime, isExhausted } from '../deploymentText';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
+import type { Listing, ListPage } from '../listing';
 import { appsQuery, installationsQuery, meQuery, repositoriesQuery } from '../queries';
 import css from './NewApp.module.css';
 import {
@@ -34,6 +43,10 @@ import {
   useCheckCreate,
   useCreateApp,
 } from './newAppQueries';
+import { Pager } from './usePager';
+
+type Repositories = Listing<ListPage<Repository>>;
+type Branches = Listing<ListPage<string>>;
 
 const LOGIN_ERRORS: Record<string, string> = {
   cancelled: 'GitHub 연결을 취소했습니다.',
@@ -66,15 +79,16 @@ function Source({ me }: { me: Me }) {
   const { loginError, isRequested } = useArrival();
   const installations = useQuery(installationsQuery);
   const usage = useQuery(appsQuery).data?.usage;
-  const list = installations.data?.installations;
-  const [account, chooseAccount] = useAccount(list);
+  const list = installations.data?.items;
+  const installUrl = installations.data?.pages[0]?.installUrl ?? '';
+  const [account, chooseAccount] = useAccount(installations);
   const [repositoryId, setRepositoryId] = useState<number>();
 
   const repositories = useQuery({
     ...repositoriesQuery(account?.id ?? 0),
     enabled: account !== undefined,
   });
-  const repository = repositories.data?.repositories.find(({ id }) => id === repositoryId);
+  const repository = repositories.data?.items.find(({ id }) => id === repositoryId);
   const branches = useQuery({
     ...branchesQuery(repository?.full_name ?? ''),
     enabled: repository !== undefined,
@@ -85,8 +99,8 @@ function Source({ me }: { me: Me }) {
     ({ error }) => error instanceof ApiError && error.code === 'github_reconnect_required',
   );
   const [isAwaiting, stopAwaiting] = useAwaiting(isRequested, {
-    accounts: list?.map(({ id }) => id),
-    [String(account?.id)]: repositories.data?.repositories.map(({ id }) => id),
+    accounts: idsOf(installations.data),
+    [String(account?.id)]: idsOf(repositories.data),
   });
   const panel = useRef<HTMLDivElement>(null);
   // 앱을 만드는 동안 다른 저장소를 고르면 새 폼이 열려 앱을 하나 더 만들 수 있다.
@@ -161,13 +175,13 @@ function Source({ me }: { me: Me }) {
                   onChange={setRepositoryId}
                   isDisabled={isCreating}
                 />
-                <Help url={installations.data.install_url} />
+                <Help url={installUrl} />
                 {repository && (
                   <CreateForm key={repository.id} repository={repository} query={branches} />
                 )}
               </>
-            ) : installations.data ? (
-              <Connect url={installations.data.install_url} isAwaiting={isAwaiting} />
+            ) : installations.data?.isComplete ? (
+              <Connect url={installUrl} isAwaiting={isAwaiting} />
             ) : (
               !installationsError && <LoadingRows />
             )}
@@ -195,9 +209,13 @@ function useArrival(): { loginError: string | null; isRequested: boolean } {
   return { loginError: known ?? OTHER_LOGIN_ERROR, isRequested: false };
 }
 
+/** 끝까지 읽은 목록의 ID. 다 읽지 않았으면 없다. */
+const idsOf = (list: Listing<ListPage<{ id: number }>> | undefined) =>
+  list?.isComplete ? list.items.map(({ id }) => id) : undefined;
+
 /**
  * 조직 관리자의 승인을 기다리는지와, 그만 기다리게 하는 함수.
- * `lists`는 이름별 ID 목록이다. 목록마다 처음 불러온 것에 없던 ID가 나타나면 승인된 것으로 본다.
+ * `lists`는 이름별로 끝까지 읽은 ID 목록이다. 목록마다 처음 읽은 것에 없던 ID가 나타나면 승인된 것으로 본다.
  */
 function useAwaiting(isRequested: boolean, lists: Record<string, number[] | undefined>) {
   const [isAwaiting, setAwaiting] = useState(isRequested);
@@ -213,17 +231,19 @@ function useAwaiting(isRequested: boolean, lists: Record<string, number[] | unde
   return [isAwaiting, () => setAwaiting(false)] as const;
 }
 
-/** 보고 있는 계정. */
-function useAccount(list: Installation[] | undefined) {
+/** 보고 있는 계정. 새로 연결한 계정을 놓치지 않게, 처음에는 목록을 다 읽었거나 읽지 못했을 때 정한다. */
+function useAccount({ data, error }: UseQueryResult<Listing<InstallationPage>>) {
   const [seen] = useState(readSeen);
   const [id, setId] = useState<number>();
+  const list = id !== undefined || data?.isComplete || error ? data?.items : undefined;
   const account =
     list?.find((each) => each.id === id) ??
     (id === undefined && list ? firstAccount(list, seen) : undefined) ??
     list?.[0];
   if (account && account.id !== id) setId(account.id);
 
-  const all = list && JSON.stringify(list.map((each) => each.id));
+  const ids = idsOf(data);
+  const all = ids && JSON.stringify(ids);
   useEffect(() => {
     if (!account || !all) return;
     try {
@@ -276,16 +296,20 @@ interface FailureProps {
 }
 
 function Failure({ error, what, query, region, isList }: FailureProps) {
+  const box = useRef<HTMLDivElement>(null);
   const retry = async () => {
     const { isSuccess } = await query.refetch();
-    if (isSuccess) region.current?.focus({ preventScroll: true });
+    // 이어 읽는 동안 다른 곳으로 옮겨 갔으면 그대로 둔다.
+    const at = document.activeElement;
+    const isHere = at === document.body || box.current?.contains(at);
+    if (isSuccess && isHere) region.current?.focus({ preventScroll: true });
   };
   const { title, description } = explain(error, what);
   const button = (
     <Button label="다시 시도" size="sm" isLoading={query.isFetching} onClick={retry} />
   );
   return (
-    <div role="alert">
+    <div role="alert" ref={box}>
       {isList && query.data === undefined ? (
         <EmptyState
           title={title}
@@ -363,6 +387,23 @@ function Help({ url }: { url: string }) {
   );
 }
 
+type Order = 'name' | 'pushed';
+
+const ORDERS: { value: Order; label: string }[] = [
+  { value: 'name', label: '이름순' },
+  { value: 'pushed', label: '최근 푸시순' },
+];
+
+/** 이름은 대소문자를 가리지 않고, 푸시한 적이 없는 저장소는 마지막에 둔다. */
+function sortRepositories(list: Repository[], order: Order): Repository[] {
+  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const byName = (a: Repository, b: Repository) =>
+    compare(a.name.toLowerCase(), b.name.toLowerCase());
+  return [...list].sort((a, b) =>
+    order === 'name' ? byName(a, b) : compare(b.pushed_at ?? '', a.pushed_at ?? '') || byName(a, b),
+  );
+}
+
 interface RepositoryPickerProps {
   accounts: Installation[];
   account: Installation;
@@ -383,13 +424,21 @@ function RepositoryPicker({
   isDisabled,
 }: RepositoryPickerProps) {
   const [search, setSearch] = useState('');
+  const [order, setOrder] = useState<Order>('name');
+  const [chosenPage, setPage] = useState(1);
   const error = useFailure(query, String(account.id));
   const region = useRef<HTMLDivElement>(null);
 
-  const all = query.data?.repositories;
+  const { items: all, isComplete = false, total: count = 0 } = query.data ?? {};
+  const sorted = useMemo(() => all && sortRepositories(all, order), [all, order]);
   const word = search.trim().toLowerCase();
-  const found = all?.filter(({ name }) => name.toLowerCase().includes(word));
-  const isGone = value !== undefined && all !== undefined && !all.some(({ id }) => id === value);
+  const found = sorted?.filter(({ name }) => name.toLowerCase().includes(word));
+  const isGone = value !== undefined && isComplete && !all?.some(({ id }) => id === value);
+
+  // 다 읽기 전에도 페이지 번호는 GitHub가 알려 준 전체 개수로 정한다.
+  const total = found && (word || isComplete ? found.length : Math.max(count, found.length));
+  const page = Math.min(chosenPage, Math.max(1, Math.ceil((total ?? 0) / PAGE_SIZE)));
+  const shown = found?.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   return (
     <div className={css.section} ref={region} tabIndex={-1}>
@@ -423,7 +472,21 @@ function RepositoryPicker({
           }
           hasClear
           value={search}
-          onChange={setSearch}
+          onChange={(next) => {
+            setSearch(next);
+            setPage(1);
+          }}
+          isDisabled={isDisabled}
+        />
+        <Select
+          label="정렬"
+          width="100%"
+          options={ORDERS}
+          value={order}
+          onChange={(next) => {
+            setOrder(next as Order);
+            setPage(1);
+          }}
           isDisabled={isDisabled}
         />
       </div>
@@ -437,9 +500,9 @@ function RepositoryPicker({
           />
         </div>
       )}
-      {found === undefined ? (
+      {!shown || (shown.length === 0 && !isComplete) ? (
         !error && <LoadingRows />
-      ) : found.length > 0 ? (
+      ) : shown.length > 0 ? (
         <div className={css.list}>
           <RadioList
             label="저장소"
@@ -449,7 +512,7 @@ function RepositoryPicker({
             onChange={(id) => onChange(Number(id))}
             isDisabled={isDisabled}
           >
-            {found.map(({ id, name, private: isPrivate }) => (
+            {shown.map(({ id, name, private: isPrivate }) => (
               <RadioListItem
                 key={id}
                 className={css.row}
@@ -473,10 +536,12 @@ function RepositoryPicker({
           <EmptyState title={word ? '검색 결과가 없습니다' : '표시할 저장소가 없습니다'} />
         </div>
       )}
-      {query.data?.truncated && (
+      {total !== undefined && total > PAGE_SIZE && (
+        <Pager page={page} total={total} onChange={setPage} />
+      )}
+      {all && !isComplete && (
         <p className={css.small}>
-          저장소가 많아 1,000개만 표시합니다. 찾는 저장소가 없으면 GitHub에서 필요한 저장소만 선택해
-          주세요.
+          {`저장소 ${count.toLocaleString('ko-KR')}개 중 ${all.length.toLocaleString('ko-KR')}개를 불러왔습니다.`}
         </p>
       )}
     </div>
@@ -568,12 +633,12 @@ function CreateForm({ repository, query }: CreateFormProps) {
   const options = branchOptions(repository, query.data);
   // 고른 브랜치가 다시 읽은 목록에서 없어졌으면 기본 브랜치로 바꾸지 않고 다시 고르게 한다.
   const isBranchGone =
-    chosen !== undefined && query.data !== undefined && !options.includes(chosen);
+    chosen !== undefined && query.data?.isComplete === true && !options.includes(chosen);
   const branch = isBranchGone
     ? undefined
     : [chosen, repository.default_branch].find((each) => each && options.includes(each));
   // 브랜치가 없거나 읽지 못했으면 고를 브랜치가 없어 만들 수 없다.
-  const canCreate = query.data ? query.data.branches.length > 0 : query.errorUpdatedAt === 0;
+  const canCreate = query.data ? options.length > 0 : query.errorUpdatedAt === 0;
   // 보낸 요청이 끝나기 전에 고치거나 다시 보내면 앱이 둘 생길 수 있다.
   const isSending = create.isPending;
   // 응답을 받지 못했으면 만들어졌는지 확인하기 전에는 고치거나 다시 보내지 못한다.
@@ -788,10 +853,10 @@ function CreateForm({ repository, query }: CreateFormProps) {
   );
 }
 
-/** 고를 수 있는 브랜치. 읽는 동안과, 일부만 읽어 기본 브랜치가 빠졌을 때도 기본 브랜치는 고를 수 있다. */
+/** 고를 수 있는 브랜치. 다 읽기 전에도 기본 브랜치는 고를 수 있다. */
 function branchOptions(repository: Repository, data: Branches | undefined): string[] {
-  const { branches, truncated } = data ?? { branches: [], truncated: false };
-  return (data && !truncated) || branches.includes(repository.default_branch)
+  const branches = data?.items ?? [];
+  return data?.isComplete || branches.includes(repository.default_branch)
     ? branches
     : [repository.default_branch, ...branches];
 }
@@ -817,12 +882,13 @@ function BranchPicker({
   const { full_name: fullName } = repository;
   const error = useFailure(query, fullName);
   const region = useRef<HTMLDivElement>(null);
-  const { branches, truncated } = query.data ?? { branches: [], truncated: false };
+  const isComplete = query.data?.isComplete ?? false;
+  const options = branchOptions(repository, query.data);
 
   return (
     <div className={css.section} ref={region} tabIndex={-1}>
       {error && <Failure error={error} what="브랜치를" query={query} region={region} />}
-      {query.data && branches.length === 0 ? (
+      {isComplete && options.length === 0 ? (
         <div role="status">
           <Banner
             status="info"
@@ -840,9 +906,9 @@ function BranchPicker({
             placeholder="브랜치 선택"
             hasSearch
             searchPlaceholder="브랜치 검색"
-            emptySearchText="검색 결과가 없습니다"
+            emptySearchText={isComplete ? '검색 결과가 없습니다' : '불러오는 중'}
             isLoading={query.data === undefined}
-            options={branchOptions(repository, query.data)}
+            options={options}
             value={value}
             onChange={onChange}
             isDisabled={isDisabled}
@@ -858,7 +924,6 @@ function BranchPicker({
           />
         )
       )}
-      {truncated && <p className={css.small}>브랜치가 많아 1,000개만 표시합니다.</p>}
     </div>
   );
 }

@@ -38,6 +38,7 @@ const userAppBody = `{"name":"blog","owner":"o","repo":"r","branch":"main"}`
 // userAppsFixture는 앱 만들기에 쓰는 가짜 GitHub와 서버 두 대(a, b), 승인된 관리자·사용자·다른 사용자를 준비한다.
 // 사용자와 관리자는 설치 3(o/r)을, 다른 사용자는 설치 4만 볼 수 있다. 사용자마다 앱은 limit개까지다.
 type userAppsFixture struct {
+	gh                 *fakeGitHub
 	a, b               *webServer
 	admin, user, other *browser
 }
@@ -45,7 +46,7 @@ type userAppsFixture struct {
 func newUserAppsFixture(t *testing.T, limit int) *userAppsFixture {
 	t.Helper()
 	login, gh, dsn := newWebServer(t, withAdmins(1))
-	f := &userAppsFixture{admin: newBrowser(t), user: newBrowser(t), other: newBrowser(t)}
+	f := &userAppsFixture{gh: gh, admin: newBrowser(t), user: newBrowser(t), other: newBrowser(t)}
 	f.admin.login(login, gh, account(1, "admin"))
 	f.user.login(login, gh, account(2, "user"))
 	f.other.login(login, gh, account(3, "other"))
@@ -157,6 +158,21 @@ func TestCreateUserAppFromPrivateRepository(t *testing.T) {
 	}
 	if list := f.user.send(f.b, "GET", "/api/apps", nil); field(list.body, "apps", "0", "access", "lost") != false || strings.Contains(list.raw, "private_repository") {
 		t.Errorf("app blocked before private repositories were supported = %s", list.raw)
+	}
+}
+
+// 1,001번째 계정의 저장소로도 앱을 만든다.
+func TestCreateUserAppFromManyInstallations(t *testing.T) {
+	f := newUserAppsFixture(t, 1)
+	var installations []fakeInstallation
+	for id := 1001; id <= 2000; id++ {
+		installations = append(installations, fakeInstallation{id: id, login: "org"})
+	}
+	f.gh.mu.Lock()
+	f.gh.installations[2] = append(installations, f.gh.installations[2]...)
+	f.gh.mu.Unlock()
+	if got := postAppResult(t, f.user, f.a, userAppBody); got.status != 201 {
+		t.Fatalf("app of the 1,001st installation = %d %s, want 201", got.status, got.raw)
 	}
 }
 
