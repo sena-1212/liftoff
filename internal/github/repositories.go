@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -99,28 +100,38 @@ func (l Login) Installations(ctx context.Context, token string) ([]Installation,
 	return installations, nil
 }
 
-// HasInstallation은 사용자가 쓸 수 있는 설치인지 본다. 찾으면 남은 쪽은 읽지 않는다.
+// HasInstallation은 사용자가 쓸 수 있는 설치인지 본다. 찾으면 남은 쪽은 읽지 않고, 다른 쪽이 실패했어도 있다고 답한다.
 func (l Login) HasInstallation(ctx context.Context, token string, id int64) (bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var found atomic.Bool
 	// 첫 쪽에서 대부분 찾으므로 혼자 읽고, 나머지는 몇 쪽씩 함께 읽는다.
 	for number, last := 1, 1; number <= last; {
-		pages := make([]Page[Installation], min(last-number+1, pagesAtOnce))
-		group, ctx := errgroup.WithContext(ctx)
-		for i := range pages {
-			group.Go(func() (err error) {
-				pages[i], err = l.InstallationsPage(ctx, token, number+i)
-				return err
+		lasts := make([]int, min(last-number+1, pagesAtOnce))
+		var group errgroup.Group
+		for i := range lasts {
+			group.Go(func() error {
+				page, err := l.InstallationsPage(ctx, token, number+i)
+				if err != nil {
+					return err
+				}
+				lasts[i] = page.Last
+				if slices.ContainsFunc(page.Items, func(i Installation) bool { return i.ID == id }) {
+					found.Store(true)
+					cancel()
+				}
+				return nil
 			})
 		}
-		if err := group.Wait(); err != nil {
+		err := group.Wait()
+		if found.Load() {
+			return true, nil
+		}
+		if err != nil {
 			return false, err
 		}
-		for _, page := range pages {
-			if slices.ContainsFunc(page.Items, func(i Installation) bool { return i.ID == id }) {
-				return true, nil
-			}
-			last = max(last, page.Last)
-		}
-		number += len(pages)
+		number += len(lasts)
+		last = max(last, slices.Max(lasts))
 	}
 	return false, nil
 }

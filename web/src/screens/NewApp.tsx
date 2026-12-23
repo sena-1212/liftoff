@@ -429,7 +429,7 @@ function RepositoryPicker({
   const error = useFailure(query, String(account.id));
   const region = useRef<HTMLDivElement>(null);
 
-  const { items: all, isComplete = false, total: count = 0 } = query.data ?? {};
+  const { items: all, isComplete = false, total: count = 0, loaded = 0 } = query.data ?? {};
   const sorted = useMemo(() => all && sortRepositories(all, order), [all, order]);
   const word = search.trim().toLowerCase();
   const found = sorted?.filter(({ name }) => name.toLowerCase().includes(word));
@@ -543,7 +543,7 @@ function RepositoryPicker({
       )}
       {all && !isComplete && (
         <p className={css.small}>
-          {`저장소 ${Math.max(count, all.length).toLocaleString('ko-KR')}개 중 ${all.length.toLocaleString('ko-KR')}개를 불러왔습니다.`}
+          {`저장소 ${count.toLocaleString('ko-KR')}개 중 ${loaded.toLocaleString('ko-KR')}개를 불러왔습니다.`}
         </p>
       )}
     </div>

@@ -1576,6 +1576,20 @@ describe('저장소 선택', () => {
       await waitFor(() => expect(listed()).toEqual(['9001']));
     });
 
+    test('개수가 바뀌어 다시 읽다가 실패하면 새로 읽은 것만 불러온 개수로 센다', async () => {
+      const all: Repository[] = many(300);
+      server.repositories[1] = { repositories: all };
+      const release = hold(3);
+      open('/apps/new');
+      await screen.findByText('저장소 300개 중 200개를 불러왔습니다.');
+      server.override.clear();
+      all.shift();
+      server.fail(at(2), 503, 'github_unavailable');
+      release();
+      await button('다시 시도');
+      expect(screen.getByText('저장소 299개 중 199개를 불러왔습니다.')).toBeTruthy();
+    });
+
     test.each(['늦게 와도', '실패해도'])(
       '개수가 바뀌어 다시 읽는 중에 고른 저장소의 쪽이 %s 적던 값이 남는다',
       async (how) => {

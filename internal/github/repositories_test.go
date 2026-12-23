@@ -326,6 +326,45 @@ func TestHasInstallation(t *testing.T) {
 	}
 }
 
+// 함께 읽은 다른 쪽이 실패하거나 답하지 않아도 찾은 설치는 있다고 하고, 찾지 못했으면 오류를 돌려준다.
+func TestHasInstallationDespiteFailedPage(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		hangs bool
+		id    int64
+		found bool
+	}{{"failed", false, 2, true}, {"hanging", true, 2, true}, {"not found", false, 9, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			failed := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				number := r.URL.Query().Get("page")
+				if number == "3" {
+					if c.hangs {
+						<-r.Context().Done()
+						return
+					}
+					reply(503, jsonType, "")(w, r)
+					close(failed)
+					return
+				}
+				if number == "2" && !c.hangs {
+					<-failed
+					time.Sleep(50 * time.Millisecond) // 실패가 먼저 닿게 한다.
+				}
+				w.Header().Set("Link", pageLink(1, 3))
+				reply(200, jsonType, `{"installations":[{"id":`+number+`,"account":{"login":"octo"}}]}`)(w, r)
+			}))
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			found, err := Login{APIURL: srv.URL}.HasInstallation(ctx, testToken, c.id)
+			if found != c.found || (err == nil) != c.found {
+				t.Errorf("found = %t, %v, want %t", found, err, c.found)
+			}
+		})
+	}
+}
+
 // 일시 중지된 설치는 목록에 없다.
 func TestInstallations(t *testing.T) {
 	login, _ := listServer(t, "/user/installations", 1, func(int, int) string {
