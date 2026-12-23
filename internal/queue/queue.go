@@ -337,9 +337,11 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 		    keep_container = $8,
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $9),
 		    external_build_id = CASE WHEN build_finished_at IS NULL THEN external_build_id END,
-		    external_build_until = CASE WHEN build_finished_at IS NULL THEN external_build_until END
+		    external_build_until = CASE WHEN build_finished_at IS NULL THEN external_build_until END,
+		    build_charge = CASE WHEN $13 AND build_started_at IS NOT NULL THEN coalesce(build_charge, 'waived') ELSE build_charge END
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
-		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA, q.st.Now(), res.FailureCode(), res.Detail)
+		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA, q.st.Now(), res.FailureCode(), res.Detail,
+		res.Outcome == deploy.Failed && res.FailureCode().WaivesBuild()) // 아직 도는 빌드의 시간도 세지 않는다
 	if err != nil {
 		return err
 	}

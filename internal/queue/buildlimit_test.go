@@ -259,3 +259,34 @@ func TestBuildMinutesAtActualFinish(t *testing.T) {
 		})
 	}
 }
+
+// 배포가 빌드보다 먼저 끝나도 Liftoff 쪽 실패면 뒤늦게 끝난 빌드의 시간을 세지 않고, 사용자가 취소했으면 센다.
+func TestBuildMinutesWhenBuildOutlivesDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		minutes int
+	}{{"liftoff", 0}, {"canceled", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTimedFixture(t)
+			admin, owner := f.people()
+			app := f.userApp("one", owner)
+			job := f.externalJob("build-1")
+			if tc.name == "canceled" {
+				f.takeDown(app, admin)
+			} else if err := f.q.Finish(t.Context(), job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Code: deploy.Liftoff}); err != nil {
+				t.Fatal(err)
+			}
+			if ids, err := f.q.InterruptedBuilds(t.Context()); err != nil || ids[job.DeploymentID] != "build-1" {
+				t.Fatalf("builds to stop = %v, %v; want build-1", ids, err)
+			}
+			end := *f.st.Now()
+			timing := &deploy.BuildTiming{StartedAt: end.Add(-61 * time.Second), FinishedAt: end}
+			if err := f.q.CompleteBuild(t.Context(), job.DeploymentID, 0, timing); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.usedMinutes(owner); got != tc.minutes {
+				t.Fatalf("used %d minutes, want %d", got, tc.minutes)
+			}
+		})
+	}
+}
