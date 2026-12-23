@@ -2229,6 +2229,23 @@ describe('앱 목록', () => {
     expect(screen.getAllByRole('article')).toHaveLength(2);
   });
 
+  test('목록을 불러오는 동안에는 소개 문구를 보이지 않는다', async () => {
+    let answer = () => {};
+    server.override.set(
+      'GET /api/apps',
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ status: 200, body: { apps: [], count: 0, limit: 1 } });
+        }),
+    );
+    open();
+    await screen.findByText('불러오는 중');
+    await heading('앱');
+    expect(screen.queryByText(/GitHub 저장소를 연결하면/)).toBeNull();
+    await act(async () => answer());
+    await screen.findByText(/GitHub 저장소를 연결하면/);
+  });
+
   test('목록을 불러오지 못하면 다시 시도할 수 있다', async () => {
     server.fail('GET /api/apps', 500);
     server.apps = [];
