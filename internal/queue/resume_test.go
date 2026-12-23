@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -431,7 +432,7 @@ func TestRetryUsesAgentBuildSlot(t *testing.T) {
 	}
 }
 
-// 기준 8: 기다리는 사이 일시 중지·삭제하거나 롤백하면 이어받지 않고 외부 빌드를 멈춘다.
+// 기준 8: 이어받기나 다음 시도를 기다리는 사이 일시 중지·삭제하거나 롤백하면 이어받지 않고, 도는 외부 빌드는 멈춘다.
 func TestCanceledBuildIsNotResumed(t *testing.T) {
 	for name, cancel := range map[string]func(*fixture, store.App, store.User, store.User, int64){
 		"take down": func(f *fixture, app store.App, admin, _ store.User, _ int64) { f.takeDown(app, admin) },
@@ -442,23 +443,94 @@ func TestCanceledBuildIsNotResumed(t *testing.T) {
 		},
 		"rollback": func(f *fixture, app store.App, _, _ store.User, target int64) { f.rollbackTo(app, target) },
 	} {
-		t.Run(name, func(t *testing.T) {
-			f := newTimedFixture(t)
-			admin, owner := f.people()
-			app, first := f.servingUserApp("blog", owner)
-			f.pushUser(app)
-			f.finish(*f.claim(), deploy.Succeeded)
-			f.pushUser(app)
-			job := f.externalJob("build-1")
-			f.expire()
-			cancel(f, app, admin, owner, first)
-			f.noResume(f.server("server-2"), name)
-			if ids, err := f.q.InterruptedBuilds(t.Context()); err != nil || ids[job.DeploymentID] != "build-1" {
-				t.Fatalf("builds to stop = %v, %v; want build-1", ids, err)
+		for _, retrying := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/waiting for the next attempt=%t", name, retrying), func(t *testing.T) {
+				f := newTimedFixture(t)
+				admin, owner := f.people()
+				app, first := f.servingUserApp("blog", owner)
+				f.pushUser(app)
+				f.finish(*f.claim(), deploy.Succeeded)
+				f.pushUser(app)
+				job := f.externalJob("build-1")
+				f.expire()
+				second, stop := f.server("server-2"), "build-1"
+				if retrying {
+					f.lose(second, *f.resume(second))
+					stop = ""
+				}
+				cancel(f, app, admin, owner, first)
+				f.noResume(second, name)
+				if ids, err := f.q.InterruptedBuilds(t.Context()); err != nil || ids[job.DeploymentID] != stop {
+					t.Fatalf("builds to stop = %v, %v; want %q", ids, err, stop)
+				}
+				if got := f.status(job.DeploymentID); got != store.StatusCanceled {
+					t.Fatalf("status = %s, want canceled", got)
+				}
+			})
+		}
+	}
+}
+
+// 기준 5: 중단된 사이 앱의 설정을 바꿔도 이어받은 배포는 시작할 때 고정한 값을 쓴다.
+func TestResumeKeepsPinnedTimeouts(t *testing.T) {
+	f := newTimedFixture(t)
+	app := f.app("blog")
+	f.patchTimeouts(app.Name, ptr(100), ptr(120))
+	f.push(app)
+	f.externalJob("build-1")
+	f.patchTimeouts(app.Name, ptr(1), ptr(1))
+	f.expire()
+	if job := f.resume(f.server("server-2")).Job; job.DeployTimeout != 100*time.Second || job.StopTimeout != 120*time.Second {
+		t.Fatalf("timeouts = %s and %s, want 100s and 120s", job.DeployTimeout, job.StopTimeout)
+	}
+}
+
+// 기준 13: 중단된 사이 빌드 시간을 다 써도 이어받기와 새 빌드는 진행된다. 아직 시작하지 않은 배포는 건너뛴다.
+func TestResumeAfterMinutesAreUsedUp(t *testing.T) {
+	f := newTimedFixture(t)
+	_, owner := f.people()
+	app, first := f.servingUserApp("blog", owner)
+	f.pushUser(app)
+	job := f.externalJob("build-1")
+	next := f.pushUser(app)[0]
+	if _, err := f.st.Pool().Exec(t.Context(), `UPDATE deployments SET build_charge = 'charged', build_minutes = 100000, build_charged_at = $2 WHERE id = $1`,
+		first, f.st.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.expire()
+	second := f.server("server-2")
+	resumed := f.resume(second)
+	if resumed.BuildID != "build-1" {
+		t.Fatalf("resumed %+v, want build-1", resumed)
+	}
+	f.lose(second, *resumed)
+	if resumed = f.resume(second); resumed.Job.DeploymentID != job.DeploymentID || resumed.Lost {
+		t.Fatalf("resumed %+v, want a new build", resumed)
+	}
+	f.q = second
+	f.finish(resumed.Job, deploy.Succeeded)
+	if started := f.claim(); started != nil || f.status(next.ID) != store.StatusSkipped {
+		t.Fatalf("started %+v, next deployment %s; want it skipped", started, f.status(next.ID))
+	}
+}
+
+// 요구 2: 커밋을 정하기 전에 잃은 최신 배포는 새로 빌드할 때의 최신 커밋을 쓴다. 정한 뒤면 그 커밋을 쓴다.
+func TestRetryKeepsCommit(t *testing.T) {
+	for _, latest := range []bool{true, false} {
+		f := newTimedFixture(t)
+		app, want := f.app("blog"), ""
+		if latest {
+			if _, _, err := f.q.RequestDeployLatest(t.Context(), app.ID); err != nil {
+				t.Fatal(err)
 			}
-			if got := f.status(job.DeploymentID); got != store.StatusCanceled {
-				t.Fatalf("status = %s, want canceled", got)
-			}
-		})
+		} else {
+			want = f.push(app).CommitSHA
+		}
+		f.externalJob("")
+		f.expire()
+		f.lose(f.q, *f.resume(f.q))
+		if got := f.resume(f.q).Job.CommitSHA; got != want {
+			t.Errorf("latest=%t: the new build uses commit %q, want %q", latest, got, want)
+		}
 	}
 }

@@ -93,4 +93,5 @@
 - `internal/queue`, `store`, `api`, `agent`와 나머지 패키지: `ok`. `internal/remote` 69개, `internal/awsbuild` 61개: `PASS`(나눠서 `-race`로 실행).
 - `make e2e RUN='Interrupted|Shutdown|SwitchWithoutResult'`에 해당하는 시험: `ok`. 빌드 중 서버 강제 종료, 연결 끊김은 빌드 1번, 에이전트 강제 종료와 종료 신호는 2번으로 성공하고 그동안 앞 버전이 계속 응답했다.
 - `make lint`: `0 issues.`
-- 남은 것: 출시 뒤(승인받고) 운영에서 빌드 중에 서버를 재시작해 본다. CodeBuild 조회 응답에 `LIFTOFF_IMAGE`가 있는지도 그때 본다.
+- 운영의 지난 CodeBuild 빌드를 `batch-get-builds`로 조회해 `LIFTOFF_IMAGE`가 응답에 있는 것을 확인했다. 운영 중인 에이전트(`2e48429`)도 4의 두 문구를 쓴다.
+- 남은 것: 출시 뒤(승인받고) 운영에서 빌드 중에 서버를 재시작해 본다.

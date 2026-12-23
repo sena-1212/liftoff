@@ -174,9 +174,13 @@ func (f *runnerFixture) waitExit() {
 }
 
 // secondServer는 같은 DB를 쓰는 다른 서버를 띄운다. b가 nil이면 에이전트가 빌드한다.
-func (f *runnerFixture) secondServer(b deploy.Builder) {
+func (f *runnerFixture) secondServer(b deploy.Builder) { f.limitedServer(b, 0) }
+
+// limitedServer는 동시 배포 자리가 max개인 secondServer다.
+func (f *runnerFixture) limitedServer(b deploy.Builder, max int) {
 	stop, done := f.startServer(&Runner{
-		Queue: queue.New(f.st, "server-2"), Builder: b,
+		MaxDeployments: max,
+		Queue:          queue.New(f.st, "server-2"), Builder: b,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Interval: 50 * time.Millisecond,
 	})
 	f.t.Cleanup(func() { stop(); <-done })
@@ -484,4 +488,44 @@ func TestRunnerGivesUpAfterRepeatedInterruptions(t *testing.T) {
 	f.eventually("the next deployment builds", func() bool { return b.count() == 2+queue.MaxBuildRetries && b.waiting(last) == 1 })
 	b.end(last, registryImage(next), nil)
 	f.eventually("the next deployment succeeds", func() bool { return f.status(next) == "succeeded" })
+}
+
+// 기준 12: 동시 배포 자리가 하나면 이어받을 배포가 다른 앱의 새 배포보다 먼저 쓰고, 다음 시도를 기다리는 동안은 자리를 내준다.
+func TestRunnerResumeUsesDeploySlot(t *testing.T) {
+	b := &externalBuilder{}
+	f := startTimedRunner(t, func(r *Runner) { r.Builder = b; killable(r) })
+	id := f.push(f.app("interrupted"))
+	f.eventually("the build runs", func() bool { return b.count() == 1 && b.waiting("build-1") == 1 })
+	f.kill()
+	other := f.push(f.app("other"))
+	f.expireLease()
+	f.eventually("the agent is connected again", func() bool {
+		var connected bool
+		if err := f.st.Pool().QueryRow(t.Context(), `SELECT agent_seen_at = $1 FROM machines`, f.st.Now()).Scan(&connected); err != nil {
+			t.Fatal(err)
+		}
+		return connected
+	})
+	f.limitedServer(b, 1)
+	f.eventually("the interrupted build is resumed", func() bool { return b.waiting("build-1") == 1 })
+	builds := func(n int, id int64) {
+		t.Helper()
+		f.eventually(fmt.Sprintf("build %d runs", n), func() bool { return b.count() == n && b.waiting(fmt.Sprintf("build-%d", n)) == 1 })
+		if got := b.get(fmt.Sprintf("build-%d", n)).req.DeploymentID; got != id {
+			t.Fatalf("build %d is for deployment %d, want %d", n, got, id)
+		}
+	}
+	b.end("build-1", "", deploy.ErrBuildLost)
+	builds(2, id) // 첫 새 빌드는 바로 하므로 여전히 먼저다
+	if got := f.status(other); got != "queued" {
+		t.Fatalf("the other app is %s while the slot is used, want queued", got)
+	}
+	b.end("build-2", "", deploy.ErrBuildLost)
+	builds(3, other) // 다음 시도까지 10초 동안 자리를 내준다
+	b.end("build-3", registryImage(other), nil)
+	f.eventually("the other deployment succeeds", func() bool { return f.status(other) == "succeeded" })
+	f.clock.Advance(10 * time.Second)
+	builds(4, id)
+	b.end("build-4", registryImage(id), nil)
+	f.eventually("the interrupted deployment succeeds", func() bool { return f.status(id) == "succeeded" })
 }
