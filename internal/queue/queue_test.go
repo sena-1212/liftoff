@@ -136,6 +136,14 @@ func startWork(ctx context.Context, q *queue.Queue) (*queue.Job, error) {
 	return job, nil
 }
 
+// built는 job의 빌드 결과를 적는다. 여기서부터 중단되면 이어받지 않고 확정한다.
+func (f *fixture) built(job queue.Job) {
+	f.t.Helper()
+	if err := f.q.StageCompleted(context.Background(), job, deploy.StageBuild, deploy.Result{Image: image(job.DeploymentID)}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func (f *fixture) status(id int64) store.Status {
 	f.t.Helper()
 	var status store.Status
@@ -366,6 +374,7 @@ func TestStaleRunCannotRecord(t *testing.T) {
 	blog := f.app("blog")
 	dep := f.push(blog)
 	job := f.claim()
+	f.built(*job)
 
 	if err := f.q.MarkVerifying(ctx, *job, "agent connection lost"); err != nil {
 		t.Fatal(err)
@@ -603,13 +612,14 @@ func TestAgentOfflineKeepsDeploymentQueued(t *testing.T) {
 	}
 }
 
-// 요구 14·15: 임대가 만료된 작업 차례는 다른 서버가 넘겨받고, 진행 중이던 기록은 확인 중이 된다.
+// 임대가 만료된 작업 차례는 다른 서버가 넘겨받고, 빌드 결과를 적은 뒤에 멈춘 기록은 확인 중이 된다.
 func TestLeaseExpiryAndTakeover(t *testing.T) {
 	f := newTimedFixture(t)
 	ctx := context.Background()
 	blog := f.app("blog")
 	dep := f.push(blog)
 	job := f.claim()
+	f.built(*job)
 	other := queue.New(f.st, "server-2")
 
 	// 임대가 살아 있으면 넘겨받지 못하고, 차례를 잡은 서버만 갱신할 수 있다.

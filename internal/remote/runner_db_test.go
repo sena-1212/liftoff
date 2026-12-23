@@ -28,6 +28,8 @@ type fakeAgent struct {
 	afterGrant                            func(queue.Command)
 	q                                     *queue.Queue
 	machine                               int64
+	// restarts는 에이전트가 다시 시작한 횟수다. 시작할 때마다 인스턴스가 바뀐다.
+	restarts atomic.Int64
 
 	mu       sync.Mutex
 	running  map[string]bool
@@ -82,6 +84,25 @@ type fakeAgent struct {
 	startFailure *deploy.Failure
 	// proxyRejects가 있으면 프록시가 전환을 그 문구로 거절했다고 답한다. 준비 확인 실패가 아닌 프록시 오류다.
 	proxyRejects string
+	// loseBuild가 참이면 다음에 끝나는 빌드 하나의 결과를 unknown으로 알린다.
+	loseBuild bool
+}
+
+func (a *fakeAgent) instance() string {
+	if n := a.restarts.Load(); n > 0 {
+		return fmt.Sprintf("fake-agent-%d", n)
+	}
+	return "fake-agent"
+}
+
+// restartNow는 하던 명령을 모두 잃고 새 인스턴스로 다시 시작한 것으로 만든다.
+func (a *fakeAgent) restartNow() {
+	a.pollMu.Lock()
+	defer a.pollMu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.restarts.Add(1)
+	a.running, a.hold = map[string]bool{}, map[string]chan struct{}{}
 }
 
 // set은 잠근 채로 fn을 불러 가짜 에이전트의 설정을 바꾼다. 시험이 에이전트가 도는 중에 동작을 바꿀 때 쓴다.
@@ -141,7 +162,7 @@ func (a *fakeAgent) finish(ctx context.Context, t *testing.T, cmd queue.Command,
 	a.mu.Lock()
 	a.answered = append(a.answered, cmd)
 	a.mu.Unlock()
-	if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, "fake-agent", outcome, reason, result); err != nil && ctx.Err() == nil {
+	if _, err := a.q.FinishCommand(ctx, a.machine, cmd.ID, a.instance(), outcome, reason, result); err != nil && ctx.Err() == nil {
 		t.Errorf("finish %s: %v", cmd.Kind, err)
 	}
 }
@@ -209,7 +230,7 @@ func (a *fakeAgent) pollOnce(ctx context.Context) ([]queue.Command, error) {
 	case starveZero:
 		capacity = &queue.Capacity{}
 	}
-	cmds, err := a.q.Poll(ctx, a.machine, "fake-agent", ids, capacity)
+	cmds, err := a.q.Poll(ctx, a.machine, a.instance(), ids, capacity)
 	a.mu.Lock()
 	drop := a.dropResponse
 	a.mu.Unlock()
@@ -227,7 +248,7 @@ func (a *fakeAgent) starveNow(ctx context.Context, mode starveMode) error {
 	a.starve = mode
 	a.mu.Unlock()
 	if mode == starveZero {
-		_, err := a.q.Poll(ctx, a.machine, "fake-agent", nil, &queue.Capacity{})
+		_, err := a.q.Poll(ctx, a.machine, a.instance(), nil, &queue.Capacity{})
 		return err
 	}
 	return nil
@@ -260,7 +281,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 			}
 		}
 		a.mu.Unlock()
-		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, "fake-agent", handle, info)
+		granted, err := a.q.Grant(ctx, a.machine, cmd.ID, a.instance(), handle, info)
 		if err != nil || !granted {
 			a.mu.Lock()
 			a.refused = append(a.refused, cmd)
@@ -326,7 +347,8 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 			built.CommitSHA = fakeBranchHead
 		}
 		a.mu.Lock()
-		failWith, timing := a.buildFailure, a.buildTiming
+		failWith, timing, lose := a.buildFailure, a.buildTiming, a.loseBuild
+		a.loseBuild = false
 		a.mu.Unlock()
 		if timing != nil {
 			built.Timing = timing()
@@ -345,6 +367,9 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 			a.mu.Lock()
 			a.images[req.AppID] = append(a.images[req.AppID], built.Image)
 			a.mu.Unlock()
+		}
+		if lose {
+			outcome, reason, built = queue.OutcomeUnknown, "the build result was lost", protocol.BuildResult{}
 		}
 		result = built
 	case queue.CommandSwitch, queue.CommandRegister:
@@ -611,7 +636,12 @@ func (f *runnerFixture) appOn(name string, agent *fakeAgent) store.App {
 }
 
 // fixtureQueue는 시험 서버를 띄우기 전에 실제 DB 큐의 설정을 바꿀 때 쓴다.
-func fixtureQueue(r *Runner) *queue.Queue { return r.Queue.(*queue.Queue) }
+func fixtureQueue(r *Runner) *queue.Queue {
+	if q, ok := r.Queue.(killedQueue); ok {
+		return q.Queue
+	}
+	return r.Queue.(*queue.Queue)
+}
 
 // startServer는 에이전트와 별도로 Runner에 종료 신호를 보낼 수 있게 띄운다.
 func (f *runnerFixture) startServer(r *Runner) (context.CancelFunc, <-chan struct{}) {

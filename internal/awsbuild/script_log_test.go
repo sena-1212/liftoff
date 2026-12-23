@@ -206,6 +206,16 @@ type scriptLogRun struct {
 // failure는 서버가 이 빌드의 내보낸 값을 읽어 정한 실패다.
 func (r scriptLogRun) failure(t *testing.T) *deploy.Failure {
 	t.Helper()
+	var f *deploy.Failure
+	if err := r.readError(t); !errors.As(err, &f) {
+		t.Fatalf("read result = %v, want a failure", err)
+	}
+	return f
+}
+
+// readError는 서버가 이 빌드의 내보낸 값을 읽어 돌려주는 오류다.
+func (r scriptLogRun) readError(t *testing.T) error {
+	t.Helper()
 	exported := map[string]string{"LIFTOFF_RESULT": r.result, "LIFTOFF_FAILURE_CODE": r.code,
 		"LIFTOFF_FAILURE_CLASSIFIED": r.classified, "LIFTOFF_FAILURE": base64.StdEncoding.EncodeToString([]byte(r.reason))}
 	build := cb.Build{BuildStatus: cb.StatusTypeSucceeded}
@@ -213,11 +223,7 @@ func (r scriptLogRun) failure(t *testing.T) *deploy.Failure {
 		build.ExportedEnvironmentVariables = append(build.ExportedEnvironmentVariables, cb.ExportedEnvironmentVariable{Name: aws.String(name), Value: aws.String(value)})
 	}
 	_, err := testBuilder(fakeBuilds{}, fakeImages{}).readResult(build, testRequest)
-	var f *deploy.Failure
-	if !errors.As(err, &f) {
-		t.Fatalf("read result = %v, want a failure", err)
-	}
-	return f
+	return err
 }
 
 // warning은 서버가 이 빌드의 내보낸 값을 읽고 남긴 로그 처리 경고의 메시지와 까닭이다. 없으면 빈 값이다.
@@ -532,8 +538,11 @@ func TestBuildScriptGetsLogToken(t *testing.T) {
 		{name: "given", asked: []string{scriptProof}, sent: true},
 		{name: "recovers", answers: []sourceAnswer{refused(503, "build_not_recorded"), serverDown, serverDown, serverDown, {200, `{"token":"` + scriptLogToken + `"}`}},
 			asked: slices.Repeat([]string{scriptProof}, 5), sent: true},
+		// 서버가 약 1분 동안 재시작했다.
+		{name: "recovers after a restart", answers: append(slices.Repeat([]sourceAnswer{serverDown}, 9), sourceAnswer{200, `{"token":"` + scriptLogToken + `"}`}),
+			asked: slices.Repeat([]string{scriptProof}, 10), sent: true},
 		{name: "late proof", env: []string{"SCRIPT_TEST_LATE_PROOF=1"}, asked: []string{scriptProof}, sent: true},
-		{name: "unavailable", answers: []sourceAnswer{refused(503, "identity_unavailable")}, asked: slices.Repeat([]string{scriptProof}, 6)},
+		{name: "unavailable", answers: []sourceAnswer{refused(503, "identity_unavailable")}, asked: slices.Repeat([]string{scriptProof}, 17)},
 		{name: "refused", answers: []sourceAnswer{refused(401, "invalid_build_identity")}, asked: []string{scriptProof}},
 		{name: "not running", answers: []sourceAnswer{refused(409, "build_not_running")}, asked: []string{scriptProof}},
 		{name: "old server", answers: []sourceAnswer{unknownPath}, asked: []string{scriptProof}},
@@ -662,11 +671,12 @@ exit 1`
 		setup func(t *testing.T, s *scriptLogServer)
 		// posts는 로그 서버가 조각을 받는 경우다.
 		posts bool
+		stubs map[string]string
 	}{
 		{name: "identity refused", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) {
 			s.set(func(s *scriptLogServer) { s.answers = []sourceAnswer{refused(401, "invalid_build_identity")} })
 		}},
-		{name: "closed", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) { s.Close() }},
+		{name: "closed", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) { s.Close() }, stubs: map[string]string{"sleep": "exit 0"}},
 		{name: "logs hang", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) {
 			s.set(func(s *scriptLogServer) { s.hook = hang(t) })
 		}, posts: true},
@@ -685,7 +695,7 @@ exit 1`
 			if tc.setup != nil {
 				tc.setup(t, srv)
 			}
-			got := runScript(t, scriptConfig{mode: tc.mode, logURL: srv.URL + "/build/v1", build: build})
+			got := runScript(t, scriptConfig{mode: tc.mode, logURL: srv.URL + "/build/v1", build: build, stubs: tc.stubs})
 			if got.result != want.result || got.code != want.code || got.reason != want.reason {
 				t.Fatalf("result = %q %q %q, want %q %q %q", got.result, got.code, got.reason, want.result, want.code, want.reason)
 			}

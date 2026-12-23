@@ -138,7 +138,7 @@ func (r *Runner) claim(ctx context.Context) *queue.Turn {
 		}
 		turn = nil
 	}
-	keepWork := turn != nil && turn.Purpose == queue.PurposeWork
+	keepWork := turn != nil && holdsDeploySlot(turn.Purpose)
 	keepMaintenance := turn != nil && !keepWork
 	if work && !keepWork {
 		r.deploys.release()
@@ -147,6 +147,11 @@ func (r *Runner) claim(ctx context.Context) *queue.Turn {
 		r.maintenance.release()
 	}
 	return turn
+}
+
+// holdsDeploySlot은 유지보수 자리가 아니라 배포 자리를 쓰는 차례인지다.
+func holdsDeploySlot(p queue.Purpose) bool {
+	return p == queue.PurposeWork || p == queue.PurposeResume
 }
 
 func (r *Runner) tryMaintenance() bool {
@@ -198,7 +203,7 @@ func (r *Runner) keepLease(ctx context.Context, job queue.Job, cancel context.Ca
 	}
 }
 
-// Run은 ctx가 끝날 때까지(종료 신호) 돈다. 그 뒤에는 진행 중인 배포와 롤백만 Grace까지 기다린다.
+// Run은 ctx가 끝날 때까지(종료 신호) 돈다. 그 뒤에는 빌드를 기다리던 배포를 넘기고, 나머지 진행 중인 배포와 롤백만 Grace까지 기다린다.
 // 갱신 주기가 임대 시간보다 짧지 않으면 바로 오류다.
 func (r *Runner) Run(ctx context.Context) error {
 	lease := r.Queue.LeaseDuration()
@@ -285,7 +290,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	if r.turnStarted != nil {
 		defer r.turnStarted(turn)()
 	}
-	holdsDeploy := turn.Purpose == queue.PurposeWork
+	holdsDeploy := holdsDeploySlot(turn.Purpose)
 	holdsMaintenance := !holdsDeploy
 	defer func() {
 		if holdsDeploy {
@@ -304,6 +309,26 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	quick, cancelQuick := context.WithCancel(leased)
 	defer cancelQuick()
 	defer context.AfterFunc(stop, cancelQuick)()
+
+	// finish는 배포 하나를 끝까지 하고 차례를 놓는다. 결과를 정하지 못했으면 차례는 run이 넘겼거나 만료된다.
+	finish := func(job queue.Job, resume *queue.Resume) {
+		if !r.run(stop, leased, job, resume) {
+			return
+		}
+		r.deploys.release()
+		holdsDeploy = false
+		// 대기가 이어져도 정리할 수 있게 차례를 놓기 전에 한다.
+		if quick.Err() == nil && r.tryMaintenance() {
+			holdsMaintenance = true
+			r.pruneAfterDeploy(quick, log, turn)
+		}
+		// 배포 뒤 정리를 못 했어도 다음 대기 배포에 재시도 간격을 걸지 않는다.
+		r.release(log, turn, r.CheckInterval, 0, "")
+	}
+	if turn.Purpose == queue.PurposeResume {
+		finish(turn.Resume.Job, turn.Resume)
+		return
+	}
 
 	exec := For(r.Queue, turn.Job())
 	if turn.Purpose != queue.PurposeWork {
@@ -383,27 +408,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 				r.maintenance.release()
 				holdsMaintenance = false
 			}
-			if !r.run(leased, *job) {
-				return
-			}
-			r.deploys.release()
-			holdsDeploy = false
-			// 대기가 이어져도 정리할 수 있게 차례를 놓기 전에 한다.
-			if quick.Err() == nil && r.tryMaintenance() {
-				holdsMaintenance = true
-				available, err := r.Queue.HasFreeCommands(quick, turn.MachineID)
-				if err != nil && quick.Err() == nil {
-					log.Warn("could not check agent command slots for post-deployment prune", "error", err)
-				}
-				if available && err == nil {
-					pruner := For(r.Queue, turn.Job())
-					pruner.deliverWithin = min(r.deliverWithin, postDeployPruneDeliverWithin)
-					r.prune(quick, log, turn, pruner)
-					r.pruneCheckCommands(quick, log, turn)
-				}
-			}
-			// 배포 뒤 정리를 못 했어도 다음 대기 배포에 재시도 간격을 걸지 않는다.
-			r.release(log, turn, r.CheckInterval, 0, "")
+			finish(*job, nil)
 			return
 		}
 	}
@@ -435,6 +440,23 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	r.release(log, turn, r.CheckInterval, 0, "")
 }
 
+// pruneAfterDeploy는 에이전트에 자리가 있으면 배포 뒤 이미지를 정리한다.
+func (r *Runner) pruneAfterDeploy(ctx context.Context, log *slog.Logger, turn queue.Turn) {
+	available, err := r.Queue.HasFreeCommands(ctx, turn.MachineID)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn("could not check agent command slots for post-deployment prune", "error", err)
+		}
+		return
+	}
+	if available {
+		pruner := For(r.Queue, turn.Job())
+		pruner.deliverWithin = min(r.deliverWithin, postDeployPruneDeliverWithin)
+		r.prune(ctx, log, turn, pruner)
+		r.pruneCheckCommands(ctx, log, turn)
+	}
+}
+
 // pruneCheckCommands는 점검과 확정이 만든 오래된 명령을 지운다.
 func (r *Runner) pruneCheckCommands(ctx context.Context, log *slog.Logger, turn queue.Turn) {
 	if err := r.Queue.PruneCheckCommands(ctx, turn, checkCommandsKept); err != nil && ctx.Err() == nil {
@@ -457,17 +479,21 @@ func (r *Runner) release(log *slog.Logger, turn queue.Turn, nextCheck, retryAfte
 	}
 }
 
-// run은 배포 기록 하나를 실행한다. 결과가 정해졌으면 true다.
-func (r *Runner) run(ctx context.Context, job queue.Job) bool {
+// run은 배포 기록 하나를 실행한다. resume이 있으면 그 빌드부터 이어간다. 결과가 정해졌으면 true다.
+// 종료 신호(stop)는 빌드를 기다리는 것만 끝낸다. 컨테이너 실행과 전환은 ctx가 끝날 때까지 한다.
+func (r *Runner) run(stop, ctx context.Context, job queue.Job, resume *queue.Resume) bool {
 	log := r.Log.With("deployment", job.DeploymentID, "app", job.AppName, "generation", job.Generation)
-	log.Info("deployment started", "commit", job.CommitSHA, "kind", job.Kind)
+	log.Info("deployment started", "commit", job.CommitSHA, "kind", job.Kind, "resumed", resume != nil)
 
 	exec := For(r.Queue, job)
-	var builder deploy.Builder = exec
-	if r.Builder != nil {
-		builder = trackedBuild{r.Builder, r.Queue, job}
+	build := r.newBuild(stop, exec, job, resume)
+	res := deploy.Flow{Builder: build, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
+	if res.Outcome == deploy.Unknown && res.Stage == deploy.StageBuild && job.Image == "" {
+		var ended bool
+		if res, ended = r.leaveBuild(ctx, log, build, exec, job, res.Err); !ended {
+			return false
+		}
 	}
-	res := deploy.Flow{Builder: builder, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
 	if res.Outcome != deploy.Unknown {
 		log.Info("deployment finished", "commit", cmp.Or(res.CommitSHA, job.CommitSHA), "outcome", res.Outcome, "stage", res.Stage, "reason", res.Reason)
 		r.removeCanceled(ctx, log, job, exec)

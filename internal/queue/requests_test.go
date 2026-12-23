@@ -873,6 +873,7 @@ func TestRedeployWaitsForUnfinishedWork(t *testing.T) {
 					source := makeSource(f, app)
 					job := start(f, app, source)
 					if phase == store.StatusVerifying {
+						f.built(job)
 						if err := f.q.MarkVerifying(ctx, job, "outcome unknown"); err != nil {
 							t.Fatal(err)
 						}

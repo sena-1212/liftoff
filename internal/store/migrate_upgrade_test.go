@@ -499,3 +499,52 @@ func TestMigratePrivateRepository(t *testing.T) {
 		t.Errorf("access lost reasons after the upgrade = %s", reasons)
 	}
 }
+
+// 이전 버전이 빌드하던 배포가 있어도 0027이 적용되고, 되돌리면 배포 기록은 남는다.
+func TestMigrateResumeBuild(t *testing.T) {
+	_, dsn := storetest.NewEmpty(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.MigrateTo(ctx, 26); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `
+		WITH app AS (INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id, generation, turn_holder, turn_expires_at)
+		             VALUES ('blog', '/repos/blog', '/repos/blog', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default'), 3, 'old-server', now() - interval '1 minute')
+		             RETURNING id)
+		INSERT INTO deployments (app_id, commit_sha, kind, status, generation, started_at, build_started_at, external_build_id)
+		SELECT id, 'a', 'redeploy', 'running', 3, now(), now(), 'build-1' FROM app`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE machines SET agent_instance_id = 'agent', agent_seen_at = now() + interval '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(st, "new-server")
+	q.SetExternalBuilds(true)
+	turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil || turn.Resume == nil || turn.Resume.BuildID != "build-1" || turn.Resume.Job.BuildGeneration != 3 {
+		t.Fatalf("claim after the upgrade = %+v, %v; want the running build resumed", turn, err)
+	}
+
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 26); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	var kept bool
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) = 1 FROM deployments WHERE external_build_id = 'build-1'`).Scan(&kept); err != nil || !kept {
+		t.Fatalf("the deployment is gone after migrating down (%v)", err)
+	}
+}

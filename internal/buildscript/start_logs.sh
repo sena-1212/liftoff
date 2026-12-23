@@ -1,13 +1,13 @@
-# get_log_token <주소>: 이 시도의 로그 토큰을 표준 출력에 쓴다. 순간 오류는 30초 안에서 다시 시도한다.
+# get_log_token <주소>: 이 시도의 로그 토큰을 표준 출력에 쓴다. 서버가 재시작하는 동안에도 받도록 120초 안에서 다시 시도한다.
 # 서버가 이 경로를 모르거나 신원을 인정하지 않으면 다시 묻지 않는다.
 get_log_token() {
-    local proof delay remaining deadline=$((SECONDS + 30))
+    local proof delay remaining deadline=$((SECONDS + 120))
     for delay in 2 ""; do
         proof=$(prove_to "$1")
         [[ -z "$proof" && -n "$delay" ]] || break
         sleep "$delay"
     done
-    for delay in 1 2 4 8 8 ""; do
+    for delay in 1 2 4 8 8 8 8 8 8 8 8 8 8 8 8 8 ""; do
         remaining=$((deadline - SECONDS))
         (( remaining > 0 )) || return
         request_token "$1" "$proof" "$remaining"

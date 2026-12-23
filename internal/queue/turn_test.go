@@ -117,6 +117,7 @@ func TestClaimTurnPurposeAndOrder(t *testing.T) {
 	}
 	news := f.app("news")
 	f.push(news) // 대기 중인 기록이 있는 앱
+	f.built(*stuck)
 	if err := f.q.MarkVerifying(ctx, *stuck, "unknown"); err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +145,7 @@ func TestSettleVerifyingDeployment(t *testing.T) {
 	a := f.serve(blog)
 	b := f.push(blog)
 	job := f.claim()
+	f.built(*job)
 	switchID := f.grantSwitch(*job, "proxy-1")
 	if err := f.q.MarkVerifying(ctx, *job, "the agent restarted"); err != nil {
 		t.Fatal(err)
@@ -403,6 +405,7 @@ func TestSweepPlanKeepsUnconfirmedContainer(t *testing.T) {
 	f.serve(blog)
 	b := f.push(blog)
 	job := f.claim()
+	f.built(*job)
 	f.grantSwitch(*job, "proxy-1")
 	if err := f.q.MarkVerifying(ctx, *job, "unknown"); err != nil {
 		t.Fatal(err)
@@ -437,6 +440,7 @@ func TestSweepPlanUsesTheProxyTheCallRanIn(t *testing.T) {
 	f.serve(blog)
 	b := f.push(blog)
 	job := f.claim()
+	f.built(*job)
 	callID := f.grantSwitch(*job, "proxy-1")
 	if err := f.q.MarkVerifying(ctx, *job, "unknown"); err != nil {
 		t.Fatal(err)
@@ -469,6 +473,7 @@ func (f *fixture) settleSwitch(res deploy.Result, drainGrace time.Duration, befo
 	a = f.serve(blog)
 	b = f.push(blog)
 	job := f.claim()
+	f.built(*job)
 	switchID := f.grantSwitch(*job, "proxy-1")
 	if err := f.q.MarkVerifying(ctx, *job, "unknown"); err != nil {
 		f.t.Fatal(err)

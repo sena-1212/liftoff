@@ -73,6 +73,7 @@ func TestConcurrentTakeoverHasOneWinner(t *testing.T) {
 	blog := f.app("blog")
 	f.push(blog)
 	job := f.claim()
+	f.built(*job)
 	f.clock.Advance(f.q.Lease + time.Second)
 	f.connectAgent()
 

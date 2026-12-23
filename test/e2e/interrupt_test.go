@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,7 +22,6 @@ type interruption struct {
 }
 
 var interruptions = []interruption{
-	{name: "deploy during build", hold: "build"},
 	{name: "deploy before the switch command", hold: "started"},
 	{name: "deploy right after the switch command", hold: "switch"},
 	{name: "deploy after the switch before the record", hold: "switched", switched: true},
@@ -33,6 +33,7 @@ var interruptions = []interruption{
 const (
 	faultServerKilled   = "server killed"
 	faultAgentRestarted = "agent restarted"
+	faultAgentStopped   = "agent stopped"
 	faultConnectionCut  = "connection cut"
 )
 
@@ -61,7 +62,7 @@ func TestInterruptedWorkIsSettledNotRerun(t *testing.T) {
 		t.Parallel()
 		slots <- struct{}{}
 		defer func() { <-slots }()
-		runInterruption(t, interruptions[1], faultServerKilled, true)
+		runInterruption(t, interruptions[0], faultServerKilled, true)
 	})
 }
 
@@ -124,8 +125,6 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 		wantAnswer(t, app, newSHA, builtBy)
 	}
 	switch point.hold {
-	case "build":
-		eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(id) })
 	case "started":
 		eventually(t, deployWait, "the new container to start", func() bool {
 			starts := s.sent(id, "start")
@@ -281,6 +280,80 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 	}
 	if serving != 1 {
 		t.Fatalf("%d records are marked as serving, want 1", serving)
+	}
+}
+
+// 빌드 중에 서버나 에이전트가 멈추거나 둘의 연결이 끊겨도 같은 배포가 이어져 성공하고, 전환될 때까지 앞 버전이 계속 응답한다.
+// 에이전트가 살아 있으면 하던 빌드를 이어 쓰고, 에이전트와 함께 사라졌으면 새로 빌드한다. 그 앱의 다음 push는 그 뒤에 배포한다.
+func TestInterruptedBuildIsResumed(t *testing.T) {
+	for fault, builds := range map[string]int{faultServerKilled: 1, faultConnectionCut: 1, faultAgentRestarted: 2, faultAgentStopped: 2} {
+		t.Run(fault, func(t *testing.T) {
+			t.Parallel()
+			s := newSystem(t, systemOptions{servers: 1, lease: "3s", silence: "4s", checkInterval: "2s", drainTimeout: "2s"})
+			repo := newRepo(t)
+			v1 := repo.commitApp(sampleConfig{})
+			app := s.registerApp(repo, appPort, appHealthPath)
+			a := s.deployed(app, repo, v1)
+
+			s.hold("build")
+			v2 := repo.commit("second")
+			id := s.push(repo, v2)
+			eventually(t, deployWait, "the agent to hold the build", func() bool { return s.buildHeld(id) })
+			before := s.record(app, id)
+			smp := startSampler(t, app+".localhost", 100*time.Millisecond)
+			faultAt := time.Now()
+			switch fault {
+			case faultServerKilled:
+				s.failOver()
+			case faultAgentRestarted:
+				s.restartAgent()
+			case faultAgentStopped:
+				s.agent.signal(syscall.SIGTERM)
+				s.agent.waitExit(t, deployWait)
+				s.restartAgent()
+			case faultConnectionCut:
+				s.relay.disconnect()
+			}
+			next := repo.commit("third")
+			nextID := s.push(repo, next)
+			time.Sleep(6 * time.Second) // 임대와 침묵 한도가 지난다
+			if got := s.record(app, id); got.Status != "running" {
+				t.Fatalf("the interrupted deployment is %s, want running", got.Status)
+			}
+			if got := s.record(app, nextID).Status; got != "queued" {
+				t.Fatalf("the next push is %s before the interrupted deployment ends, want queued", got)
+			}
+			wantAnswer(t, app, v1, a)
+			releasedAt := time.Now()
+			if fault == faultConnectionCut {
+				s.relay.reconnect()
+			}
+			s.releaseAll()
+			rec := s.waitStatus(app, id, "succeeded", 90*time.Second)
+			if rec.CommitSHA != before.CommitSHA || rec.StartedAt == nil || !rec.StartedAt.Equal(*before.StartedAt) {
+				t.Fatalf("resumed record = %+v, want the commit and the start time of %+v", rec, before)
+			}
+			for kind, want := range map[string]int{"build": builds, "start": 1, "switch": 1} {
+				if n := s.commandCount(id, kind); n != want {
+					t.Fatalf("%d %s commands, want %d", n, kind, want)
+				}
+			}
+			s.waitStatus(app, nextID, "succeeded", deployWait)
+			wantAnswer(t, app, next, nextID)
+			wantContainers(t, app, nextID)
+			during := 0
+			for _, x := range smp.finish() {
+				if x.err != nil || x.status != http.StatusOK || x.at.Before(releasedAt) && x.sha != v1 {
+					t.Fatalf("request at %s: status %d, sha %q, error %v; want an answer from the serving version", x.at.Format(time.StampMilli), x.status, x.sha, x.err)
+				}
+				if x.at.After(faultAt) && x.at.Before(releasedAt) {
+					during++
+				}
+			}
+			if during == 0 {
+				t.Fatal("no request reached the app during the interruption")
+			}
+		})
 	}
 }
 

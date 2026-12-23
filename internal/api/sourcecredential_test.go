@@ -125,7 +125,7 @@ func (f *sourceFixture) agentSource(job queue.Job) (command string, request func
 func (f *sourceFixture) externalSource(job queue.Job) func(s *webServer) (int, map[string]any) {
 	f.t.Helper()
 	id := externalID(job)
-	if err := f.q.RecordBuild(f.t.Context(), job.DeploymentID, id); err != nil {
+	if err := f.q.RecordBuild(f.t.Context(), job, id); err != nil {
 		f.t.Fatal(err)
 	}
 	return func(s *webServer) (int, map[string]any) {
@@ -175,7 +175,7 @@ func TestSourceCredentialWhileRunning(t *testing.T) {
 		status, resp := first(f.b)
 		wantCredential(t, "after 80 minutes", status, resp, 200, testSourceToken+"41")
 
-		if err := f.q.CompleteBuild(t.Context(), firstJob.DeploymentID, nil); err != nil {
+		if err := f.q.CompleteBuild(t.Context(), firstJob.DeploymentID, 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		status, resp = first(f.a)
@@ -193,18 +193,74 @@ var losingBuild = map[string]func(f *sourceFixture, app store.UserApp){
 			f.t.Error(err)
 		}
 	},
-	"taken over": func(f *sourceFixture, _ store.UserApp) {
-		f.clock.Advance(f.q.Lease + time.Second)
-		if _, err := f.q.Poll(context.Background(), f.machine, "agent", nil, nil); err != nil {
-			f.t.Error(err)
-		}
-		if took, err := queue.New(f.a.store, "server-2").TakeOverExpired(context.Background()); err != nil || !took {
-			f.t.Errorf("takeover = %v, %v", took, err)
+	"built again": func(f *sourceFixture, _ store.UserApp) {
+		q, resumed := f.takeOver()
+		if retrying, err := q.RetryBuild(context.Background(), resumed.Job, resumed.BuildID); err != nil || !retrying {
+			f.t.Errorf("retry = %v, %v", retrying, err)
 		}
 	},
 }
 
-// 기준 16: 취소됐거나 다른 서버가 넘겨받은 빌드는 받을 수 없다. GitHub를 기다리는 동안 취소돼도 같다.
+// takeOver는 임대가 만료된 빌드를 다른 서버가 이어받게 한다.
+func (f *sourceFixture) takeOver() (*queue.Queue, *queue.Resume) {
+	f.clock.Advance(f.q.Lease + time.Second)
+	if _, err := f.q.Poll(context.Background(), f.machine, "agent", nil, nil); err != nil {
+		f.t.Error(err)
+	}
+	q := queue.New(f.a.store, "server-2")
+	turn, err := q.ClaimTurn(context.Background(), queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil || turn.Resume == nil {
+		f.t.Errorf("claim = %+v, %v; want the interrupted build", turn, err)
+		return q, &queue.Resume{}
+	}
+	return q, turn.Resume
+}
+
+// 이어받기를 기다리는 동안에도, 이어받은 뒤에도, GitHub를 기다리는 사이에 이어받아도 그 빌드는 자격 증명과 로그 토큰을 받는다.
+func TestCredentialsAcrossTakeover(t *testing.T) {
+	eachBuilder(t, func(t *testing.T, f *sourceFixture, start func(queue.Job) func(*webServer) (int, map[string]any)) {
+		f.createApp("blog", 41)
+		job := f.start()
+		request := start(job)
+		want := func(what string) {
+			t.Helper()
+			status, resp := request(f.b)
+			wantCredential(t, what, status, resp, 200, testSourceToken+"41")
+			if resp["token"] == nil || !f.external(job) {
+				return
+			}
+			if status, resp := f.post(f.b, "/build/v1/log-token", testProof+externalID(job), "", ""); status != 200 {
+				t.Errorf("log token %s = %d %v, want a token", what, status, resp)
+			}
+		}
+		f.clock.Advance(f.q.Lease + time.Second)
+		want("before the takeover")
+		f.github.set(0, func() { f.takeOver() })
+		want("during the takeover")
+		f.github.set(0, nil)
+		want("after the takeover")
+	})
+}
+
+// external은 job이 ID를 기록한 외부 빌드인지다.
+func (f *sourceFixture) external(job queue.Job) (recorded bool) {
+	f.t.Helper()
+	if err := f.a.store.Pool().QueryRow(f.t.Context(), `SELECT external_build_id IS NOT NULL FROM deployments WHERE id = $1`, job.DeploymentID).Scan(&recorded); err != nil {
+		f.t.Fatal(err)
+	}
+	return recorded
+}
+
+// wantRefused는 토큰을 주지 않았는지 본다. 버린 외부 빌드는 ID가 지워져 모르는 빌드로 답한다.
+func wantRefused(t *testing.T, what string, status int, resp map[string]any) {
+	t.Helper()
+	code := field(resp, "error", "code")
+	if resp["token"] != nil || (status != 409 || code != "build_not_running") && (what != "built again" || status != 503 || code != "build_not_recorded") {
+		t.Errorf("%s = %d %v, want no token", what, status, resp)
+	}
+}
+
+// 취소됐거나 새 빌드로 바뀐 빌드는 받을 수 없다. GitHub를 기다리는 동안 그렇게 돼도 같다.
 func TestSourceCredentialAfterLosingBuild(t *testing.T) {
 	for name, lose := range losingBuild {
 		for _, during := range []bool{false, true} {
@@ -218,7 +274,7 @@ func TestSourceCredentialAfterLosingBuild(t *testing.T) {
 						lose(f, app)
 					}
 					status, resp := request(f.b)
-					wantCredential(t, name, status, resp, 409, "build_not_running")
+					wantRefused(t, name, status, resp)
 				})
 			})
 		}
@@ -319,7 +375,7 @@ func TestLogTokenForRunningBuild(t *testing.T) {
 		status, resp := f.post(f.a, path, tc.token, "", "")
 		wantCredential(t, tc.name, status, resp, tc.status, tc.code)
 	}
-	if err := f.q.RecordBuild(t.Context(), job.DeploymentID, externalID(job)); err != nil {
+	if err := f.q.RecordBuild(t.Context(), job, externalID(job)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.a.store.Pool().Exec(t.Context(), `UPDATE apps SET owner_id = NULL, github_repo_id = NULL, github_installation_id = NULL, repo_full_name = NULL WHERE id = $1`, job.AppID); err != nil {
@@ -344,7 +400,7 @@ func TestLogTokenForRunningBuild(t *testing.T) {
 	wantCredential(t, "log token", status, resp, 401, "invalid_build_identity")
 }
 
-// 취소됐거나 다른 서버가 넘겨받은 빌드는 로그 토큰을 받지 못한다.
+// 취소됐거나 새 빌드로 바뀐 빌드는 로그 토큰을 받지 못한다.
 func TestLogTokenAfterLosingBuild(t *testing.T) {
 	for name, lose := range losingBuild {
 		t.Run(name, func(t *testing.T) {
@@ -354,7 +410,7 @@ func TestLogTokenAfterLosingBuild(t *testing.T) {
 			f.externalSource(job)
 			lose(f, app)
 			status, resp := f.post(f.b, "/build/v1/log-token", testProof+externalID(job), "", "")
-			wantCredential(t, name, status, resp, 409, "build_not_running")
+			wantRefused(t, name, status, resp)
 		})
 	}
 }

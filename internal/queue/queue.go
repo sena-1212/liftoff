@@ -92,14 +92,16 @@ type Job struct {
 	AppID        int64
 	MachineID    int64
 	Generation   int64
-	Kind         store.Kind
-	AppName      string
-	OwnerID      int64 // 사용자 앱의 주인. 토큰 API로 등록한 앱이면 0
-	RepoURL      string
-	Branch       string
-	CommitSHA    string
-	HealthPath   string
-	Port         int
+	// BuildGeneration은 지금 빌드 시도를 시작한 세대다. 이어받은 빌드면 Generation보다 앞선다.
+	BuildGeneration int64
+	Kind            store.Kind
+	AppName         string
+	OwnerID         int64 // 사용자 앱의 주인. 토큰 API로 등록한 앱이면 0
+	RepoURL         string
+	Branch          string
+	CommitSHA       string
+	HealthPath      string
+	Port            int
 	// DeployTimeout과 StopTimeout은 시작할 때 고정한 헬스체크 대기와 종료 대기다. 0이면 에이전트의 설정을 쓴다.
 	DeployTimeout time.Duration
 	StopTimeout   time.Duration
@@ -188,6 +190,7 @@ func (q *Queue) Renew(ctx context.Context, job Job) error {
 }
 
 // TakeOverExpired는 임대가 만료된 작업 차례 하나를 넘겨받고, 진행 중이던 기록을 확인 중으로 바꾼다. 넘겨받았으면 true다.
+// 빌드 중에 멈춘 배포는 ClaimTurn이 이어받으므로 건드리지 않는다.
 func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -198,9 +201,10 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	defer tx.Rollback(ctx)
 	var appID int64
 	err = tx.QueryRow(ctx, `
-		SELECT id FROM apps
-		WHERE turn_holder IS NOT NULL AND turn_expires_at < coalesce($1::timestamptz, now())
-		ORDER BY turn_expires_at
+		SELECT a.id FROM apps a
+		WHERE a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce($1::timestamptz, now())
+		  AND NOT `+sqlHasRunningBuild+`
+		ORDER BY a.turn_expires_at
 		LIMIT 1
 		FOR NO KEY UPDATE SKIP LOCKED`, q.st.Now()).Scan(&appID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -212,7 +216,8 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	// 고른 뒤 잠그기 전에 갱신됐거나 놓였을 수 있어 다시 확인한다.
 	var expired bool
 	if err := tx.QueryRow(ctx, `
-		SELECT turn_holder IS NOT NULL AND turn_expires_at < coalesce($2::timestamptz, now()) FROM apps WHERE id = $1`,
+		SELECT a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce($2::timestamptz, now()) AND NOT `+sqlHasRunningBuild+`
+		FROM apps a WHERE a.id = $1`,
 		appID, q.st.Now()).Scan(&expired); err != nil {
 		return false, err
 	}
@@ -276,7 +281,8 @@ func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage,
 		SET completed_stage = $3, build_charge=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_charge,'waived') END,build_finished_at=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_finished_at,$7::timestamptz,now()) END,
 		    image = COALESCE(NULLIF($4, ''), image),
 		    container = COALESCE(NULLIF($5, ''), container),
-		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6)
+		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6),
+		    external_build_id = NULL, external_build_until = NULL
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
 		job.DeploymentID, job.Generation, string(stage), res.Image, containerColumn(res.Containers), res.CommitSHA, q.st.Now())
 	if err != nil {
@@ -289,6 +295,7 @@ func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage,
 }
 
 // Finish는 배포의 결과를 적는다. 성공이면 같은 트랜잭션에서 서비스 중으로 표시한다.
+// 끝난 것을 확인하지 못한 외부 빌드의 ID는 남겨, InterruptedBuilds가 마저 멈추게 한다.
 func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -328,7 +335,9 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 		    container = COALESCE(NULLIF($7, ''), container),
 		    completed_stage = CASE WHEN $3 = 'succeeded' THEN 'switch' ELSE completed_stage END,
 		    keep_container = $8,
-		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $9)
+		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $9),
+		    external_build_id = CASE WHEN build_finished_at IS NULL THEN external_build_id END,
+		    external_build_until = CASE WHEN build_finished_at IS NULL THEN external_build_until END
 		WHERE id = $1 AND status = 'running' AND generation = $2`,
 		job.DeploymentID, job.Generation, string(status), stage, reason, res.Image, containerColumn(res.Containers), res.KeepContainer, res.CommitSHA, q.st.Now(), res.FailureCode(), res.Detail)
 	if err != nil {
@@ -573,7 +582,7 @@ func (q *Queue) startBuildLog(ctx context.Context, tx pgx.Tx, job Job) {
 			logLockTimeout, logStatementTimeout).Scan(&lockTimeout, &statementTimeout, nil, nil); err != nil {
 			return err
 		}
-		if _, err := q.st.StartBuildLog(ctx, sp, job.DeploymentID, job.Generation); err != nil {
+		if _, err := q.st.StartBuildLog(ctx, sp, job.DeploymentID, job.BuildGeneration); err != nil {
 			return err
 		}
 		if _, err := sp.Exec(ctx, `SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
@@ -601,14 +610,14 @@ func (q *Queue) StartExternalLog(ctx context.Context, job Job) error {
 		return err
 	}
 	var running bool
-	if err := tx.QueryRow(ctx, `SELECT status = 'running' AND generation = $2 FROM deployments WHERE id = $1`,
-		job.DeploymentID, job.Generation).Scan(&running); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT coalesce(d.status = 'running' AND d.generation = $2 AND `+store.SQLBuildAttempt+` = $3, false) FROM deployments d WHERE d.id = $1`,
+		job.DeploymentID, job.Generation, job.BuildGeneration).Scan(&running); err != nil {
 		return err
 	}
 	if generation != job.Generation || !running {
 		return ErrLost
 	}
-	if _, err := q.st.StartBuildLog(ctx, tx, job.DeploymentID, job.Generation); err != nil {
+	if _, err := q.st.StartBuildLog(ctx, tx, job.DeploymentID, job.BuildGeneration); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -675,15 +684,17 @@ func (q *Queue) WaitCommandWithin(ctx context.Context, id string, deliverWithin 
 	}
 }
 
+// sqlCommandLost는 넘긴 명령의 결과를 더 기다릴 수 없는지다. $2는 침묵 한도(초), $4는 시험 시각이다.
+const sqlCommandLost = `(
+	agent_instance_id IS DISTINCT FROM (SELECT m.agent_instance_id FROM machines m WHERE m.id = commands.machine_id)
+	OR reported_at < coalesce($4::timestamptz, now()) - make_interval(secs => $2)
+	OR outcome IS NOT NULL)`
+
 // readCommand는 명령과 함께 에이전트를 잃었는지(agentLost), 전달 기한이 지났는지(late)를 돌려준다.
 func (q *Queue) readCommand(ctx context.Context, id string, deliverWithin time.Duration) (cmd Command, agentLost, late bool, err error) {
 	cmd, err = scanCommand(q.pool.QueryRow(ctx, `
 		SELECT `+commandColumns+`,
-		       status IN ('delivered', 'started') AND (
-		           agent_instance_id IS DISTINCT FROM
-		               (SELECT m.agent_instance_id FROM machines m WHERE m.id = commands.machine_id)
-		           OR reported_at < coalesce($4::timestamptz, now()) - make_interval(secs => $2)
-		           OR outcome IS NOT NULL)
+		       status IN ('delivered', 'started') AND `+sqlCommandLost+`
 		       OR status = 'pending' AND COALESCE(
 		           (SELECT m.agent_seen_at FROM machines m WHERE m.id = commands.machine_id)
 		               < coalesce($4::timestamptz, now()) - make_interval(secs => $2), true),
@@ -756,9 +767,10 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			    free_builds = CASE WHEN $3::integer IS NULL THEN NULL ELSE GREATEST($3::integer - (
 			        SELECT count(*) FROM deployments d JOIN apps a ON a.id = d.app_id
 			        WHERE a.machine_id = $1 AND d.status = 'running'
-			          AND d.agent_build AND `+sqlNeedsBuild+`
+			          AND d.agent_build AND d.retry_at IS NULL AND `+store.SQLNeedsBuild+`
 			          AND NOT EXISTS (SELECT 1 FROM commands c
-			                          WHERE c.deployment_id = d.id AND c.kind = 'build' AND c.status <> 'pending')
+			                          WHERE c.deployment_id = d.id AND c.kind = 'build' AND c.status <> 'pending'
+			                            AND c.generation = `+store.SQLBuildAttempt+`)
 			    ), 0) END
 			WHERE id = $1`, machineID, free, freeBuilds)
 		return err
@@ -939,6 +951,7 @@ func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, i
 	defer tx.Rollback(ctx)
 	// Grant와 같이 앱, 명령 순서로 잠근다.
 	var dep *int64
+	var attempt int64
 	err = tx.QueryRow(ctx, `
  WITH locked AS MATERIALIZED (
     SELECT a.id FROM commands c JOIN apps a ON a.id=c.app_id
@@ -948,15 +961,15 @@ func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, i
  UPDATE commands SET status='finished',outcome=$4,reason=NULLIF($5,''),result=$6,finished_at=coalesce($7::timestamptz,now())
  WHERE id=$1 AND machine_id=$2 AND agent_instance_id=$3 AND status IN ('delivered','started')
    AND (kind<>'build' OR app_id IN (SELECT id FROM locked))
- RETURNING CASE WHEN kind='build' AND granted_at IS NOT NULL THEN deployment_id END`,
-		commandID, machineID, instanceID, outcome, reason, result, q.st.Now()).Scan(&dep)
+ RETURNING CASE WHEN kind='build' AND granted_at IS NOT NULL THEN deployment_id END, generation`,
+		commandID, machineID, instanceID, outcome, reason, result, q.st.Now()).Scan(&dep, &attempt)
 	if err == nil {
 		if dep != nil {
 			var built protocol.BuildResult
 			if json.Unmarshal(result, &built) != nil || (outcome == OutcomeFailed && built.Code.WaivesBuild()) {
 				built.Timing = nil
 			}
-			if err := q.completeBuild(ctx, tx, *dep, built.Timing); err != nil {
+			if err := q.completeBuild(ctx, tx, *dep, attempt, built.Timing); err != nil {
 				return false, err
 			}
 		}

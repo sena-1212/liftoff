@@ -107,6 +107,8 @@ func TestRunnerOfflineReconcileAndRestore(t *testing.T) {
 	}
 }
 
+var _ deploy.ExternalBuilder = (*removalBuilder)(nil)
+
 type removalBuilder struct {
 	fakeBuilder
 	stops atomic.Int32
@@ -120,6 +122,9 @@ func (b *removalBuilder) BuildTracked(ctx context.Context, req deploy.BuildReque
 	if err := tracker.Record(ctx, "external"); err != nil {
 		return deploy.BuildResult{}, err
 	}
+	return b.ResumeBuild(ctx, "external", req, tracker)
+}
+func (b *removalBuilder) ResumeBuild(ctx context.Context, _ string, _ deploy.BuildRequest, _ deploy.BuildTracker) (deploy.BuildResult, error) {
 	<-ctx.Done()
 	return deploy.BuildResult{}, ctx.Err()
 }

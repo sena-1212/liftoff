@@ -68,24 +68,63 @@ func TestExternalLogFollowsGeneration(t *testing.T) {
 	if err := f.st.Pool().QueryRow(ctx, `SELECT count(*) FROM build_log_chunks WHERE deployment_id = $1`, job.DeploymentID).Scan(&chunks); err != nil || chunks != 2 {
 		t.Fatalf("%d chunks, %v; want both kept", chunks, err)
 	}
-	// 다른 서버가 넘겨받은 뒤에는 앞 실행이 로그를 시작하지 못한다.
+	// 다른 서버가 이어받은 빌드의 출력은 같은 로그에 이어 붙고, 앞 실행은 로그를 시작하지 못한다.
+	if err := f.q.RecordBuild(ctx, *job, "build-1"); err != nil {
+		t.Fatal(err)
+	}
 	f.clock.Advance(f.q.Lease + time.Second)
 	f.connectAgent()
-	if took, err := queue.New(f.st, "server-2").TakeOverExpired(ctx); err != nil || !took {
-		t.Fatalf("takeover = %v, %v", took, err)
-	}
+	second := f.server("server-2")
+	resumed := f.resume(second)
 	if err := f.q.StartExternalLog(ctx, *job); !errors.Is(err, queue.ErrLost) {
 		t.Fatalf("starting after takeover = %v; want ErrLost", err)
 	}
+	if err := second.StartExternalLog(ctx, resumed.Job); err != nil {
+		t.Fatal(err)
+	}
+	logged := func(ref store.BuildLogRef, seq int64) (chunks int) {
+		t.Helper()
+		if ok, err := f.st.AppendBuildLog(ctx, ref, store.LogAppend{Seq: seq, Stage: deploy.LogStageSource, Body: []byte("line\n")}); err != nil || !ok {
+			t.Fatalf("append %d = %v, %v", seq, ok, err)
+		}
+		if err := f.st.Pool().QueryRow(ctx, `SELECT count(*) FROM build_log_chunks WHERE deployment_id = $1`, job.DeploymentID).Scan(&chunks); err != nil {
+			t.Fatal(err)
+		}
+		return chunks
+	}
+	if chunks := logged(ref, 3); chunks != 3 {
+		t.Fatalf("%d chunks after the build was resumed, want the earlier two and the new one", chunks)
+	}
+	// 새로 빌드하면 새 로그로 바뀐다.
+	f.lose(second, *resumed)
+	again := f.resume(second)
+	if err := second.StartExternalLog(ctx, again.Job); err != nil {
+		t.Fatal(err)
+	}
+	if chunks := logged(store.BuildLogRef{DeploymentID: job.DeploymentID, Generation: again.Job.BuildGeneration}, 1); chunks != 1 {
+		t.Fatalf("%d chunks after building again, want only the new log", chunks)
+	}
 }
 
-// 토큰을 요청하는 사이에 앱의 차례가 넘어가면 앞 빌드는 토큰을 받지 못한다.
+// 토큰을 요청하는 사이에 다른 서버가 이어받아도 그 빌드는 토큰을 받고, 취소되면 받지 못한다.
 func TestExternalLogTokenDuringTakeover(t *testing.T) {
+	for name, tc := range map[string]struct {
+		update string
+		want   error
+	}{
+		"resumed":  {`UPDATE deployments SET build_generation = generation, generation = generation + 1 WHERE app_id = $1`, nil},
+		"canceled": {`UPDATE deployments SET status = 'canceled' WHERE app_id = $1`, store.ErrBuildNotRunning},
+	} {
+		t.Run(name, func(t *testing.T) { testLogTokenDuring(t, tc.update, tc.want) })
+	}
+}
+
+func testLogTokenDuring(t *testing.T, update string, want error) {
 	f := newFixture(t)
 	ctx := context.Background()
 	f.push(f.app("blog"))
 	job := f.claim()
-	if err := f.q.RecordBuild(ctx, job.DeploymentID, "build-1"); err != nil {
+	if err := f.q.RecordBuild(ctx, *job, "build-1"); err != nil {
 		t.Fatal(err)
 	}
 	takeover, err := f.st.Pool().Begin(ctx)
@@ -97,6 +136,9 @@ func TestExternalLogTokenDuringTakeover(t *testing.T) {
 	if err := takeover.QueryRow(ctx, `UPDATE apps SET generation = generation + 1 WHERE id = $1 RETURNING pg_backend_pid()`, job.AppID).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := takeover.Exec(ctx, update, job.AppID); err != nil {
+		t.Fatal(err)
+	}
 	got := make(chan error, 1)
 	go func() {
 		_, err := f.st.ExternalLogToken(ctx, "build-1")
@@ -106,8 +148,8 @@ func TestExternalLogTokenDuringTakeover(t *testing.T) {
 	if err := takeover.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-got; !errors.Is(err, store.ErrBuildNotRunning) {
-		t.Fatalf("token during takeover = %v; want ErrBuildNotRunning", err)
+	if err := <-got; !errors.Is(err, want) {
+		t.Fatalf("token during takeover = %v; want %v", err, want)
 	}
 }
 

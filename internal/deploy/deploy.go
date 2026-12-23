@@ -101,15 +101,28 @@ type Builder interface {
 	Build(ctx context.Context, req BuildRequest) (BuildResult, error)
 }
 
-// ExternalBuilder는 서버가 재시작한 뒤에도 중지하고 종료를 확인할 수 있는 빌더다.
+// ErrBuildLost는 빌드의 결과가 없고 앞으로도 오지 않는다는 뜻이다. 같은 커밋을 새로 빌드해야 한다.
+var ErrBuildLost = errors.New("deploy: the build was lost")
+
+// 서버에 닿지 못해 시작하거나 끝내지 못한 빌드의 실패 문구다. 이전 버전의 에이전트와 빌드 스크립트도 같은 문구를 쓴다.
+const (
+	SourceCredentialUnreachable = "could not get the repository credential from the server"
+	BuildNotStarted             = "not started: "
+)
+
+// ExternalBuilder는 서버와 따로 도는 빌더다. 서버가 재시작한 뒤에도 결과를 이어서 기다리거나 중지할 수 있다.
+// tracker를 받은 호출은 ctx가 끝나도 빌드를 중지하지 않는다. 결과가 오지 않는 빌드면 ErrBuildLost다.
 type ExternalBuilder interface {
 	Builder
 	BuildTracked(context.Context, BuildRequest, BuildTracker) (BuildResult, error)
+	// ResumeBuild는 BuildTracked가 시작한 빌드의 결과를 이어서 기다린다. id는 BuildTracker.Record의 값이다.
+	ResumeBuild(ctx context.Context, id string, req BuildRequest, tracker BuildTracker) (BuildResult, error)
 	StopBuild(context.Context, string) error
 	BuildFinished(context.Context, string) (bool, *BuildTiming, error)
 }
 
 // BuildTracker는 외부 빌드의 자리를 잡고, 시작한 ID를 기록한다. 빈 ID는 실행 없이 예약만 해제한다.
+// Record가 오류면 그 빌드를 이어받을 수 없으므로 중지해야 한다.
 type BuildTracker interface {
 	Reserve(context.Context, time.Duration) error
 	Record(context.Context, string) error
