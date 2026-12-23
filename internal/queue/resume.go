@@ -217,8 +217,9 @@ func (q *Queue) RetryBuild(ctx context.Context, job Job, buildID string) (bool, 
 		retries  int
 		recorded string
 	)
+	// RecordBuild는 앱을 잠그지 않으므로 배포 행을 잠가, 그사이 적힌 ID를 지우지 않게 한다.
 	err = tx.QueryRow(ctx, `SELECT coalesce(retries,0), coalesce(external_build_id,'') FROM deployments
- WHERE id=$1 AND status='running' AND generation=$2 AND completed_stage IS NULL`, job.DeploymentID, job.Generation).Scan(&retries, &recorded)
+ WHERE id=$1 AND status='running' AND generation=$2 AND completed_stage IS NULL FOR UPDATE`, job.DeploymentID, job.Generation).Scan(&retries, &recorded)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrLost
 	}

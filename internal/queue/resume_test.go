@@ -327,6 +327,77 @@ func TestLateBuildIDIsResumed(t *testing.T) {
 	}
 }
 
+// 기준 10: 늦은 빌드 ID가 버리는 것과 동시에 적혀도 잃지 않고 이어받는다.
+func TestBuildIDRecordedWhileRetrying(t *testing.T) {
+	f := newTimedFixture(t)
+	ctx := t.Context()
+	f.push(f.app("blog"))
+	job := f.externalJob("")
+	f.expire()
+	second := f.server("server-2")
+	resumed := f.resume(second)
+
+	hold, err := f.st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx)
+	var pid int
+	if err := hold.QueryRow(ctx, `SELECT pg_backend_pid() FROM deployments WHERE id = $1 FOR UPDATE`, job.DeploymentID).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	record, retry := make(chan error, 1), make(chan error, 1)
+	go func() { record <- f.q.RecordBuild(ctx, job, "late") }()
+	f.waitBlocked(pid, 1)
+	go func() { _, err := second.RetryBuild(ctx, resumed.Job, resumed.BuildID); retry <- err }()
+	f.waitBlocked(pid, 2)
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(<-record, <-retry); err != nil {
+		t.Fatal(err)
+	}
+	if again := f.resume(second); again.BuildID != "late" {
+		t.Fatalf("resumed %+v, want the build recorded while retrying", again)
+	}
+}
+
+// 자리를 놓은 뒤에 도착한 빌드 ID는 받지 않는다. 받으면 빌더가 그 빌드를 중지하지 않아 끝까지 돈다.
+func TestBuildIDAfterSlotReleased(t *testing.T) {
+	for _, name := range []string{"gave up", "reservation expired"} {
+		t.Run(name, func(t *testing.T) {
+			f := newTimedFixture(t)
+			ctx := t.Context()
+			admin, owner := f.people()
+			app := f.userApp("blog", owner)
+			job := f.externalJob("")
+			if name == "gave up" {
+				if _, err := f.st.Pool().Exec(ctx, `UPDATE deployments SET retries = $2 WHERE id = $1`, job.DeploymentID, queue.MaxBuildRetries); err != nil {
+					t.Fatal(err)
+				}
+				f.expire()
+				second := f.server("server-2")
+				resumed := f.resume(second)
+				if retrying, err := second.RetryBuild(ctx, resumed.Job, ""); err != nil || retrying {
+					t.Fatalf("retry = %v, %v; want no more builds", retrying, err)
+				}
+				if err := second.Finish(ctx, resumed.Job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.takeDown(app, admin)
+				f.clock.Advance(time.Hour + time.Second)
+				if err := f.q.UpdateWaitingReasons(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.q.RecordBuild(ctx, job, "late"); !errors.Is(err, queue.ErrLost) {
+				t.Fatalf("recording a late build = %v, want ErrLost", err)
+			}
+		})
+	}
+}
+
 // 기준 12: 자리를 놓고 다음 시도를 기다리는 D1과, 그 자리로 빌드하던 D2가 함께 중단되면 D2가 먼저 이어지고 그다음이 D1이다.
 // 새 배포는 둘보다 나중이고, 다른 사용자의 앱은 막히지 않는다.
 func TestResumeWaitsForBuildSlot(t *testing.T) {

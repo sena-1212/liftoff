@@ -368,9 +368,10 @@ func TestTwoServersKeepUserLimits(t *testing.T) {
 
 	running := building()
 	release()
-	f.eventually("the waiting deployments end without building", func() bool {
+	// 진행 중인 배포가 남으면 두 서버의 화면을 읽는 사이에 상태가 바뀔 수 있다.
+	f.eventually("every deployment ends", func() bool {
 		for _, name := range names {
-			if field(browser.app(servers[1], name).body, "last_deployment", "status") == "queued" {
+			if status := field(browser.app(servers[1], name).body, "last_deployment", "status"); status == "queued" || status == "running" {
 				return false
 			}
 		}
