@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,11 +21,14 @@ import (
 	et "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/sena-1212/liftoff/internal/awsbuild"
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/store"
 )
 
 // fakeCodeBuild는 CodeBuild SDK 가짜다. 시작한 빌드는 바로 끝나고 outcome의 결과를 알린다.
 type fakeCodeBuild struct {
 	outcome codeBuildOutcome
+	// running이 있으면 빌드가 끝나기 전에 그 빌드의 ID와 요청으로 부른다.
+	running func(string, *codebuild.StartBuildInput)
 
 	mu     sync.Mutex
 	inputs map[string]*codebuild.StartBuildInput
@@ -54,6 +58,9 @@ func (f *fakeCodeBuild) BatchGetBuilds(_ context.Context, in *codebuild.BatchGet
 	start, ok := f.inputs[id]
 	if !ok {
 		return &codebuild.BatchGetBuildsOutput{BuildsNotFound: []string{id}}, nil
+	}
+	if f.running != nil {
+		f.running(id, start)
 	}
 	end := time.Now()
 	build := cb.Build{Id: aws.String(id), BuildComplete: true, BuildStatus: cb.StatusTypeSucceeded,
@@ -124,4 +131,37 @@ func TestUserAPIReasonsCodeBuild(t *testing.T) {
 func TestStoredBuildSecretsCodeBuild(t *testing.T) {
 	raw := "docker build failed: x" + testAccount + "x " + base64Text(testAccount) + "\nlast error"
 	checkStoredBuildSecrets(t, codeBuilder(t, scriptFailure(raw, deploy.BuildFailed)), nil, testAccount)
+}
+
+// 7단위 기준 2·16: 러너가 시작한 사용자 앱의 CodeBuild 빌드에는 자격 증명을 받을 주소가 있고, 그 빌드 ID는 빌드가 도는 동안만 그 앱의
+// 저장소를 가리킨다. 배포가 끝나면 받을 수 없다.
+func TestCodeBuildSource(t *testing.T) {
+	type seen struct {
+		id, url string
+		check   store.AccessCheck
+		err     error
+	}
+	var st atomic.Pointer[store.Store]
+	polled := make(chan seen, 10)
+	builds := &fakeCodeBuild{inputs: map[string]*codebuild.StartBuildInput{}, running: func(id string, in *codebuild.StartBuildInput) {
+		check, err := st.Load().ExternalSourceBuild(context.Background(), id)
+		polled <- seen{id, requestEnv(in, "LIFTOFF_SOURCE_URL"), check, err}
+	}}
+	b, err := awsbuild.NewWithClients(builds, fakeECR{}, "ap-southeast-2", "liftoff", testRegistryHost+"/liftoff-apps", 20*time.Minute,
+		slog.New(slog.NewTextHandler(io.Discard, nil)), awsbuild.WithPublicURL("https://liftoff.example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := startUserRunner(t, false, func(r *Runner) { r.Builder = b })
+	st.Store(f.st)
+	owner, _ := f.user(1, "owner")
+	app := f.userApp(owner, "site")
+	got := <-polled
+	if got.err != nil || got.url == "" || got.check.AppID != app.ID || got.check.RepoID == 0 {
+		t.Fatalf("source while building = %+v, want the repository of app %d", got, app.ID)
+	}
+	f.eventually("the first deployment serves", func() bool { return f.deployment(app.Last.ID).Status == store.StatusSucceeded })
+	if _, err := f.st.ExternalSourceBuild(t.Context(), got.id); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("source after the deployment = %v, want %v", err, store.ErrNotFound)
+	}
 }

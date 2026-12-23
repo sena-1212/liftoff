@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"maps"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -81,13 +82,28 @@ const (
 
 // NewLogStream은 secrets로 가리는 LogStream을 만든다. emit이 nil이면 실패 요약만 남긴다.
 func NewLogStream(secrets Secrets, emit func(line string)) *LogStream {
-	secrets = splitMultiline(secrets)
-	l := &LogStream{secrets: secrets, emit: emit, margin: rawLineMargin}
-	for value := range secrets.values {
+	l := &LogStream{emit: emit}
+	l.setSecrets(secrets)
+	return l
+}
+
+func (l *LogStream) setSecrets(secrets Secrets) {
+	l.secrets, l.values, l.margin = splitMultiline(secrets), nil, rawLineMargin
+	for value := range l.secrets.values {
 		l.values = append(l.values, []byte(value))
 		l.margin = max(l.margin, 2*len(value))
 	}
-	return l
+}
+
+// AddSecrets는 스트림을 만든 뒤에 알게 된 값을 더한다. 그 값이 출력에 나오기 전에 부른다.
+// 처음에 받은 Secrets는 여러 빌드가 함께 쓰므로 바꾸지 않는다.
+func (l *LogStream) AddSecrets(more Secrets) {
+	merged := Secrets{values: maps.Clone(l.secrets.values)}
+	if merged.values == nil {
+		merged.values = make(map[string]string, len(more.values))
+	}
+	maps.Copy(merged.values, more.values)
+	l.setSecrets(merged)
 }
 
 // splitMultiline은 줄바꿈이 낀 비밀값의 각 줄도 가릴 값으로 더한 사본을 돌려준다. 줄 단위로 가리므로 값 전체는

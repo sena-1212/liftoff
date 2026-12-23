@@ -76,6 +76,24 @@ type LogResponse struct {
 	Accepted bool `json:"accepted"`
 }
 
+// SourceCredentialRequest는 에이전트가 빌드의 소스를 받을 저장소 자격 증명을 요청한다.
+type SourceCredentialRequest struct {
+	InstanceID string `json:"instance_id"`
+}
+
+// SourceCredentialResponse는 앱의 저장소 하나를 읽을 수 있는 GitHub 설치 토큰이다. git의 암호로 쓰고 사용자 이름은
+// deploy.SourceUser다. 어디에도 저장하거나 남기지 않는다.
+type SourceCredentialResponse struct {
+	Token string `json:"token"`
+}
+
+// 저장소 자격 증명 요청을 거절한 까닭(응답의 error.code)이다.
+const (
+	CodeBuildNotRunning   = "build_not_running"
+	CodeAccessLost        = string(deploy.AccessLost)
+	CodeGitHubUnavailable = string(deploy.GitHubUnavailable) // 다시 시도할 수 있다.
+)
+
 // 명령 종류.
 const (
 	KindBuild  = "build"

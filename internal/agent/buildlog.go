@@ -50,6 +50,15 @@ func (a *Agent) shipBuildLog(server LogServer, commandID string) *buildLogShippe
 	return s
 }
 
+// addCredential은 빌드 도중에 받은 저장소 자격 증명을 가릴 값에 더한다. git이 쓰기 전에 부른다.
+func (s *buildLogShipper) addCredential(credential string) {
+	var secrets deploy.Secrets
+	secrets.AddBasic(deploy.SourceUser, credential)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stream.AddSecrets(secrets)
+}
+
 func (s *buildLogShipper) Stage(stage deploy.LogStage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

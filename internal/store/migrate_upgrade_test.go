@@ -466,3 +466,36 @@ func TestMigrateAppRemoval(t *testing.T) {
 		t.Fatalf("after the failed down migration: %d apps named blog, %d removal columns, %v; want 2, 4 (0017 kept)", rows, removalColumns, err)
 	}
 }
+
+// 7단위 기준 4: 비공개라서 배포가 막힌 앱은 올린 뒤 접근이 끊긴 것으로 남지 않고, 다른 까닭으로 끊긴 앱은 그대로다.
+func TestMigratePrivateRepository(t *testing.T) {
+	_, dsn := storetest.NewEmpty(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.MigrateTo(ctx, 25); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `
+		WITH owner AS (INSERT INTO users (github_id, github_login, avatar_url) VALUES (1, 'owner', '') RETURNING id)
+		INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id, owner_id,
+		                  github_repo_id, github_installation_id, repo_full_name, access_lost_reason)
+		SELECT name, '/repos/blog', '/repos/blog', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default'), owner.id, 5, 7, 'o/r', reason
+		FROM owner, (VALUES ('private', 'private_repository'), ('removed', 'repository_removed'), ('fine', NULL)) AS v (name, reason)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var reasons string
+	if err := st.Pool().QueryRow(ctx, `SELECT string_agg(name || '=' || coalesce(access_lost_reason, ''), ' ' ORDER BY name) FROM apps`).Scan(&reasons); err != nil {
+		t.Fatal(err)
+	}
+	if reasons != "fine= private= removed=repository_removed" {
+		t.Errorf("access lost reasons after the upgrade = %s", reasons)
+	}
+}

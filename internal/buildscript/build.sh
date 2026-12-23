@@ -10,6 +10,9 @@ unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF
 # 자식 환경에서 뺀다.
 logs_wanted="${LIFTOFF_LOG_URL:+1}" helper="" log_socket="" log_stage=source run_code=""
 unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_HELPER_IMAGE LIFTOFF_LOG_HELPER_SHA256
+# 저장소 자격 증명을 받는 주소다. 없으면 인증 없이 받는다. 자식 환경에서 뺀다. 이 빌드의 신원 증명(source_proof)과 함께 보낸다.
+source_url="${LIFTOFF_SOURCE_URL:-}" source_proof=""
+unset LIFTOFF_SOURCE_URL
 if [[ -n "$logs_wanted" ]] && log_dir=$(cat -- "${TMPDIR:-/tmp}/liftoff-build-log" 2>/dev/null) && [[ -x "$log_dir/helper" ]]; then
     helper=$log_dir/helper
     [[ ! -S "$log_dir/s" ]] || log_socket=$log_dir/s
@@ -102,7 +105,7 @@ failure_output() {
 run() {
     local limit="$1" duration="$2" what="$3" status elapsed limit_us start="${EPOCHREALTIME/./}"
     local timeout_code="" failure_code="" outcome="" code="" shipped="" summary
-    run_code=""
+    run_code="" run_timed_out=""
     if [[ "$what" == "docker build" ]]; then
         timeout_code=build_timeout
         failure_code=build_failed
@@ -126,6 +129,7 @@ run() {
     limit_us=$((10#${limit_us%%.*}${fraction:0:6}))
     # 137은 timeout의 강제 종료일 수도, 메모리 부족 등으로 먼저 죽은 것일 수도 있어 지난 시간으로 가린다.
     if [[ "$status" == 124 ]] || { [[ "$status" == 137 ]] && (( elapsed >= limit_us )); }; then
+        run_timed_out=1
         fail "$what timed out after $duration" "$timeout_code"
     elif [[ -n "$logs_wanted" ]]; then
         # 로그를 켰지만 처리기를 받지 못했다. 가리지 못하므로 출력 없이 남기고, 분류하지 못하므로 Liftoff 쪽 문제로 본다(면제).
@@ -156,6 +160,7 @@ run_helper() {
     ok)
         return 0 ;;
     timeout)
+        run_timed_out=1
         fail "$what timed out after $duration" "$timeout_code"
         return 1 ;;
     esac
@@ -167,6 +172,82 @@ run_helper() {
     return 1
 }
 
+# 서버에 보낼 이 빌드의 신원 증명을 만든다.
+prove_source_build() {
+    local host="${source_url#*://}"
+    source_proof=$(prove_build "${host%%/*}") && [[ -n "$source_proof" ]]
+}
+
+# 서버에 저장소 자격 증명을 한 번 요청한다. source_status(연결하지 못했으면 000), source_code(응답의 error.code), source_answer
+# (자격 증명), source_retry_after를 정한다. 증명은 표준 입력으로 넘겨 프로세스 목록에 보이지 않게 하고, 응답은 파일에 쓰지 않는다.
+# 증명을 만들지 못했으면 서버가 거절하고 로그에 남기도록 증명이 아닌 값을 보낸다.
+request_source_credential() {
+    local response
+    source_status=000 source_code="" source_answer="" source_retry_after=0
+    response=$(printf 'header = "Authorization: Bearer %s"\n' "${source_proof:-unproven}" |
+        curl --silent --config - --request POST --max-time "$1" --write-out '\n%{http_code} %header{retry-after}' \
+            -- "$source_url" 2>/dev/null) || return 0
+    if [[ "${response##*$'\n'}" =~ ^([0-9]{3})\ ([0-9]{0,4}) ]]; then
+        source_status=${BASH_REMATCH[1]} source_retry_after=$((10#0${BASH_REMATCH[2]}))
+    fi
+    response="${response%$'\n'*}"
+    if [[ "$source_status" == 200 ]]; then
+        source_answer=$(printf '%s' "$response" | jq -r '.token | strings' 2>/dev/null) || source_answer=""
+    else
+        source_code=$(printf '%s' "$response" | jq -r '.error.code | strings' 2>/dev/null) || source_code=""
+    fi
+}
+
+# 소스를 받을 자격 증명을 받아 git의 helper만 읽는 파일에 둔다. 시도 횟수와 합친 시간은 에이전트(internal/agent/source.go)와 같다.
+# 이 경로를 모르는 서버(이전 버전으로 되돌린 서버)거나 신원을 인정받지 못했으면(까닭은 서버 로그에 남는다) 인증 없이 받는다.
+# 그러면 비공개 저장소만 실패하고 공개 저장소는 계속 배포된다.
+get_source_credential() {
+    local attempt delay remaining deadline=$((SECONDS + 120))
+    [[ -n "$source_url" ]] || return 0
+    [[ -z "$source_proof" ]] || remember_login build "$source_proof"
+    for attempt in 1 2 3 4 5; do
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || break
+        request_source_credential "$remaining"
+        case "$source_status:$source_code" in
+        200:*)
+            if [[ -z "$source_answer" ]]; then
+                fail "the server returned no repository credential"
+                return 1
+            fi
+            remember_login x-access-token "$source_answer"
+            (umask 077 && printf 'username=x-access-token\npassword=%s\n' "$source_answer" > "$work/credential") || exit 1
+            return 0 ;;
+        *:access_lost)
+            fail "repository access lost" access_lost
+            return 1 ;;
+        404: | 401:invalid_build_identity)
+            return 0 ;;
+        000:* | 429:* | 5??:*) ;;
+        *)
+            fail "the server refused the repository credential (status $source_status)"
+            return 1 ;;
+        esac
+        delay=$((1 << attempt))
+        (( delay >= source_retry_after )) || delay=$source_retry_after
+        (( attempt < 5 && SECONDS + delay < deadline )) || break
+        sleep "$delay"
+    done
+    if [[ "$source_code" == github_unavailable ]]; then
+        fail "could not get the repository credential from GitHub" github_unavailable
+    else
+        fail "could not get the repository credential from the server"
+    fi
+    return 1
+}
+
+# 자격 증명을 받은 뒤에 접근이 끊겨 git이 실패했을 수 있다. 한 번 더 요청해 접근이 끊긴 것이면 실패 사유를 바꾼다.
+check_source_access() {
+    [[ -f "$work/credential" && -z "$run_timed_out" ]] || return 0
+    request_source_credential 30
+    [[ "$source_code" != access_lost ]] || fail "repository access lost" access_lost
+}
+
 # Git 설정과 작업 트리를 분리해 저장소의 필터·훅을 바깥에서 쓰지 않는다.
 fetch_source() {
     local remaining head deadline=$((SECONDS + 300))
@@ -174,6 +255,10 @@ fetch_source() {
         GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
         git -c protocol.allow=never -c protocol.file.allow=always -c protocol.http.allow=always
         -c protocol.https.allow=always -c core.hooksPath=/dev/null)
+    # 자격 증명은 저장소의 호스트에 접속할 때 파일에서 읽는다. 주소, 명령 인자, 저장소의 .git/config에 남지 않는다.
+    if [[ -f "$work/credential" && "$LIFTOFF_REPO_URL" =~ ^https?://[^/]+ ]]; then
+        isolated_git+=(-c "credential.${BASH_REMATCH[0]}.helper=!f() { [ \"\$1\" != get ] || cat \"\$HOME/../credential\"; }; f")
+    fi
     local -a git_tree=("${isolated_git[@]}" --git-dir="$work/git" --work-tree="$work/src")
     mkdir "$work/home" || exit 1
     if ! run 300s 5m0s "fetch repository" "${isolated_git[@]}" clone --quiet --no-checkout \
@@ -182,6 +267,8 @@ fetch_source() {
         if [[ "$run_code" == branch_missing ]] ||
             grep -Fqs -- "Remote branch $LIFTOFF_BRANCH not found" "$work/output"; then
             fail "branch \"$LIFTOFF_BRANCH\" not found on remote" branch_missing
+        else
+            check_source_access
         fi
         return 1
     fi
@@ -213,7 +300,7 @@ fetch_source() {
             return 1
         fi
         run "${remaining}s" 5m0s "fetch commit $commit" "${git_tree[@]}" fetch --quiet --no-tags \
-            --no-recurse-submodules -- origin "$commit" || return 1
+            --no-recurse-submodules -- origin "$commit" || { check_source_access; return 1; }
     fi
     export LIFTOFF_COMMIT="$commit"
     remaining=$((deadline - SECONDS))
@@ -285,8 +372,16 @@ main() {
         return
     fi
 
+    # 증명은 빌더의 자격 증명으로 만들므로 주소를 막기 전에 한다. 사용자 저장소는 아직 받지 않았다.
+    [[ -z "$source_url" ]] || retry_login prove_source_build || source_proof=""
     credential_access -I || return 0
-    fetch_source || return 0
+    local -a secrets=()
+    get_source_credential || return 0
+    local fetched=1
+    fetch_source || fetched=""
+    # 이 뒤의 명령(docker build 등)은 자격 증명에 닿지 않는다.
+    rm -f -- "$work/credential"
+    [[ -n "$fetched" ]] || return 0
     log_stage=build
     for path in Dockerfile .dockerignore Dockerfile.dockerignore; do
         check_link "$path" || return 0
@@ -302,7 +397,6 @@ main() {
     local -a docker_hub=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/hub" DOCKER_BUILDKIT=1
         BUILDX_GIT_INFO=false docker)
     local -a docker_registry=(env -i "PATH=$PATH" "HOME=$work/home" "DOCKER_CONFIG=$work/registry" docker)
-    local -a secrets=()
     local hub_error
     if ! retry_login hub_login; then
         fail "$hub_error"

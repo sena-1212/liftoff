@@ -196,7 +196,7 @@ func deploymentStages(d store.UserDeploymentDetail) []stageResponse {
 		(d.FailureStage != nil && (*d.FailureStage == string(deploy.StageStart) || *d.FailureStage == string(deploy.StageSwitch))):
 	case d.ReasonCode == deploy.BuildFailed || d.ReasonCode == deploy.BuildTimeout || d.ReasonCode == deploy.DockerfileMissing:
 		current = 1
-	case d.ReasonCode == deploy.BranchMissing:
+	case d.ReasonCode == deploy.BranchMissing || d.ReasonCode == deploy.AccessLost || d.ReasonCode == deploy.GitHubUnavailable:
 		current = 0
 	case boundary != nil:
 		current = 1

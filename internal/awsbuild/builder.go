@@ -163,8 +163,9 @@ func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason s
 
 // startInput은 StartBuild 요청을 만든다. 로그를 끈 빌드(공개 주소 없음)는 build 단계만 있는 기존 요청이다. 로그를 켠 빌드는
 // 로그 주소와 처리기 이미지를 넘기고, 처리기를 받아 전송 프로세스를 띄우는 pre_build와 로그를 마저 보내는 post_build를
-// 더한다(둘 다 빌드 사용량 구간 밖이다, buildTiming). 토큰은 환경 변수라 BatchGetBuilds와 콘솔에 보이므로, 이 시도의 로그에
-// 덧붙이는 데만 쓸 수 있고 배포가 끝난 뒤 곧 만료된다.
+// 더한다(둘 다 빌드 사용량 구간 밖이다, buildTiming). 로그 토큰은 환경 변수라 BatchGetBuilds와 콘솔에 보이므로,
+// 이 시도의 로그에 덧붙이는 데만 쓸 수 있고 배포가 끝난 뒤 곧 만료된다. 저장소 자격 증명은 받을 주소만 넘기고, 빌드가 자기
+// 역할로 신원을 증명해 받는다(VerifyBuild). 주소가 없으면 인증 없이 받으므로 공개 저장소만 빌드된다.
 func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*codebuild.StartBuildInput, string, error) {
 	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
 	phases := map[string]any{"build": map[string]any{"commands": []string{buildScript}}}
@@ -205,6 +206,9 @@ func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*
 		if logToken != "" {
 			env = append(env, plainEnv("LIFTOFF_LOG_TOKEN", logToken))
 		}
+	}
+	if req.NeedsSourceCredential && b.logURL != "" {
+		env = append(env, plainEnv("LIFTOFF_SOURCE_URL", b.logURL+"/source-credential"))
 	}
 	return &codebuild.StartBuildInput{
 		ProjectName: aws.String(b.project), SourceTypeOverride: cb.SourceTypeNoSource,
@@ -420,7 +424,7 @@ func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToke
 				switch code {
 				case deploy.BuildTimeout:
 					f.Code, f.Detail = code, &deploy.ReasonDetail{TimeoutSeconds: int(b.timeout.Seconds())}
-				case deploy.BranchMissing, deploy.DockerfileMissing:
+				case deploy.BranchMissing, deploy.DockerfileMissing, deploy.AccessLost, deploy.GitHubUnavailable:
 					f.Code = code
 				}
 				return result, f
@@ -516,7 +520,7 @@ func stoppedAfterBuild(build cb.Build) bool {
 func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
 	t := &deploy.BuildTiming{StartedAt: aws.ToTime(build.StartTime), FinishedAt: aws.ToTime(build.EndTime)}
 	var failure *deploy.Failure
-	t.Waived = err != nil && (!errors.As(err, &failure) || failure.Code == "" || failure.Code == deploy.Liftoff)
+	t.Waived = err != nil && (!errors.As(err, &failure) || failure.Code.WaivesBuild())
 	if end := phaseEnd(build, cb.BuildPhaseTypeBuild); end != nil && !t.FinishedAt.IsZero() && !end.After(t.FinishedAt) &&
 		!end.Before(t.StartedAt) {
 		t.FinishedAt = *end

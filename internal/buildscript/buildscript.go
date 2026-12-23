@@ -19,6 +19,8 @@ var (
 //   - secret_store_name, read_hub_token: Docker Hub 토큰을 두는 곳의 이름과, 토큰을 표준 출력에 쓰는 함수
 //   - registry_name, registry_user, read_registry_password: 앱 이미지 레지스트리의 이름과 로그인 사용자,
 //     암호를 표준 출력에 쓰는 함수
+//   - prove_build <서버 호스트>: 그 서버에 이 빌드의 신원을 증명하는 값을 표준 출력에 쓰는 함수. 서버의 빌더가 deploy.BuildVerifier로
+//     확인한다. 값은 줄바꿈과 따옴표가 없고, 자격 증명 주소를 막기 전에 한 번 만들어 소스를 다 받을 때까지 쓴다
 //   - block_build_credentials: 처음에 한 번 불린다. 빌드 컨테이너가 빌더의 자격 증명 주소에 닿지 못하게 하고, 빌더 셸에도
 //     필요 없는 주소는 OUTPUT에서 빌드 내내 막는 함수
 //   - credential_access -I|-D: 빌더 셸의 자격 증명 주소를 OUTPUT에서 막거나 푸는 함수. 저장소 받기와 docker build

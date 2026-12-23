@@ -120,7 +120,7 @@ type ClaimFilter struct {
 func (t Turn) Job() Job {
 	return Job{
 		AppID: t.AppID, MachineID: t.MachineID, Generation: t.Generation,
-		AppName: t.AppName, HealthPath: t.HealthPath, Port: t.Port,
+		AppName: t.AppName, OwnerID: t.OwnerID, HealthPath: t.HealthPath, Port: t.Port,
 		PreviousContainers: t.ServingContainers, PreviousStopTimeout: t.ServingStopTimeout,
 	}
 }

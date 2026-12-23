@@ -20,6 +20,7 @@ type trackedBuild struct {
 }
 
 func (b trackedBuild) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
+	req.NeedsSourceCredential = b.job.OwnerID != 0
 	var result deploy.BuildResult
 	var err error
 	if external, ok := b.builder.(deploy.ExternalBuilder); ok {
@@ -32,7 +33,7 @@ func (b trackedBuild) Build(ctx context.Context, req deploy.BuildRequest) (deplo
 		}
 	}
 	var failure *deploy.Failure
-	if result.Timing != nil && err != nil && !errors.Is(err, context.Canceled) && (!errors.As(err, &failure) || failure.Code == "" || failure.Code == deploy.Liftoff) {
+	if result.Timing != nil && err != nil && !errors.Is(err, context.Canceled) && (!errors.As(err, &failure) || failure.Code.WaivesBuild()) {
 		result.Timing.Waived = true
 	}
 	if result.Timing != nil {

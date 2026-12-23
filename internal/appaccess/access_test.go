@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,6 +85,15 @@ func newAccessFixture(t *testing.T) *accessFixture {
 			if r.Method != "POST" {
 				t.Errorf("%s: method = %s, want POST", r.URL.Path, r.Method)
 			}
+			// 저장소를 정한 요청은 그 저장소가 설치에서 빠졌으면 422다.
+			scoped := r.ContentLength > 0
+			switch mode {
+			case "remove", "excluded", "same-installation", "public-removed", "scoped-rejected":
+				if scoped {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					return
+				}
+			}
 			switch mode {
 			case "suspend":
 				w.WriteHeader(http.StatusForbidden)
@@ -102,13 +113,55 @@ func newAccessFixture(t *testing.T) *accessFixture {
 				}
 			}
 			w.WriteHeader(http.StatusCreated)
+			if scoped {
+				fmt.Fprintf(w, `{"token":"source of %s"}`, strings.Split(r.URL.Path, "/")[3])
+				return
+			}
 			fmt.Fprint(w, `{"token":"SECRET"}`)
+		case "/user/1":
+			if r.Header.Get("Authorization") != "Bearer SECRET" {
+				t.Errorf("%s: Authorization is not the installation token", r.URL.Path)
+			}
+			switch mode {
+			case "private-account-deleted":
+				http.NotFound(w, r)
+			case "private-user-error":
+				w.WriteHeader(http.StatusInternalServerError)
+			case "private-renamed":
+				fmt.Fprint(w, `{"id":1,"login":"new-owner"}`)
+			default:
+				fmt.Fprint(w, `{"id":1,"login":"owner"}`)
+			}
+		case "/repos/o/new/collaborators/owner/permission", "/repos/o/new/collaborators/new-owner/permission":
+			if r.Header.Get("Authorization") != "Bearer SECRET" {
+				t.Errorf("%s: Authorization is not the installation token", r.URL.Path)
+			}
+			switch mode {
+			case "private-none":
+				fmt.Fprint(w, `{"permission":"none","role_name":"","user":{"id":1}}`)
+			case "private-taken":
+				// 두 요청 사이에 다른 계정이 이름을 가져갔다.
+				fmt.Fprint(w, `{"permission":"admin","user":{"id":99}}`)
+			case "private-permission-missing":
+				http.NotFound(w, r)
+			case "private-permission-error":
+				w.WriteHeader(http.StatusInternalServerError)
+			case "private-renamed":
+				if r.URL.Path != "/repos/o/new/collaborators/new-owner/permission" {
+					// 옛 이름은 다른 계정이 쓰고 있다.
+					fmt.Fprint(w, `{"permission":"none","user":{"id":99}}`)
+					return
+				}
+				fmt.Fprint(w, `{"permission":"read","user":{"id":1}}`)
+			default:
+				fmt.Fprint(w, `{"permission":"read","user":{"id":1}}`)
+			}
 		case "/repositories/2":
 			if mode == "remove" || mode == "excluded" || mode == "same-installation" {
 				http.NotFound(w, r)
 				return
 			}
-			fmt.Fprintf(w, `{"id":2,"full_name":"o/new","private":%t}`, mode == "private")
+			fmt.Fprintf(w, `{"id":2,"full_name":"o/new","private":%t}`, strings.HasPrefix(mode, "private"))
 		case "/repos/o/new/branches/main":
 			if mode == "branch" {
 				http.NotFound(w, r)
@@ -256,7 +309,7 @@ func TestBeforeBuildFollowsRename(t *testing.T) {
 // 접근을 잃은 까닭을 저장하고, 접근이 돌아온 것이 확인되면 새 이름과 설치로 연결한다.
 func TestAccessLostAndRestored(t *testing.T) {
 	for mode, want := range map[string]string{
-		"delete": deleted, "reused": removed, "suspend": suspended, "remove": removed, "excluded": removed, "private": private,
+		"delete": deleted, "reused": removed, "suspend": suspended, "remove": removed, "excluded": removed,
 		// 공개 저장소는 설치에서 빼도 /repositories/2가 계속 200을 돌려준다.
 		"public-removed": removed,
 	} {
@@ -331,8 +384,8 @@ func TestBeforeBuildSkipsServingCommit(t *testing.T) {
 		if d := fx.beforeBuild(t, "branch", p); d != (queue.Decision{}) {
 			t.Errorf("%v without the branch: %+v, want to proceed", kind, d)
 		}
-		if d := fx.beforeBuild(t, "private", p); d.Failure == "" {
-			t.Errorf("%v of a private repository: %+v, want a failure", kind, d)
+		if d := fx.beforeBuild(t, "private", p); d != (queue.Decision{}) {
+			t.Errorf("%v of a private repository: %+v, want to proceed", kind, d)
 		}
 	}
 }
@@ -521,5 +574,88 @@ func TestWorkerWithoutLogUsesDefaultLogger(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("Run without Log did not write to the default logger")
+	}
+}
+
+// 7단위 기준 2·3·11·12·15: 비공개 저장소도 배포하고, 주인이 저장소를 읽을 수 없을 때만 막는다. 이 fixture의 DB에는 사용자의
+// 로그인 토큰이 없다. 막혀도 앱의 접근은 끊긴 것이 아니라, 권한을 되찾으면 다음 배포가 시작된다.
+func TestBeforeBuildPrivateRepository(t *testing.T) {
+	kinds := []store.Kind{store.KindAuto, store.KindDeployLatest, store.KindRedeploy, store.KindRollback}
+	for mode, allowed := range map[string]bool{"private": true, "private-renamed": true, "private-none": false, "private-account-deleted": false} {
+		t.Run(mode, func(t *testing.T) {
+			fx := newAdminFixture(t)
+			for _, kind := range kinds {
+				d := fx.beforeBuild(t, mode, fx.pending(kind))
+				if allowed {
+					want := queue.Decision{}
+					if kind == store.KindAuto || kind == store.KindDeployLatest {
+						want = queue.Decision{SHA: "latest", Message: "latest title"}
+					}
+					if d != want {
+						t.Errorf("%v: %+v, want %+v", kind, d, want)
+					}
+				} else if d.Code != deploy.OwnerAccessLost || d.Failure == "" || d.SHA != "" || d.RetryAfter != 0 {
+					t.Errorf("%v: %+v, want %s", kind, d, deploy.OwnerAccessLost)
+				}
+				if got := fx.stored(t).AccessLostReason; got != "" {
+					t.Errorf("%v: stored access lost reason = %q, want none", kind, got)
+				}
+			}
+			if d := fx.beforeBuild(t, "private", fx.pending(store.KindAuto)); d.SHA != "latest" {
+				t.Errorf("after the owner can read again: %+v, want the branch head", d)
+			}
+			if d := fx.beforeBuild(t, "readded", fx.pending(store.KindAuto)); d.SHA != "latest" {
+				t.Errorf("after the repository became public: %+v, want the branch head", d)
+			}
+		})
+	}
+}
+
+// 7단위 기준 12·13: 주인의 권한을 확인하지 못하면 권한이 없는 것으로 정하지 않고 다시 시도하며, 끝내 못 하면 GitHub를 확인하지 못했다고 한다.
+func TestBeforeBuildRetriesOwnerPermission(t *testing.T) {
+	fx := newAdminFixture(t)
+	for _, mode := range []string{"private-user-error", "private-permission-error", "private-permission-missing", "private-taken"} {
+		p := fx.pending(store.KindAuto)
+		if d := fx.beforeBuild(t, mode, p); d.RetryAfter <= 0 || d.Failure != "" || d.SHA != "" {
+			t.Errorf("%s: %+v, want a retry", mode, d)
+		}
+		p.Attempts = 4
+		if d := fx.beforeBuild(t, mode, p); d.Code != deploy.GitHubUnavailable || d.RetryAfter != 0 {
+			t.Errorf("%s at the last attempt: %+v, want %s", mode, d, deploy.GitHubUnavailable)
+		}
+	}
+}
+
+// 7단위 기준 7~9: 자격 증명은 지금 저장소가 있는 설치에서 만들고, 접근이 끊긴 것이 확인될 때만 ErrAccessLost다.
+func TestSourceToken(t *testing.T) {
+	for _, tc := range []struct {
+		mode, token, reason string
+		lost                bool
+	}{
+		{mode: "private", token: "source of 3"},
+		{mode: "ok", token: "source of 4"}, // 설치를 다시 만들었다.
+		{mode: "remove", lost: true, reason: removed},
+		{mode: "excluded", lost: true, reason: removed},
+		{mode: "delete", lost: true, reason: deleted},
+		{mode: "suspend", lost: true, reason: suspended},
+		{mode: "error"},
+		{mode: "limit"},
+		{mode: "scoped-rejected"}, // 저장소에는 접근할 수 있는데 토큰만 거절했다.
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			fx := newAdminFixture(t)
+			fx.state.Store(tc.mode)
+			c := fx.pending(store.KindAuto).AccessCheck
+			if err := fx.st.Pool().QueryRow(t.Context(), "SELECT clock_timestamp()").Scan(&c.Started); err != nil {
+				t.Fatal(err)
+			}
+			token, err := fx.worker.SourceToken(t.Context(), t.Context(), c)
+			if token != tc.token || (err == nil) != (tc.token != "") || errors.Is(err, ErrAccessLost) != tc.lost {
+				t.Errorf("SourceToken = %q, %v; want %q, access lost %v", token, err, tc.token, tc.lost)
+			}
+			if got := fx.stored(t).AccessLostReason; got != tc.reason {
+				t.Errorf("stored access lost reason = %q, want %q", got, tc.reason)
+			}
+		})
 	}
 }

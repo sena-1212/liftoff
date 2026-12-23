@@ -77,7 +77,8 @@ func (s *Server) userApp(a store.UserApp) userAppResponse {
 		}
 		out.ServingVersion = &servingVersion{CommitSHA: v.CommitSHA, CommitMessage: v.CommitMessage, StartedAt: v.FinishedAt}
 	}
-	if a.AccessLostReason != "" {
+	// 출시하는 동안 옛 서버가 private_repository를 다시 적을 수 있다. 비공개는 접근이 끊긴 것이 아니다.
+	if a.AccessLostReason != "" && a.AccessLostReason != "private_repository" {
 		out.Access.Lost = true
 		out.Access.Reason = a.AccessLostReason
 		out.Access.ReconnectURL = s.GitHubLogin.InstallURL()
@@ -168,7 +169,7 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		var err error
 		missing = "repository_not_found"
 		repo, err = s.GitHubLogin.Repository(ctx, token, in.Owner, in.Repo)
-		if err != nil || repo.Private {
+		if err != nil {
 			return err
 		}
 		missing = "branch_not_found"
@@ -198,10 +199,6 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 	}
 	if err != nil {
 		s.githubError(w, r, err)
-		return
-	}
-	if repo.Private {
-		writeError(w, 400, "private_repository", "private repositories are not supported")
 		return
 	}
 	addr := "https://github.com/" + repo.FullName

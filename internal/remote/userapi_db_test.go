@@ -48,6 +48,7 @@ type githubMode string
 const (
 	githubOK          githubMode = ""
 	githubPrivate     githubMode = "private"      // 저장소가 비공개로 바뀜
+	githubOwnerLost   githubMode = "owner-lost"   // 비공개 저장소를 앱 주인이 읽을 수 없게 됨
 	githubRemoved     githubMode = "removed"      // 설치에서 저장소를 뺌
 	githubNoBranch    githubMode = "no-branch"    // 브랜치가 지워짐
 	githubUnavailable githubMode = "unavailable"  // GitHub가 계속 500
@@ -119,6 +120,10 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	var name string
 	var id int64
+	if _, err := fmt.Sscanf(path, "/user/%d", &id); err == nil {
+		fmt.Fprintf(w, `{"id":%d,"login":"user-%d"}`, id, id)
+		return
+	}
 	if _, err := fmt.Sscanf(path, "/repositories/%d", &id); err == nil {
 		name = g.repoIDs[id]
 	} else if rest, ok := strings.CutPrefix(path, "/repos/o/"); ok {
@@ -135,6 +140,17 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	case mode == githubUnavailable:
 		http.Error(w, "SECRET upstream "+testInternalIP, http.StatusInternalServerError)
+	case strings.HasSuffix(path, "/permission"):
+		var user int64
+		if _, err := fmt.Sscanf(path, "/repos/o/"+name+"/collaborators/user-%d/permission", &user); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		permission := "read"
+		if mode == githubOwnerLost {
+			permission = "none"
+		}
+		fmt.Fprintf(w, `{"permission":%q,"user":{"id":%d}}`, permission, user)
 	case strings.HasSuffix(path, "/installation"):
 		fmt.Fprint(w, `{"id":3}`)
 	case strings.Contains(path, "/branches/"):
@@ -152,7 +168,7 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	case mode == githubRemoved && strings.HasPrefix(path, "/repositories/"):
 		http.NotFound(w, r)
 	default:
-		fmt.Fprintf(w, `{"id":%d,"full_name":"o/%s","private":%t}`, id, name, mode == githubPrivate)
+		fmt.Fprintf(w, `{"id":%d,"full_name":"o/%s","private":%t}`, id, name, mode == githubPrivate || mode == githubOwnerLost)
 	}
 }
 

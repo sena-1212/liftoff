@@ -37,6 +37,17 @@ func (l *recordedLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// String은 모든 단계에서 받은 원문이다.
+func (l *recordedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var all strings.Builder
+	for _, text := range l.text {
+		all.WriteString(text.String())
+	}
+	return all.String()
+}
+
 // 빌드 출력은 단계별로 로그에 가고, 실패 이유에는 줄 단위로 가린 끝부분이 남는다(deploy-history-2 완료 기준 1, 4, 10).
 func TestBuildWritesOutputToLogByStage(t *testing.T) {
 	isolateGit(t)

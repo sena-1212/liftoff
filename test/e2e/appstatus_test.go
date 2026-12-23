@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func TestAppStatus(t *testing.T) { testUserApp(t, true, true) }
+func TestAppStatus(t *testing.T) { testUserApp(t, userAppCase{custom: true, status: true}) }
 
 type statusResponse struct {
 	ID           int64  `json:"id"`

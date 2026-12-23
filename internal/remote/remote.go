@@ -66,6 +66,7 @@ func (e *Executor) run(ctx context.Context, kind queue.CommandKind, payload any)
 
 // Build는 에이전트에게 이미지를 만들게 한다.
 func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
+	req.NeedsSourceCredential = e.job.OwnerID != 0
 	cmd, err := e.run(ctx, queue.CommandBuild, req)
 	var result protocol.BuildResult
 	decodeErr := json.Unmarshal(cmd.Result, &result)

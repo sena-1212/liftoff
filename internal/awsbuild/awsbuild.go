@@ -45,8 +45,11 @@ type Builder struct {
 	project  string
 	registry registry
 	timeout  time.Duration
-	// logURL은 빌드가 로그 조각을 보내는 서버의 로그 API 주소(https://<서버>/build/v1)다. 비어 있으면 로그를 끈 빌드다.
+	// logURL은 빌드가 로그 조각을 보내고 저장소 자격 증명을 받는 서버의 빌드 API 주소(https://<서버>/build/v1)다. 비어 있으면
+	// 로그를 끈 빌드이고, 저장소를 인증 없이 받는다.
 	logURL string
+	// stsURL은 빌드의 신원을 묻는 AWS STS 주소다.
+	stsURL string
 	// helper는 빌드가 pre_build에서 받아 쓰는 로그 처리기 이미지다. 비어 있으면 로그를 켠 빌드도 처리기 없이 돈다(로그를
 	// 보내지 않고 가리기 전 출력을 남기지 않는다).
 	helper logship.Helper
@@ -55,8 +58,8 @@ type Builder struct {
 // Option은 New의 선택 설정이다.
 type Option func(*Builder) error
 
-// WithPublicURL은 CodeBuild가 빌드 로그를 보낼 Liftoff 서버의 공개 주소(https, 경로 없음)다. 모든 인스턴스에 같은 값을
-// 넣는다. 비어 있으면 빌드 로그를 보내지 않는다.
+// WithPublicURL은 CodeBuild가 빌드 로그를 보내고 저장소 자격 증명을 받을 Liftoff 서버의 공개 주소(https, 경로 없음)다. 모든
+// 인스턴스에 같은 값을 넣는다. 비어 있으면 빌드 로그를 보내지 않고 비공개 저장소를 받지 못한다.
 func WithPublicURL(publicURL string) Option {
 	return func(b *Builder) error {
 		if publicURL == "" {
@@ -128,7 +131,7 @@ func New(ctx context.Context, region, project, appRegistry string, timeout time.
 	}
 	b := &Builder{
 		builds: codebuild.NewFromConfig(cfg), images: ecr.NewFromConfig(cfg), log: log,
-		project: project, registry: reg, timeout: timeout,
+		project: project, registry: reg, timeout: timeout, stsURL: "https://sts." + region + ".amazonaws.com/",
 	}
 	for _, opt := range opts {
 		if err := opt(b); err != nil {

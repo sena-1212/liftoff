@@ -330,15 +330,6 @@ export function TakenDown({ reason }: { reason: string }) {
 /** 배포가 다른 이유로 막혀 있으면(`isBlocked`) 접근이 끊긴 사실만 알린다. 다시 연결해도 배포되지 않는다. */
 export function AccessLost({ app, isBlocked }: { app: App; isBlocked: boolean }) {
   const { reason, reconnect_url: reconnect } = app.access;
-  if (reason === 'private_repository') {
-    return (
-      <Banner
-        status="warning"
-        title="비공개 저장소는 배포할 수 없습니다"
-        description={isBlocked ? undefined : '저장소를 공개로 바꾸면 다음 push부터 배포합니다.'}
-      />
-    );
-  }
   const why = reason && Object.hasOwn(ACCESS_LOST, reason) ? ACCESS_LOST[reason] : undefined;
   if (isBlocked)
     return <Banner status="warning" title="저장소에 접근할 수 없습니다" description={why} />;
