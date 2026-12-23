@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrBuildNotRunning은 빌드가 끝났거나 취소됐거나 다른 서버가 넘겨받아 저장소 자격 증명을 줄 수 없을 때 돌려준다.
+// ErrBuildNotRunning은 빌드가 끝났거나 취소됐거나 다른 서버가 넘겨받아 저장소 자격 증명이나 로그 토큰을 줄 수 없을 때 돌려준다.
 var ErrBuildNotRunning = errors.New("store: the build is not running")
 
 // sqlSourceBuild는 빌드 시도 b(deployment_id, generation, active)의 앱과, 그 빌드가 지금 실행 중인지를 읽는다. $1은 시험 시각이다.
@@ -48,4 +48,44 @@ func (s *Store) sourceBuild(ctx context.Context, build string, args ...any) (Acc
 		return AccessCheck{}, ErrBuildNotRunning
 	}
 	return c, nil
+}
+
+// ExternalLogToken은 외부 빌드가 자기 시도의 로그에 덧붙일 새 토큰을 만든다. 로그를 아직 시작하지 않았으면 시작하고, 앞서 만든
+// 토큰은 더 쓸 수 없다. 오류는 ExternalSourceBuild와 같다. 토큰 API로 등록한 앱의 빌드도 로그를 보내므로 앱의 주인은 보지 않는다.
+func (s *Store) ExternalLogToken(ctx context.Context, buildID string) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	var (
+		ref        BuildLogRef
+		generation int64
+		running    bool
+	)
+	// 앱 행을 잠근 뒤에 배포를 읽어, 그사이 취소되거나 다른 서버가 넘겨받은 빌드에 토큰을 주지 않는다.
+	err = tx.QueryRow(ctx, `SELECT generation FROM apps WHERE id = (SELECT app_id FROM deployments WHERE external_build_id = $1)
+		FOR NO KEY UPDATE`, buildID).Scan(&generation)
+	if err == nil {
+		err = tx.QueryRow(ctx, `SELECT id, coalesce(generation, 0),
+			coalesce(status = 'running' AND build_finished_at IS NULL AND generation = $2, false)
+			FROM deployments WHERE external_build_id = $1`, buildID, generation).Scan(&ref.DeploymentID, &ref.Generation, &running)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if !running {
+		return "", ErrBuildNotRunning
+	}
+	token, err := s.StartBuildLog(ctx, tx, ref.DeploymentID, ref.Generation)
+	if err != nil {
+		return "", err
+	}
+	if token == "" { // 그사이 더 새 시도가 시작했다.
+		return "", ErrBuildNotRunning
+	}
+	return token, tx.Commit(ctx)
 }

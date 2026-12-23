@@ -124,7 +124,7 @@ func (f *sourceFixture) agentSource(job queue.Job) (command string, request func
 
 func (f *sourceFixture) externalSource(job queue.Job) func(s *webServer) (int, map[string]any) {
 	f.t.Helper()
-	id := fmt.Sprintf("liftoff:%d", job.DeploymentID)
+	id := externalID(job)
 	if err := f.q.RecordBuild(f.t.Context(), job.DeploymentID, id); err != nil {
 		f.t.Fatal(err)
 	}
@@ -186,24 +186,27 @@ func TestSourceCredentialWhileRunning(t *testing.T) {
 	})
 }
 
+// losingBuild는 실행 중인 빌드가 더는 그 배포를 맡지 않게 되는 일이다.
+var losingBuild = map[string]func(f *sourceFixture, app store.UserApp){
+	"canceled": func(f *sourceFixture, app store.UserApp) {
+		if err := f.q.TakeDown(context.Background(), app.ID, "abuse", f.ownerID, 0); err != nil {
+			f.t.Error(err)
+		}
+	},
+	"taken over": func(f *sourceFixture, _ store.UserApp) {
+		f.clock.Advance(f.q.Lease + time.Second)
+		if _, err := f.q.Poll(context.Background(), f.machine, "agent", nil, nil); err != nil {
+			f.t.Error(err)
+		}
+		if took, err := queue.New(f.a.store, "server-2").TakeOverExpired(context.Background()); err != nil || !took {
+			f.t.Errorf("takeover = %v, %v", took, err)
+		}
+	},
+}
+
 // 기준 16: 취소됐거나 다른 서버가 넘겨받은 빌드는 받을 수 없다. GitHub를 기다리는 동안 취소돼도 같다.
 func TestSourceCredentialAfterLosingBuild(t *testing.T) {
-	for name, lose := range map[string]func(f *sourceFixture, app store.UserApp){
-		"canceled": func(f *sourceFixture, app store.UserApp) {
-			if err := f.q.TakeDown(context.Background(), app.ID, "abuse", f.ownerID, 0); err != nil {
-				f.t.Error(err)
-			}
-		},
-		"taken over": func(f *sourceFixture, _ store.UserApp) {
-			f.clock.Advance(f.q.Lease + time.Second)
-			if _, err := f.q.Poll(context.Background(), f.machine, "agent", nil, nil); err != nil {
-				f.t.Error(err)
-			}
-			if took, err := queue.New(f.a.store, "server-2").TakeOverExpired(context.Background()); err != nil || !took {
-				f.t.Errorf("takeover = %v, %v", took, err)
-			}
-		},
-	} {
+	for name, lose := range losingBuild {
 		for _, during := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/during=%v", name, during), func(t *testing.T) {
 				eachBuilder(t, func(t *testing.T, f *sourceFixture, start func(queue.Job) func(*webServer) (int, map[string]any)) {
@@ -293,6 +296,67 @@ func TestSourceCredentialAuthorization(t *testing.T) {
 	}
 	status, resp = f.post(f.a, path, f.machineToken, "", `{"instance_id":"agent"}`)
 	wantCredential(t, "app without an owner", status, resp, 404, "command_not_found")
+}
+
+// 외부 빌드는 신원을 증명하면 어느 서버에서나 자기 시도의 로그 토큰을 받는다. 앱에 주인이 없어도(토큰 API) 받고, 다시 받으면 앞
+// 토큰은 쓸 수 없다. 받은 토큰은 다른 토큰을 받는 데 쓸 수 없다.
+func TestLogTokenForRunningBuild(t *testing.T) {
+	f := newSourceFixture(t)
+	f.createApp("blog", 41)
+	job := f.start()
+	const path = "/build/v1/log-token"
+	proof := testProof + externalID(job)
+	for _, tc := range []struct {
+		name, token string
+		status      int
+		code        string
+	}{
+		{"no identity", "", 401, "invalid_build_identity"},
+		{"machine token", f.machineToken, 401, "invalid_build_identity"},
+		{"identity not checked", testProof + "unavailable", 503, "identity_unavailable"},
+		{"build not recorded yet", proof, 503, "build_not_recorded"},
+	} {
+		status, resp := f.post(f.a, path, tc.token, "", "")
+		wantCredential(t, tc.name, status, resp, tc.status, tc.code)
+	}
+	if err := f.q.RecordBuild(t.Context(), job.DeploymentID, externalID(job)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.store.Pool().Exec(t.Context(), `UPDATE apps SET owner_id = NULL, github_repo_id = NULL, github_installation_id = NULL, repo_full_name = NULL WHERE id = $1`, job.AppID); err != nil {
+		t.Fatal(err)
+	}
+	var tokens []string
+	for i, s := range []*webServer{f.a, f.b} {
+		status, resp := f.post(s, path, proof, "", "")
+		token, _ := resp["token"].(string)
+		if status != 200 || token == "" || strings.Contains(strings.Join(tokens, " "), token) {
+			t.Fatalf("log token = %d %v, want a new token", status, resp)
+		}
+		if !f.tokenSender(token)(s, fmt.Sprintf("stage=source&seq=%d", i+1), "line\n") {
+			t.Fatalf("token %d does not append to the log", i)
+		}
+		tokens = append(tokens, token)
+	}
+	if f.tokenSender(tokens[0])(f.a, "stage=source&seq=3", "old\n") {
+		t.Error("the replaced token still appends")
+	}
+	status, resp := f.post(f.a, path, tokens[1], "", "")
+	wantCredential(t, "log token", status, resp, 401, "invalid_build_identity")
+}
+
+// 취소됐거나 다른 서버가 넘겨받은 빌드는 로그 토큰을 받지 못한다.
+func TestLogTokenAfterLosingBuild(t *testing.T) {
+	for name, lose := range losingBuild {
+		t.Run(name, func(t *testing.T) {
+			f := newSourceFixture(t)
+			app := f.createApp("blog", 41)
+			job := f.start()
+			f.externalSource(job)
+			lose(f, app)
+			status, resp := f.post(f.b, "/build/v1/log-token", testProof+externalID(job), "", "")
+			wantCredential(t, name, status, resp, 409, "build_not_running")
+		})
+	}
 }
 
 // 기준 17: 명령에는 자격 증명이 없고 표시만 있다. 표시는 사용자 앱에만 있다.

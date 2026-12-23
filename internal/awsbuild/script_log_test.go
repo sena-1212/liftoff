@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,7 +89,7 @@ const (
 	scriptRegistry = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com"
 )
 
-// scriptLogServer는 서버의 로그 API처럼 POST /build/v1/logs를 store와 같은 규칙(이미 받은 번호는 버리고 accepted:true,
+// scriptLogServer는 서버의 로그 API처럼 신원을 증명한 빌드에 POST /build/v1/log-token으로 토큰을 주고, POST /build/v1/logs를 store와 같은 규칙(이미 받은 번호는 버리고 accepted:true,
 // 건너뛴 번호는 gap)으로 받는다.
 type scriptLogServer struct {
 	*httptest.Server
@@ -97,6 +98,9 @@ type scriptLogServer struct {
 	received []logChunk
 	stored   []logChunk
 	gap      bool
+	// answers는 토큰 요청에 차례로 답할 것이고, 마지막 답을 되풀이한다. 비어 있으면 토큰을 준다. asked는 받은 증명이다.
+	answers []sourceAnswer
+	asked   []string
 	// hook이 true를 돌려주면 그 조각은 hook이 답한 것이다.
 	hook func(w http.ResponseWriter, r *http.Request, c logChunk) bool
 }
@@ -105,6 +109,18 @@ func newScriptLogServer(t *testing.T) *scriptLogServer {
 	t.Helper()
 	s := &scriptLogServer{next: 1}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/build/v1/log-token" {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			answer := sourceAnswer{200, `{"token":"` + scriptLogToken + `"}`}
+			if len(s.answers) > 0 {
+				answer = s.answers[min(len(s.asked), len(s.answers)-1)]
+			}
+			s.asked = append(s.asked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			w.WriteHeader(answer.status)
+			_, _ = w.Write([]byte(answer.body))
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+scriptLogToken {
 			http.Error(w, "bad token", http.StatusUnauthorized)
 			return
@@ -233,16 +249,14 @@ func (r scriptLogRun) warning(t *testing.T) (msg, reason string) {
 type logMode int
 
 const (
-	logsOff     logMode = iota // 공개 주소 없음
-	logsOn                     // 토큰을 받음
-	logsNoToken                // 공개 주소는 있지만 토큰을 받지 못함
+	logsOff logMode = iota // 공개 주소 없음
+	logsOn
 )
 
 // codeBuildPhases는 startInput이 만든 buildspec의 단계별 명령과 로그 환경 변수다. 로그 주소는 시험용 서버로 바꾼다.
 func codeBuildPhases(t *testing.T, mode logMode, logURL string) (map[string]string, []string) {
 	t.Helper()
 	b := testBuilder(fakeBuilds{}, fakeImages{})
-	token := ""
 	if mode != logsOff {
 		_, sha := helperBinary(t)
 		helper, err := logship.NewHelper(testHelperRepository, sha)
@@ -251,10 +265,7 @@ func codeBuildPhases(t *testing.T, mode logMode, logURL string) (map[string]stri
 		}
 		b = withOptions(t, b, WithPublicURL(testPublicURL), WithLogHelper(helper))
 	}
-	if mode == logsOn {
-		token = scriptLogToken
-	}
-	in, _, err := b.startInput(testRequest, "image", token)
+	in, _, err := b.startInput(testRequest, "image")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,6 +367,7 @@ ecr) echo ecr-value ;;
 eks)
     printf '%s\n' "$*" >> "`+dir+`/proofs"
     [[ -z "${SCRIPT_TEST_NO_PROOF:-}" ]] || exit 1
+    [[ -z "${SCRIPT_TEST_LATE_PROOF:-}" || $(wc -l < "`+dir+`/proofs") -gt 1 ]] || exit 1
     echo `+scriptProof+` ;;
 esac
 `, 0o700)
@@ -507,6 +519,73 @@ func markerFile(t *testing.T, srv *scriptLogServer, marker string) string {
 	return release
 }
 
+// 로그 토큰은 빌드가 이 서버 앞으로 신원을 증명하고 받는다. 잠깐 받지 못하면 다시 묻고, 거절됐거나 끝내 받지 못하면 로그 없이 같은
+// 결과로 빌드하고 서버가 알 수 있게 까닭을 내보낸다. 토큰과 증명은 명령 인자와 docker의 환경에 없다.
+func TestBuildScriptGetsLogToken(t *testing.T) {
+	const build = `env > "$dir/docker-env"; echo 'last error'; exit 1`
+	want := runLogScript(t, nil, build)
+	for _, tc := range []struct {
+		name    string
+		answers []sourceAnswer
+		env     []string
+		asked   []string
+		sent    bool
+	}{
+		{name: "given", asked: []string{scriptProof}, sent: true},
+		{name: "recovers", answers: []sourceAnswer{refused(503, "build_not_recorded"), serverDown, serverDown, serverDown, {200, `{"token":"` + scriptLogToken + `"}`}},
+			asked: slices.Repeat([]string{scriptProof}, 5), sent: true},
+		{name: "late proof", env: []string{"SCRIPT_TEST_LATE_PROOF=1"}, asked: []string{scriptProof}, sent: true},
+		{name: "unavailable", answers: []sourceAnswer{refused(503, "identity_unavailable")}, asked: slices.Repeat([]string{scriptProof}, 6)},
+		{name: "refused", answers: []sourceAnswer{refused(401, "invalid_build_identity")}, asked: []string{scriptProof}},
+		{name: "not running", answers: []sourceAnswer{refused(409, "build_not_running")}, asked: []string{scriptProof}},
+		{name: "old server", answers: []sourceAnswer{unknownPath}, asked: []string{scriptProof}},
+		{name: "no proof", answers: []sourceAnswer{refused(401, "invalid_build_identity")}, env: []string{"SCRIPT_TEST_NO_PROOF=1"}, asked: []string{"unproven"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := newScriptLogServer(t)
+			srv.set(func(s *scriptLogServer) { s.answers = tc.answers })
+			curl, err := exec.LookPath("curl")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := runScript(t, scriptConfig{mode: logsOn, logURL: srv.URL + "/build/v1", build: build, env: tc.env, stubs: map[string]string{
+				"sleep": "exit 0", "curl": `printf '%s\n' "$*" >> 'DIR/curl-args'; exec '` + curl + `' "$@"`}})
+			if got.result != want.result || got.code != want.code || got.reason != want.reason {
+				t.Fatalf("result = %q %q %q, want %q %q %q", got.result, got.code, got.reason, want.result, want.code, want.reason)
+			}
+			_, log := srv.log()
+			if !slices.Equal(srv.asked, tc.asked) || strings.Contains(log, "last error") != tc.sent || (srv.posts() > 0) != tc.sent {
+				t.Fatalf("asked with %q, log = %q; want %q and sending %v", srv.asked, log, tc.asked, tc.sent)
+			}
+			wantReason := logship.CutTokenMissing
+			if tc.sent {
+				wantReason = ""
+			}
+			if _, reason := got.warning(t); reason != wantReason {
+				t.Errorf("warning reason = %q, want %q", reason, wantReason)
+			}
+			seen := got.raw
+			for _, name := range []string{"curl-args", "docker-env"} {
+				data, err := os.ReadFile(filepath.Join(got.dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				seen += string(data)
+			}
+			if strings.Contains(seen, scriptLogToken) || strings.Contains(seen, scriptProof) {
+				t.Errorf("the token or proof is in the output, arguments or docker environment:\n%s", seen)
+			}
+			if tc.env == nil {
+				proofs, err := os.ReadFile(filepath.Join(got.dir, "proofs"))
+				if host := strings.TrimPrefix(srv.URL, "http://"); err != nil || !strings.HasPrefix(string(proofs), "eks get-token --cluster-name "+host+" ") {
+					t.Errorf("proof commands = %q, %v; want one for %s", proofs, err, host)
+				}
+			}
+		})
+	}
+}
+
 func TestBuildScriptSendsLogs(t *testing.T) {
 	srv := newScriptLogServer(t)
 	hubDerived := base64.StdEncoding.EncodeToString([]byte("tester:" + scriptHubValue))
@@ -588,7 +667,9 @@ exit 1`
 		// helper는 처리기를 받아 쓰는 경우, posts는 로그 서버가 조각을 받는 경우다.
 		helper, posts bool
 	}{
-		{name: "token unavailable", mode: logsNoToken, helper: true},
+		{name: "identity refused", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) {
+			s.set(func(s *scriptLogServer) { s.answers = []sourceAnswer{refused(401, "invalid_build_identity")} })
+		}, helper: true},
 		{name: "closed", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) { s.Close() }, helper: true},
 		{name: "helper image missing", mode: logsOn, image: func([]byte) []byte { return nil }},
 		{name: "hash mismatch", mode: logsOn, image: func(b []byte) []byte { return append(append([]byte(nil), b...), 0) }},

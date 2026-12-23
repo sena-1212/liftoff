@@ -14,7 +14,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// 빌드 로그. 빌더가 조각을 밀어 넣고(에이전트는 명령으로, 외부 빌더는 시도마다 받은 토큰으로), 화면은 커서로 이어 읽는다.
+// 빌드 로그. 빌더가 조각을 밀어 넣고(에이전트는 명령으로, 외부 빌더는 신원을 증명하고 받은 토큰으로), 화면은 커서로 이어 읽는다.
 
 // readLogChunk는 조각의 쿼리(stage, seq, end)와 텍스트 본문을 읽는다. 잘못된 요청이면 응답을 쓰고 false다.
 func readLogChunk(w http.ResponseWriter, r *http.Request) (store.LogAppend, bool) {
@@ -71,8 +71,8 @@ func (s *Server) handleAgentBuildLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.LogResponse{Accepted: accepted})
 }
 
-// handleExternalBuildLog는 외부 빌더(CodeBuild)가 시도마다 받은 토큰으로 보낸 조각을 받는다. 토큰은 그 시도의 로그에
-// 덧붙이기만 할 수 있고, 모르거나 만료된 토큰이면 accepted:false다.
+// handleExternalBuildLog는 외부 빌더(CodeBuild)가 신원을 증명하고 받은 토큰(handleExternalLogToken)으로 보낸 조각을 받는다.
+// 토큰은 그 시도의 로그에 덧붙이기만 할 수 있고, 모르거나 만료된 토큰이면 accepted:false다.
 func (s *Server) handleExternalBuildLog(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" {

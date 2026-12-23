@@ -45,7 +45,7 @@ type Builder struct {
 	project  string
 	registry registry
 	timeout  time.Duration
-	// logURL은 빌드가 로그 조각을 보내고 저장소 자격 증명을 받는 서버의 빌드 API 주소(https://<서버>/build/v1)다. 비어 있으면
+	// logURL은 빌드가 로그 토큰을 받아 조각을 보내고 저장소 자격 증명을 받는 서버의 빌드 API 주소(https://<서버>/build/v1)다. 비어 있으면
 	// 로그를 끈 빌드이고, 저장소를 인증 없이 받는다.
 	logURL string
 	// stsURL은 빌드의 신원을 묻는 AWS STS 주소다.

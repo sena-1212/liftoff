@@ -94,10 +94,19 @@ func (f *logFixture) agentBuild(job queue.Job) string {
 	return id
 }
 
-// externalBuild는 외부 빌더(CodeBuild 경로)가 받을 로그 토큰을 만든다.
+// externalID는 시험에서 job의 외부 빌드에 쓰는 ID다.
+func externalID(job queue.Job) string { return fmt.Sprintf("liftoff:%d", job.DeploymentID) }
+
+// externalBuild는 외부 빌드(CodeBuild 경로)를 기록하고 그 빌드가 받을 로그 토큰을 만든다.
 func (f *logFixture) externalBuild(job queue.Job) string {
 	f.t.Helper()
-	token, err := f.q.BuildLogToken(f.t.Context(), job)
+	if err := f.q.StartExternalLog(f.t.Context(), job); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.q.RecordBuild(f.t.Context(), job.DeploymentID, externalID(job)); err != nil {
+		f.t.Fatal(err)
+	}
+	token, err := f.a.store.ExternalLogToken(f.t.Context(), externalID(job))
 	if err != nil || token == "" {
 		f.t.Fatalf("log token = %q, %v", token, err)
 	}

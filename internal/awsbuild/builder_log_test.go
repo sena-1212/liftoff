@@ -13,6 +13,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
@@ -37,20 +38,17 @@ const (
 	testHelperSHA        = "28f3b5a6288d4af6cab5a22397b674200dcd83833247d874ce1928358dcb2d13"
 )
 
-// logTracker는 빌드 로그 토큰을 주는 추적기다. 부를 때마다 새 토큰을 준다.
+// logTracker는 빌드 로그를 시작한 횟수를 세는 추적기다.
 type logTracker struct {
-	issued int
-	err    error
+	started int
+	err     error
 }
 
 func (*logTracker) Reserve(context.Context, time.Duration) error { return nil }
 func (*logTracker) Record(context.Context, string) error         { return nil }
-func (l *logTracker) LogToken(context.Context) (string, error) {
-	if l.err != nil {
-		return "", l.err
-	}
-	l.issued++
-	return "log-token-" + strings.Repeat("x", l.issued), nil
+func (l *logTracker) StartLog(context.Context) error {
+	l.started++
+	return l.err
 }
 
 // withOptions는 New가 받는 선택 설정을 시험용 빌더에 적용한다.
@@ -64,9 +62,9 @@ func withOptions(t *testing.T, b *Builder, opts ...Option) *Builder {
 	return b
 }
 
-// 로그 토큰은 시도마다 한 번 받고, 대기열에서 만료돼 다시 시작해도 같은 토큰으로 이어 보낸다. 빌드에는 로그 API 주소와
-// 로그 처리기 이미지와 그 바이너리의 SHA-256을 함께 넘긴다.
-func TestBuildPassesLogToken(t *testing.T) {
+// 로그는 시도마다 한 번 시작하고, 대기열에서 만료돼 다시 시작해도 그대로 이어 쓴다. 빌드에는 로그 API 주소와 로그 처리기 이미지와
+// 그 바이너리의 SHA-256만 넘기고 토큰은 넘기지 않는다.
+func TestBuildStartsLogOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var inputs []*codebuild.StartBuildInput
 		builds := fakeBuilds{
@@ -82,45 +80,35 @@ func TestBuildPassesLogToken(t *testing.T) {
 					return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeFailed,
 						Phases: []cb.BuildPhase{{PhaseType: cb.BuildPhaseTypeQueued, PhaseStatus: cb.StatusTypeTimedOut}}}, nil
 				}
-				token := envValue(inputs[len(inputs)-1], "LIFTOFF_LOG_TOKEN")
-				// 빌드 출력에 토큰이 섞여 실패 요약에 들어온 경우다.
-				reason := "docker build failed: step 1 " + token + "\nlast error"
-				return cb.Build{BuildComplete: true, BuildStatus: cb.StatusTypeSucceeded, ExportedEnvironmentVariables: []cb.ExportedEnvironmentVariable{
-					{Name: aws.String("LIFTOFF_COMMIT"), Value: aws.String(testSHA)},
-					{Name: aws.String("LIFTOFF_RESULT"), Value: aws.String("failed")},
-					{Name: aws.String("LIFTOFF_FAILURE_CODE"), Value: aws.String("build_failed")},
-					{Name: aws.String("LIFTOFF_FAILURE"), Value: aws.String(base64.StdEncoding.EncodeToString([]byte(reason)))},
-				}}, nil
+				build := scriptFailure("build_failed", "docker build failed: last error", "1")
+				build.BuildComplete = true
+				return build, nil
 			},
 		}
 		b := withOptions(t, testBuilder(builds, fakeImages{}), WithPublicURL(testPublicURL), WithLogHelper(testHelper))
-		_, err := b.BuildTracked(t.Context(), testRequest, &logTracker{})
+		tracker := &logTracker{}
+		_, err := b.BuildTracked(t.Context(), testRequest, tracker)
 		var f *deploy.Failure
 		if !errors.As(err, &f) || f.Code != deploy.BuildFailed {
 			t.Fatalf("BuildTracked error = %v, want the build failure", err)
 		}
-		if len(inputs) != 2 {
-			t.Fatalf("%d builds started, want the expired one and its restart", len(inputs))
+		if len(inputs) != 2 || tracker.started != 1 {
+			t.Fatalf("%d builds and %d logs started, want the expired build, its restart and one log", len(inputs), tracker.started)
 		}
-		token := envValue(inputs[0], "LIFTOFF_LOG_TOKEN")
 		for i, in := range inputs {
-			if envValue(in, "LIFTOFF_LOG_URL") != testLogURL || token == "" || envValue(in, "LIFTOFF_LOG_TOKEN") != token ||
-				envValue(in, "LIFTOFF_LOG_HELPER_IMAGE") != testHelper.Image || envValue(in, "LIFTOFF_LOG_HELPER_SHA256") != testHelperSHA {
-				t.Fatalf("build %d log settings = %q %q %q %q, want %q, the same token, %q and %q", i, envValue(in, "LIFTOFF_LOG_URL"),
-					envValue(in, "LIFTOFF_LOG_TOKEN"), envValue(in, "LIFTOFF_LOG_HELPER_IMAGE"), envValue(in, "LIFTOFF_LOG_HELPER_SHA256"),
-					testLogURL, testHelper.Image, testHelperSHA)
+			if envValue(in, "LIFTOFF_LOG_URL") != testLogURL || envValue(in, "LIFTOFF_LOG_HELPER_IMAGE") != testHelper.Image ||
+				envValue(in, "LIFTOFF_LOG_HELPER_SHA256") != testHelperSHA {
+				t.Fatalf("build %d log settings = %q %q %q, want %q, %q and %q", i, envValue(in, "LIFTOFF_LOG_URL"),
+					envValue(in, "LIFTOFF_LOG_HELPER_IMAGE"), envValue(in, "LIFTOFF_LOG_HELPER_SHA256"), testLogURL, testHelper.Image, testHelperSHA)
 			}
-		}
-		if strings.Contains(f.Reason, token) || (f.Detail != nil && strings.Contains(f.Detail.Output, token)) {
-			t.Fatalf("failure exposes the log token: %+v", f)
 		}
 	})
 }
 
 // 공개 주소가 없으면(로그를 끔) 기존과 같은 빌드다: build 단계만 있고 로그 설정을 넘기지 않는다. 공개 주소가 있으면
-// 로그 처리기 이미지가 없거나 토큰을 받지 못해도 로그를 켠 빌드로 시작해 가리기 전 출력을 남기지 않는다. 토큰이 없어도
-// 처리기는 받아 실패를 분류하고 가린 요약을 남긴다.
-func TestBuildWithoutLogToken(t *testing.T) {
+// 로그 처리기 이미지가 없거나 로그를 시작하지 못해도 로그를 켠 빌드로 시작해 가리기 전 출력을 남기지 않는다. 로그를 시작하지
+// 못해도 처리기는 받아 실패를 분류하고 가린 요약을 남긴다.
+func TestBuildWithoutLog(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		opts     []Option
@@ -130,7 +118,7 @@ func TestBuildWithoutLogToken(t *testing.T) {
 	}{
 		{"no public URL", []Option{WithLogHelper(testHelper)}, &logTracker{}, false, false},
 		{"no log helper", []Option{WithPublicURL(testPublicURL), WithLogHelper(logship.Helper{})}, &logTracker{}, true, false},
-		{"token unavailable", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &logTracker{err: errors.New("database unavailable")}, true, true},
+		{"log not started", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &logTracker{err: errors.New("database unavailable")}, true, true},
 		{"tracker without logs", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &slowReservation{}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,6 +170,19 @@ func TestBuildWithoutLogToken(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// CodeBuild는 25,600자를 넘는 buildspec을 "Max buildspec length is 25600"으로 거절해 모든 빌드가 시작하지 못한다.
+func TestBuildspecFitsCodeBuildLimit(t *testing.T) {
+	const limit = 25600
+	b := withOptions(t, testBuilder(fakeBuilds{}, fakeImages{}), WithPublicURL(testPublicURL), WithLogHelper(testHelper))
+	in, _, err := b.startInput(testRequest, "image")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := utf8.RuneCountInString(aws.ToString(in.BuildspecOverride)); n > limit {
+		t.Fatalf("buildspec is %d characters, CodeBuild accepts %d", n, limit)
 	}
 }
 
@@ -395,7 +396,7 @@ func TestBuildPassesSourceURL(t *testing.T) {
 				for _, v := range input.EnvironmentVariablesOverride {
 					name := aws.ToString(v.Name)
 					if strings.Contains(aws.ToString(v.Value), "source-credential") && name != "LIFTOFF_SOURCE_URL" ||
-						strings.Contains(name, "TOKEN") && name != "LIFTOFF_LOG_TOKEN" {
+						strings.Contains(name, "TOKEN") {
 						t.Errorf("the build environment has %s", name)
 					}
 				}

@@ -9,7 +9,7 @@ unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF
 # 파일만 쓰고 serve를 기다리지 않는다. 처리기를 받지 못했으면 로그 없이 빌드하고, 가리기 전 출력은 남기지 않는다. 로그 설정은
 # 자식 환경에서 뺀다.
 logs_wanted="${LIFTOFF_LOG_URL:+1}" helper="" log_socket="" log_stage=source run_code=""
-unset LIFTOFF_LOG_URL LIFTOFF_LOG_TOKEN LIFTOFF_LOG_HELPER_IMAGE LIFTOFF_LOG_HELPER_SHA256
+unset LIFTOFF_LOG_URL LIFTOFF_LOG_HELPER_IMAGE LIFTOFF_LOG_HELPER_SHA256
 # 저장소 자격 증명을 받는 주소다. 없으면 인증 없이 받는다. 자식 환경에서 뺀다. 이 빌드의 신원 증명(source_proof)과 함께 보낸다.
 source_url="${LIFTOFF_SOURCE_URL:-}" source_proof=""
 unset LIFTOFF_SOURCE_URL
@@ -172,30 +172,9 @@ run_helper() {
     return 1
 }
 
-# 서버에 보낼 이 빌드의 신원 증명을 만든다.
+# 자격 증명을 요청할 때 쓸 이 빌드의 신원 증명을 만든다.
 prove_source_build() {
-    local host="${source_url#*://}"
-    source_proof=$(prove_build "${host%%/*}") && [[ -n "$source_proof" ]]
-}
-
-# 서버에 저장소 자격 증명을 한 번 요청한다. source_status(연결하지 못했으면 000), source_code(응답의 error.code), source_answer
-# (자격 증명), source_retry_after를 정한다. 증명은 표준 입력으로 넘겨 프로세스 목록에 보이지 않게 하고, 응답은 파일에 쓰지 않는다.
-# 증명을 만들지 못했으면 서버가 거절하고 로그에 남기도록 증명이 아닌 값을 보낸다.
-request_source_credential() {
-    local response
-    source_status=000 source_code="" source_answer="" source_retry_after=0
-    response=$(printf 'header = "Authorization: Bearer %s"\n' "${source_proof:-unproven}" |
-        curl --silent --config - --request POST --max-time "$1" --write-out '\n%{http_code} %header{retry-after}' \
-            -- "$source_url" 2>/dev/null) || return 0
-    if [[ "${response##*$'\n'}" =~ ^([0-9]{3})\ ([0-9]{0,4}) ]]; then
-        source_status=${BASH_REMATCH[1]} source_retry_after=$((10#0${BASH_REMATCH[2]}))
-    fi
-    response="${response%$'\n'*}"
-    if [[ "$source_status" == 200 ]]; then
-        source_answer=$(printf '%s' "$response" | jq -r '.token | strings' 2>/dev/null) || source_answer=""
-    else
-        source_code=$(printf '%s' "$response" | jq -r '.error.code | strings' 2>/dev/null) || source_code=""
-    fi
+    source_proof=$(prove_to "$source_url") && [[ -n "$source_proof" ]]
 }
 
 # 소스를 받을 자격 증명을 받아 git의 helper만 읽는 파일에 둔다. 시도 횟수와 합친 시간은 에이전트(internal/agent/source.go)와 같다.
@@ -208,15 +187,15 @@ get_source_credential() {
     for attempt in 1 2 3 4 5; do
         remaining=$((deadline - SECONDS))
         (( remaining > 0 )) || break
-        request_source_credential "$remaining"
-        case "$source_status:$source_code" in
+        request_token "$source_url" "$source_proof" "$remaining"
+        case "$answer_status:$answer_code" in
         200:*)
-            if [[ -z "$source_answer" ]]; then
+            if [[ -z "$answer_token" ]]; then
                 fail "the server returned no repository credential"
                 return 1
             fi
-            remember_login x-access-token "$source_answer"
-            (umask 077 && printf 'username=x-access-token\npassword=%s\n' "$source_answer" > "$work/credential") || exit 1
+            remember_login x-access-token "$answer_token"
+            (umask 077 && printf 'username=x-access-token\npassword=%s\n' "$answer_token" > "$work/credential") || exit 1
             return 0 ;;
         *:access_lost)
             fail "repository access lost" access_lost
@@ -225,15 +204,15 @@ get_source_credential() {
             return 0 ;;
         000:* | 429:* | 5??:*) ;;
         *)
-            fail "the server refused the repository credential (status $source_status)"
+            fail "the server refused the repository credential (status $answer_status)"
             return 1 ;;
         esac
         delay=$((1 << attempt))
-        (( delay >= source_retry_after )) || delay=$source_retry_after
+        (( delay >= answer_retry_after )) || delay=$answer_retry_after
         (( attempt < 5 && SECONDS + delay < deadline )) || break
         sleep "$delay"
     done
-    if [[ "$source_code" == github_unavailable ]]; then
+    if [[ "$answer_code" == github_unavailable ]]; then
         fail "could not get the repository credential from GitHub" github_unavailable
     else
         fail "could not get the repository credential from the server"
@@ -244,8 +223,8 @@ get_source_credential() {
 # 자격 증명을 받은 뒤에 접근이 끊겨 git이 실패했을 수 있다. 한 번 더 요청해 접근이 끊긴 것이면 실패 사유를 바꾼다.
 check_source_access() {
     [[ -f "$work/credential" && -z "$run_timed_out" ]] || return 0
-    request_source_credential 30
-    [[ "$source_code" != access_lost ]] || fail "repository access lost" access_lost
+    request_token "$source_url" "$source_proof" 30
+    [[ "$answer_code" != access_lost ]] || fail "repository access lost" access_lost
 }
 
 # Git 설정과 작업 트리를 분리해 저장소의 필터·훅을 바깥에서 쓰지 않는다.
