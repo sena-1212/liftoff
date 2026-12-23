@@ -1,4 +1,4 @@
-// liftoff-buildlog은 외부 빌더 안에서 빌드 스크립트가 쓰는 로그 처리기다. 출력 원문과 비밀값은 표준 출력·오류에 쓰지 않는다.
+// liftoff-buildlog은 외부 빌더 안에서 빌드 스크립트를 내주고 로그를 다루는 처리기다. 출력 원문과 비밀값은 표준 출력·오류에 쓰지 않는다.
 // serve --socket S --url U [--registry HOST] [--registry-account ACCOUNT]
 //
 //	표준 입력의 로그 토큰으로 스풀의 줄을 보낸다. 준비되면 ready를 쓴다.
@@ -14,6 +14,10 @@
 // flush --socket S
 //
 //	남은 로그를 보내고 serve를 끝낸다. 다 가지 못했으면 그 까닭(logship의 Cut…)을 쓴다.
+//
+// script start|build|finish
+//
+//	그 단계에서 실행할 셸 스크립트를 쓴다.
 package main
 
 import (
@@ -27,6 +31,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/sena-1212/liftoff/internal/buildscript"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/logship"
 )
@@ -43,7 +48,18 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: liftoff-buildlog serve|run|secret|flush --socket S")
+		return errors.New("usage: liftoff-buildlog serve|run|secret|flush --socket S, or script start|build|finish")
+	}
+	if args[0] == "script" {
+		var script string
+		if len(args) == 2 {
+			script = buildscript.Script(args[1])
+		}
+		if script == "" {
+			return errors.New("usage: liftoff-buildlog script start|build|finish")
+		}
+		_, err := io.WriteString(os.Stdout, script)
+		return err
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	socket := flags.String("socket", "", "unix socket of the build's log server")

@@ -11,7 +11,12 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/sena-1212/liftoff/internal/buildscript"
 )
+
+// buildScript는 처리기를 받은 빌드의 build 단계가 실행하는 스크립트다. 로그를 끈 빌드의 단계만 보는 시험이 쓴다.
+var buildScript = identityAdapter + buildAdapter + buildscript.Script("build")
 
 func TestBuildScript(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")

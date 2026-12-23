@@ -107,7 +107,7 @@ func TestECRRepositoryNames(t *testing.T) {
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
 	newBuilder := func(registry string) (*Builder, error) {
-		return New(t.Context(), "ap-southeast-2", "liftoff", registry, DefaultBuildTimeout, slog.New(slog.DiscardHandler))
+		return New(t.Context(), "ap-southeast-2", "liftoff", registry, testHelperImage, DefaultBuildTimeout, slog.New(slog.DiscardHandler))
 	}
 	b, err := newBuilder(testRegistry.host + "/liftoff_apps/prod")
 	if err != nil {

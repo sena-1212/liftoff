@@ -243,12 +243,27 @@ func TestHTTPServerReadTimeouts(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
+const testHelperRepository = "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/liftoff-buildlog"
+
+// setTestHelper는 AWS 빌드에 필요한 처리기 이미지 설정을 넣는다.
+func setTestHelper(t *testing.T) {
+	t.Helper()
+	t.Setenv("LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY", testHelperRepository)
+	t.Setenv("LIFTOFF_BUILD_LOG_HELPER_DIGEST", "sha256:"+strings.Repeat("a", 64))
+}
+
 func TestAWSBuilderConfiguration(t *testing.T) {
 	const registry = "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/liftoff-apps"
 	for _, tc := range []struct {
 		name, setting, region, project, registry, timeout, wantErr string
+		// helper와 digest가 nil이면 바른 값이다.
+		helper, digest *string
 	}{
-		{name: "default", timeout: "ignored"},
+		{name: "default", timeout: "ignored", helper: ptr(""), digest: ptr("")},
+		{name: "missing helper repository", setting: "aws", region: "ap-southeast-2", project: "liftoff", registry: registry, timeout: "30m", helper: ptr(""), wantErr: "LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY"},
+		{name: "helper repository with a tag", setting: "aws", region: "ap-southeast-2", project: "liftoff", registry: registry, timeout: "30m", helper: ptr(testHelperRepository + ":latest"), wantErr: "LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY"},
+		{name: "missing helper digest", setting: "aws", region: "ap-southeast-2", project: "liftoff", registry: registry, timeout: "30m", digest: ptr(""), wantErr: "LIFTOFF_BUILD_LOG_HELPER_DIGEST"},
+		{name: "bad helper digest", setting: "aws", region: "ap-southeast-2", project: "liftoff", registry: registry, timeout: "30m", digest: ptr("sha256:abc"), wantErr: "LIFTOFF_BUILD_LOG_HELPER_DIGEST"},
 		{name: "unknown", setting: "other", wantErr: "LIFTOFF_BUILDER"},
 		{name: "missing region", setting: "aws", wantErr: "AWS_REGION"},
 		{name: "missing project", setting: "aws", region: "ap-southeast-2", wantErr: "LIFTOFF_AWS_BUILD_PROJECT"},
@@ -257,6 +272,13 @@ func TestAWSBuilderConfiguration(t *testing.T) {
 		{name: "valid without token yet", setting: "aws", region: "ap-southeast-2", project: "liftoff", registry: registry, timeout: "30m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			setTestHelper(t)
+			if tc.helper != nil {
+				t.Setenv("LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY", *tc.helper)
+			}
+			if tc.digest != nil {
+				t.Setenv("LIFTOFF_BUILD_LOG_HELPER_DIGEST", *tc.digest)
+			}
 			t.Setenv("LIFTOFF_BUILDER", tc.setting)
 			t.Setenv("AWS_REGION", tc.region)
 			t.Setenv("LIFTOFF_AWS_BUILD_PROJECT", tc.project)
@@ -283,6 +305,7 @@ func TestAWSBuilderConfiguration(t *testing.T) {
 
 // 7단위 기준 20: 공개 주소 없이 CodeBuild를 쓰면 비공개 저장소를 받지 못한다고 시작할 때 알린다.
 func TestAWSBuilderWarnsWithoutPublicURL(t *testing.T) {
+	setTestHelper(t)
 	t.Setenv("LIFTOFF_BUILDER", "aws")
 	t.Setenv("AWS_REGION", "ap-southeast-2")
 	t.Setenv("LIFTOFF_AWS_BUILD_PROJECT", "liftoff")

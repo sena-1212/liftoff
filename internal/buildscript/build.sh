@@ -1,25 +1,20 @@
-# build 단계 스크립트 중 클라우드와 무관한 부분이다. 어댑터(buildscript.Build) 뒤에 붙어 실행된다.
+# build 단계에서 처리기가 내주는 스크립트다. 요청에 실린 어댑터(buildscript.Build)와 같은 셸에서 실행된다.
 set -e
 set -o pipefail
 export LC_ALL=C
 unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF_FAILURE_CLASSIFIED LIFTOFF_LOG_HELPER_FAILURE
 
-# 로그 API 주소가 있으면 로그를 켠 빌드다. 처리기(cmd/liftoff-buildlog)를 받지 못했으면 로그 없이 빌드하고,
-# 가리기 전 출력은 남기지 않는다. 로그 설정은 자식 환경에서 뺀다.
-logs_wanted="${LIFTOFF_LOG_URL:+1}" helper="" log_socket="" log_stage=source run_code=""
-unset LIFTOFF_LOG_URL LIFTOFF_LOG_HELPER_IMAGE LIFTOFF_LOG_HELPER_SHA256
-# 저장소 자격 증명을 받는 주소. 없으면 인증 없이 받는다. 자식 환경에서 뺀다.
-source_url="${LIFTOFF_SOURCE_URL:-}" source_proof=""
-unset LIFTOFF_SOURCE_URL
-if [[ -n "$logs_wanted" ]] && log_dir=$(cat -- "${TMPDIR:-/tmp}/liftoff-build-log" 2>/dev/null) && [[ -x "$log_dir/helper" ]]; then
+# 로그 API 주소가 있으면 로그를 켠 빌드다. 처리기가 명령을 실행해 가리고 분류한다. 로그 설정은 자식 환경에서 뺀다.
+helper="" log_socket="" log_stage=source run_code=""
+if [[ -n "${LIFTOFF_LOG_URL:-}" ]]; then
+    log_dir=$(cat -- "${TMPDIR:-/tmp}/liftoff-build-log")
     helper=$log_dir/helper
     [[ ! -S "$log_dir/s" ]] || log_socket=$log_dir/s
 fi
-# 처리기 없이 빌드하는 까닭을 서버에 알린다. pre_build가 남긴 것이 없으면 not_prepared다.
-if [[ -n "$logs_wanted" && -z "$helper" ]]; then
-    LIFTOFF_LOG_HELPER_FAILURE=$(cat -- "${log_dir:-/nonexistent}/failure" 2>/dev/null) || LIFTOFF_LOG_HELPER_FAILURE=not_prepared
-    export LIFTOFF_LOG_HELPER_FAILURE
-fi
+unset LIFTOFF_LOG_URL LIFTOFF_LOG_HELPER_IMAGE
+# 저장소 자격 증명을 받는 주소. 없으면 인증 없이 받는다. 자식 환경에서 뺀다.
+source_url="${LIFTOFF_SOURCE_URL:-}" source_proof=""
+unset LIFTOFF_SOURCE_URL
 
 # 이 뒤의 명령은 로그를 넘기지 않는다. 소켓 이름을 바꾸면 전송 프로세스는 남은 조각을 끝 표시 없이 보낸다.
 stop_logs() {
@@ -127,9 +122,6 @@ run() {
     if [[ "$status" == 124 ]] || { [[ "$status" == 137 ]] && (( elapsed >= limit_us )); }; then
         run_timed_out=1
         fail "$what timed out after $duration" "$timeout_code"
-    elif [[ -n "$logs_wanted" ]]; then
-        # 가리지도 분류하지도 못하므로 출력 없이 Liftoff 쪽 문제로 본다(면제).
-        fail "$what failed"
     else
         fail "$what failed: $(failure_output)" "$failure_code"
     fi

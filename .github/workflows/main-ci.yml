@@ -87,9 +87,44 @@ jobs:
       security-events: write
       actions: read
 
+  # 외부 빌더(CodeBuild)가 받아 쓰는 빌드 스크립트와 로그 처리기 이미지다. 서버 이미지에 다이제스트를 넣어야 해서 먼저 만든다.
+  helper:
+    name: image (buildlog)
+    needs: changes
+    if: needs.changes.outputs.image != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: image
+        uses: ./.github/actions/image
+        with:
+          target: buildlog
+          oci: "true"
+      - if: ${{ !cancelled() && hashFiles('trivy-buildlog.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-buildlog.sarif
+          category: trivy-buildlog
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-buildlog
+          path: image-buildlog
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   image:
     name: image (${{ matrix.image }})
-    needs: changes
+    needs: [changes, helper]
     if: needs.changes.outputs.image != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -100,8 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # buildlog는 외부 빌더(CodeBuild)가 받아 쓰는 빌드 로그 처리기 이미지다.
-        image: [server, agent, buildlog]
+        image: [server, agent]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,31 +144,7 @@ jobs:
         uses: ./.github/actions/image
         with:
           target: ${{ matrix.image }}
-      # 서버는 처리기 이미지를 처리기 바이너리의 SHA-256 태그로 가리킨다. 처리기 이미지의 바이너리 해시와 서버 이미지에 든
-      # 해시를 남겨, 게시할 때 둘이 같은지 본다(두 job이 따로 빌드해도 같은 바이트가 나와야 한다).
-      - name: Read build log helper hash
-        if: matrix.image != 'agent'
-        env:
-          IMAGE: ${{ steps.image.outputs.image }}
-          TARGET: ${{ matrix.image }}
-        run: |
-          set -euo pipefail
-          id=$(docker create "$IMAGE")
-          trap 'docker rm "$id" >/dev/null' EXIT
-          if [ "$TARGET" = buildlog ]; then
-            docker cp "$id:/liftoff-buildlog" - | tar -xO | sha256sum | cut -d " " -f 1 >"buildlog-sha256-$TARGET.txt"
-          else
-            docker cp "$id:/usr/local/lib/liftoff/liftoff-buildlog.sha256" - | tar -xO >"buildlog-sha256-$TARGET.txt"
-          fi
-          grep -Eqx '[0-9a-f]{64}' "buildlog-sha256-$TARGET.txt"
-      - if: matrix.image != 'agent'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: buildlog-sha256-${{ matrix.image }}
-          path: buildlog-sha256-${{ matrix.image }}.txt
-          if-no-files-found: error
-          retention-days: 7
-          overwrite: true
+          build-args: ${{ matrix.image == 'server' && format('BUILD_LOG_HELPER_DIGEST={0}', needs.helper.outputs.digest) || '' }}
       # 취약점으로 검사가 실패해도 결과를 Code scanning에 올린다. 빌드가 실패해 SARIF가 없으면 건너뛴다.
       - if: ${{ !cancelled() && hashFiles(format('trivy-{0}.sarif', matrix.image)) != '' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -212,11 +222,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: image-buildlog
-      - if: matrix.image == 'server'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: buildlog-sha256-*
-          merge-multiple: true
+          path: image-buildlog
 
       # 비밀은 전체 문자열만 가려진다. 레지스트리 오류에는 프로젝트 ID만 따로 나올 수 있어 먼저 가린다.
       - name: Mask GCP project ID
@@ -265,15 +271,9 @@ jobs:
           REGISTRY_AUTH_FILE: ${{ runner.temp }}/registry-auth.json
         run: |
           set -euo pipefail
-          # 처리기 이미지의 태그는 바이너리의 SHA-256이다. 서버 이미지가 가리키는 값과 다르면 게시하지 않는다.
-          tag=$(cat buildlog-sha256-buildlog.txt)
-          if [ "$tag" != "$(cat buildlog-sha256-server.txt)" ]; then
-            echo "처리기 이미지의 바이너리 해시가 서버 이미지에 든 해시와 다르다." >&2
-            exit 1
-          fi
-          digest=$(.github/scripts/publish-image.sh image-buildlog.tar "$HELPER_REPOSITORY:$tag")
+          digest=$(.github/scripts/publish-helper.sh image-buildlog image-server.tar "$HELPER_REPOSITORY")
           {
-            echo "- 이미지: \`liftoff-buildlog\` (태그 \`$tag\`)"
+            echo "- 이미지: \`liftoff-buildlog\`"
             echo "- 다이제스트: \`$digest\`"
           } >>"$GITHUB_STEP_SUMMARY"
       - name: Publish
@@ -335,7 +335,7 @@ jobs:
 
   main-ci-ok:
     name: main-ci-ok
-    needs: [changes, checks, image, publish, publish-web]
+    needs: [changes, checks, helper, image, publish, publish-web]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
