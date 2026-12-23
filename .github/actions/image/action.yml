@@ -83,8 +83,10 @@ runs:
       if: inputs.oci != 'true'
       shell: bash
       env:
-        IMAGE: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
-      run: echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+        META: ${{ steps.meta.outputs.json }}
+      run: |
+        image=$(jq -er '.tags[0]' <<<"$META")
+        echo "image=$image" >> "$GITHUB_OUTPUT"
 
     # Trivy 액션은 2026-03 태그 덮어쓰기 사고가 있었으므로 커밋 SHA로만 고정한다.
     # SARIF 형식에서는 limit-severities-for-sarif가 없으면 severity가 무시된다.

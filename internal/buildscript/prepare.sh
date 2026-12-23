@@ -7,6 +7,8 @@
     deadline=$((SECONDS + 120))
     for delay in 2 4 8 16 ""; do
         limit=$((deadline - SECONDS))
+        # timeout은 0초를 제한 없음으로 본다.
+        (( limit > 0 )) || break
         (( limit <= 60 )) || limit=60
         # 로그인 정보를 포함한 임시 파일은 fetch 폴더에만 생긴다.
         rm -rf -- "$dir/fetch"
