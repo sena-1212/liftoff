@@ -41,7 +41,6 @@
   text-wrap: pretty;
 }
 
-/* 제목 아래의 설명. */
 .lead {
   margin-top: var(--spacing-5);
   color: var(--color-text-secondary);
@@ -49,7 +48,6 @@
   line-height: 28px;
 }
 
-/* 작은 제목 아래의 설명. */
 .text {
   margin-top: var(--spacing-2);
   color: var(--color-text-secondary);
@@ -130,7 +128,6 @@
   counter-reset: step;
 }
 
-/* 설명의 줄 수가 달라도 세 그림의 위쪽을 맞춘다. */
 .step {
   display: grid;
   grid-row: span 3;
@@ -320,7 +317,6 @@
     line-height: 26px;
   }
 
-  /* 좁으면 문장마다 줄을 바꾸지 않고 이어 쓴다. */
   .lead br {
     display: none;
   }

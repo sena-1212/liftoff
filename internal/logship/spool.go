@@ -11,16 +11,9 @@ import (
 	"strconv"
 )
 
-// 명령들의 가린 줄은 로그 폴더의 스풀에 덧붙여 쓰고, serve가 따라 읽어 보낸다(GitHub Actions runner가 출력을 디스크 페이지
-// 파일에 먼저 쓰고 따로 올리는 것, GitLab Runner의 trace 임시 파일, Fluent Bit의 파일 버퍼와 같다). serve가 멈추거나 죽어도
-// 명령은 기다리지 않고, 다시 돌면 줄을 잃지 않는다. 가리기 전 출력은 쓰지 않는다.
-//
-// 스풀은 빌드 전체에 이어지는 번호를 붙인 조각 파일들이다. run은 명령마다 상태 파일(folder.go)의 번호로 새 조각을 열고, 조각이
-// segmentBytes를 넘으면 다음 파일을 만들며, 파일이 spoolSegments개를 넘으면 가장 오래된 파일을 지운다(Fluent Bit
-// storage.total_limit_size처럼 오래된 것부터 버린다). serve는 다음 파일이 생긴 조각을 끝까지 읽고 지우며, 읽을 파일이
-// 지워졌으면 번호를 건너뛴다(Shipper의 4MiB 큐와 같은 규칙). 기록 하나는 JSON 메시지 한 줄이고 줄바꿈으로 끝난 것만 읽는다.
-// 명령마다 머리 줄 기록으로 시작해 끝 기록(done)으로 끝난다. 쓰다 죽어 끝 기록이 없으면 serve는 끝 표시를 보내지 않는다.
-// 앞 명령이 남긴 조각도 상한에 들어 한 빌드의 스풀은 명령 수와 관계없이 4MiB 남짓이다.
+// 스풀은 run이 가린 줄을 쓰고 serve가 따라 읽는 조각 파일들이다. serve가 멈춰도 명령은 기다리지 않는다.
+// 조각은 빌드 전체에 이어지는 번호를 쓰고, spoolSegments개를 넘으면 오래된 것부터 지운다.
+// 기록은 JSON 한 줄이다. 명령의 끝 기록(done)이 없으면 serve는 끝 표시를 보내지 않는다.
 const (
 	segmentBytes  = 256 << 10
 	spoolSegments = MaxQueued / segmentBytes
@@ -28,7 +21,7 @@ const (
 
 func segmentPath(dir string, n int) string { return filepath.Join(dir, fmt.Sprintf("%06d", n)) }
 
-// spoolWriter는 run이 기록을 덧붙이는 쪽이다. 쓰기에 실패하면 더 쓰지 않는다(끝 기록이 없어 serve가 끝 표시를 보내지 않는다).
+// spoolWriter는 run이 기록을 덧붙이는 쪽이다. 쓰기에 실패하면 더 쓰지 않는다.
 type spoolWriter struct {
 	dir    string
 	f      *os.File
@@ -38,7 +31,7 @@ type spoolWriter struct {
 	err    error
 }
 
-// newSpoolWriter는 next번 조각부터 쓰는 쪽을 만든다. 앞 명령이 남긴 조각(serve가 아직 읽지 않음)도 상한에 넣는다.
+// newSpoolWriter는 next번 조각부터 쓴다. 앞 명령이 남긴 조각도 상한에 넣는다.
 func newSpoolWriter(dir string, next int) (*spoolWriter, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -75,7 +68,7 @@ func (w *spoolWriter) add(m message) {
 	}
 }
 
-// rotate는 다음 조각 파일을 연다. 조각이 spoolSegments개를 넘으면 오래된 것부터 지운다(serve가 이미 지웠을 수 있다).
+// rotate는 다음 조각 파일을 열고, 상한을 넘은 오래된 조각을 지운다.
 func (w *spoolWriter) rotate() bool {
 	if w.f != nil {
 		err := w.f.Close()
@@ -124,8 +117,8 @@ type spoolReader struct {
 	part []byte // 아직 줄바꿈이 오지 않은 기록
 }
 
-// read는 지금까지 쓴 기록을 차례로 apply에 넘기고, 다 읽은 조각 파일을 지운다. 읽을 조각이 run에서 지워졌으면 apply에 Gap
-// 메시지를 넘기고 남은 가장 오래된 조각부터 읽는다.
+// read는 지금까지 쓴 기록을 apply에 넘기고 다 읽은 조각을 지운다.
+// 읽을 조각이 이미 지워졌으면 Gap을 넘기고 남은 가장 오래된 조각부터 읽는다.
 func (r *spoolReader) read(apply func(message)) error {
 	for {
 		_, err := os.Stat(segmentPath(r.dir, r.cur+1))

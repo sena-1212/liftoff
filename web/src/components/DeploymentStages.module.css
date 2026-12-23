@@ -38,7 +38,6 @@
   border-top: 1px solid var(--lift-edge);
 }
 
-/* 단계 머리 줄. 펼칠 수 있는 것과 없는 것의 이름을 같은 자리에 둔다. */
 .stage button[aria-expanded] {
   padding: var(--spacing-3) var(--spacing-4);
   font-size: var(--font-size-base);

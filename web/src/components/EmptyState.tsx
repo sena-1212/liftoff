@@ -6,7 +6,6 @@ interface EmptyStateProps {
   action?: ReactNode;
 }
 
-/** 목록이 들어올 자리에 목록 대신 보이는 안내. */
 export function EmptyState({ title, action }: EmptyStateProps) {
   return (
     <div className={css.empty}>

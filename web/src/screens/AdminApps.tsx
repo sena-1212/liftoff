@@ -29,16 +29,15 @@ const EMPTY: Record<AdminAppFilter, string> = {
 };
 const ORDER: AdminAppFilter[] = ['all', 'taken_down'];
 
-/** `/admin/apps`. 로그인하지 않았으면 `/login`으로, 관리자가 아니면 `/`로 보낸다. */
+/** `/admin/apps`. 관리자만 볼 수 있다. */
 export function AdminApps() {
   const me = useQuery(meQuery);
   const [params, setParams] = useSearchParams();
   const filter = ORDER.find((each) => each === params.get('filter')) ?? 'all';
 
   if (me.data === null) return <Navigate to="/login" replace />;
-  // 내 정보를 읽지 못했을 때의 안내도 `/`에 있다.
+  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
   if (me.data === undefined ? me.isError : !me.data.admin) return <Navigate to="/" replace />;
-  // 관리자인지 알기 전에는 관리 화면의 틀을 보이지 않는다.
   if (!me.data) return <Loading />;
   return (
     <AppFrame me={me.data} title="사용자 앱">
@@ -62,7 +61,7 @@ function AppList({ filter }: { filter: AdminAppFilter }) {
   const list = useQuery(adminAppsQuery(filter, page));
   const { total, panel, isStale, onPageChange } = usePager(page, list);
 
-  // 앱이 있는데 비어 있으면 마지막 페이지를 넘은 것이다. 빈 화면 대신 마지막 페이지로 간다.
+  // 마지막 페이지를 넘었으면 빈 화면 대신 마지막 페이지로 간다.
   const apps = list.data?.apps.length === 0 && list.data.total > 0 ? undefined : list.data?.apps;
 
   const retry = (
@@ -115,7 +114,7 @@ function AppList({ filter }: { filter: AdminAppFilter }) {
             <tbody>
               {apps ? (
                 apps.map((app) => (
-                  // 누른 버튼이 줄과 함께 사라질 수 있으므로 초점을 목록으로 옮긴다.
+                  // 누른 버튼이 줄과 함께 사라질 수 있어 초점을 목록으로 옮긴다.
                   <AppRow
                     key={app.id}
                     app={app}
@@ -146,7 +145,7 @@ function AppList({ filter }: { filter: AdminAppFilter }) {
 
 interface AppRowProps {
   app: AdminApp;
-  /** 목록을 다시 읽지 못해 이 줄이 지금도 맞는지 모르는 상태. */
+  /** 목록을 다시 읽지 못해 이 줄이 맞는지 모르는 상태. */
   isStale: boolean;
   onMoved: () => void;
 }
@@ -156,18 +155,18 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
   const [dialog, setDialog] = useState<'takedown' | 'restore' | null>(null);
   const [reason, setReason] = useState('');
   const [invalidReason, setInvalidReason] = useState(false);
-  // 처리했는데 목록을 다시 읽지 못했으면 이 줄은 이미 바뀌었을 수 있어 다시 누르지 못하게 한다.
+  // 처리한 뒤 목록을 읽지 못했으면 다시 누르지 못하게 한다.
   const [isHandled, setHandled] = useState(false);
   const takedownRef = useRef<HTMLDialogElement>(null);
   const restoreRef = useRef<HTMLDialogElement>(null);
-  // 확인창을 연 순간의 앱. 열린 동안 목록이 새로 읽혀도 이 값으로 요청한다.
+  // 확인창을 연 순간의 앱. 그사이 목록이 바뀌어도 이 값으로 요청한다.
   const opened = useRef(app);
   const open = (kind: 'takedown' | 'restore') => {
     opened.current = app;
     setDialog(kind);
   };
 
-  // 일시 중지하는 중이거나 일시 중지한 앱은 재개하고, 그 밖의 앱은 일시 중지한다. 일시 중지하는 중에 재개하거나 재개하는 중에 일시 중지해도 마지막 요청대로 끝난다.
+  // 일시 중지 중에 재개하거나 그 반대여도 서버가 마지막 요청대로 끝낸다.
   const isDown = app.state === 'taking_down' || app.state === 'down';
   const close = () => {
     setDialog(null);

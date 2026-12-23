@@ -18,94 +18,86 @@ import (
 )
 
 const (
-	// canceledStartWait는 취소되거나 실패한 배포가 허락받은 컨테이너 실행이 끝나기를 기다리는 한도다.
+	// 취소되거나 실패한 배포가 허락받은 컨테이너 실행이 끝나기를 기다리는 한도.
 	canceledStartWait = 30 * time.Second
-	// retryDelay는 아직 확정하거나 점검할 수 없었던 앱을 다시 손보기까지 쉬는 시간이다.
+	// 아직 확정하거나 점검할 수 없었던 앱을 다시 손보기까지 쉬는 시간.
 	retryDelay = 2 * time.Second
-	// checkCommandsKept는 점검과 확정이 만든 명령을 남겨 두는 시간이다.
+	// 점검과 확정이 만든 명령을 남겨 두는 시간.
 	checkCommandsKept = time.Hour
-	// maintenanceDeliverWithin은 확정·점검·정리가 보낸 명령을 에이전트가 가져가기를 기다리는 한도다. 에이전트가 자리가 없어
-	// 가져가지 않는 동안 그 차례들이 이 서버의 유지보수 자리를 모두 쥐어 다른 머신의 점검·복구까지 막지 않게 한다.
+	// 확정·점검·정리 명령을 에이전트가 가져가기를 기다리는 한도.
+	// 자리가 없는 머신 하나가 이 서버의 유지보수 자리를 모두 쥐지 않게 한다.
 	maintenanceDeliverWithin = 30 * time.Second
-	// postDeployPruneDeliverWithin은 배포 뒤 정리 명령의 전달 한도다. 방금 자리를 확인했으므로 그 안에 안 가져가면 포기한다.
-	// 덤인 정리 때문에 같은 앱의 다음 대기 배포가 maintenanceDeliverWithin만큼 밀리지 않게 한다.
+	// 배포 뒤 정리 명령의 전달 한도. 같은 앱의 다음 배포가 밀리지 않게 더 짧다.
 	postDeployPruneDeliverWithin = 3 * time.Second
-	// imagesPruneWithin은 레지스트리 정리 한 번의 한도다. 그동안 앱의 차례를 쥐고 있어 같은 앱의 다음 배포와 롤백이 기다린다.
+	// 레지스트리 정리 한 번의 한도. 그동안 같은 앱의 다음 배포와 롤백이 기다린다.
 	imagesPruneWithin = 30 * time.Second
-	// undeliveredRetry는 명령이 전달되지 않아 놓은 앱을 다시 손보기까지 쉬는 시간이다.
+	// 명령이 전달되지 않아 놓은 앱을 다시 손보기까지 쉬는 시간.
 	undeliveredRetry = 30 * time.Second
-	// openRestartRecheck는 결과가 오지 않은 restart의 확정 기한을 기다리는 동안 그 앱을 다시 보는 최대 간격이다.
-	// 에이전트의 확실한 결과가 늦게 와도 배포가 확정 기한까지 기다리지 않게 한다. 기한 전의 확인은 쿼리 하나다.
+	// 결과가 오지 않은 restart를 기한 전에 다시 보는 최대 간격. 늦게 온 결과를 배포가 오래 기다리지 않게 한다.
 	openRestartRecheck = 15 * time.Second
-	// undeliveredReason은 그때 대기 중인 기록에 보이는 대기 사유다.
+	// 대기 중인 기록에 보이는 대기 사유.
 	undeliveredReason = "the agent did not take a maintenance command in time; it may be at its command limit"
 
 	DefaultCheckInterval  = 30 * time.Second
 	DefaultGrace          = 2 * time.Minute
 	DefaultMaxDeployments = 16
 	DefaultMaxMaintenance = 16
-	// DefaultImageRetain은 서비스 중인 이미지 말고 롤백용으로 남기는 이전 이미지 수다(Kamal의 보관 관례).
+	// DefaultImageRetain은 롤백용으로 남기는 이전 이미지 수다(Kamal의 기본값).
 	DefaultImageRetain = 5
 )
 
-// Runner는 앱마다 작업 차례를 잡아 대기 중인 배포 기록을 실행하고, 중단된 작업의 결과를 확정하고,
-// 프록시가 기록대로인지 점검하고, 쓰지 않는 이미지를 정리한다. 앱이 다르면 동시에 하되, 이 서버 인스턴스에서
-// 동시에 하는 배포와 확정·점검·정리의 수는 각 상한을 넘지 않는다.
+// Runner는 앱마다 작업 차례를 잡아 배포, 중단된 작업의 확정, 프록시 점검, 이미지 정리를 한다.
+// 다른 앱은 동시에 하되, 서버 인스턴스마다 배포와 유지보수(확정·점검·정리)의 상한을 따로 둔다.
 type Runner struct {
 	Gate  Gate
 	Queue RunnerQueue
-	// RenewInterval은 앱 작업 차례의 임대 갱신 주기다. 0이면 큐 임대 시간의 1/3이다.
+	// 앱 작업 차례의 임대 갱신 주기. 0이면 임대 시간의 1/3이다.
 	RenewInterval time.Duration
-	// RestartRetry는 재시작을 보류한 이유와 함께 기록할 재시도 간격이다.
+	// 재시작을 보류한 이유와 함께 기록할 재시도 간격.
 	RestartRetry time.Duration
 	Log          *slog.Logger
-	// AppDomain은 전환과 재등록에 쓰는 앱 도메인이다. 비어 있으면 localhost를 쓴다.
+	// 전환과 재등록에 쓰는 앱 도메인. 비어 있으면 localhost다.
 	AppDomain string
-	// Interval은 손볼 것이 없을 때 다시 찾기까지 기다리는 시간이다.
+	// 할 일이 없을 때 다시 찾기까지 기다리는 시간.
 	Interval time.Duration
-	// CheckInterval은 할 일이 없는 앱의 프록시를 점검하는 주기다.
+	// 할 일이 없는 앱의 프록시를 점검하는 주기.
 	CheckInterval time.Duration
-	// Grace는 종료 신호를 받은 뒤 진행 중인 배포와 롤백이 끝나기를 기다리는 한도다.
-	// 넘기면 그 작업을 멈추고 확인 중으로 둔다.
+	// 종료 신호 뒤 진행 중인 배포와 롤백을 기다리는 한도. 넘기면 멈추고 확인 중으로 둔다.
 	Grace time.Duration
-	// MaxDeployments는 동시에 진행하는 자동 배포·최신 배포·롤백·다시 배포 수의 상한이다. 0 이하면 DefaultMaxDeployments다.
+	// 동시에 하는 배포와 롤백의 상한. 0 이하면 DefaultMaxDeployments다.
 	MaxDeployments int
-	// MaxMaintenance는 동시에 하는 확정·점검·정리 수의 상한이다. 0 이하면 DefaultMaxMaintenance다.
-	// 배포와 따로 세므로, 배포가 상한을 다 써도 다른 앱의 확정·점검·정리는 계속된다.
+	// 동시에 하는 확정·점검·정리의 상한. 0 이하면 DefaultMaxMaintenance다.
 	MaxMaintenance int
-	// ImageRetain은 서비스 중인 이미지 말고 롤백용으로 남기는 이전 이미지 수다. 0이면 서비스 중인 것만 남긴다.
+	// 롤백용으로 남기는 이전 이미지 수. 0이면 서비스 중인 것만 남긴다.
 	ImageRetain int
-	// RestartEnabled는 호환 버전의 서버와 에이전트를 배치한 뒤 자동 재시작 명령을 발행한다.
+	// 자동 재시작 명령을 보낼지. 서버와 에이전트가 모두 지원하는 버전일 때 켠다.
 	RestartEnabled bool
-	// Builder는 배포할 이미지를 만든다. nil이면 앱이 배치된 머신의 에이전트가 빌드한다.
+	// nil이면 앱이 배치된 머신의 에이전트가 빌드한다.
 	Builder deploy.Builder
-	// Images는 에이전트 정리 뒤에 함께 정리할 레지스트리다. nil이면 정리하지 않는다.
+	// 함께 정리할 레지스트리. nil이면 정리하지 않는다.
 	Images ImageStore
 
 	deploys     slots
 	maintenance slots
-	// 차례 후보를 찾는 동안 임시로 잡은 자리를 배포 뒤 정리에서 사용 중인 자리로 보지 않는다.
+	// 차례를 찾는 동안 임시로 잡은 자리를 배포 뒤 정리가 사용 중으로 보지 않게 한다.
 	claimMu sync.Mutex
-	// deliverWithin은 확정·점검·정리 명령의 전달 한도다. 0이면 maintenanceDeliverWithin이다(시험이 줄인다).
-	deliverWithin time.Duration
-	// restartRecheck는 확정 기한 전의 restart를 다시 보는 최대 간격이다. 0이면 openRestartRecheck다(시험이 줄인다).
-	restartRecheck time.Duration
-	// pruneImagesWithin은 레지스트리 정리의 한도다. 0이면 imagesPruneWithin이다(시험이 줄인다).
+	// 아래 세 값은 시험이 줄인다. 0이면 위 상수를 쓴다.
+	deliverWithin     time.Duration
+	restartRecheck    time.Duration
 	pruneImagesWithin time.Duration
-	// turnStarted는 잡은 차례를 처리하기 시작할 때 부르고, 돌려준 함수는 그 차례의 처리가 끝난 뒤(차례를 놓은 뒤)에 부른다.
-	// 운영에서는 nil이다. 차례를 놓는 때는 밖에서 볼 수 없어 시험이 이것으로 맞춘다.
+	// 시험이 차례의 처리를 기다릴 때 쓴다. 돌려준 함수는 차례를 놓은 뒤에 부른다. 운영에서는 nil이다.
 	turnStarted func(queue.Turn) (done func())
 }
 
 // ImageStore는 앱 이미지를 보관하는 레지스트리다.
 type ImageStore interface {
 	RemoveRepository(context.Context, int64, string) error
-	// Prune은 그 앱의 쓰지 않는 이미지를 지우고 지운 것을 돌려준다. keep은 지우지 않는다. retired는 롤백할 수 없게 정한
-	// 이미지 전부라, 이미 지웠거나 레지스트리에 올린 적이 없는 이미지도 들어 있다.
+	// Prune은 앱의 쓰지 않는 이미지를 지우고 지운 것을 돌려준다. keep은 지우지 않는다.
+	// retired에는 이미 지웠거나 레지스트리에 올린 적이 없는 이미지도 있다.
 	Prune(ctx context.Context, appID int64, appName string, keep, retired []string) (removed []string, err error)
 }
 
-// slots는 한 종류의 일에 쓰는 자리다. 서버 인스턴스 안에서만 센다(전체 머신의 상한은 에이전트가 지킨다).
+// slots는 한 종류의 일에 쓰는 이 서버 인스턴스의 자리다.
 type slots chan struct{}
 
 func newSlots(n int) slots { return make(slots, n) }
@@ -120,7 +112,7 @@ func (s slots) tryAcquire() bool {
 	}
 }
 
-// release는 차지한 자리 하나를 돌려준다. 차지하지 않은 자리를 돌려주는 것은 프로그램 오류다.
+// release는 차지한 자리 하나를 돌려준다. 차지하지 않았으면 panic이다.
 func (s slots) release() {
 	select {
 	case <-s:
@@ -129,9 +121,8 @@ func (s slots) release() {
 	}
 }
 
-// claim은 남은 자리 안에서 작업 차례 하나를 잡는다. 잡으면 그 목적의 자리 하나를 차지한 채로 돌려준다
-// (배포는 배포 자리, 확정·점검·정리는 유지보수 자리). 자리를 먼저 차지한 뒤 잡으므로, 그 사이에 다른 차례가
-// 자리를 가져가 상한을 넘는 일이 없다. 잡지 못하면 차지한 자리를 모두 돌려주고 nil이다.
+// claim은 자리를 먼저 차지한 뒤 작업 차례 하나를 잡는다. 잡으면 그 목적의 자리를 쥔 채 돌려준다.
+// 잡지 못하면 자리를 모두 돌려주고 nil이다.
 func (r *Runner) claim(ctx context.Context) *queue.Turn {
 	r.claimMu.Lock()
 	defer r.claimMu.Unlock()
@@ -184,7 +175,7 @@ func (r *Runner) housekeeping(ctx context.Context) {
 	}
 }
 
-// keepLease는 job의 작업 차례 임대를 주기적으로 갱신한다. 임대를 잃으면 cancel을 불러 하던 일을 멈춘다.
+// keepLease는 작업 차례의 임대를 주기적으로 갱신한다. 임대를 잃으면 cancel로 하던 일을 멈춘다.
 func (r *Runner) keepLease(ctx context.Context, job queue.Job, cancel context.CancelFunc) {
 	ticker := time.NewTicker(r.RenewInterval)
 	defer ticker.Stop()
@@ -201,15 +192,14 @@ func (r *Runner) keepLease(ctx context.Context, job queue.Job, cancel context.Ca
 			return
 		}
 		if err != nil && ctx.Err() == nil {
-			// DB에 닿지 못했다. 다음 주기에 다시 해 보고, 그 사이 임대가 만료되면 Renew가 ErrLost를 준다.
+			// DB에 닿지 못했다. 다음 주기에 다시 하고, 그사이 만료되면 Renew가 ErrLost를 준다.
 			r.Log.Error("lease renewal failed", "app", job.AppName, "error", err)
 		}
 	}
 }
 
-// Run은 ctx가 끝날 때까지(종료 신호) 돈다. 그 뒤에는 새 작업을 가져가지 않고, 진행 중인 배포와 롤백이
-// 끝나기를 Grace까지 기다린다. 확정과 점검은 기다리지 않고 멈춘다. 한도를 넘긴 작업은 멈추고 확인 중으로 둔다.
-// 갱신 주기가 임대 시간보다 짧지 않으면 작업을 받기 전에 오류를 돌려준다.
+// Run은 ctx가 끝날 때까지(종료 신호) 돈다. 그 뒤에는 진행 중인 배포와 롤백만 Grace까지 기다린다.
+// 갱신 주기가 임대 시간보다 짧지 않으면 바로 오류다.
 func (r *Runner) Run(ctx context.Context) error {
 	lease := r.Queue.LeaseDuration()
 	if r.RenewInterval == 0 {
@@ -219,7 +209,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return fmt.Errorf("renew interval %s must be positive and shorter than lease %s", r.RenewInterval, lease)
 	}
 
-	// 첫 차례를 잡기 전에 실제 빌더에 맞춰 머신의 빌드 자리 예약 여부를 정한다.
+	// 첫 차례를 잡기 전에 머신의 빌드 자리를 예약할지 정한다.
 	r.Queue.SetExternalBuilds(r.Builder != nil)
 	interval := r.Interval
 	if interval <= 0 {
@@ -251,7 +241,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	r.deploys = newSlots(r.MaxDeployments)
 	r.maintenance = newSlots(r.MaxMaintenance)
-	// work는 종료 신호 뒤에도 한도까지 이어 가는 배포와 롤백의 ctx다.
+	// 종료 신호 뒤에도 한도까지 이어 가는 배포와 롤백의 ctx.
 	work, stopWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopWork()
 
@@ -289,8 +279,8 @@ func (r *Runner) Run(ctx context.Context) error {
 	return nil
 }
 
-// handle은 잡은 차례로 할 일을 한다. stop은 종료 신호, work는 배포와 롤백이 쓰는 ctx다.
-// claim이 차지한 그 목적의 자리는 끝날 때 돌려준다.
+// handle은 잡은 차례로 할 일을 하고, claim이 차지한 자리를 끝날 때 돌려준다.
+// stop은 종료 신호, work는 배포와 롤백이 쓰는 ctx다.
 func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	if r.turnStarted != nil {
 		defer r.turnStarted(turn)()
@@ -306,7 +296,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		}
 	}()
 	log := r.Log.With("app", turn.AppName, "generation", turn.Generation)
-	// 임대를 잃으면 하던 일을 멈춘다. 그 뒤로는 세대가 달라 이 실행이 명령을 만들거나 기록을 바꿀 수 없다.
+	// 임대를 잃으면 멈춘다. 그 뒤로는 세대가 달라 명령을 만들거나 기록을 바꿀 수 없다.
 	leased, cancel := context.WithCancel(work)
 	defer cancel()
 	go r.keepLease(leased, turn.Job(), cancel)
@@ -317,8 +307,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 
 	exec := For(r.Queue, turn.Job())
 	if turn.Purpose != queue.PurposeWork {
-		// 확정·점검·정리의 명령은 에이전트가 한도 안에 가져가지 않으면 무효로 하고 차례를 놓는다(releaseUndelivered).
-		// 배포는 에이전트의 자리를 기다리는 것이 정상이므로 한도를 두지 않는다.
+		// 배포는 에이전트의 자리를 기다리는 것이 정상이라 한도를 두지 않는다.
 		exec.deliverWithin = r.deliverWithin
 	}
 	if turn.Purpose == queue.PurposeSettle {
@@ -327,10 +316,9 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		case exec.Undelivered():
 			r.releaseUndelivered(quick, log, turn)
 		case settled:
-			// 확정했으면 바로 점검해 남은 컨테이너를 정리한다. 이전 대상이 드레인 중일 수 있으면 그 시간만큼 미룬다.
+			// 바로 점검해 남은 컨테이너를 정리한다. 이전 대상이 드레인 중일 수 있으면 그만큼 미룬다.
 			r.release(log, turn, after, 0, "")
 		default:
-			// 기한이 정해진 것(restart)을 기다리면 그때 다시 손본다.
 			r.release(log, turn, -1, cmp.Or(after, retryDelay), "waiting for an interrupted operation to be confirmed")
 		}
 		return
@@ -353,27 +341,24 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		}
 	}
 
-	// 대기 중인 기록을 실행하기 전에, 그리고 할 일이 없는 앱은 주기적으로, 프록시가 기록대로인지 본다.
 	state := r.checkProxy(quick, log, turn, exec)
 	switch {
 	case exec.Undelivered():
 		r.releaseUndelivered(quick, log, turn)
 		return
 	case state == proxyUnsettled:
-		// 재등록이나 재시작이 끝났는지 모른다. 확정 절차가 확인할 때까지 이 앱의 다음 작업과 정리를 시작하지 않는다.
+		// 재등록이나 재시작이 끝났는지 모른다. 확정할 때까지 이 앱의 다음 작업을 시작하지 않는다.
 		r.release(log, turn, -1, retryDelay, "waiting for an interrupted operation to be confirmed")
 		return
 	case state == proxyUnread && turn.Purpose == queue.PurposeWork:
-		// 프록시에 대상이 없는지 알 수 없다. 복구가 대기 중인 작업보다 먼저이므로(요구 17) 읽힐 때까지 시작하지 않는다.
+		// 프록시의 복구가 대기 중인 작업보다 먼저이므로 읽힐 때까지 시작하지 않는다.
 		r.release(log, turn, -1, retryDelay, "the proxy could not be read")
 		return
 	case state == proxyUnread:
 		r.release(log, turn, r.CheckInterval, 0, "")
 		return
 	}
-	// 점검 차례에도 그 사이 접수된 기록이 있으면 시작한다. 다만 배포 자리를 얻었을 때만이다. 못 얻으면 시작하지 않고
-	// 점검만 마쳐 다음 점검 기한으로 놓으므로, 같은 앱을 곧바로 다시 잡지 않고 대기 중인 기록은 다른 서버나
-	// 자리가 난 이 서버가 work로 잡는다.
+	// 점검하는 사이 접수된 기록도 배포 자리를 얻으면 시작한다. 못 얻으면 점검만 마치고 놓는다.
 	if stop.Err() == nil && !holdsDeploy {
 		holdsDeploy = r.deploys.tryAcquire()
 	}
@@ -386,15 +371,14 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		case errors.Is(err, queue.ErrLost):
 			return
 		case err != nil:
-			// 시작이 DB에 반영됐는지 알 수 없다(커밋은 됐는데 응답만 잃었을 수 있다). 차례를 놓으면 진행 중으로
-			// 바뀐 기록이 담당 없이 남아 다시 잡히지 않으므로, 놓지 않고 임대가 만료되게 둔다. 넘겨받는 쪽이
-			// 진행 중인 기록을 확인 중으로 바꿔 확정하고, 기록이 그대로 대기 중이면 다시 시작한다.
+			// 시작이 DB에 반영됐는지 모른다. 차례를 놓으면 진행 중인 기록이 담당 없이 남을 수 있어,
+			// 놓지 않고 임대가 만료되게 둔다. 넘겨받은 쪽이 확정한다.
 			if quick.Err() == nil {
 				log.Error("could not start the next deployment; leaving the turn to expire", "error", err)
 			}
 			return
 		case job != nil:
-			// 이제 배포다. 점검 차례로 차지한 유지보수 자리는 돌려준다.
+			// 배포를 시작하므로 점검용 유지보수 자리는 돌려준다.
 			if holdsMaintenance {
 				r.maintenance.release()
 				holdsMaintenance = false
@@ -404,7 +388,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 			}
 			r.deploys.release()
 			holdsDeploy = false
-			// 방금 끝난 기록은 마지막 정리보다 새롭다. 대기가 이어져도 정리할 수 있게 차례를 놓기 전에 한다.
+			// 대기가 이어져도 정리할 수 있게 차례를 놓기 전에 한다.
 			if quick.Err() == nil && r.tryMaintenance() {
 				holdsMaintenance = true
 				available, err := r.Queue.HasFreeCommands(quick, turn.MachineID)
@@ -439,7 +423,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	if state == proxyOK {
 		r.sweep(quick, log, turn, exec)
 	}
-	// 이미지 정리는 컨테이너 정리 후보가 없거나 드레인 유예 중이어도 한다. 에이전트는 컨테이너가 쓰는 이미지를 지우지 않는다.
+	// 에이전트는 컨테이너가 쓰는 이미지를 지우지 않으므로 드레인 유예 중이어도 정리한다.
 	if turn.PruneDue && !exec.Undelivered() {
 		r.prune(quick, log, turn, exec)
 	}
@@ -451,23 +435,21 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	r.release(log, turn, r.CheckInterval, 0, "")
 }
 
-// pruneCheckCommands는 점검과 확정이 만든 끝난 명령 가운데 오래된 것을 지운다.
+// pruneCheckCommands는 점검과 확정이 만든 오래된 명령을 지운다.
 func (r *Runner) pruneCheckCommands(ctx context.Context, log *slog.Logger, turn queue.Turn) {
 	if err := r.Queue.PruneCheckCommands(ctx, turn, checkCommandsKept); err != nil && ctx.Err() == nil {
 		log.Warn("could not prune old check commands", "error", err)
 	}
 }
 
-// releaseUndelivered는 확정·점검·정리 명령을 에이전트가 한도 안에 가져가지 않아 무효로 한 뒤 차례를 놓는다.
-// 점검 기한은 그대로 두고 undeliveredRetry 뒤에 다시 손본다. 이미 가져간 명령은 보고 침묵 규칙(ErrAgentLost)을 따른다.
-// 이 경로가 되풀이돼도 무효로 한 명령이 쌓이지 않게 오래된 것을 지운다.
+// releaseUndelivered는 에이전트가 명령을 가져가지 않아 무효로 한 뒤 차례를 놓는다. undeliveredRetry 뒤에 다시 손본다.
 func (r *Runner) releaseUndelivered(ctx context.Context, log *slog.Logger, turn queue.Turn) {
 	log.Warn("the agent did not take a maintenance command in time; trying again later", "after", undeliveredRetry)
 	r.pruneCheckCommands(ctx, log, turn)
 	r.release(log, turn, -1, undeliveredRetry, undeliveredReason)
 }
 
-// release는 작업 차례를 놓는다. waitReason은 대기 중인 작업을 시작하지 못한 까닭이고, 이력의 대기 사유로 보인다.
+// release는 작업 차례를 놓는다. waitReason은 이력에 대기 사유로 보인다.
 func (r *Runner) release(log *slog.Logger, turn queue.Turn, nextCheck, retryAfter time.Duration, waitReason string) {
 	// 종료 중이거나 차례의 ctx가 끝났어도 놓는다.
 	if err := r.Queue.ReleaseTurn(context.Background(), turn, nextCheck, retryAfter, waitReason); err != nil {
@@ -475,7 +457,7 @@ func (r *Runner) release(log *slog.Logger, turn queue.Turn, nextCheck, retryAfte
 	}
 }
 
-// run은 배포 기록 한 건을 실행한다. 결과가 정해졌으면 true를 돌려준다.
+// run은 배포 기록 하나를 실행한다. 결과가 정해졌으면 true다.
 func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 	log := r.Log.With("deployment", job.DeploymentID, "app", job.AppName, "generation", job.Generation)
 	log.Info("deployment started", "commit", job.CommitSHA, "kind", job.Kind)
@@ -492,7 +474,7 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 		return true
 	}
 
-	// 결과를 알 수 없다. 다시 실행하지 않고 확인 중으로 둔다. 확정은 차례를 다시 잡은 서버가 한다.
+	// 결과를 모르면 다시 실행하지 않고 확인 중으로 둔다. 확정은 차례를 다시 잡은 서버가 한다.
 	reason := "outcome unknown at stage " + string(res.Stage)
 	if res.Err != nil {
 		reason += ": " + res.Err.Error()
@@ -501,7 +483,7 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 	err := r.Queue.MarkVerifying(context.WithoutCancel(ctx), job, reason)
 	switch {
 	case errors.Is(err, queue.ErrLost):
-		// 롤백이 이 배포를 취소했거나 다른 서버가 넘겨받았다. 기록은 그쪽이 이미 바꿨다.
+		// 롤백이 취소했거나 다른 서버가 넘겨받았다. 기록은 그쪽이 이미 바꿨다.
 		log.Info("this run no longer owns the deployment; nothing recorded")
 	case err != nil:
 		log.Error("could not mark deployment as verifying", "error", err)
@@ -511,8 +493,7 @@ func (r *Runner) run(ctx context.Context, job queue.Job) bool {
 	return false
 }
 
-// waitStartSettled는 그 기록이 허락받은 컨테이너 실행이 끝나기를 잠깐 기다린다.
-// 그 전에 컨테이너를 지우면 뒤늦게 만들어진 컨테이너가 남는다.
+// waitStartSettled는 허락받은 컨테이너 실행이 끝나기를 잠깐 기다린다. 먼저 지우면 뒤늦게 만들어진 컨테이너가 남는다.
 func (r *Runner) waitStartSettled(ctx context.Context, deploymentID int64) {
 	deadline := time.Now().Add(canceledStartWait)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
@@ -530,8 +511,7 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	}
 }
 
-// removeCanceled는 job(롤백)이 접수될 때 취소한 배포의 컨테이너를 지운다.
-// 여기서 지우지 못한 컨테이너는 주기 점검이 정리한다.
+// removeCanceled는 롤백이 취소한 배포의 컨테이너를 지운다. 지우지 못한 것은 주기 점검이 정리한다.
 func (r *Runner) removeCanceled(ctx context.Context, log *slog.Logger, job queue.Job, exec *Executor) {
 	canceled, err := r.Queue.CanceledBy(ctx, job)
 	if err != nil {
@@ -548,28 +528,25 @@ func (r *Runner) removeCanceled(ctx context.Context, log *slog.Logger, job queue
 	}
 }
 
-// proxyState는 프록시 점검의 결과다.
 type proxyState int
 
 const (
-	proxyOK         proxyState = iota // 프록시의 대상이 기록과 같다(또는 서비스 중인 버전이 아직 없다)
-	proxyMismatch                     // 대상이 기록과 다르다. 바꾸지 않고 표시만 한다
-	proxyUnread                       // 조회하지 못했다. 아무것도 바꾸지 않았다
+	proxyOK         proxyState = iota // 프록시의 대상이 기록과 같거나 서비스 중인 버전이 아직 없다
+	proxyMismatch                     // 대상이 기록과 다르다
+	proxyUnread                       // 조회하지 못했다
 	proxyUnrepaired                   // 대상이 없는데 다시 등록하지 못했다
-	proxyUnsettled                    // 재등록 호출이나 재시작이 끝났는지 모른다
+	proxyUnsettled                    // 재등록이나 재시작이 끝났는지 모른다
 )
 
-// checkProxy는 프록시에 그 앱의 대상이 기록상 서비스 중인 컨테이너인지 본다(요구 17·18).
-// 대상이 없으면 기록된 버전으로 다시 등록하고, 다르면 바꾸지 않고 불일치만 적는다. 조회에 실패하면 아무것도 바꾸지 않는다.
+// checkProxy는 프록시의 대상이 기록상 서비스 중인 컨테이너인지 본다.
+// 대상이 없으면 다시 등록하고, 다르면 바꾸지 않고 불일치만 적는다. 조회에 실패하면 아무것도 바꾸지 않는다.
 func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) proxyState {
 	serving := turn.ServingContainers
 	if len(serving) == 0 {
 		return proxyOK
 	}
-	// 조회하면서 프록시가 서비스 중인 컨테이너의 앱 네트워크에 닿게 한다. 프록시가 다시 만들어져 연결을 잃었어도
-	// 대상 등록이 남아 있으면 이것으로, 등록까지 사라졌으면 아래 재등록으로 새 배포 없이 복구된다.
-	// 컨테이너 상태는 읽혔으면 언제나 적는다. 다시 시작은 프록시가 그 컨테이너로 보낼 때만
-	// 한다. 대상이 없거나 다르거나 모르면 그 컨테이너가 서비스 중이라는 근거가 없다(되살리면 큐 소비자 같은 일이 다시 돈다).
+	// 조회하면서 프록시를 앱 네트워크에 다시 붙인다. 컨테이너 상태는 읽혔으면 적는다.
+	// 재시작은 프록시가 그 컨테이너로 보낼 때만 한다. 아니면 서비스 중이라는 근거가 없다.
 	obs, err := exec.CheckTarget(ctx, serving[0])
 	if err != nil || !obs.TargetKnown {
 		if err == nil {
@@ -623,7 +600,7 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 			record(false)
 			return proxyOK
 		case judgement.Verdict == deploy.SwitchUndetermined:
-			// 등록 호출이 끝났는지 모른다. 늦게 끝나면 그 사이에 한 배포의 대상을 덮어쓰므로 대기 작업을 시작하지 않는다.
+			// 등록이 늦게 끝나면 그 사이에 한 배포의 대상을 덮어쓰므로 대기 작업을 시작하지 않는다.
 			log.Warn("registration is not determined yet", "reason", judgement.Reason)
 			return proxyUnsettled
 		default:
@@ -639,8 +616,8 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 	}
 }
 
-// checkContainers는 서비스 중인 컨테이너마다 checkContainer를 한다. first는 대상과 함께 읽은 첫 컨테이너의 상태이고,
-// 나머지는 하나씩 조회한다. 다시 시작했는데 끝났는지 모르는 것이 생기면 거기서 멈추고 true를 돌려준다.
+// checkContainers는 서비스 중인 컨테이너마다 checkContainer를 한다. first는 이미 읽은 첫 컨테이너의 상태다.
+// 다시 시작이 끝났는지 모르는 것이 생기면 멈추고 true를 돌려준다.
 func (r *Runner) checkContainers(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, first *protocol.ContainerStatus, restartable bool) (restartOpen bool) {
 	for i, container := range turn.ServingContainers {
 		seen := first
@@ -661,10 +638,8 @@ func (r *Runner) checkContainers(ctx context.Context, log *slog.Logger, turn que
 	return false
 }
 
-// checkContainer는 주기 점검이 읽은 서비스 중인 컨테이너의 상태를 그대로 적고, 멈춰 있고 restartable이면 다시 시작한다.
-// 일시 정지(끝났는지 모르는 전환을 막으려고 abort가 건 것일 수 있다)와 Docker가 다시 시작하는 중인 것은 그대로 둔다.
-// 없거나 지울 수만 있는 컨테이너는 새로 만들지 않고 경고만 남긴다. 상태를 알리지 않은 옛 에이전트면 아무것도 하지 않는다.
-// 다시 시작했는데 끝났는지 모르면 true를 돌려준다.
+// checkContainer는 읽은 상태를 적고, 멈춰 있고 restartable이면 다시 시작한다. 끝났는지 모르면 true다.
+// 일시 정지는 abort가 건 것일 수 있어 두고, 없어진 컨테이너는 새로 만들지 않고 경고만 남긴다.
 func (r *Runner) checkContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, container string, seen *protocol.ContainerStatus, restartable bool) (restartOpen bool) {
 	if seen == nil || seen.State == "" {
 		return false
@@ -699,10 +674,8 @@ func (r *Runner) recordContainer(ctx context.Context, log *slog.Logger, turn que
 	}
 }
 
-// restartContainer는 멈춘 서비스 중인 컨테이너를 다시 시작한다. 마지막 재시작 허락에서 간격이 지나지 않았으면
-// 명령을 만들지 않는다(간격은 허락이 다시 확인한다). 명령이 상태를 새로 읽었으면 그 상태를 적고, 읽지 못했으면
-// 점검이 읽은 멈춤 상태를 그대로 둔다. 확실한 실패가 아닌 오류면 허락받고 결과가 없는 restart가 남았는지 DB로 보고,
-// 남았으면(읽지 못해도) 시작이 계속될 수 있으므로 true를 돌려준다.
+// restartContainer는 멈춘 컨테이너를 다시 시작한다. 마지막 재시작에서 간격이 지나지 않았으면 하지 않는다.
+// 시작이 계속될 수 있으면(결과가 없는 restart가 남았거나 확인하지 못하면) true다.
 func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, container string) (open bool) {
 	due, err := r.Queue.RestartDue(ctx, turn)
 	if err != nil {
@@ -725,7 +698,7 @@ func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn qu
 		if errors.As(err, &failure) {
 			return false
 		}
-		// 무효가 됐거나, 허락 전에 에이전트를 잃었거나, 명령을 만들지 못했으면 아무것도 시작되지 않았다.
+		// 허락받지 못했거나 명령을 만들지 못했으면 아무것도 시작되지 않았다.
 		open, err := r.Queue.RestartOpen(ctx, turn)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -746,9 +719,7 @@ func (r *Runner) restartContainer(ctx context.Context, log *slog.Logger, turn qu
 	return false
 }
 
-// sweep은 끝난 것이 기록으로 확인된 그 앱의 남은 컨테이너를 지운다(실패하거나 취소된 작업, 밀려난 버전, 중단된 정리가 남긴 것).
-// 에이전트가 지웠다고 답한 컨테이너와, 컨테이너 실행 결과가 확실한데 이미 없다고 답한 컨테이너의 기록에는 표시해
-// 다음부터 보내지 않는다.
+// sweep은 끝난 것이 기록으로 확인된 남은 컨테이너를 지우고, 지웠거나 이미 없는 것은 다음부터 보내지 않게 표시한다.
 func (r *Runner) sweep(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) {
 	plan, err := r.Queue.SweepPlan(ctx, turn)
 	if errors.Is(err, queue.ErrSweepLater) {
@@ -778,9 +749,8 @@ func (r *Runner) sweep(ctx context.Context, log *slog.Logger, turn queue.Turn, e
 	}
 }
 
-// prune은 그 앱의 이미지 가운데 남길 것을 정하고(롤백할 수 없게 될 이미지를 함께 적는다) 나머지를 에이전트에게 지우게 한 뒤
-// 레지스트리에서도 지운다. 둘 가운데 하나가 실패하거나 에이전트가 모르는 명령이어도 정리한 것으로 적어 정리 주기 뒤에 다시 한다.
-// 지우지 못한 이미지는 다음 정리 때 다시 해 본다. 종료 신호나 차례를 잃어 멈추면 적지 않는다.
+// prune은 남길 이미지를 정하고 나머지를 에이전트와 레지스트리에서 지운다.
+// 실패해도 정리한 것으로 적어 다음 주기에 다시 한다. 종료 신호나 차례를 잃어 멈추면 적지 않는다.
 func (r *Runner) prune(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) {
 	keep, retired, err := r.Queue.PrunePlan(ctx, turn, r.ImageRetain)
 	if err != nil {
@@ -790,7 +760,7 @@ func (r *Runner) prune(ctx context.Context, log *slog.Logger, turn queue.Turn, e
 		return
 	}
 	res, err := exec.Prune(ctx, keep)
-	// 에이전트가 명령을 가져가지 않았으면 아무것도 하지 않았으므로 정리한 것으로 적지 않는다(차례를 놓고 곧 다시 한다).
+	// 에이전트가 명령을 가져가지 않았으면 정리한 것으로 적지 않고 곧 다시 한다.
 	if ctx.Err() != nil || errors.Is(err, queue.ErrLost) || errors.Is(err, queue.ErrNotDelivered) {
 		return
 	}
@@ -808,10 +778,10 @@ func (r *Runner) prune(ctx context.Context, log *slog.Logger, turn queue.Turn, e
 	}
 }
 
-// pruneImages는 레지스트리에서 그 앱의 쓰지 않는 이미지를 지운다. 실패는 로그로만 남긴다.
+// pruneImages는 레지스트리에서 앱의 쓰지 않는 이미지를 지운다. 실패는 로그로만 남긴다.
 // 차례를 잃었거나 종료 신호로 멈췄으면 false다.
 func (r *Runner) pruneImages(ctx context.Context, log *slog.Logger, turn queue.Turn, keep, retired []string) bool {
-	// 에이전트 명령과 달리 레지스트리는 차례를 확인하지 않는다. 차례를 잃은 뒤의 keep은 낡았을 수 있으므로 부르기 전에 확인한다.
+	// 레지스트리는 차례를 확인하지 않는다. 낡은 keep으로 지우지 않게 부르기 전에 확인한다.
 	if err := r.Queue.Renew(ctx, turn.Job()); err != nil {
 		if ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
 			log.Warn("could not confirm the app turn before the registry prune", "error", err)
@@ -833,10 +803,8 @@ func (r *Runner) pruneImages(ctx context.Context, log *slog.Logger, turn queue.T
 	return true
 }
 
-// settle은 중단된 작업의 결과를 확정한다(요구 15). 다시 실행하지 않고, 에이전트가 조회한 프록시의 상태로
-// 이미 보낸 프록시 호출이 끝났거나 더는 효력을 낼 수 없음을 확인한 뒤, 전환됐으면 성공으로 아니면 실패로 기록한다.
-// 아직 정할 수 없으면 false를 돌려준다. 그때는 앞서 확정한 restart와 프록시 호출 말고는 아무것도 바꾸지 않았다.
-// after는 확정했으면 다음 점검(남은 컨테이너 정리)을 미룰 시간이고, 못 했으면 다시 손보기까지 기다릴 시간이다(0이면 정하지 않음).
+// settle은 중단된 작업을 다시 실행하지 않고, 프록시를 조회해 결과를 성공이나 실패로 확정한다. 정할 수 없으면 false다.
+// after는 확정했으면 다음 점검을, 못 했으면 다시 손보기를 미룰 시간이다. 0이면 정하지 않는다.
 func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) (settled bool, after time.Duration) {
 	pending, err := r.Queue.Unsettled(ctx, turn)
 	if err != nil {
@@ -846,8 +814,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 		return false, 0
 	}
 
-	// 0. 결과가 오지 않은 restart를 확정한다. 기한 전에는 Docker가 늦게 시작할 수 있으므로 그 앱에서 아무것도 하지 않고
-	// 다시 손본다(에이전트의 결과가 늦게 올 수 있으므로 기한보다 자주 본다).
+	// 0. 결과가 오지 않은 restart를 확정한다. 기한 전에는 Docker가 늦게 시작할 수 있어 기다린다.
 	var wait time.Duration
 	for _, open := range pending.OpenRestarts {
 		wait = max(wait, open.Wait)
@@ -876,7 +843,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			return result{}, false
 		}
 		if call.Kind == queue.CommandRetire {
-			// 경로는 이름으로 지운다. 옛 호출이 늦게 시작하거나 계속 실행되는 동안 복원하거나 이름을 풀지 않는다.
+			// 경로는 이름으로 지운다. 옛 호출이 실행될 수 있는 동안 복원하거나 이름을 풀지 않는다.
 			switch obs.Call {
 			case deploy.CallSucceeded, deploy.CallRejected, deploy.CallLost, deploy.CallMissing:
 				return result{raw: obsCmd}, true
@@ -909,7 +876,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 		return result{judgement: judgement, raw: obsCmd}, true
 	}
 
-	// 1. 허락받고 결과가 없는 프록시 호출이 끝났는지 확인한다. 끝나기 전에는 그 앱에서 아무것도 하지 않는다.
+	// 1. 허락받고 결과가 없는 프록시 호출이 끝났는지 확인한다. 끝나기 전에는 아무것도 하지 않는다.
 	results := map[string]result{}
 	for _, call := range pending.OpenCalls {
 		res, ok := observed(call)
@@ -933,9 +900,9 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	}
 
 	log = log.With("deployment", dep.ID)
-	// 일부만 교체하고 중단된 배포는 여기서 다루지 않는다. 지금은 배포마다 컨테이너가 하나라(queue의 containersOf) 생기지 않는다.
+	// 배포마다 컨테이너가 하나라, 일부만 교체하고 중단된 배포는 생기지 않는다.
 	outcome := deploy.Result{Image: dep.Image, Containers: dep.Containers}
-	var drainGrace time.Duration // 이전 컨테이너를 지우기 전에 기다릴 시간. 드레인이 끝났다는 근거가 있으면 0이다
+	var drainGrace time.Duration // 이전 컨테이너를 지우기 전에 기다릴 시간. 드레인이 끝났으면 0이다
 	if sw := pending.Switch; sw != nil && sw.GrantedAt != nil {
 		res, ok := results[sw.ID]
 		if !ok {
@@ -946,7 +913,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 		if res.judgement.Verdict == deploy.SwitchSucceeded {
 			outcome.Outcome = deploy.Succeeded
 			if !res.judgement.Drained {
-				// 이전 대상이 드레인 중일 수 있다. 성공은 바로 기록하고, 이전 컨테이너는 드레인 시간이 지난 뒤의 점검이 지운다.
+				// 이전 대상이 드레인 중일 수 있어, 이전 컨테이너는 드레인 시간이 지난 뒤의 점검이 지운다.
 				_, info, _ := grantOf(*sw)
 				drainGrace = info.DrainTimeout + deploy.SwitchMargin
 			}
@@ -963,8 +930,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			outcome.KeepContainer = res.judgement.KeepContainer
 		}
 	} else {
-		// 전환을 허락받은 적이 없다. 세대가 올랐으므로 이 작업의 전환은 앞으로도 허락받지 못한다.
-		// 그래도 기록이 아니라 프록시의 실제 대상으로 정한다.
+		// 전환을 허락받은 적이 없고 앞으로도 허락받지 못한다. 그래도 프록시의 실제 대상으로 정한다.
 		obs, _, err := exec.Observe(ctx, "", "")
 		if err != nil || !obs.TargetKnown {
 			if ctx.Err() == nil {
@@ -989,7 +955,7 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	log.Info("deployment settled", "outcome", outcome.Outcome, "stage", outcome.Stage, "reason", outcome.Reason,
 		"keep_container", outcome.KeepContainer)
 
-	// 3. 결과를 기록했으므로 서비스 중이 아닌 쪽의 컨테이너를 지운다. 못 지운 것은 점검이 정리한다.
+	// 3. 서비스 중이 아닌 쪽의 컨테이너를 지운다. 못 지운 것은 점검이 정리한다.
 	switch {
 	case outcome.Outcome == deploy.Succeeded:
 		for _, prev := range turn.ServingContainers {
@@ -1015,9 +981,8 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	return true, 0
 }
 
-// settleRestart는 결과가 오지 않고 확정 기한이 지난 restart를 끝난 것으로 적는다. 기한이 지났으므로 늦은 시작은 없다고
-// 보고, 컨테이너 상태를 읽어 결과로 남긴다. 읽지 못해도 확정한다. 늦은 시작이 없다는 근거는 읽은 상태가 아니라 시간이고,
-// 읽힐 때까지 막으면 프록시나 에이전트가 고쳐질 때까지 배포가 멈춘다. 확정했으면 true다.
+// settleRestart는 확정 기한이 지난 restart를 끝난 것으로 적고 컨테이너 상태를 결과로 남긴다. 확정했으면 true다.
+// 늦은 시작이 없다는 근거는 시간이므로, 상태를 읽지 못해도 확정해 배포가 막히지 않게 한다.
 func (r *Runner) settleRestart(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, cmd queue.Command) bool {
 	var payload protocol.RestartPayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
@@ -1056,14 +1021,9 @@ func (r *Runner) settleRestart(ctx context.Context, log *slog.Logger, turn queue
 	return true
 }
 
-// confirmSwitch는 조회로 얻은 전환 판정(observed)을 에이전트의 abort로 마무리한다. abort는 새 컨테이너를 일시 정지해
-// 더는 전환될 수 없게 한 뒤 프록시의 대상을 다시 읽는다.
-//   - 끝났다는 근거가 없는 판정(Unconfirmed)이면 기한을 기다리지 않고 abort로 바로 정한다. 에이전트가 아무것도
-//     바꾸지 못했다고 답하면 조회로 얻은 판정대로 하고(미정이면 다음에 다시 시도한다), 결과를 모르면 정하지 않는다.
-//   - 성공 판정인데 앞선 abort가 있었으면, 새 컨테이너가 정지된 채로 남았을 수 있다. abort로 정지가 풀린 것을
-//     확인하기 전에는 성공으로 정하지 않는다(ok가 false).
-//
-// 이 전환이 새로 넣는 컨테이너(grant.Added)만 abort한다. 함께 대상이 되는 나머지는 이미 서비스 중인 이전 컨테이너다.
+// confirmSwitch는 조회로 얻은 전환 판정(observed)을 abort로 마무리한다. 정할 수 없으면 ok가 false다.
+// abort는 새로 넣는 컨테이너를 일시 정지해 더는 전환될 수 없게 한 뒤 프록시의 대상을 다시 읽는다.
+// 성공 판정이어도 앞선 abort가 있었으면 정지가 풀린 것을 확인한 뒤에 성공으로 정한다.
 func (r *Runner) confirmSwitch(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, callID string, grant deploy.SwitchGrant, observed deploy.Judgement) (deploy.Judgement, bool) {
 	added := slices.DeleteFunc(slices.Clone(grant.Added), func(name string) bool {
 		return slices.Contains(turn.ServingContainers, name)
@@ -1098,8 +1058,7 @@ func (r *Runner) confirmSwitch(ctx context.Context, log *slog.Logger, turn queue
 			if ctx.Err() == nil {
 				log.Warn("settle: could not stop the container of an unconfirmed switch", "command", callID, "container", name, "error", err)
 			}
-			// 에이전트가 아무것도 바꾸지 않았다고 답한 때만 조회로 얻은 판정을 쓴다. 정지했는지, 풀었는지 모르면
-			// 서비스 중인 컨테이너가 멈춰 있을 수 있으므로 정하지 않고 다음에 다시 시도한다.
+			// 정지했는지 풀었는지 모르면 서비스 중인 컨테이너가 멈춰 있을 수 있어 다음에 다시 시도한다.
 			var nothingChanged *deploy.Failure
 			return observed, errors.As(err, &nothingChanged) && !mustConfirm
 		}
@@ -1122,7 +1081,7 @@ func (r *Runner) confirmSwitch(ctx context.Context, log *slog.Logger, turn queue
 	return deploy.Judgement{Verdict: deploy.SwitchFailed, Reason: reason}, true
 }
 
-// stageAfter는 끝낸 단계의 다음 단계다. 중단된 작업이 어느 단계에서 멈췄는지 적을 때 쓴다.
+// stageAfter는 끝낸 단계의 다음 단계다. 중단된 단계를 적을 때 쓴다.
 func stageAfter(completed deploy.Stage) deploy.Stage {
 	switch completed {
 	case "":

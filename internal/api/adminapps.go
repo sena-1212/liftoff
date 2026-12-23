@@ -10,7 +10,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// Discord의 관리 작업 사유도 1~512자다. https://docs.discord.com/developers/resources/audit-log
+// Discord의 관리 작업 사유와 같은 길이다. https://docs.discord.com/developers/resources/audit-log
 const maxTakedownReason = 512
 
 type adminAppResponse struct {

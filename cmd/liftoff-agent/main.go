@@ -1,4 +1,4 @@
-// liftoff-agent는 앱 컨테이너와 프록시가 있는 머신에서 돌며 서버의 명령을 실행한다.
+// liftoff-agent는 앱 컨테이너와 프록시가 있는 머신에서 서버의 명령을 실행한다.
 package main
 
 import (
@@ -30,7 +30,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "liftoff-agent:", err)
 		os.Exit(1)
 	}
-	// 표준 log 패키지로 남기는 줄(라이브러리 등)도 같은 형식으로 나간다.
+	// 라이브러리가 표준 log로 남기는 줄도 같은 형식으로 낸다.
 	slog.SetDefault(logger)
 	if err := run(logger); err != nil {
 		logger.Error("liftoff-agent stopped", "error", err)
@@ -64,7 +64,6 @@ func run(logger *slog.Logger) error {
 	}
 	proxyContainer := envOr("LIFTOFF_PROXY_CONTAINER", "kamal-proxy")
 
-	// Docker 엔진의 위치는 DOCKER_HOST로 정한다.
 	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return fmt.Errorf("docker client: %w", err)
@@ -87,7 +86,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	// 인스턴스 ID는 프로세스마다 새로 만든다. 서버는 이 값이 바뀐 것으로 에이전트의 재시작을 안다.
+	// 서버는 이 값이 바뀐 것으로 에이전트의 재시작을 안다.
 	instance := make([]byte, 8)
 	if _, err := rand.Read(instance); err != nil {
 		return err
@@ -127,13 +126,13 @@ func run(logger *slog.Logger) error {
 
 func appLimits() (dockerrt.Limits, error) {
 	memory, err := units.RAMInBytes(envOr("LIFTOFF_APP_MEMORY", "512m"))
-	// RAMInBytes의 float64 변환이 넘치면 일부 플랫폼에서 MaxInt64로 포화된다.
+	// RAMInBytes가 넘치면 일부 플랫폼에서 MaxInt64가 된다.
 	if err != nil || memory < 6*units.MiB || memory == math.MaxInt64 {
 		return dockerrt.Limits{}, errors.New("LIFTOFF_APP_MEMORY must be a valid size of at least 6MiB (6291456 bytes)")
 	}
 	cpus, err := strconv.ParseFloat(envOr("LIFTOFF_APP_CPUS", "1"), 64)
 	nanoCPUs := cpus * 1e9
-	// float64의 2^63은 int64로 표현할 수 없다. 범위 비교로 NaN도 거른다.
+	// float64의 2^63은 int64로 표현할 수 없다. NaN도 거른다.
 	if err != nil || !(nanoCPUs >= 1 && nanoCPUs < float64(math.MaxInt64)) {
 		return dockerrt.Limits{}, errors.New("LIFTOFF_APP_CPUS must be positive and fit in Docker's NanoCPUs")
 	}

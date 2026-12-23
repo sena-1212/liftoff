@@ -17,14 +17,13 @@ export interface User extends Me {
 export const LOGIN_URL = '/api/auth/github/login';
 /** 로그인이나 다시 연결이 끝나면 `/apps/new`로 돌아온다. */
 export const NEW_APP_LOGIN_URL = `${LOGIN_URL}?to=new-app`;
-/** 목록 한 페이지에 보이는 개수. */
 export const PAGE_SIZE = 10;
 
 const TIMEOUT_MS = 15_000;
 
 export class ApiError extends Error {
   readonly status: number;
-  /** 서버가 답한 `error.code`. 서버의 답이 아니면 없다. */
+  /** 서버의 `error.code`. 서버의 답이 아니면 없다. */
   readonly code?: string;
   /** 요청 한도를 넘었을 때 다시 할 수 있는 시각. */
   readonly retryAt?: Date;
@@ -91,7 +90,6 @@ export async function logout(): Promise<void> {
 
 export interface UserPage {
   users: User[];
-  /** 같은 상태의 전체 인원. */
   total: number;
 }
 
@@ -116,7 +114,7 @@ export interface Installation {
 }
 
 export interface InstallationPage extends ListPage<Installation> {
-  /** 계정을 골라 저장소를 연결하거나 바꾸는 GitHub 화면. */
+  /** 저장소를 연결하거나 바꾸는 GitHub 화면. */
   installUrl: string;
 }
 
@@ -163,7 +161,6 @@ export async function listBranches(
 export type DeploymentStatus =
   'queued' | 'running' | 'verifying' | 'succeeded' | 'failed' | 'skipped' | 'canceled';
 
-/** 배포를 시작한 방식. */
 export type DeploymentTrigger =
   | 'push'
   | 'app_create'
@@ -173,11 +170,11 @@ export type DeploymentTrigger =
   | 'auto_deploy_resume'
   | 'restore';
 
-/** 실패·취소·건너뜀·대기의 이유. 코드별 문구는 `deploymentText.ts`에서 고른다. */
+/** 실패·취소·건너뜀·대기의 이유. */
 export interface Reason {
   code: string;
   detail?: {
-    /** 빌드 출력의 끝부분. 서버가 비밀값을 가린다. */
+    /** 빌드 출력의 끝부분. */
     output?: string;
     timeout_seconds?: number;
     port?: number;
@@ -209,21 +206,21 @@ export interface ServingVersion {
 /** `checking`은 프록시 상태가 기록과 달라 서비스 중인지 확인하는 중이다. */
 export type ServiceState = 'serving' | 'checking' | 'none';
 
-/** 앱 주인이 지금 주기에 쓴 빌드 시간. */
+/** 앱 주인의 지금 주기 빌드 시간. */
 export interface Usage {
   used_minutes: number;
   limit_minutes: number;
   reset_at: string;
 }
 
-/** 앱의 서비스 상태. 일시 중지·재개·삭제는 서버가 비동기로 처리해 중간 상태가 있다. */
+/** 일시 중지·재개·삭제는 서버가 비동기로 처리해 중간 상태가 있다. */
 export type AppState = 'active' | 'taking_down' | 'down' | 'restoring' | 'deleting';
 
 export interface App {
-  /** 불변 ID. 같은 이름으로 다시 만든 앱과 구분한다. */
+  /** 같은 이름으로 다시 만든 앱과 구분한다. */
   id: number;
   state: AppState;
-  /** 관리자가 일시 중지한 앱이면 이유와 시각. */
+  /** 관리자가 일시 중지한 이유와 시각. */
   takedown: { reason: string; at: string } | null;
   name: string;
   url: string;
@@ -231,7 +228,7 @@ export interface App {
   branch: string;
   port: number;
   health_path: string;
-  /** 주소에서 응답하는 버전이 있는지. 마지막 배포의 결과와 따로 본다. */
+  /** 주소에서 응답하는 버전이 있는지. 마지막 배포의 결과와 다를 수 있다. */
   serving: boolean;
   serving_version: ServingVersion | null;
   service_state: ServiceState;
@@ -239,17 +236,14 @@ export interface App {
   access: { lost: boolean; reason?: string; reconnect_url?: string };
 }
 
-/** 사용자 화면이 앱과 함께 받는 값. */
 export interface DeployContext {
-  /** 서버에서 최신 커밋 배포를 쓸 수 있는지. */
   deploy_latest_enabled: boolean;
-  /** 서버를 바꾸는 동안 이전 서버가 답하면 없다. */
+  /** 옛 서버가 답하면 없다. */
   usage?: Usage;
 }
 
 export interface Apps extends DeployContext {
   apps: App[];
-  /** 만들 수 있는 앱 수. */
   limit: number;
   /** 상한에 드는 앱 수. 삭제 중이어도 주소가 응답하면 센다. */
   count: number;
@@ -294,12 +288,11 @@ export async function getApp(name: string, signal?: AbortSignal): Promise<AppDet
 const deploymentsPath = (app: Pick<App, 'name'>) =>
   `/api/apps/${encodeURIComponent(app.name)}/deployments`;
 
-/** 브랜치의 최신 커밋 배포를 요청한다. */
 export async function deployLatest(app: Pick<App, 'name' | 'id'>): Promise<void> {
   await request(`${deploymentsPath(app)}?id=${app.id}`, { method: 'POST' });
 }
 
-/** 그 배포의 커밋을 다시 배포하도록 요청한다. 접수한 새 배포의 ID를 돌려준다. */
+/** 그 배포의 커밋을 다시 배포하고 새 배포의 ID를 돌려준다. */
 export async function redeploy(
   app: Pick<App, 'name' | 'id'>,
   deploymentId: number,
@@ -308,7 +301,7 @@ export async function redeploy(
   return (await (await request(path, { method: 'POST' })).json()).deployment_id;
 }
 
-/** 배포 이력의 한 건. 목록의 이유에는 빌드 출력이 없다. */
+/** 목록의 이유에는 빌드 출력이 없다. */
 export interface HistoryDeployment extends Deployment {
   app: { id: number; name: string; branch: string; repository_url: string };
   /** 지금 주소에서 응답하는 배포인지. */
@@ -317,15 +310,13 @@ export interface HistoryDeployment extends Deployment {
 
 export interface DeploymentPage {
   deployments: HistoryDeployment[];
-  /** 이어서 읽을 때 `before`에 넣는 값. 더 없으면 null이다. */
   next_before: number | null;
 }
 
 export interface DeploymentDetail extends HistoryDeployment {
-  /** 그 앱의 마지막 배포인지. */
   latest: boolean;
   serving_version: ServingVersion | null;
-  /** 서버를 바꾸는 동안 이전 서버가 답하면 `stages`와 `logs`가 없다. */
+  /** 옛 서버가 답하면 `stages`와 `logs`가 없다. */
   stages?: DeploymentStage[];
   logs?: LogSummary;
 }
@@ -345,18 +336,16 @@ export interface DeploymentStage {
 export interface LogSummary {
   /** `legacy`는 출력 끝부분만 있는 예전 기록, `expired`는 보관 기간이 지난 것이다. */
   state: 'stored' | 'legacy' | 'expired' | 'none';
-  /** 끝난 배포의 로그 일부를 서버가 받지 못했다. */
+  /** 서버가 로그 일부를 받지 못했다. */
   missing: boolean;
-  /** 크기 상한으로 지운 앞부분이 있으면 남은 첫 줄의 번호. */
+  /** 크기 상한으로 앞부분을 지웠으면 남은 첫 줄의 번호. */
   trimmed_before_line: number | null;
 }
 
 export interface LogChunk {
   seq: number;
   stage: 'source' | 'build';
-  /** 배포 전체에 이어 매긴 첫 줄의 번호. */
   first_line: number;
-  /** 줄바꿈으로 나눈 줄들. */
   text: string;
 }
 
@@ -364,9 +353,8 @@ export interface LogPage {
   /** 다시 빌드하면 바뀐다. */
   generation: number;
   chunks: LogChunk[];
-  /** 이어서 읽을 것이 있으면 `after`에 넣는 값. */
+  /** 이어서 읽을 `after` 값. */
   next: number | null;
-  /** 더 올 줄이 없다. */
   complete: boolean;
 }
 
@@ -411,7 +399,7 @@ export async function getDeployment(
   }
 }
 
-/** `after` 뒤의 로그를 한 번에 정해진 크기까지 읽는다. 배포가 없으면 null이다. */
+/** `after` 뒤의 로그를 읽는다. 배포가 없으면 null이다. */
 export async function getDeploymentLogs(
   id: number,
   after: number | null,
@@ -440,14 +428,13 @@ export async function deleteApp(app: Pick<App, 'name' | 'id'>): Promise<App> {
 
 export interface AdminApp extends App {
   owner: { id: number; login: string };
-  /** 일시 중지·재개가 바뀔 때마다 늘어난다. 보낸 값이 다르면 409다. */
+  /** 일시 중지·재개마다 늘어난다. 보낸 값이 다르면 409다. */
   version: number;
   takedown: { reason: string; at: string; by_login: string } | null;
 }
 
 export interface AdminAppPage {
   apps: AdminApp[];
-  /** 같은 필터의 전체 앱 수. */
   total: number;
 }
 

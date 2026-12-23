@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// CommandTracker는 에이전트 인스턴스 하나가 받은 명령을 추적한다.
-// 폴링과 실행 고루틴에서 동시에 쓴다. Start는 이미 받은 ID면 false를 돌려준다.
+// CommandTracker는 에이전트 인스턴스가 받은 명령을 추적한다. 동시에 써도 된다.
+// Start는 이미 받은 ID면 false다.
 type CommandTracker interface {
 	Start(id string, build bool) bool
 	Reporting(id string)
@@ -54,8 +54,7 @@ func (m *memoryCommands) Forget(id string) {
 	delete(m.entries, id)
 }
 
-// Active는 결과 전송 중에도 ID를 보고하되 실행 자리에는 세지 않는다.
-// 전송에 성공하거나 포기한 ID는 폴링할 때 만료시켜 별도 정리 작업이 필요 없다.
+// Active는 추적하는 ID와 쓰는 자리 수를 돌려준다. 결과를 보내는 명령은 ID만 알리고 자리에는 세지 않는다.
 func (m *memoryCommands) Active() (ids []string, commands, builds int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -15,18 +15,18 @@ import (
 
 const (
 	loginCallbackPath = "/api/auth/github/callback"
-	// loginTimeout은 GitHub에서 로그인을 마치고 돌아올 때까지 기다리는 시간이다.
+	// GitHub에서 로그인을 마치고 돌아올 때까지 기다리는 시간.
 	loginTimeout = 10 * time.Minute
 )
 
-// loginStore는 로그인 콜백이 쓰는 저장 메서드다. *store.Store가 구현한다.
+// loginStore는 로그인 콜백이 쓰는 저장 메서드다.
 type loginStore interface {
 	SignInUser(ctx context.Context, githubID int64, login, avatarURL string) (store.User, error)
 	SaveGitHubToken(ctx context.Context, userID int64, t store.SealedGitHubToken) error
 	CreateSession(ctx context.Context, userID int64) (string, error)
 }
 
-// 화면의 login_error에 주는 이유다.
+// 화면의 login_error에 주는 이유.
 const (
 	loginCancelled = "cancelled" // 사용자가 GitHub에서 취소했다
 	loginExpired   = "expired"   // 이 브라우저에서 시작한 로그인이 아니거나, 오래됐거나, 이미 썼다
@@ -34,10 +34,10 @@ const (
 	loginServer    = "server"    // 사용자나 토큰, 세션을 저장하지 못했다
 )
 
-// loginToNewApp은 로그인 시작 주소의 to 값이다. 로그인이 끝나면 저장소 고르기 화면으로 돌아간다.
+// loginToNewApp이면 로그인 뒤 저장소 고르기 화면으로 돌아간다.
 const loginToNewApp = "new-app"
 
-// loginReturnPath는 로그인이 끝나거나 실패했을 때 돌아갈 화면이다. 정해 둔 화면 둘 중 하나이고, 요청에 적힌 주소는 쓰지 않는다.
+// loginReturnPath는 로그인 뒤에 돌아갈 화면이다. 정해 둔 화면만 쓰고 요청에 적힌 주소는 쓰지 않는다.
 func loginReturnPath(to string) string {
 	if to == loginToNewApp {
 		return "/apps/new"
@@ -45,7 +45,6 @@ func loginReturnPath(to string) string {
 	return "/"
 }
 
-// requireLoginConfig는 로그인 설정이 없는 서버에서 로그인을 거절한다.
 func (s *Server) requireLoginConfig(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.WebURL == "" || s.GitHubLogin.ClientID == "" || s.Secrets == nil {
@@ -56,8 +55,7 @@ func (s *Server) requireLoginConfig(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// handleLogin은 브라우저를 GitHub 로그인으로 보낸다. state와 PKCE 값은 쿠키에 두어, 돌아온 요청이 이 브라우저에서
-// 시작한 로그인인지 어느 인스턴스에서나 확인할 수 있게 한다. 로그인 뒤 돌아갈 화면도 같은 쿠키에 둔다.
+// handleLogin은 브라우저를 GitHub 로그인으로 보낸다. state, PKCE 값, 돌아갈 화면은 쿠키에 둬 어느 인스턴스에서나 확인한다.
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	state, verifier := rand.Text(), oauth2.GenerateVerifier()
 	login := state + "." + verifier
@@ -113,8 +111,7 @@ func (s *Server) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.WebURL+returnPath, http.StatusSeeOther)
 }
 
-// startedLogin은 state가 이 브라우저의 로그인 쿠키와 맞으면 그 로그인의 PKCE 값을, 아니면 빈 값을 돌려준다.
-// returnPath는 이 브라우저가 마지막으로 시작한 로그인이 돌아갈 화면이다.
+// startedLogin은 이 브라우저가 시작한 로그인의 PKCE 값과 돌아갈 화면이다. state가 쿠키와 다르면 verifier가 비어 있다.
 func (s *Server) startedLogin(r *http.Request, state string) (verifier, returnPath string) {
 	cookie, err := r.Cookie(s.cookieName(loginCookie))
 	if err != nil {
@@ -129,7 +126,7 @@ func (s *Server) startedLogin(r *http.Request, state string) (verifier, returnPa
 	return verifier, returnPath
 }
 
-// loginServerError는 internalError처럼 원인을 로그에만 남긴다. 주소창으로 여는 요청이라 JSON 대신 화면으로 보낸다.
+// loginServerError는 원인을 로그에만 남기고 화면으로 보낸다.
 func (s *Server) loginServerError(w http.ResponseWriter, r *http.Request, returnPath string, err error) {
 	s.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	s.redirectLoginError(w, r, returnPath, loginServer)

@@ -84,7 +84,6 @@
   background: var(--color-background-card);
 }
 
-/* 테두리와 바탕은 스크롤 상자가 그린다. 위아래 여백 자리는 보이지 않는 줄의 높이다. */
 .lines.virtual {
   border: 0;
   background: none;

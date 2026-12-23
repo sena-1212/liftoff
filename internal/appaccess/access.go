@@ -1,4 +1,4 @@
-// Package appaccess는 설치 알림을 받은 뒤와 배포를 시작하기 전에 GitHub에서 현재 접근 권한을 확인한다.
+// Package appaccess는 앱의 저장소 접근 권한을 GitHub에서 확인한다.
 package appaccess
 
 import (
@@ -20,7 +20,6 @@ type Worker struct {
 	AdminIDs []int64
 }
 
-// log는 Log를 넣지 않은 Worker도 쓸 수 있게 기본 로거로 대신한다.
 func (w Worker) log() *slog.Logger {
 	if w.Log != nil {
 		return w.Log
@@ -34,7 +33,7 @@ const (
 	suspended = "installation_suspended"
 )
 
-// ErrAccessLost는 앱의 저장소가 GitHub App 설치에서 빠졌거나 설치가 삭제·중지됐다는 뜻이다.
+// ErrAccessLost는 저장소가 GitHub App 설치에서 빠졌거나 설치가 삭제·중지됐다는 뜻이다.
 var ErrAccessLost = errors.New("appaccess: repository access lost")
 
 func retryDelay(attempts int, err error, maxDelay time.Duration) time.Duration {
@@ -52,8 +51,8 @@ func (w Worker) repository(ctx context.Context, c *store.AccessCheck) (github.Re
 		return github.Repository{}, "", err
 	}
 
-	// 공개 저장소는 설치에서 제외해도 읽힌다. ID로 찾은 현재 이름으로 설치를 확인하고,
-	// 기존 설치로 읽지 못한 경우에만 저장해 둔 이름으로 재설치를 찾는다.
+	// 공개 저장소는 설치에서 빠져도 읽히므로 설치를 따로 확인한다.
+	// 기존 설치로 읽지 못하면 저장해 둔 이름으로 재설치를 찾는다.
 	name := c.FullName
 	if err == nil {
 		name = repo.FullName
@@ -73,7 +72,7 @@ func (w Worker) repository(ctx context.Context, c *store.AccessCheck) (github.Re
 	if err != nil {
 		return github.Repository{}, "", err
 	}
-	// 옛 이름을 다른 저장소가 쓰고 있다면 실제 저장소의 설치를 다시 확인한다.
+	// 옛 이름을 다른 저장소가 쓰고 있을 수 있어 실제 저장소의 설치를 다시 확인한다.
 	if repo.FullName != name {
 		current, err := w.App.InstallationID(ctx, repo.FullName)
 		if err != nil {
@@ -94,7 +93,7 @@ type connection struct {
 	private             bool
 }
 
-// check는 확인이 끝난 경우에만 접근 상태를 저장한다. 설치 토큰은 이 확인에서만 쓴다.
+// check는 접근을 확인하고, 확인이 끝난 경우에만 상태를 저장한다.
 func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (connection, error) {
 	var reason string
 	repo, token, err := w.repository(read, &c)
@@ -114,14 +113,14 @@ func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (connectio
 		w.Store.SaveAccess(ctx, c, reason)
 }
 
-// SourceToken은 앱의 저장소 하나의 내용 읽기만 할 수 있는 토큰을 새로 만든다. 접근이 끊겼으면 상태를 저장하고
-// ErrAccessLost다. 확인하지 못했으면 다른 오류이고 다시 시도할 수 있다. read는 GitHub를 읽는 제한 시간이다.
+// SourceToken은 앱의 저장소 하나를 읽는 토큰을 새로 만든다. 접근이 끊겼으면 상태를 저장하고 ErrAccessLost다.
+// 다른 오류는 다시 시도할 수 있다. read는 GitHub를 읽는 제한 시간이다.
 func (w Worker) SourceToken(ctx, read context.Context, c store.AccessCheck) (string, error) {
 	token, err := w.App.SourceToken(read, c.InstallationID, c.RepoID)
 	if !errors.Is(err, github.ErrNotFound) {
 		return token, err
 	}
-	// 설치를 다시 만들었거나 저장소를 뺐다 넣었을 수 있어, 저장소와 설치를 다시 확인한 뒤에 정한다.
+	// 설치를 다시 만들었거나 저장소를 뺐다 넣었을 수 있어 다시 확인한 뒤에 정한다.
 	found, err := w.check(ctx, read, c)
 	if err != nil {
 		return "", err
@@ -147,7 +146,7 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 		return queue.Decision{Code: deploy.AccessLost, Failure: "repository access lost"}, nil
 	}
 	if err == nil && found.private {
-		// 공개 저장소는 누구나 읽을 수 있으므로 비공개일 때만 주인의 권한을 본다.
+		// 공개 저장소는 누구나 읽을 수 있어 비공개일 때만 주인의 권한을 본다.
 		var allowed bool
 		allowed, err = w.App.UserCanRead(read, found.token, found.name, owner.GitHubID)
 		if err == nil && !allowed {

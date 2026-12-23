@@ -15,8 +15,7 @@ const (
 )
 
 type historyResponse struct {
-	App string `json:"app"`
-	// ProxyMismatch는 프록시의 대상이 기록상 서비스 중인 버전과 다를 때 true다.
+	App           string               `json:"app"`
 	ProxyMismatch bool                 `json:"proxy_mismatch"`
 	Deployments   []deploymentResponse `json:"deployments"`
 }
@@ -28,7 +27,7 @@ type deploymentResponse struct {
 	Status        store.Status `json:"status"`
 	Serving       bool         `json:"serving"`
 	WaitingReason *string      `json:"waiting_reason,omitempty"`
-	// SourceDeploymentID는 롤백의 대상 기록, 다시 배포한 원래 기록, 재개 때 고른 기록이다.
+	// SourceDeploymentID는 롤백 대상, 다시 배포한 원본, 재개 때 고른 기록이다.
 	SourceDeploymentID *int64           `json:"source_deployment_id,omitempty"`
 	Failure            *failureResponse `json:"failure,omitempty"`
 	CreatedAt          time.Time        `json:"created_at"`
@@ -66,14 +65,12 @@ func toDeploymentResponse(d store.Deployment, servingID *int64) deploymentRespon
 	return resp
 }
 
-// handleListDeployments는 앱의 배포 이력을 최신순으로 돌려준다.
-// limit(기본 50, 최대 200)과 before(이 ID보다 오래된 기록)로 나눠 읽는다.
+// handleListDeployments는 앱의 배포 이력을 최신순으로 돌려준다. limit(기본 50, 최대 200)과 before(기록 ID)로 나눠 읽는다.
 func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	limit, ok := intQuery(w, r, "limit", defaultHistoryLimit, 1, maxHistoryLimit)
 	if !ok {
 		return
 	}
-	// before는 32비트 플랫폼에서도 int64로 읽는다.
 	var before int64
 	if raw := r.URL.Query().Get("before"); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
@@ -88,7 +85,6 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// 기록의 상태와 서비스 중 표시를 같은 시점의 것으로 읽는다.
 	history, err := s.store.History(r.Context(), app.ID, before, limit)
 	if err != nil {
 		s.internalError(w, r, err)

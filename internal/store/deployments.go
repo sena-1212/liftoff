@@ -8,7 +8,6 @@ import (
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
-// Kind는 배포 기록의 종류다.
 type Kind string
 
 const (
@@ -16,14 +15,12 @@ const (
 	KindRollback     Kind = "rollback"
 	KindRedeploy     Kind = "redeploy"
 	KindDeployLatest Kind = "deploy_latest"
-	// KindRestore는 일시 중지한 앱을 재개할 때 일시 중지 전에 서비스하던 기록의 이미지로 빌드 없이 다시 띄우는 기록이다.
+	// 재개할 때 전에 서비스하던 이미지를 빌드 없이 다시 띄운다.
 	KindRestore Kind = "restore"
 )
 
-// TakenDownSkipReason은 일시 중지한 앱이 받은 push를 건너뛴 기록에 남기는 이유다.
 const TakenDownSkipReason = "the app is taken down"
 
-// Status는 배포 기록의 상태다.
 type Status string
 
 const (
@@ -36,7 +33,6 @@ const (
 	StatusCanceled  Status = "canceled"
 )
 
-// Deployment는 배포 기록 한 건이다.
 type Deployment struct {
 	CommitMessage string
 	ReasonCode    deploy.ReasonCode
@@ -51,13 +47,12 @@ type Deployment struct {
 	FailureStage  *string
 	FailureReason *string
 	WaitingReason *string
-	// SourceDeploymentID는 롤백의 대상 기록, 다시 배포한 원래 기록, 재개 때 고른 기록이다.
+	// SourceDeploymentID는 롤백 대상, 다시 배포한 원본, 재개 때 고른 기록이다.
 	SourceDeploymentID *int64
 	CreatedAt          time.Time
 	StartedAt          *time.Time
 	FinishedAt         *time.Time
-	// LogsPrunedAt은 보관 기간이 지나 로그와 출력 끝부분을 지운 시각이다.
-	LogsPrunedAt *time.Time
+	LogsPrunedAt       *time.Time
 }
 
 const deploymentColumns = `id, origin, app_id, commit_sha, coalesce(commit_message,''), kind, status, delivery_id, coalesce(reason_code,''),reason_detail,
@@ -70,7 +65,7 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 	return d, err
 }
 
-// Push는 웹훅에서 읽은, 배포를 만들 push다.
+// Push는 웹훅에서 읽은 push다.
 type Push struct {
 	RepoID     int64
 	DeliveryID string
@@ -79,8 +74,7 @@ type Push struct {
 	CommitSHA  string
 }
 
-// SkipQueuedBranchDeployments는 앱 행을 잠근 트랜잭션에서 이전 대기 배포(자동 배포, 최신 배포, 다시 배포)를
-// 건너뜀으로 바꾼다. 이 셋은 앱마다 가장 나중에 대기로 들어온 하나만 남는다. 롤백은 따로 다룬다.
+// SkipQueuedBranchDeployments는 대기 중인 브랜치 배포를 건너뜀으로 바꾼다. 롤백은 빼며, 앱 행을 잠근 뒤 부른다.
 func (s *Store) SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appID int64) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE deployments SET status = 'skipped', reason_code = 'superseded', finished_at = coalesce($2::timestamptz, now()), waiting_reason = NULL
@@ -88,14 +82,8 @@ func (s *Store) SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appI
 	return err
 }
 
-// CreateAutoDeployments는 push의 저장소와 브랜치를 등록한 앱마다 대기 상태의 자동 배포를 만든다.
-// 그 앱에 아직 시작하지 않은 자동 배포·최신 배포·다시 배포가 있으면 건너뜀으로 바꾼다(마지막 하나만 대기).
-// 자동 배포가 멈춘 앱에는 건너뜀 상태의 기록을 만든다.
-// 관리자가 일시 중지한 앱에도 건너뜀 기록만 만들되 자동 배포 재개 후보로 표시하지 않는다. 관리자가 재개해도 그때의 커밋은 배포되지 않는다.
-// 삭제를 요청한 앱은 push를 받지 않는다.
-// 맞는 앱이 없으면 빈 목록을 돌려주고 전달 ID만 남긴다: 그 전달은 나중에 다시 와도 배포를 만들지 않는다.
-// 이미 받은 전달 ID면 ErrDuplicateDelivery를 돌려준다. 전달 ID는 DeliveryRetention 동안 보관한다.
-// 서버 여러 대가 같은 전달을 동시에 받아도 전달 ID의 유일 제약 때문에 한 대만 배포를 만든다.
+// CreateAutoDeployments는 push에 맞는 앱마다 자동 배포를 대기시킨다. 멈췄거나 일시 중지한 앱에는 건너뜀 기록만 만든다.
+// 맞는 앱이 없어도 전달 ID는 남긴다. 이미 받은 전달이면 ErrDuplicateDelivery다.
 func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deployment, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -112,7 +100,6 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 		return nil, ErrDuplicateDelivery
 	}
 
-	// 앱 행을 잠가, 같은 앱의 접수가 한 번에 하나씩 처리되게 한다.
 	type target struct {
 		ID        int64
 		Paused    bool
@@ -156,14 +143,13 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 				RETURNING `+deploymentColumns,
 				app.ID, push.CommitSHA, push.DeliveryID, s.Now(), TakenDownSkipReason)
 		} else if app.Paused {
-			// 멈춘 동안의 push는 빌드하지 않는다. 재개 때 고를 수 있게 표시해 둔다.
+			// 자동 배포를 재개할 때 고를 수 있게 표시한다.
 			row = tx.QueryRow(ctx, `
 				INSERT INTO deployments (origin, app_id, commit_sha, kind, status, delivery_id, finished_at, held_by_pause, reason_code)
 				VALUES ('push', $1, $2, 'auto', 'skipped', $3, coalesce($4::timestamptz, now()), true, 'auto_deploy_paused')
 				RETURNING `+deploymentColumns,
 				app.ID, push.CommitSHA, push.DeliveryID, s.Now())
 		} else {
-			// 앱 행을 잠근 상태이므로 가져가기와 겹치지 않는다: 이미 진행 중이 된 기록은 건너뛰지 않는다.
 			if err := s.SkipQueuedBranchDeployments(ctx, tx, app.ID); err != nil {
 				return nil, err
 			}
@@ -185,9 +171,8 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 	return created, nil
 }
 
-// ListDeployments는 앱의 배포 기록을 최신순으로 돌려준다.
-// 커서 $2는 bigint로 명시한다(생략하면 32비트로 추론돼 큰 ID에서 오류).
-// beforeID가 0보다 크면 그보다 오래된 기록만 돌려준다.
+// ListDeployments는 앱의 배포 기록을 최신순으로 돌려준다. beforeID가 있으면 그보다 오래된 것만이다.
+// $2는 bigint로 적는다. 생략하면 32비트로 추론돼 큰 ID에서 오류가 난다.
 func (s *Store) ListDeployments(ctx context.Context, appID int64, beforeID int64, limit int) ([]Deployment, error) {
 	return listDeployments(ctx, s.pool, appID, beforeID, limit)
 }
@@ -209,18 +194,15 @@ func listDeployments(ctx context.Context, q interface {
 	})
 }
 
-// History는 한 시점에 읽은 앱의 배포 이력이다.
 type History struct {
-	// ServingID는 지금 서비스 중인 기록이다. 없으면 nil이다.
+	// ServingID는 서비스 중인 기록이다. 없으면 nil이다.
 	ServingID *int64
-	// ProxyMismatch는 프록시의 대상이 기록상 서비스 중인 버전과 다를 때 true다.
+	// ProxyMismatch는 프록시의 대상이 서비스 중인 버전과 다르다는 뜻이다.
 	ProxyMismatch bool
 	Deployments   []Deployment
 }
 
-// History는 앱의 배포 이력(ListDeployments와 같은 순서와 범위)을 서비스 중 표시와 함께 읽는다.
-// 둘을 같은 스냅숏에서 읽으므로, 배포가 끝나는 순간에도 성공으로 기록됐는데 서비스 중이 아닌 것처럼 보이지 않는다.
-// 보관 기간이 지난 배포의 출력 끝부분은 정리 전이라도 내지 않는다.
+// History는 앱의 배포 이력과 서비스 중 표시를 같은 스냅숏에서 읽는다. 보관 기간이 지난 출력은 내지 않는다.
 func (s *Store) History(ctx context.Context, appID int64, beforeID int64, limit int) (History, error) {
 	var h History
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})

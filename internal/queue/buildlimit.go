@@ -13,7 +13,6 @@ import (
 )
 
 // 앱 a의 기록 d보다 먼저 자리를 쓸 기록 수. 실행할 수 없는 앞 앱은 뒤 앱을 막지 않는다.
-// 차례를 잡고 GitHub를 확인하는 동안에도 먼저 들어온 기록의 순서는 지킨다.
 const sqlAhead = `(
  (SELECT count(*) FROM apps x JOIN deployments b ON b.app_id=x.id
   WHERE x.owner_id=a.owner_id AND b.origin <> 'token'
@@ -35,7 +34,7 @@ func (q *Queue) ahead() string {
 	return strings.NewReplacer("external_builder", strconv.FormatBool(q.externalBuilds), "agent_timeout", strconv.Itoa(int(AgentTimeout.Seconds()))).Replace(sqlAhead)
 }
 
-// 후보 필터는 대기 표시가 있는 기록에만 쓴다. 최종 판정은 주인 잠금 안에서 다시 한다.
+// 후보만 거른다. 최종 판정은 주인 잠금 안에서 다시 한다.
 func (q *Queue) slotCandidate() string {
 	return `(d.reason_code IS DISTINCT FROM 'wait_build_slot' OR ` + q.Limits.BuildCandidateSQL(q.ahead()) + `)`
 }
@@ -60,7 +59,7 @@ func (q *Queue) allowBuild(ctx context.Context, tx pgx.Tx, turn Turn, id int64) 
 	return false, err
 }
 
-// 중단 시 이미 실행을 허락한 에이전트 명령과 외부 빌드 예약은 종료 또는 유실까지 자리를 쓴다.
+// 이미 허락한 에이전트 명령과 외부 빌드 예약은 끝나거나 유실될 때까지 자리를 쓴다.
 func (q *Queue) releaseInterrupted(ctx context.Context, db interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, appID int64) error {

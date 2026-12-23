@@ -12,18 +12,18 @@ import (
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
-// LogServer는 빌드 로그 조각을 받는 서버다. 이 API를 구현하지 않은 Server면 빌드 로그를 보내지 않는다.
+// LogServer는 빌드 로그 조각을 받는 서버다. Server가 구현하지 않으면 로그를 보내지 않는다.
 type LogServer interface {
 	BuildLog(ctx context.Context, commandID string, chunk protocol.LogChunk) (accepted bool, err error)
 }
 
 const (
-	// logDrainTimeout은 빌드가 끝난 뒤 남은 조각과 끝 표시를 보내는 시간이다. 결과 보고와 따로 보낸다.
+	// 빌드가 끝난 뒤 남은 조각과 끝 표시를 보내는 시간.
 	logDrainTimeout = time.Minute
 )
 
-// buildLogShipper는 빌드 출력을 가려 logship.Shipper로 보낸다. deploy.BuildLog를 구현한다. 전송은 따로 도는 고루틴이 하고,
-// 전송이 느리거나 실패해도 Write는 기다리지 않으며 빌드 결과는 이 전송과 상관없이 보고한다.
+// buildLogShipper는 빌드 출력을 가려 logship.Shipper로 보낸다. deploy.BuildLog를 구현한다.
+// 전송이 느리거나 실패해도 Write는 기다리지 않는다.
 type buildLogShipper struct {
 	mu      sync.Mutex
 	stream  *deploy.LogStream
@@ -33,7 +33,7 @@ type buildLogShipper struct {
 
 var _ deploy.BuildLog = (*buildLogShipper)(nil)
 
-// shipBuildLog는 빌드 명령의 로그 전송을 시작한다. 전송 고루틴은 Close 뒤 logDrainTimeout이 지나거나 ctx가 끝나면 멈춘다.
+// shipBuildLog는 빌드 명령의 로그 전송을 시작한다. Close 뒤 logDrainTimeout이 지나거나 ctx가 끝나면 멈춘다.
 func (a *Agent) shipBuildLog(server LogServer, commandID string) *buildLogShipper {
 	shipper := logship.NewShipper(logSender{server: server, commandID: commandID}, logship.Options{
 		Retryable: retryable,
@@ -50,7 +50,7 @@ func (a *Agent) shipBuildLog(server LogServer, commandID string) *buildLogShippe
 	return s
 }
 
-// addCredential은 빌드 도중에 받은 저장소 자격 증명을 가릴 값에 더한다. git이 쓰기 전에 부른다.
+// addCredential은 빌드 도중에 받은 자격 증명을 가릴 값에 더한다. git이 쓰기 전에 부른다.
 func (s *buildLogShipper) addCredential(credential string) {
 	var secrets deploy.Secrets
 	secrets.AddBasic(deploy.SourceUser, credential)
@@ -87,7 +87,6 @@ func (s *buildLogShipper) Close() {
 	s.shipper.Close(time.Now().Add(logDrainTimeout))
 }
 
-// logSender는 명령 API로 조각을 보낸다.
 type logSender struct {
 	server    LogServer
 	commandID string

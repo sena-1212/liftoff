@@ -15,7 +15,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// loginConfig는 화면에서 하는 로그인, GitHub 연결, 사용자 관리의 설정이다. 앱 수 상한과 이전 웹훅 시크릿은 생략할 수 있다.
+// loginConfig는 로그인, GitHub 연결, 사용자 관리의 설정이다.
 type loginConfig struct {
 	app                   github.App
 	webhookSecret         string
@@ -81,7 +81,7 @@ func readLoginConfig(getenv func(string) string) (loginConfig, error) {
 	return c, nil
 }
 
-// appSlug는 GitHub App 주소(github.com/apps/<이름>)의 이름(LIFTOFF_GITHUB_APP_SLUG)을 읽는다.
+// appSlug는 GitHub App 주소의 이름(LIFTOFF_GITHUB_APP_SLUG)을 읽는다.
 func appSlug(getenv func(string) string) (string, error) {
 	v := getenv("LIFTOFF_GITHUB_APP_SLUG")
 	if v == "" {
@@ -93,7 +93,7 @@ func appSlug(getenv func(string) string) (string, error) {
 	return v, nil
 }
 
-// encryptionKey는 DB에 저장할 비밀값의 암호화 키(LIFTOFF_ENCRYPTION_KEY, base64로 쓴 32바이트)를 읽는다.
+// encryptionKey는 비밀값의 암호화 키(LIFTOFF_ENCRYPTION_KEY, base64로 쓴 32바이트)를 읽는다.
 func encryptionKey(getenv func(string) string) (*secretbox.Box, error) {
 	v, err := requiredToken(getenv, "LIFTOFF_ENCRYPTION_KEY")
 	if err != nil {
@@ -106,8 +106,7 @@ func encryptionKey(getenv func(string) string) (*secretbox.Box, error) {
 	return secretbox.New(key)
 }
 
-// webURL은 화면의 주소(LIFTOFF_WEB_URL)를 읽는다. 브라우저가 보내는 Origin과 글자 그대로 비교하므로,
-// 브라우저가 쓰는 표기(소문자 호스트, 기본 포트 생략, 끝의 / 없음)만 받는다.
+// webURL은 화면의 주소(LIFTOFF_WEB_URL)를 읽는다. Origin과 그대로 비교하므로 브라우저가 쓰는 표기만 받는다.
 func webURL(getenv func(string) string) (string, error) {
 	v := getenv("LIFTOFF_WEB_URL")
 	if v == "" {

@@ -17,7 +17,6 @@
   background: var(--lift-group);
 }
 
-/* 앞 묶음의 카드에서 이 묶음의 카드까지, 카드 제목 높이에 긋는 선. */
 .group + .group::before {
   position: absolute;
   top: calc(var(--title) + 21px);

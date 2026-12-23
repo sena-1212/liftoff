@@ -15,7 +15,7 @@ interface LandingProps {
   isDisconnected: boolean;
 }
 
-/** 로그인하지 않고 `/`를 열었을 때의 소개 화면. */
+/** 로그인 전의 소개 화면. */
 export function Landing({ titleRef, isDisconnected }: LandingProps) {
   return (
     <div className={css.page}>
@@ -93,7 +93,7 @@ interface ExampleProps {
   children: ReactNode;
 }
 
-/** 예시 그림. 스크린 리더로는 실제 값과 구분하기 어려워 이름으로 예시라고 알린다. */
+/** 스크린 리더에는 이름으로 예시라고 알린다. */
 function Example({ label, className = css.example, children }: ExampleProps) {
   return (
     <figure className={className} aria-label={`예시: ${label}`}>

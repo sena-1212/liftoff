@@ -55,7 +55,7 @@ const LOGIN_ERRORS: Record<string, string> = {
 };
 const OTHER_LOGIN_ERROR = 'GitHub에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.';
 
-/** `/apps/new`. 로그인하지 않았으면 `/login`으로, 승인 전이면 `/`로 보낸다. */
+/** `/apps/new`. 승인된 사용자만 볼 수 있다. */
 export function NewApp() {
   const me = useQuery(meQuery);
   const [params] = useSearchParams();
@@ -66,12 +66,12 @@ export function NewApp() {
     if (error !== null) next.set('login_error', error);
     return <Navigate to={`/login?${next}`} replace />;
   }
-  // 내 정보를 읽지 못했을 때의 안내도 `/`에 있다.
+  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
   if (me.data === undefined ? me.isError : me.data.status !== 'approved') {
     return <Navigate to="/" replace />;
   }
   if (!me.data) return <Loading />;
-  // 다른 사람으로 바뀌면 앞사람이 고른 계정과 저장소가 남지 않게 새로 시작한다.
+  // 앞사람이 고른 계정과 저장소가 남지 않게 한다.
   return <Source key={me.data.login} me={me.data} />;
 }
 
@@ -103,12 +103,11 @@ function Source({ me }: { me: Me }) {
     [String(account?.id)]: idsOf(repositories.data),
   });
   const panel = useRef<HTMLDivElement>(null);
-  // 앱을 만드는 동안 다른 저장소를 고르면 새 폼이 열려 앱을 하나 더 만들 수 있다.
+  // 만드는 동안 다른 저장소를 고르면 앱을 하나 더 만들 수 있다.
   const isCreating = useIsMutating({ mutationKey: CREATE_APP_KEY }) > 0;
 
-  // 빌드할 시간이 없으면 만들 수 없으므로, 저장소를 고르게 하지 않는다.
   const cannotBuild = usage !== undefined && isExhausted(usage);
-  // 연결한 계정이 없으면 목록 자리의 안내가 대신하고, 불러오는 동안에는 아직 정하지 않는다.
+  // 연결한 계정이 없으면 목록 자리의 안내가 대신한다.
   const hasNoList = installationsError !== null && !installations.data;
   const showsRequest = isAwaiting && (cannotBuild || needsReconnect || hasNoList || !!account);
 
@@ -192,7 +191,7 @@ function Source({ me }: { me: Me }) {
   );
 }
 
-/** 주소에 적혀 온 결과를 한 번 읽고 주소에서 지운다. GitHub가 붙인 설치 ID는 읽지 않는다. */
+/** 주소에 적혀 온 결과를 한 번 읽고 지운다. GitHub가 붙인 설치 ID는 읽지 않는다. */
 function useArrival(): { loginError: string | null; isRequested: boolean } {
   const [params, setParams] = useSearchParams();
   const [{ code, isRequested }] = useState(() => ({
@@ -215,7 +214,7 @@ const idsOf = (list: Listing<ListPage<{ id: number }>> | undefined) =>
 
 /**
  * 조직 관리자의 승인을 기다리는지와, 그만 기다리게 하는 함수.
- * `lists`는 이름별로 끝까지 읽은 ID 목록이다. 목록마다 처음 읽은 것에 없던 ID가 나타나면 승인된 것으로 본다.
+ * `lists`에 처음 읽은 것에 없던 ID가 나타나면 승인된 것으로 본다.
  */
 function useAwaiting(isRequested: boolean, lists: Record<string, number[] | undefined>) {
   const [isAwaiting, setAwaiting] = useState(isRequested);
@@ -231,7 +230,7 @@ function useAwaiting(isRequested: boolean, lists: Record<string, number[] | unde
   return [isAwaiting, () => setAwaiting(false)] as const;
 }
 
-/** 보고 있는 계정. 새로 연결한 계정을 놓치지 않게, 처음에는 목록을 다 읽었거나 읽지 못했을 때 정한다. */
+/** 보고 있는 계정. 새로 연결한 계정을 놓치지 않게 목록을 다 읽은 뒤에 정한다. */
 function useAccount({ data, error }: UseQueryResult<Listing<InstallationPage>>) {
   const [seen] = useState(readSeen);
   const [id, setId] = useState<number>();
@@ -248,15 +247,13 @@ function useAccount({ data, error }: UseQueryResult<Listing<InstallationPage>>) 
     if (!account || !all) return;
     try {
       sessionStorage.setItem(SEEN_KEY, `{"account":${account.id},"all":${all}}`);
-    } catch {
-      // 저장하지 못하면 첫 계정부터 보인다.
-    }
+    } catch {}
   }, [account, all]);
 
   return [account, setId] as const;
 }
 
-/** 읽지 못한 이유. 처음 읽지 못해 다시 시도하는 동안에도 남겨, 누른 버튼이 사라지지 않게 한다. */
+/** 읽지 못한 이유. 다시 시도하는 동안에도 남겨 누른 버튼이 사라지지 않게 한다. */
 function useFailure(query: UseQueryResult<unknown>, key: string): Error | null {
   const [last, setLast] = useState<{ key: string; error: Error }>();
   if (query.error && query.error !== last?.error) setLast({ key, error: query.error });
@@ -271,7 +268,7 @@ const MINUTE = 60_000;
 function explain(error: Error, what: string): { title: string; description: string } {
   const later = '잠시 후 다시 시도해 주세요.';
   if (error instanceof ApiError && error.code === 'github_rate_limited') {
-    // 적힌 시각에 바로 눌러도 되게 분 단위로 올린다.
+    // 적힌 시각에 바로 눌러도 되게 올림한다.
     const at = error.retryAt && Math.ceil(error.retryAt.getTime() / MINUTE) * MINUTE;
     return {
       title: 'GitHub 요청 한도를 초과했습니다',
@@ -286,12 +283,10 @@ function explain(error: Error, what: string): { title: string; description: stri
 
 interface FailureProps {
   error: Error;
-  /** 조사까지 붙인 이름. */
   what: string;
   query: UseQueryResult<unknown>;
-  /** 다시 읽으면 누른 버튼이 사라지므로 초점을 옮길 곳. */
+  /** 누른 버튼이 사라질 때 초점을 옮길 곳. */
   region: RefObject<HTMLElement | null>;
-  /** 목록 자리의 안내인지. 보던 목록이 없으면 그 자리를 채운다. */
   isList?: boolean;
 }
 
@@ -394,7 +389,7 @@ const ORDERS: { value: Order; label: string }[] = [
   { value: 'pushed', label: '최근 푸시순' },
 ];
 
-/** 이름은 대소문자를 가리지 않고, 푸시한 적이 없는 저장소는 마지막에 둔다. */
+/** 푸시한 적이 없는 저장소는 마지막에 둔다. */
 function sortRepositories(list: Repository[], order: Order): Repository[] {
   const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const byName = (a: Repository, b: Repository) =>
@@ -435,7 +430,7 @@ function RepositoryPicker({
   const found = sorted?.filter(({ name }) => name.toLowerCase().includes(word));
   const isGone = value !== undefined && isComplete && !all?.some(({ id }) => id === value);
 
-  // 다 읽기 전에도 페이지 번호는 GitHub가 알려 준 전체 개수로 정한다.
+  // 다 읽기 전에도 GitHub가 알려 준 전체 개수로 정한다.
   const total = found && (word || isComplete ? found.length : Math.max(count, found.length));
   const page = Math.min(chosenPage, Math.max(1, Math.ceil((total ?? 0) / PAGE_SIZE)));
   const shown = found?.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -449,7 +444,7 @@ function RepositoryPicker({
           options={accounts.map(({ id, account: { login, avatar_url } }) => ({
             value: String(id),
             label: login,
-            // 사진에도 이름이 붙어, 그대로 두면 스크린 리더가 이름을 두 번 읽는다.
+            // 스크린 리더가 이름을 두 번 읽지 않게 한다.
             icon: (
               <span className={css.avatar} aria-hidden="true">
                 <Avatar src={avatar_url} name={login} alt="" size={20} tooltip={false} />
@@ -550,7 +545,7 @@ function RepositoryPicker({
   );
 }
 
-/** 저장소 이름을 앱 이름 규칙(영문 소문자·숫자·하이픈 32자, 양끝 하이픈 없음)에 맞춘다. */
+/** 저장소 이름을 앱 이름 규칙에 맞춘다. */
 function toAppName(repository: string): string {
   return repository
     .toLowerCase()
@@ -619,7 +614,6 @@ interface CreateFormProps {
   query: UseQueryResult<Branches>;
 }
 
-/** 고른 저장소로 앱을 만드는 폼. 만들면 첫 화면으로 간다. */
 function CreateForm({ repository, query }: CreateFormProps) {
   const navigate = useNavigate();
   const apps = useQuery(appsQuery);
@@ -633,23 +627,21 @@ function CreateForm({ repository, query }: CreateFormProps) {
   const [isPortValid, setPortValid] = useState(true);
 
   const options = branchOptions(repository, query.data);
-  // 고른 브랜치가 다시 읽은 목록에서 없어졌으면 기본 브랜치로 바꾸지 않고 다시 고르게 한다.
+  // 고른 브랜치가 없어졌으면 기본 브랜치로 바꾸지 않고 다시 고르게 한다.
   const isBranchGone =
     chosen !== undefined && query.data?.isComplete === true && !options.includes(chosen);
   const branch = isBranchGone
     ? undefined
     : [chosen, repository.default_branch].find((each) => each && options.includes(each));
-  // 브랜치가 없거나 읽지 못했으면 고를 브랜치가 없어 만들 수 없다.
   const canCreate = query.data ? options.length > 0 : query.errorUpdatedAt === 0;
   // 보낸 요청이 끝나기 전에 고치거나 다시 보내면 앱이 둘 생길 수 있다.
   const isSending = create.isPending;
-  // 응답을 받지 못했으면 만들어졌는지 확인하기 전에는 고치거나 다시 보내지 못한다.
+  // 응답을 받지 못했으면 만들어졌는지 확인하기 전에는 다시 보내지 못한다.
   const isUnsure = create.isError && isOutcomeUnknown(create.error);
   const isLocked = isSending || isUnsure;
 
   const error = create.error;
   const code = error instanceof ApiError ? error.code : undefined;
-  // 확인해 보니 같은 이름의 다른 앱이 있으면 이름이 이미 쓰이는 것이다.
   const [field, message] =
     (check.data === 'other' && FIELD_ERRORS.name_taken) ||
     (code && Object.hasOwn(FIELD_ERRORS, code) && FIELD_ERRORS[code]) ||
@@ -661,7 +653,6 @@ function CreateForm({ repository, query }: CreateFormProps) {
         ? { type: 'error' as const, message }
         : undefined;
 
-  // 고치기 시작하면 지난 오류를 지운다. 보내는 동안에는 칸이 막혀 있다.
   const edit = (set: (value: string) => void) => (value: string) => {
     if (isLocked) return;
     set(value);
@@ -673,7 +664,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!branch || isLocked) return;
-    // 아주 긴 숫자는 JSON에서 null이 되어 서버 기본값으로 만들어지므로 보내기 전에 막는다.
+    // 아주 긴 숫자는 JSON에서 null이 되어 서버 기본값으로 만들어진다.
     const portNumber = /^\d{1,5}$/.test(port.trim()) ? Number(port) : 0;
     if (portNumber < 1 || portNumber > 65_535) {
       setPortValid(false);
@@ -698,8 +689,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
           if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
             setAdvancedOpen(true);
           }
-          // 앞서 응답을 놓친 요청을 서버가 뒤늦게 저장했다면 이름이 이미 쓰이는 것으로 온다.
-          // 같은 앱이면 만들어진 것이므로 새 이름으로 또 만들지 않게 첫 화면으로 보낸다.
+          // 응답을 놓친 요청이 뒤늦게 저장됐으면 이름이 이미 쓰이는 것으로 온다. 같은 앱이면 만들어진 것이다.
           if (failedCode === 'name_taken') {
             check.mutate(sent, { onSuccess: (result) => result === 'created' && navigate('/') });
           }
@@ -708,7 +698,6 @@ function CreateForm({ repository, query }: CreateFormProps) {
     );
   };
 
-  // 만들어졌으면 만든 것처럼 첫 화면으로 간다. 같은 이름의 다른 앱이면 이름을 고치게 풀고,
   // 아직 없으면 서버가 처리 중일 수 있어 모르는 채로 둔다.
   const verify = () => {
     if (!create.variables) return;
@@ -843,7 +832,6 @@ function CreateForm({ repository, query }: CreateFormProps) {
               isDisabled={!branch || isUnsure}
             />
             {branch && (
-              // 검색으로 목록에서 가려져도, 무엇을 배포하는지 버튼 옆에서 보인다.
               <p>
                 {`${repository.full_name} · ${branch} 브랜치의 최신 커밋을 바로 배포하고, 이후 push할 때마다 다시 배포합니다.`}
               </p>
@@ -855,7 +843,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
   );
 }
 
-/** 고를 수 있는 브랜치. 다 읽기 전에도 기본 브랜치는 고를 수 있다. */
+/** 다 읽기 전에도 기본 브랜치는 고를 수 있다. */
 function branchOptions(repository: Repository, data: Branches | undefined): string[] {
   const branches = data?.items ?? [];
   return data?.isComplete || branches.includes(repository.default_branch)
@@ -868,7 +856,6 @@ interface BranchPickerProps {
   query: UseQueryResult<Branches>;
   value: string | undefined;
   onChange: (branch: string) => void;
-  /** 고른 브랜치가 다시 읽은 목록에서 없어졌는지. */
   isGone: boolean;
   isDisabled: boolean;
 }

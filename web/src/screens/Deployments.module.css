@@ -9,7 +9,6 @@
   min-width: 0;
 }
 
-/* 선택 상자 앞의 앱 그림. 목록의 앱 그림과 같은 색이다. */
 .filterIcon {
   display: grid;
   color: var(--lift-icon);
@@ -20,7 +19,6 @@
   height: 14px;
 }
 
-/* 상태 선택지의 색 점. 목록의 상태 표시(StatusText)와 같은 색이다. */
 .dot {
   display: block;
   width: 8px;
@@ -56,7 +54,7 @@
   margin-top: var(--spacing-4);
 }
 
-/* 모서리를 둥글게 하려면 테두리를 합치지 않아야 한다. */
+/* border-radius는 테두리를 합치면 적용되지 않는다. */
 .table {
   width: 100%;
   border: 1px solid var(--lift-edge);
@@ -247,7 +245,6 @@
   }
 }
 
-/* 좁은 화면에서는 한 줄을 여러 줄짜리 목록으로 바꾼다. */
 @media (max-width: 767px) {
   .filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -258,7 +255,7 @@
     display: block;
   }
 
-  /* 화면에서만 숨긴다. 보조 기술에는 머리글이 남는다. */
+  /* 보조 기술에는 머리글을 남긴다. */
   .table thead {
     position: absolute;
     width: 1px;

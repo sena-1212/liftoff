@@ -9,8 +9,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// CommandsOpen은 지금 에이전트의 미완료 명령을 확인한다. 경로 삭제 exec는 차례를 잡은 뒤
-// 인스턴스가 바뀌어도 프록시에 남을 수 있어 settle이 닫기 전까지 기다린다.
+// CommandsOpen은 지금 에이전트의 미완료 명령이 있는지다. 경로 삭제는 에이전트가 바뀌어도 프록시에 남을 수 있어 함께 본다.
 func (q *Queue) CommandsOpen(ctx context.Context, turn Turn) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -23,8 +22,7 @@ func (q *Queue) CommandsOpen(ctx context.Context, turn Turn) (bool, error) {
 	return open, err
 }
 
-// ReserveBuild는 외부 호출 전에 실행 권한과 시작 중임을 한 번에 기록한다.
-// 취소와 경합하면 앱 잠금을 먼저 잡은 쪽이 결정한다.
+// ReserveBuild는 외부 빌드를 부르기 전에 실행 권한과 시작 중임을 함께 적는다.
 func (q *Queue) ReserveBuild(ctx context.Context, job Job, within time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -51,7 +49,7 @@ func (q *Queue) ReserveBuild(ctx context.Context, job Job, within time.Duration)
 	return tx.Commit(ctx)
 }
 
-// RecordBuild는 취소된 뒤에 도착한 ID도 보관한다. 종료를 확인했을 때만 비운다.
+// RecordBuild는 외부 빌드의 ID를 적는다. 취소된 뒤에 도착한 ID도 보관한다.
 func (q *Queue) RecordBuild(ctx context.Context, deploymentID int64, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -60,7 +58,7 @@ func (q *Queue) RecordBuild(ctx context.Context, deploymentID int64, id string) 
 	return err
 }
 
-// ExternalBuilds는 아직 ID를 모르는 빌드가 있으면 starting도 돌려준다.
+// ExternalBuilds는 외부 빌드의 ID를 돌려준다. 아직 ID를 모르는 빌드가 있으면 starting이다.
 func (q *Queue) ExternalBuilds(ctx context.Context, turn Turn) (map[int64]string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -88,7 +86,7 @@ func (q *Queue) ExternalBuilds(ctx context.Context, turn Turn) (map[int64]string
 	return ids, starting, rows.Err()
 }
 
-// retryRestore는 실패 기록과 다음 시도를 함께 커밋한다. 확정 도중 다시 일시 중지했다 재개했으면 새 요청을 그대로 둔다.
+// retryRestore는 복원 실패와 다음 시도를 함께 적는다. 그사이 새로 들어온 재개 요청은 바꾸지 않는다.
 func (q *Queue) retryRestore(ctx context.Context, tx pgx.Tx, appID, id int64, permanent bool) error {
 	var attempts int
 	var wanted, serving bool
@@ -103,7 +101,6 @@ func (q *Queue) retryRestore(ctx context.Context, tx pgx.Tx, appID, id int64, pe
 		_, err = tx.Exec(ctx, `UPDATE apps SET restore_wanted=false,restore_deployment_id=NULL WHERE id=$1`, appID)
 		return err
 	}
-	// 접근 확인과 같은 간격으로 다시 시도한다.
 	delay := min(10*time.Second<<min(attempts, 5), 5*time.Minute)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO deployments(origin, app_id, commit_sha, kind, status, source_deployment_id, image, check_attempts, restore_after,commit_message)
@@ -113,9 +110,7 @@ func (q *Queue) retryRestore(ctx context.Context, tx pgx.Tx, appID, id int64, pe
 	return err
 }
 
-// CanceledBuilds는 이미 허락한 빌드 중 배포가 더는 진행 중이 아닌 것(취소, 무응답·서버 교대로 실패 확정 등)을 실행한
-// 에이전트에만 돌려준다. 진행 중이 아닌 기록의 빌드 결과는 세대 확인으로 어차피 반영되지 않는다.
-// 응답이 유실되면 다음 폴링에서 다시 알린다. 결과가 오기 전에 명령을 닫지는 않는다.
+// CanceledBuilds는 멈춰야 할 빌드를 그 빌드를 실행한 에이전트에만 돌려준다. 결과가 올 때까지 폴링마다 다시 알린다.
 func (q *Queue) CanceledBuilds(ctx context.Context, machineID int64, instance string, running []string) ([]string, error) {
 	rows, err := q.pool.Query(ctx, `
  SELECT c.id::text FROM commands c JOIN deployments d ON d.id=c.deployment_id
@@ -127,7 +122,7 @@ func (q *Queue) CanceledBuilds(ctx context.Context, machineID int64, instance st
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// CompleteBuild는 배포가 취소됐더라도 종료가 확인된 외부 빌드의 자리를 반환한다.
+// CompleteBuild는 끝난 외부 빌드의 자리를 반환한다. 취소된 배포도 같다.
 func (q *Queue) CompleteBuild(ctx context.Context, id int64, timing *deploy.BuildTiming) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -142,7 +137,7 @@ func (q *Queue) CompleteBuild(ctx context.Context, id int64, timing *deploy.Buil
 	return tx.Commit(ctx)
 }
 
-// 앱과 주인 순서로 잠근다. 늦게 온 결과는 넘겨받을 때 정한 면제도 바꾸지 않는다.
+// 잠금 순서는 앱, 주인이다. 늦게 온 결과는 넘겨받을 때 정한 면제를 바꾸지 않는다.
 func (q *Queue) completeBuild(ctx context.Context, tx pgx.Tx, id int64, timing *deploy.BuildTiming) error {
 	var owner *int64
 	var origin *string

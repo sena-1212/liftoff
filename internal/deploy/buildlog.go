@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-// LogStage는 빌드 로그의 단계다. 배포 단계(Stage)와 달리 빌드를 저장소 받기와 이미지 만들기로 나눈다.
+// LogStage는 빌드 로그의 단계(저장소 받기, 이미지 만들기)다.
 type LogStage string
 
 const (
@@ -16,25 +16,23 @@ const (
 	LogStageBuild  LogStage = "build"  // 이미지 만들기·올리기
 )
 
-// Valid는 저장할 수 있는 단계인지다.
 func (s LogStage) Valid() bool { return s == LogStageSource || s == LogStageBuild }
 
-// BuildLog는 빌더가 빌드 출력의 원문을 단계별로 내보내는 곳이다. 구현은 전송이 느리거나 실패해도 Write를 막거나 오류로
-// 돌려주지 않아야 한다. 빌드 결과는 로그와 상관없이 정해진다.
+// BuildLog는 빌더가 출력 원문을 단계별로 내보내는 곳이다. 전송이 느리거나 실패해도 Write를 막거나 실패시키지 않아야 한다.
 type BuildLog interface {
-	// Stage는 이어서 쓸 출력의 단계를 정한다. 단계가 바뀌면 그때까지의 출력은 앞 단계에 들어간다.
+	// Stage는 이어서 쓸 출력의 단계를 정한다.
 	Stage(LogStage)
 	Write(p []byte) (int, error)
 }
 
 const (
-	// MaxLogLine은 저장하는 한 줄의 상한이다. 넘으면 여러 줄로 나눈다.
+	// 저장하는 한 줄의 상한. 넘으면 여러 줄로 나눈다.
 	MaxLogLine = 64 << 10
-	// LogSummaryBytes는 실패 요약에 남기는 가린 출력 끝부분의 크기다.
+	// 실패 요약에 남기는 가린 출력 끝부분의 크기.
 	LogSummaryBytes = 2000
-	// rawLineMargin은 줄바꿈 없는 출력을 나누기 전에 더 모으는 양이다. 나누는 자리에 걸친 비밀값을 끝까지 보고 가린다.
+	// 나누는 자리에 걸친 비밀값을 끝까지 보려고 더 모으는 양.
 	rawLineMargin = 8 << 10
-	// carryWindow는 줄바꿈 없는 출력을 나눌 때 앞부분 끝이 형식 규칙의 값인지 보는 범위다.
+	// 줄바꿈 없는 출력을 나눌 때 앞부분 끝이 형식 규칙의 값인지 보는 범위.
 	carryWindow = 4 << 10
 )
 
@@ -44,13 +42,8 @@ var (
 	keyMarker = []byte("PRIVATE KEY-----")
 )
 
-// LogStream은 빌드 출력 원문을 저장할 줄로 바꾼다. Write 경계에 걸친 ANSI 제어 문자·UTF-8 문자·미완성 줄을 이어 처리한다.
-//  1. ANSI 제어 문자를 지우고 \r을 줄바꿈으로 다룬다(\r\n은 한 줄바꿈). 잘못된 UTF-8과 NUL은 값과 비교하기 전에 지운다.
-//  2. 줄 단위로 가린다. Secrets의 값과 Redact 형식 규칙을 쓰고, 여러 줄에 걸친 개인 키는 끝 표시까지 가린다.
-//  3. MaxLogLine을 넘는 줄을 나눈다.
-//
-// 가린 줄은 emit으로 넘기고, 끝 LogSummaryBytes는 실패 요약(Summary)으로 남긴다. 메모리는 출력량과 상관없이 일정하고,
-// 가릴 것이 없는 줄은 새로 할당하지 않는다. 여러 고루틴이 함께 쓰지 않는다.
+// LogStream은 빌드 출력 원문에서 제어 문자를 지우고 비밀값을 가려, 저장할 줄로 emit에 넘긴다.
+// Write 경계에 걸친 문자와 줄을 이어 처리하고 메모리는 일정하게 쓴다. 여러 고루틴이 함께 쓰지 않는다.
 type LogStream struct {
 	secrets Secrets
 	values  [][]byte
@@ -60,12 +53,11 @@ type LogStream struct {
 	esc  escState
 	cr   bool
 	line []byte
-	// line 끝의 아직 끝나지 않은 UTF-8 문자: have는 받은 바이트 수, need는 남은 이어지는 바이트 수, lo·hi는 다음
-	// 이어지는 바이트의 범위다(utf8.Valid와 같은 규칙).
+	// line 끝의 끝나지 않은 UTF-8 문자: 받은 바이트 수, 남은 바이트 수, 다음 바이트의 범위.
 	have, need int
 	lo, hi     byte
 	inKey      bool
-	// carry는 줄바꿈 없는 출력을 나눈 앞부분이 형식 규칙의 값으로 끝났다는 뜻이다. 뒷부분의 첫 공백 전까지 가린다.
+	// 나눈 앞부분이 비밀값으로 끝났다는 뜻이다. 뒷부분의 첫 공백 전까지 가린다.
 	carry bool
 	tail  logTail
 }
@@ -95,8 +87,7 @@ func (l *LogStream) setSecrets(secrets Secrets) {
 	}
 }
 
-// AddSecrets는 스트림을 만든 뒤에 알게 된 값을 더한다. 그 값이 출력에 나오기 전에 부른다.
-// 처음에 받은 Secrets는 여러 빌드가 함께 쓰므로 바꾸지 않는다.
+// AddSecrets는 나중에 알게 된 값을 더한다. 처음에 받은 Secrets는 여러 빌드가 함께 쓰므로 바꾸지 않는다.
 func (l *LogStream) AddSecrets(more Secrets) {
 	merged := Secrets{values: maps.Clone(l.secrets.values)}
 	if merged.values == nil {
@@ -106,8 +97,7 @@ func (l *LogStream) AddSecrets(more Secrets) {
 	l.setSecrets(merged)
 }
 
-// splitMultiline은 줄바꿈이 낀 비밀값의 각 줄도 가릴 값으로 더한 사본을 돌려준다. 줄 단위로 가리므로 값 전체는
-// 한 줄에 나타나지 않는다(GitHub Actions의 여러 줄 비밀값과 같은 방식). 받은 Secrets는 여러 빌드가 함께 쓰므로 바꾸지 않는다.
+// splitMultiline은 줄 단위로 가릴 수 있게, 여러 줄 비밀값의 각 줄도 더한 사본을 돌려준다.
 func splitMultiline(secrets Secrets) Secrets {
 	var lines []string
 	for value, mask := range secrets.values {
@@ -128,7 +118,7 @@ func splitMultiline(secrets Secrets) Secrets {
 	return out
 }
 
-// InKey는 개인 키 본문을 가리는 중인지다. 줄을 나눠 받는 쪽(서버)이 다음 조각에 이어 쓴다.
+// InKey는 개인 키 본문을 가리는 중인지다. 다음 조각을 받는 쪽이 이어 쓴다.
 func (l *LogStream) InKey() bool { return l.inKey }
 
 // SetInKey는 앞 조각에서 이어진 개인 키 상태를 정한다. 첫 Write 전에 부른다.
@@ -163,8 +153,7 @@ func (l *LogStream) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// addByte는 줄에 바이트 하나를 더한다. 잘못된 UTF-8(끝나지 않은 문자 포함)과 NUL은 버린다. 지운 자리의 앞뒤가 붙은
-// 값도 Secrets로 가려지도록 가리기 전에 지운다.
+// addByte는 줄에 바이트 하나를 더한다. 잘못된 UTF-8과 NUL은 비밀값을 가르지 못하게 가리기 전에 버린다.
 func (l *LogStream) addByte(c byte) {
 	if l.need > 0 {
 		if c >= l.lo && c <= l.hi {
@@ -211,7 +200,7 @@ func (l *LogStream) dropRune() {
 	l.have, l.need = 0, 0
 }
 
-// skipEscape는 ANSI 제어 순서 안의 바이트면 true다. 끝나지 않은 제어 순서가 줄을 삼키지 않게 줄바꿈에서 끝낸다.
+// skipEscape는 ANSI 제어 순서 안의 바이트면 true다. 끝나지 않은 제어 순서는 줄바꿈에서 끝낸다.
 func (l *LogStream) skipEscape(c byte) bool {
 	if c == '\n' || c == '\r' {
 		l.esc = escNone
@@ -245,7 +234,7 @@ func (l *LogStream) skipEscape(c byte) bool {
 	return true
 }
 
-// Flush는 줄바꿈 없이 남은 출력을 한 줄로 내보낸다. 명령이나 단계가 끝났을 때 부른다.
+// Flush는 줄바꿈 없이 남은 출력을 한 줄로 내보낸다.
 func (l *LogStream) Flush() {
 	if len(l.line) > 0 {
 		l.endLine()
@@ -253,8 +242,7 @@ func (l *LogStream) Flush() {
 	l.esc, l.cr, l.carry = escNone, false, false
 }
 
-// Summary는 가린 출력의 끝 LogSummaryBytes를 돌려준다. 앞이 잘렸으면 ...를 붙이고, 출력이 없으면 (no output)이다.
-// 남은 미완성 줄도 넣는다.
+// Summary는 가린 출력의 끝 LogSummaryBytes를 돌려준다. 출력이 없으면 (no output)이다.
 func (l *LogStream) Summary() string {
 	l.Flush()
 	return l.tail.String()
@@ -267,8 +255,7 @@ func (l *LogStream) endLine() {
 	l.carry = false
 }
 
-// splitLong은 줄바꿈 없이 길어진 출력의 앞 MaxLogLine 바이트쯤을 한 줄로 내보낸다. 나누는 자리에 걸친 비밀값과
-// 형식 규칙의 값은 끝까지 앞 줄에 넣는다. 값이 모은 출력 끝까지 이어지면 뒷부분의 첫 공백 전까지 가린다(carry).
+// splitLong은 줄바꿈 없이 길어진 출력의 앞부분을 한 줄로 내보낸다. 나누는 자리에 걸친 비밀값은 앞 줄에 넣는다.
 func (l *LogStream) splitLong() {
 	cut, carry := MaxLogLine, false
 	for moved := true; moved; {
@@ -285,7 +272,7 @@ func (l *LogStream) splitLong() {
 			cut, moved = next, true
 		}
 	}
-	// 끝나지 않은 문자는 다음 Write에서 이어지므로 뒷부분에 남긴다.
+	// 끝나지 않은 문자는 뒷부분에 남긴다.
 	cut = runeCut(l.line, min(cut, len(l.line)-l.have))
 	piece := l.line[:cut]
 	carry = carry || (l.carry && !bytes.ContainsAny(piece, " \t"))
@@ -294,8 +281,8 @@ func (l *LogStream) splitLong() {
 	l.line = append(l.line[:0], l.line[cut:]...)
 }
 
-// formatCut은 cut에 걸친 형식 규칙의 값이나 개인 키 시작 표시가 끝나는 자리를 돌려준다. 걸친 값이 없으면 cut이고, 값이 모은 출력 끝까지
-// 이어지면 cut과 true다. 값 앞의 이름(token= 등)은 공백을 사이에 둘 수 있어 값이 시작된 자리 앞 carryWindow부터 본다.
+// formatCut은 cut에 걸친 비밀값이 끝나는 자리를 돌려준다. 값이 출력 끝까지 이어지면 cut과 true다.
+// 값 앞의 이름(token= 등)과 떨어져 있을 수 있어 cut 앞 carryWindow부터 본다.
 func (l *LogStream) formatCut(cut int) (int, bool) {
 	start := cut
 	for start > 0 && !isBlank(l.line[start-1]) {
@@ -307,7 +294,7 @@ func (l *LogStream) formatCut(cut int) (int, bool) {
 		return cut, false
 	}
 	next, reachesEnd := cut, false
-	// 개인 키 시작 표시가 걸치면 앞 줄에 다 넣어야 뒤의 본문을 키로 알아본다.
+	// 개인 키 시작 표시가 앞 줄에 다 있어야 뒤의 본문을 키로 알아본다.
 	for _, re := range []*regexp.Regexp{registryHost, credential, keyBegin} {
 		for _, m := range re.FindAllIndex(window, -1) {
 			begin, end := lo+m[0], lo+m[1]
@@ -326,7 +313,7 @@ func (l *LogStream) formatCut(cut int) (int, bool) {
 
 func isBlank(c byte) bool { return c == ' ' || c == '\t' }
 
-// runeCut은 cut이 문자 가운데면 문자 시작으로 당긴다. 잘못된 UTF-8이면 그대로 두어 언제나 나아간다.
+// runeCut은 cut이 문자 가운데면 문자 시작으로 당긴다. 잘못된 UTF-8이면 그대로 둔다.
 func runeCut[T string | []byte](text T, cut int) int {
 	for back := 0; back < utf8.UTFMax && cut-back > 0; back++ {
 		if cut-back >= len(text) || utf8.RuneStart(text[cut-back]) {
@@ -344,7 +331,7 @@ func (l *LogStream) process(raw []byte) {
 	out(l, raw)
 }
 
-// needsRedact는 Secrets.Redact가 바꿀 것이 있는지다. 대부분의 줄은 그대로라 새로 할당하지 않고 넘긴다.
+// needsRedact는 가릴 것이 있는지다. 대부분의 줄은 새로 할당하지 않고 넘긴다.
 func (l *LogStream) needsRedact(raw []byte) bool {
 	for _, value := range l.values {
 		if bytes.Contains(raw, value) {
@@ -357,9 +344,8 @@ func (l *LogStream) needsRedact(raw []byte) bool {
 	return mayMatchFormat(raw) && (registryHost.Match(raw) || credential.Match(raw))
 }
 
-// mayMatchFormat은 형식 규칙(registryHost, credential)이 맞을 수 있는 줄인지 정규식 없이 본다. 규칙의 값은 모두 숫자,
-// ':', '=', '_', '@' 가운데 하나나 AKIA·ASIA(대소문자 무시)를 담는다. 진행 표시처럼 그 밖의 글자만 있는 긴 출력에서
-// 정규식을 돌리지 않는다.
+// mayMatchFormat은 형식 규칙이 맞을 수 있는 줄인지 정규식 없이 먼저 거른다.
+// 규칙의 값은 모두 숫자, ':', '=', '_', '@' 가운데 하나나 AKIA·ASIA를 담는다.
 func mayMatchFormat(raw []byte) bool {
 	for i, c := range raw {
 		switch {
@@ -375,7 +361,7 @@ func mayMatchFormat(raw []byte) bool {
 	return false
 }
 
-// redactPiece는 한 줄(또는 나눈 줄의 한 부분)을 가린다.
+// redactPiece는 한 줄이나 나눈 줄의 한 부분을 가린다.
 func (l *LogStream) redactPiece(text string) string {
 	var prefix string
 	if l.carry {
@@ -421,7 +407,7 @@ func out[T string | []byte](l *LogStream, text T) {
 	}
 }
 
-// foldAt은 MaxLogLine을 넘는 줄을 나눌 자리다. 문자 가운데나 가린 표시 가운데에서 나누지 않는다.
+// foldAt은 긴 줄을 나눌 자리다. 문자나 가린 표시의 가운데에서 나누지 않는다.
 func foldAt[T string | []byte](text T) int {
 	cut := MaxLogLine
 	for _, mark := range []string{"[redacted]", "[registry]"} {
@@ -483,7 +469,7 @@ func (t *logTail) String() string {
 	return s
 }
 
-// BuildFailure는 빌드 명령의 실패다. 분류는 원문 끝부분(raw)으로 하고, 사용자에게 보이는 출력은 가린 요약(summary)을 쓴다.
+// BuildFailure는 빌드 명령의 실패다. 원문 끝부분(raw)으로 분류하고, 사용자에게는 가린 요약(summary)을 보인다.
 func BuildFailure(raw, summary string) *Failure {
 	f := Secrets{}.BuildError(raw)
 	summary = Redact(summary)

@@ -10,10 +10,9 @@ interface DeleteAppDialogProps {
   app: App;
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
-  /** 삭제가 접수되어 대화상자가 닫힌 뒤. 초점을 돌려줄 메뉴가 사라지므로 다른 곳으로 옮긴다. */
+  /** 초점을 돌려줄 메뉴가 사라지므로 다른 곳으로 옮긴다. */
   onDeleted: () => void;
 }
-/** 앱 이름을 그대로 입력해야 삭제할 수 있다. */
 export function DeleteAppDialog({ app, isOpen, onOpenChange, onDeleted }: DeleteAppDialogProps) {
   const toast = useToast();
   const client = useQueryClient();
@@ -27,11 +26,9 @@ export function DeleteAppDialog({ app, isOpen, onOpenChange, onDeleted }: Delete
   const remove = useMutation({
     mutationFn: () => deleteApp(app),
     onSuccess: async (deleted) => {
-      // 뒤이은 목록 조회가 실패해도 삭제 중으로 보이고, 삭제 중인 앱이므로 계속 다시 읽는다.
-      // 삭제 전에 출발한 조회가 늦게 도착해 이 상태를 덮지 않게 먼저 멈춘다.
+      // 삭제 전에 출발한 조회가 늦게 도착해 삭제 중 상태를 덮지 않게 먼저 멈춘다.
       await client.cancelQueries({ queryKey: appsQuery.queryKey });
       client.setQueryData(appsQuery.queryKey, (apps) => replaceApp(apps, deleted));
-      // 초점은 화면 제목으로 옮기므로, 접수된 것은 알림으로 따로 알린다.
       toast({ body: `${app.name} 앱을 삭제하고 있습니다.` });
       await closeDialog(dialog.current, close);
       onDeleted();
@@ -50,7 +47,6 @@ export function DeleteAppDialog({ app, isOpen, onOpenChange, onDeleted }: Delete
               : `${app.name} 앱을 삭제하지 못했습니다. 다시 시도해 주세요.`,
       });
     },
-    // 상태가 바뀐 것을 보이려고, 성공해도 실패해도 목록을 다시 읽는다.
     onSettled: () => client.invalidateQueries({ queryKey: ['apps'] }),
   });
 

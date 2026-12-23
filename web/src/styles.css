@@ -1,5 +1,5 @@
 :root {
-  /* 옅은 바탕과 그 위의 그림. astryx 토큰에 없는 색이다. */
+  /* astryx 토큰에 없는 색이다. */
   --lift-canvas: light-dark(#f7f8fa, #111215);
   --lift-edge: light-dark(#e2e4e9, #2f3238);
   --lift-group: light-dark(#eef0f4, #1b1d21);

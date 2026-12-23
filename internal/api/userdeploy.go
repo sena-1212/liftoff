@@ -40,7 +40,7 @@ func userDeploymentResponse(d *store.Deployment) *lastDeployment {
 	}
 }
 
-// 사용자에게 허용한 코드와 해당 코드에 필요한 값만 내보낸다.
+// publicReason은 사용자에게 허용한 코드와 필요한 값만 내보낸다.
 func publicReason(d *store.Deployment) *deploymentReason {
 	code := d.ReasonCode
 	switch d.Status {

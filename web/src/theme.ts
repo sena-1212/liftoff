@@ -1,7 +1,7 @@
 import { defineTheme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral';
 
-// 바탕과 경계선은 무채색에 가깝다. 라이트에서는 아주 옅은 푸른 회색이다. 파랑은 연결선, 진행 단계, 초점 표시와 소개 화면의 시작 버튼에만 쓴다.
+// 바탕과 경계선은 무채색에 가깝게 두고, 파랑은 강조할 곳에만 쓴다.
 const FONT =
   '"Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif';
 
@@ -14,7 +14,7 @@ export const liftoffTheme = defineTheme({
     scale: { base: 14, ratio: 1.2 },
   },
   components: {
-    // 확인창과 알림은 바깥의 줄바꿈 설정을 물려받지 않아, 한국어가 낱말 중간에서 끊긴다.
+    // 확인창과 알림은 바깥의 줄바꿈 설정을 물려받지 않아 한국어가 낱말 중간에서 끊긴다.
     dialog: {
       base: {
         '--astryx-dialog-padding': 'var(--spacing-6)',
@@ -29,7 +29,6 @@ export const liftoffTheme = defineTheme({
     'dropdown-menu-section-heading': {
       base: { color: 'var(--color-text-primary)', fontSize: '14px', fontWeight: '600' },
     },
-    // 메뉴에서 고른 항목은 동그라미 대신 오른쪽의 체크로 보인다.
     'dropdown-menu-radio': { base: { display: 'none' } },
     button: {
       'variant:destructive': {

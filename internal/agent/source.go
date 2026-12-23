@@ -17,15 +17,14 @@ type SourceServer interface {
 	SourceCredential(ctx context.Context, commandID string, req protocol.SourceCredentialRequest) (protocol.SourceCredentialResponse, error)
 }
 
-// 자격 증명 요청의 시도 횟수와 합친 시간이다. build.sh의 get_source_credential과 같다. 서버가 GitHub를 기다리는 시간보다 한 번의
-// 요청을 길게 둔다.
+// build.sh의 get_source_credential과 같다. 한 번의 요청은 서버가 GitHub를 기다리는 시간보다 길다.
 const (
 	sourceAttempts = 5
 	sourceTimeout  = 2 * time.Minute
 )
 
-// sourceCredential은 명령의 저장소 자격 증명을 받는다. 일시 오류는 다시 시도하고, 끝내 받지 못한 까닭을 실패 사유로 돌려준다.
-// 이 경로를 모르는 서버(이전 버전으로 되돌린 서버)면 빈 값이라 인증 없이 받는다.
+// sourceCredential은 저장소 자격 증명을 받는다. 일시 오류는 다시 시도하고, 끝내 받지 못하면 그 사유로 실패한다.
+// 이 경로를 모르는 옛 서버면 빈 값이라 인증 없이 받는다.
 func (a *Agent) sourceCredential(ctx context.Context, server SourceServer, commandID string) (string, error) {
 	limit, cancel := context.WithTimeout(ctx, sourceTimeout)
 	defer cancel()
@@ -75,7 +74,7 @@ func (a *Agent) sourceCredential(ctx context.Context, server SourceServer, comma
 	return "", deploy.Failf("could not get the repository credential from the server")
 }
 
-// errorCode는 서버의 오류 응답에 든 error.code다. JSON 오류가 아니면 ""다.
+// errorCode는 서버의 오류 응답에 든 error.code다. 없으면 빈 값이다.
 func errorCode(err error) string {
 	var response *responseError
 	if !errors.As(err, &response) {

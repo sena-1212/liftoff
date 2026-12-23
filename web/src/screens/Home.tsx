@@ -30,10 +30,7 @@ interface HomeProps {
   titleRef: RefObject<HTMLHeadingElement | null>;
 }
 
-/**
- * 승인된 사용자의 첫 화면. 내 앱이 있으면 목록을, 없으면 시작 안내를 보인다.
- * 승인이 취소된 사용자도 같은 화면에서 앱을 보고 삭제할 수 있지만, 앱을 만들 수는 없다.
- */
+/** 승인된 사용자와 승인이 취소된 사용자의 첫 화면. 취소된 사용자는 앱을 만들 수 없다. */
 export function Home({ me, titleRef }: HomeProps) {
   const apps = useQuery(appsQuery);
   const isRevoked = me.status === 'revoked';
@@ -65,7 +62,7 @@ export function Home({ me, titleRef }: HomeProps) {
           count={apps.data.count}
           limit={apps.data.limit}
           canCreate={!isRevoked}
-          // 삭제한 앱의 카드와 메뉴는 사라지므로, 남는 화면 제목으로 초점을 옮긴다.
+          // 삭제한 앱의 카드가 사라지므로 화면 제목으로 초점을 옮긴다.
           onDeleted={() => titleRef.current?.focus()}
           isRevoked={isRevoked}
           usage={apps.data.usage}
@@ -110,7 +107,7 @@ export function Home({ me, titleRef }: HomeProps) {
   );
 }
 
-// 다시 읽는 중인지는 버튼이 보일 때만 읽는다. 늘 읽으면 화면이 더 그려져 목록을 한 번 더 요청한다.
+// 늘 읽으면 화면이 더 그려져 목록을 한 번 더 요청하므로, 버튼이 보일 때만 읽는다.
 function Retry({ apps }: { apps: UseQueryResult<Apps> }) {
   return (
     <Button
@@ -128,7 +125,6 @@ interface AppListProps {
   count: number;
   limit: number;
   canCreate: boolean;
-  /** 승인이 취소된 주인이면 새 배포가 막혀 있다. */
   isRevoked: boolean;
   onDeleted: () => void;
   usage: Usage | undefined;
@@ -152,7 +148,7 @@ function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted, usage }:
       </div>
       <ul className={css.apps} aria-label="내 앱">
         {apps.map((app) => (
-          // 같은 이름으로 다시 만든 앱은 다른 카드다. 열려 있던 삭제창이 새 앱을 가리키지 않게 ID로 구분한다.
+          // 열려 있던 삭제창이 같은 이름의 새 앱을 가리키지 않게 한다.
           <li key={app.id}>
             <AppCard app={app} isRevoked={isRevoked} onDeleted={onDeleted} />
           </li>
@@ -162,7 +158,7 @@ function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted, usage }:
   );
 }
 
-/** 가져오기 화면으로 가는 버튼. 누르려는 순간 화면 파일과 GitHub 목록을 미리 읽어, 들어가면 바로 보이게 한다. */
+/** 누르려는 순간 화면 파일과 GitHub 목록을 미리 읽는다. */
 function ImportButton() {
   const prefetch = usePrefetchSource(() => {
     loadNewApp().catch(() => {});
@@ -182,17 +178,17 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
   const [isDeleting, setDeleting] = useState(false);
   const [wantsDelete, setWantsDelete] = useState(false);
   const last = app.last_deployment;
-  // 일시 중지했거나 일시 중지하는 중인 앱은 관리자가 재개해야 삭제할 수 있다. 이미 삭제 중이면 다시 삭제할 수 없다.
+  // 일시 중지한 앱은 관리자가 재개해야 삭제할 수 있다.
   const isTakenDown = app.state === 'taking_down' || app.state === 'down';
   const canDelete = app.state === 'active' || app.state === 'restoring';
   // 승인이 취소됐거나 삭제 중이면 접근을 되찾아도 배포가 시작되지 않는다.
   const isBlocked = isRevoked || app.state === 'deleting';
   const host = app.url.replace(/^https?:\/\//, '');
   const navigate = useNavigate();
-  // 카드의 빈 곳을 눌러도 앱 화면으로 간다. 카드 안의 링크·버튼·대화상자와 글자 선택은 그대로 둔다.
+  // 카드 안의 링크·버튼과 글자 선택은 그대로 둔다.
   const openApp = ({ target, currentTarget, metaKey, ctrlKey, shiftKey }: MouseEvent) => {
     if (metaKey || ctrlKey || shiftKey || window.getSelection()?.toString()) return;
-    // 메뉴처럼 카드 밖에 그린 것에서 올라온 클릭은 카드를 누른 것이 아니다.
+    // 메뉴처럼 카드 밖에 그린 것의 클릭도 올라온다.
     if (!(target instanceof Element) || !currentTarget.contains(target)) return;
     const control = target.closest('a, button, dialog, [role="menu"], [popover]');
     if (control && currentTarget.contains(control)) return;
@@ -284,7 +280,7 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
         </div>
       )}
       {wantsDelete && (
-        // 삭제는 드물어서 대화상자 코드는 처음 열 때 받는다. 한 번 열면 닫는 동안에도 그대로 둔다.
+        // 대화상자 코드는 처음 열 때 받는다.
         <Suspense fallback={null}>
           <DeleteAppDialog
             app={app}
@@ -304,7 +300,6 @@ interface NoticeProps {
   children?: ReactNode;
 }
 
-/** 카드의 주소·저장소 아래에 같은 칸으로 이어지는 주의 안내. */
 function Notice({ title, action, children }: NoticeProps) {
   return (
     <div className={css.notice}>
@@ -318,7 +313,6 @@ function Notice({ title, action, children }: NoticeProps) {
   );
 }
 
-/** 카드의 마지막 배포 요약. 누르면 그 배포의 상세로 간다. */
 function LastDeployment({ app, last }: { app: App; last: Deployment }) {
   const { label, tone } = STATUS[last.status];
   const reason = reasonText(app, last);
@@ -352,7 +346,7 @@ function LoadingCards() {
   );
 }
 
-// 실제 앱으로 오해하지 않게, 스크린 리더에도 그림 전체가 예시라고 먼저 알린다.
+// 스크린 리더에도 예시라고 먼저 알린다.
 function Example({ login }: { login: string }) {
   return (
     <figure className={css.example} aria-labelledby="example">

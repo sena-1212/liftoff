@@ -1,5 +1,4 @@
-// 배포의 결과·시작 방식·이유를 화면 문구로 바꾸는 곳. 앱 목록과 앱 화면이 함께 쓴다.
-// 서버의 이유 코드가 바뀌면 여기만 고친다.
+// 배포의 결과·시작 방식·이유를 화면 문구로 바꾼다.
 
 import type {
   App,
@@ -45,7 +44,7 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', {
 
 export const formatTime = (iso: string): string => dateTime.format(new Date(iso));
 
-// 초기화 시각은 자정이라, "오전 12:00"으로 헷갈리지 않게 24시간제로 보인다.
+// 자정이 "오전 12:00"으로 보이지 않게 24시간제를 쓴다.
 const resetTime = new Intl.DateTimeFormat('ko-KR', {
   month: 'short',
   day: 'numeric',
@@ -60,7 +59,7 @@ const day = new Intl.DateTimeFormat('ko-KR', { month: 'short', day: 'numeric' })
 
 export const formatDay = (iso: string): string => day.format(new Date(iso));
 
-// "어제·지난달" 대신 "1일 전·1개월 전"처럼 숫자로 통일한다.
+// "어제" 대신 "1일 전"처럼 숫자로 통일한다.
 const relative = new Intl.RelativeTimeFormat('ko', { numeric: 'always' });
 const UNITS = [
   ['year', 31_536_000],
@@ -70,9 +69,7 @@ const UNITS = [
   ['minute', 60],
 ] as const;
 
-/**
- * `now`를 기준으로 "8분 전", "3시간 전", "2일 전"처럼 보인다. 1분이 안 됐거나 기기의 시계가 늦으면 "방금"이다.
- */
+/** `now` 기준의 "8분 전". 1분이 안 됐거나 기기의 시계가 늦으면 "방금"이다. */
 export function relativeTime(iso: string, now: number): string {
   const seconds = (now - Date.parse(iso)) / 1000;
   const found = UNITS.find(([, size]) => seconds >= size);
@@ -83,7 +80,7 @@ export function relativeTime(iso: string, now: number): string {
 
 const MESSAGE_LIMIT = 72;
 
-/** 커밋 메시지의 첫 줄. 길면 잘라 …를 붙인다. 이모지가 반으로 잘리지 않게 글자 단위로 센다. */
+/** 커밋 메시지의 첫 줄. 이모지가 잘리지 않게 글자 단위로 줄인다. */
 export function commitSummary(message: string | undefined): string {
   const characters = [...((message ?? '').split(/\r?\n/)[0] ?? '')];
   return characters.length > MESSAGE_LIMIT
@@ -112,7 +109,6 @@ export const STAGE_STATUS: Record<
 
 const IN_PROGRESS = new Set<DeploymentStatus>(['queued', 'running', 'verifying']);
 
-/** 커밋이 없는 배포의 커밋 자리. 끝난 배포는 커밋이 더 정해지지 않는다. */
 export const noCommit = (status: DeploymentStatus): string =>
   IN_PROGRESS.has(status) ? '커밋 정하는 중' : '커밋 없음';
 
@@ -126,7 +122,6 @@ export function elapsed({
   return between(started, finished);
 }
 
-/** 두 시각 사이에 걸린 시간. */
 export const between = (started: string, finished: string): string =>
   duration(Math.max(0, Math.round((Date.parse(finished) - Date.parse(started)) / 1000)));
 
@@ -136,7 +131,7 @@ export const isExhausted = (usage: Usage | undefined): boolean =>
 /** 배포를 요청할 수 없는 까닭. */
 export type DeployBlock = 'taken_down' | 'deleting' | 'revoked' | 'exhausted';
 
-/** 여러 까닭이 겹치면 사용자가 먼저 풀어야 하는 것을 고른다. 관리자는 승인 상태와 상관없이 요청한다. */
+/** 까닭이 겹치면 사용자가 먼저 풀어야 하는 것을 고른다. */
 export function deployBlock(
   app: Pick<App, 'state'>,
   me: Me,
@@ -148,23 +143,19 @@ export function deployBlock(
   return isExhausted(usage) ? 'exhausted' : null;
 }
 
-/** 다음에 할 일을 정하는 데 필요한 화면의 상태. 목록은 요약만 쓰므로 넘기지 않는다. */
+/** 다음에 할 일을 정하는 데 필요한 화면의 상태. */
 export interface ReasonContext {
   block: DeployBlock | null;
   canDeployLatest: boolean;
   canRedeploy: boolean;
   usage: Usage | undefined;
-  /** 실패한 배포에 덧붙이는, 지금 서비스 중인 버전 안내. */
   serving?: string;
 }
 
 export interface ReasonText {
-  /** 목록에도 보이는 한 줄 요약. */
   title: string;
   body?: string;
-  /** 하나씩 확인할 것. */
   checks?: string[];
-  /** 빌드 출력의 끝부분. */
   output?: string;
 }
 
@@ -184,7 +175,7 @@ const NOT_RESTARTED = '건너뛴 배포는 자동으로 다시 시작되지 않�
 const exhaustedNotice = (resetAt: string) =>
   `${formatResetTime(resetAt)}에 초기화됩니다. ${NOT_RESTARTED}`;
 
-/** 기록의 초기화 시각은 지난 주기 것일 수 있어, 앱 화면에서는 지금 상태로 안내한다. */
+/** 기록의 초기화 시각은 지난 주기 것일 수 있어 지금 상태로 안내한다. */
 function exhaustedBody(resetAt: string | undefined, context: ReasonContext | undefined) {
   if (!context) return resetAt && exhaustedNotice(resetAt);
   const now = '지금은 빌드 시간이 남아 있습니다.';
@@ -194,10 +185,9 @@ function exhaustedBody(resetAt: string | undefined, context: ReasonContext | und
   return NOT_RESTARTED;
 }
 
-// 이유를 보이는 배포 상세에서 ‘다시 배포’는 제목 옆에 있고, ‘최신 커밋 배포’는 앱 화면에 있다.
 const REDEPLOY = '위의 ‘다시 배포’를 눌러 주세요.';
 
-/** 다시 배포하라는 안내. 지금 누를 수 있는 것만 말한다. 커밋 없이 끝난 배포는 최신 커밋을 권한다. */
+/** 다시 배포하라는 안내. 지금 누를 수 있는 것만 말한다. */
 function retry(context: ReasonContext | undefined): string | undefined {
   if (context?.canRedeploy) return `잠시 후 ${REDEPLOY}`;
   if (context?.canDeployLatest) return '잠시 후 앱 화면에서 ‘최신 커밋 배포’를 눌러 주세요.';
@@ -243,8 +233,7 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
       app.state !== 'active'
         ? undefined
         : app.serving
-          ? // 어느 버전인지 알려 줄 수 있으면 그 안내가 대신한다.
-            context?.serving
+          ? context?.serving
             ? undefined
             : '서비스 중이던 버전은 계속 응답합니다.'
           : app.serving_version
@@ -325,8 +314,8 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
 };
 
 /**
- * 배포의 이유. 보일 것이 없으면 null이다. 코드가 없거나 모르는 코드면, 대기와 실패는
- * Liftoff 쪽 문제로 알리고 건너뜀·취소는 결과만 보인다.
+ * 배포의 이유. 보일 것이 없으면 null이다.
+ * 모르는 코드면 대기와 실패는 Liftoff 쪽 문제로 알리고, 나머지는 결과만 보인다.
  */
 export function reasonText(
   app: AppInfo,

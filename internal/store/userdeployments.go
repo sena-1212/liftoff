@@ -23,13 +23,11 @@ type UserDeploymentDetail struct {
 	UserDeployment
 	Latest         bool
 	ServingVersion *Deployment
-	// 아래는 진행 단계를 정하는 값이다. 빌드하지 않은 배포는 BuildStartedAt이 없다.
+	// 진행 단계를 정하는 값. 빌드하지 않은 배포는 BuildStartedAt이 없다.
 	BuildStartedAt, BuildFinishedAt *time.Time
 	CompletedStage                  *string
-	// Log는 저장한 빌드 로그의 상태다. 이 기능 전에 만든 배포나 빌드하지 않은 배포는 nil이다. 보관 기간이 지나 지운
-	// 로그는 끝난 것으로 보고 빌드 단계 경계만 남는다.
-	Log *BuildLogState
-	// LogsExpired는 보관 기간이 지나 로그와 출력 끝부분을 보이지 않는다는 뜻이다.
+	// Log는 저장한 빌드 로그의 상태다. 로그가 없는 배포는 nil이다.
+	Log         *BuildLogState
 	LogsExpired bool
 }
 
@@ -44,8 +42,7 @@ func (d *UserDeployment) scanTargets() []any {
 		&d.CommitMessage, &d.StartedAt, &d.FinishedAt, &d.ReasonCode, &d.WaitingReason, &d.LogsPrunedAt, &d.ReasonDetail}
 }
 
-// ListUserDeployments는 앱별로 (상태를 고르면 앱·상태별로) 최대 limit+1건만 모아 최신순으로 합친다.
-// 다음 페이지가 있으면 마지막으로 돌려준 배포의 ID를 커서로 쓴다.
+// ListUserDeployments는 앱별로 limit+1건만 읽어 최신순으로 합친다. 다음 쪽이 있으면 마지막 배포의 ID가 커서다.
 func (s *Store) ListUserDeployments(ctx context.Context, owner int64, filter UserDeploymentFilter, beforeID int64, limit int) ([]UserDeployment, *int64, error) {
 	if limit <= 0 {
 		return nil, nil, nil
@@ -91,8 +88,7 @@ func (s *Store) ListUserDeployments(ctx context.Context, owner int64, filter Use
 	return items, nil, nil
 }
 
-// GetUserDeployment는 이 배포보다 새 기록이 있는지와 현재 서비스 중인 버전, 빌드 로그 상태를 같은 시점에 읽는다.
-// 보관 기간이 지난 배포의 출력 끝부분은 정리 전이라도 내지 않는다.
+// GetUserDeployment는 배포와 현재 서비스 중인 버전, 빌드 로그 상태를 같은 스냅숏에서 읽는다.
 func (s *Store) GetUserDeployment(ctx context.Context, owner, id int64) (UserDeploymentDetail, error) {
 	var d UserDeploymentDetail
 	var v Deployment

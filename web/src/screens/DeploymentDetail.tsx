@@ -38,7 +38,6 @@ export function DeploymentDetail() {
 
 function Screen({ me, id }: { me: Me; id: string }) {
   const deployment = useQuery(deploymentQuery(/^[1-9]\d*$/.test(id) ? Number(id) : null));
-  // 다시 배포할 수 있는지와 이유의 안내는 앱 화면과 같은 값으로 정한다.
   const name = deployment.data?.app.name;
   const app = useQuery({ ...appDetailQuery(name ?? ''), enabled: name !== undefined });
   const isFetching = deployment.isFetching || app.isFetching;
@@ -101,7 +100,6 @@ interface OverviewProps {
   me: Me;
   deployment: Detail;
   app: AppDetail;
-  /** 다시 읽지 못했을 때의 다시 시도 버튼. */
   stale: false | ReactNode;
 }
 
@@ -109,10 +107,9 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
   const deploy = useDeploy();
   const navigate = useNavigate();
   const { status, trigger, commit_sha: sha, started_at: startedAt } = deployment;
-  // 두 조회의 시점이 엇갈릴 수 있어, 앱 조회에서도 마지막 배포일 때만 마지막으로 본다. 서버의 다시 배포
-  // API는 끝난 배포면 마지막이 아니어도 받으므로 여기서 막는다.
+  // 두 조회의 시점이 엇갈릴 수 있어 둘 다 마지막 배포일 때만 마지막으로 본다.
+  // 서버는 마지막이 아니어도 다시 배포를 받으므로 여기서 막는다.
   const latest = deployment.latest && app.last_deployment?.id === deployment.id;
-  // 배포를 새로 시작하는 동작은 마지막 배포에만 있다.
   const block = latest ? deployBlock(app, me, app.usage) : null;
   const canRedeploy = latest && block === null && deployment.redeployable;
   const serving = app.state === 'active' && app.serving ? deployment.serving_version : null;
@@ -160,7 +157,6 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
             onClick={() =>
               deploy.mutate(
                 { type: 'redeploy', app, deploymentId: deployment.id },
-                // 방금 요청한 배포를 이어서 지켜보게 한다.
                 { onSuccess: (next) => next && navigate(`/deployments/${next}`) },
               )
             }

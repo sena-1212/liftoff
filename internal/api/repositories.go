@@ -13,11 +13,10 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// githubReadTimeout은 요청 하나에서 GitHub에 쓰는 시간이다. 토큰의 갱신을 기다린 시간도 들어간다.
-// 이유를 담은 오류를 webRequestTimeout(15초) 안에 답할 수 있게 그보다 짧다.
+// 요청 하나에서 GitHub에 쓰는 시간. webRequestTimeout(15초) 안에 이유를 답할 수 있게 더 짧다.
 const githubReadTimeout = 12 * time.Second
 
-// GitHub의 계정과 저장소 이름에 쓰는 문자다. 저장소 이름 "."과 ".."은 따로 거른다.
+// GitHub의 계정과 저장소 이름에 쓰는 문자.
 var (
 	ownerName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	repoName  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -55,7 +54,7 @@ func newRepositoryResponse(r github.Repository) repositoryResponse {
 	return repositoryResponse{ID: r.ID, Name: r.Name, FullName: r.FullName, Private: r.Private, DefaultBranch: r.DefaultBranch}
 }
 
-// 쪽을 나눠 부른 목록의 응답이다. LastPage는 지금 아는 마지막 쪽 번호다.
+// 쪽을 나눠 부른 목록의 응답. LastPage는 지금 아는 마지막 쪽 번호다.
 type installationsPageResponse struct {
 	installationsResponse
 	LastPage int `json:"last_page"`
@@ -82,12 +81,11 @@ type branchesResponse struct {
 	Truncated bool     `json:"truncated"`
 }
 
-// pageQuery는 요청의 page다. 쪽을 나누지 않고 부르는 옛 화면이면 0이다.
+// pageQuery는 요청의 page다. 쪽을 나누지 않는 옛 화면이면 0이다.
 func pageQuery(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return intQuery(w, r, "page", 0, 1, math.MaxInt32)
 }
 
-// handleListInstallations는 사용자가 저장소를 열어 준 계정과 조직을 돌려준다.
 func (s *Server) handleListInstallations(w http.ResponseWriter, r *http.Request, user store.User) {
 	number, ok := pageQuery(w, r)
 	if !ok {
@@ -117,7 +115,7 @@ func (s *Server) handleListInstallations(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, installationsPageResponse{installationsResponse: resp, LastPage: page.Last})
 }
 
-// checkUserInstallation은 사용자가 쓸 수 있는 설치인지 확인한다. 일시 중지된 설치는 목록에서 빠진다.
+// checkUserInstallation은 사용자가 쓸 수 있는 설치가 아니면 github.ErrNotFound를 돌려준다.
 func (s *Server) checkUserInstallation(ctx context.Context, token string, installationID int64) error {
 	found, err := s.GitHubLogin.HasInstallation(ctx, token, installationID)
 	if err != nil {
@@ -129,7 +127,7 @@ func (s *Server) checkUserInstallation(ctx context.Context, token string, instal
 	return nil
 }
 
-// handleListRepositories는 설치 하나에 열어 준 저장소를 돌려준다. page가 있으면 그 쪽만 GitHub의 순서로, 없으면 이름순이다.
+// handleListRepositories는 설치에 열어 준 저장소를 돌려준다. page가 있으면 그 쪽만 GitHub의 순서로, 없으면 이름순이다.
 func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request, user store.User) {
 	notFound := func() {
 		writeError(w, http.StatusNotFound, "installation_not_found", "no such installation")
@@ -147,7 +145,7 @@ func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request, 
 	var page github.Page[github.Repository]
 	var truncated bool
 	err = s.readGitHub(r, user, func(ctx context.Context, token string) error {
-		// GitHub는 일시 중지된 설치의 저장소도 돌려주므로, 쓸 수 있는 설치인지 먼저 본다.
+		// GitHub는 일시 중지된 설치의 저장소도 돌려준다.
 		if err := s.checkUserInstallation(ctx, token, installationID); err != nil {
 			return err
 		}
@@ -226,15 +224,13 @@ func (s *Server) handleListBranches(w http.ResponseWriter, r *http.Request, user
 	writeJSON(w, http.StatusOK, branchesPageResponse{Branches: branches, LastPage: page.Last})
 }
 
-// readGitHub는 정한 시간 안에서 사용자의 GitHub 토큰으로 read를 부른다.
 func (s *Server) readGitHub(r *http.Request, user store.User, read func(ctx context.Context, token string) error) error {
 	ctx, cancel := context.WithTimeout(r.Context(), s.githubTimeout)
 	defer cancel()
 	return s.withGitHubToken(ctx, user.ID, read)
 }
 
-// githubError는 GitHub에서 읽지 못한 이유를 화면이 구분할 수 있게 답한다.
-// GitHub의 오류를 502나 504로 답하면 Cloudflare가 자기 오류 화면으로 바꿀 수 있어 503으로 답한다.
+// githubError는 GitHub에서 읽지 못한 이유를 답한다. Cloudflare가 502·504를 자기 화면으로 바꿀 수 있어 503을 쓴다.
 func (s *Server) githubError(w http.ResponseWriter, r *http.Request, err error) {
 	var limited *github.RateLimitError
 	switch {

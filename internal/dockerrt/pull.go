@@ -88,8 +88,7 @@ func readRegistryAuth(path, ref string) (auth, anonymousReason string, err error
 	return auth, "", nil
 }
 
-// 원문에는 이미지 이름과 주소도 들어 있다. 앱 이름은 소문자·숫자·-이고 이미지 이름에서 앞에 / 나 - 가 오므로,
-// 문구는 기호나 공백이 든 것으로 찾고, 한 단어로 된 것은 앞뒤가 문장의 경계일 때만 찾는다.
+// 원문에는 이미지 이름과 주소도 있다. 앱 이름과 헷갈리지 않게 한 단어 문구는 문장의 경계에서만 찾는다.
 var (
 	pullUnauthorized = pullWord("unauthorized")
 	pullRateLimited  = pullWord("toomanyrequests")
@@ -104,7 +103,7 @@ func pullWord(word string) *regexp.Regexp {
 	return regexp.MustCompile(`(?:^|[\s:"'(])` + word + `(?:$|[\s:,."')])`)
 }
 
-// Docker 원문은 인증 정보를 제거한 뒤 에이전트 로그에만 남긴다.
+// Docker 원문은 인증 정보를 지운 뒤 에이전트 로그에만 남긴다.
 var (
 	pullUserInfo      = regexp.MustCompile(`(https?://)[^/\s]+@`)
 	pullQuery         = regexp.MustCompile(`(https?://[^?\s]+)\?[^\s]+`)
@@ -134,10 +133,9 @@ func (r *Runtime) pullFailure(ctx context.Context, action string, err error, hea
 	return imagePullError(action, err)
 }
 
-// imagePullError는 인증 값을 담을 수 있는 Docker와 레지스트리의 원문을 보고하지 않는다.
+// imagePullError는 인증 값을 담을 수 있는 원문을 보고하지 않고 분류한 이유만 돌려준다.
 func imagePullError(action string, err error) error {
 	message := strings.ToLower(err.Error())
-	// 형식마다 묶음이 따로 있고 하나만 채워진다.
 	var status string
 	if match := pullHTTPStatus.FindStringSubmatch(message); match != nil {
 		status = strings.Join(match[1:], "")

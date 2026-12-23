@@ -4,7 +4,6 @@
   min-height: 100dvh;
 }
 
-/* 위 막대를 뺀 나머지 높이만 채운다. */
 .screen > main {
   min-height: 0;
 }

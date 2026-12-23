@@ -10,20 +10,19 @@ import {
 } from '../api';
 import { appsQuery, isNotWaiting, pollInterval } from '../queries';
 
-// 앱 목록의 키를 앞에 두어, 앱이 바뀌거나 배포를 요청한 뒤에 함께 다시 읽는다.
+// 앱 목록을 다시 읽을 때 함께 읽히도록 목록의 키를 앞에 둔다.
 const historyKey = ({ app, status }: DeploymentFilter) =>
   [...appsQuery.queryKey, 'history', app, status] as const;
 
-/** 캐시에 담는 이력. `listed`는 항목을 이을 때 앱 목록에 있던 앱이다. */
+/** `listed`는 항목을 이을 때 앱 목록에 있던 앱이다. */
 type History = DeploymentPage & { listed?: number[] };
 
 const listedApps = (client: QueryClient) =>
   client.getQueryData(appsQuery.queryKey)?.apps.map((app) => app.id);
 
 /**
- * 새로 읽은 첫 페이지에 이미 보던 그 뒤의 항목을 잇는다. 같은 배포는 새로 읽은 값을 쓴다.
- * 첫 페이지가 담는 범위에서 빠진 것(삭제한 앱, 거른 상태를 벗어난 배포)과, 그 뒤의 항목 중 삭제한 앱의
- * 것은 버린다. 앱 목록은 늦거나 읽지 못할 수 있어, 목록에 없는 앱이 아니라 있다가 없어진 앱만 삭제로 본다.
+ * 새로 읽은 첫 페이지에 이미 보던 그 뒤의 항목을 잇는다. 삭제한 앱의 것은 버린다.
+ * 앱 목록은 늦거나 읽지 못할 수 있어, 있다가 없어진 앱만 삭제로 본다.
  */
 function mergeFirstPage(
   seen: History | undefined,
@@ -33,7 +32,7 @@ function mergeFirstPage(
   const next = { ...first, listed };
   const oldest = first.deployments.at(-1);
   if (!seen || !oldest || first.next_before === null) return next;
-  // 겹치는 것이 없으면 그 사이를 알 수 없으므로 새로 읽은 것부터 다시 보인다.
+  // 겹치는 것이 없으면 그 사이를 알 수 없어 새로 읽은 것부터 다시 보인다.
   const known = new Set(seen.deployments.map((each) => each.id));
   if (!first.deployments.some((each) => known.has(each.id))) return next;
   // 서비스 중인 배포가 새로 생긴 앱의 예전 항목에는 표시를 남기지 않는다.
@@ -46,13 +45,12 @@ function mergeFirstPage(
   return { ...next, deployments: [...first.deployments, ...older], next_before: seen.next_before };
 }
 
-/** 이력 화면의 빌드 시간 사용량과 앱 필터도 이력처럼 계속 다시 읽는다. */
 export const historyAppsQuery = queryOptions({
   ...appsQuery,
   refetchInterval: (query) => pollInterval(query, true),
 });
 
-/** 거른 조건의 배포 이력. 다시 읽을 때는 첫 페이지만 읽고, 더 읽은 항목은 그대로 둔다. */
+/** 배포 이력. 다시 읽을 때는 첫 페이지만 읽고, 더 읽은 항목은 그대로 둔다. */
 export function historyQuery(client: QueryClient, filter: DeploymentFilter) {
   const queryKey = historyKey(filter);
   return queryOptions({
@@ -68,7 +66,6 @@ export function historyQuery(client: QueryClient, filter: DeploymentFilter) {
   });
 }
 
-/** 지금 보이는 마지막 항목 뒤의 한 페이지를 읽어 잇는다. */
 export function useMoreDeployments(filter: DeploymentFilter) {
   const client = useQueryClient();
   const toast = useToast();
@@ -81,7 +78,6 @@ export function useMoreDeployments(filter: DeploymentFilter) {
           ? {
               deployments: [...seen.deployments, ...page.deployments],
               next_before: page.next_before,
-              // 여기서 읽은 앱을 다음에 이을 때 삭제했는지 알 수 있게 남긴다.
               listed: [...(seen.listed ?? []), ...(listedApps(client) ?? [])],
             }
           : seen,
@@ -99,7 +95,7 @@ export const deploymentQuery = (id: number | null) =>
   queryOptions({
     queryKey: [...appsQuery.queryKey, 'deployment', id],
     queryFn: ({ signal }) => (id === null ? null : getDeployment(id, signal)),
-    // 앱의 새 배포가 들어오면 마지막 배포가 아니게 되므로 끝난 배포도 다시 읽는다.
+    // 새 배포가 들어오면 마지막 배포가 아니게 되므로 끝난 배포도 다시 읽는다.
     refetchInterval: (query) => pollInterval(query, query.state.data !== null),
     refetchOnWindowFocus: isNotWaiting,
     refetchOnReconnect: isNotWaiting,
@@ -123,10 +119,7 @@ function keepLatest(chunks: LogChunk[]): LogChunk[] {
   return from > 0 ? chunks.slice(from) : chunks;
 }
 
-/**
- * 배포의 빌드 로그. 이미 받은 마지막 조각 뒤만 읽어 잇고, 다시 빌드해 세대가 바뀌면 처음부터 읽는다.
- * 더 올 줄이 없으면 다시 읽지 않는다.
- */
+/** 배포의 빌드 로그. 받은 조각 뒤만 읽어 잇고, 다시 빌드했으면 처음부터 읽는다. */
 export function buildLogQuery(client: QueryClient, id: number) {
   const queryKey = [...appsQuery.queryKey, 'deployment', id, 'logs'] as const;
   return queryOptions({

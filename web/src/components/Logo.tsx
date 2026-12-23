@@ -1,4 +1,4 @@
-/** 판 하나가 떠오르는 모양. 브라우저 탭의 그림(public/favicon.svg)과 같다. */
+/** public/favicon.svg와 같은 모양이다. */
 export function Logo({ size }: { size: number }) {
   const top = 'light-dark(#006aff, #5b9bff)';
   return (

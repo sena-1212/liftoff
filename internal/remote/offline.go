@@ -52,12 +52,12 @@ func (b trackedBuild) Record(ctx context.Context, id string) error {
 	return b.q.RecordBuild(context.WithoutCancel(ctx), b.job.DeploymentID, id)
 }
 
-// StartLog는 외부 빌더가 덧붙일 이 시도의 빌드 로그를 시작한다.
+// StartLog는 외부 빌더가 덧붙일 빌드 로그를 시작한다.
 func (b trackedBuild) StartLog(ctx context.Context) error {
 	return b.q.StartExternalLog(ctx, b.job)
 }
 
-// 외부 서비스 오류 원문에는 자격 증명이 들어갈 수 있다. 작업과 오류 코드만 남긴다.
+// 외부 서비스의 오류 원문에는 자격 증명이 있을 수 있어 작업과 오류 코드만 남긴다.
 func cleanupError(operation string, err error) error {
 	var coded interface{ ErrorCode() string }
 	if errors.As(err, &coded) {
@@ -69,7 +69,7 @@ func cleanupError(operation string, err error) error {
 	return fmt.Errorf("%s: %T", operation, err)
 }
 
-// stopBuilds는 중지 요청이 성공해도 다음 조회에서 종료를 확인하기 전까지 기다린다.
+// stopBuilds는 외부 빌드에 중지를 요청한다. 다음 조회에서 종료를 확인할 때까지 끝난 것으로 보지 않는다.
 func (r *Runner) stopBuilds(ctx context.Context, turn queue.Turn) error {
 	ids, starting, err := r.Queue.ExternalBuilds(ctx, turn)
 	if err != nil {
@@ -105,7 +105,7 @@ func (r *Runner) stopExternal(ctx context.Context, ids map[int64]string, startin
 	return nil
 }
 
-// 일시 중지한 앱은 다음 점검에서도 중지를 요청한다. 빌드 조회 실패가 복원이나 점검을 미루지 않게 한다.
+// stopAfterRetire는 치운 앱의 외부 빌드를 멈춘다. 일시 중지한 앱은 실패해도 다음 점검에서 다시 한다.
 func (r *Runner) stopAfterRetire(ctx context.Context, turn queue.Turn, state queue.Removal) error {
 	err := r.stopBuilds(ctx, turn)
 	if err != nil && !state.Deleting {
@@ -139,12 +139,12 @@ func (r *Runner) offline(ctx context.Context, log *slog.Logger, turn queue.Turn,
 	r.pruneCheckCommands(ctx, log, turn)
 	if err != nil {
 		if ctx.Err() != nil {
-			// 종료 신호로 끊긴 것은 실패로 세지 않는다. 서버를 차례로 바꾸는 동안 간격이 늘지 않게 한다.
+			// 서버를 차례로 바꾸는 동안 간격이 늘지 않게, 종료 신호로 끊긴 것은 실패로 세지 않는다.
 			r.release(log, turn, -1, retryDelay, "waiting for app cleanup")
 			return
 		}
 		log.Warn("app cleanup deferred", "error", err)
-		// 연달아 미룬 횟수로 간격을 늘린다. 상한은 접근 확인과 같다.
+		// 연달아 미룬 횟수로 간격을 늘린다.
 		if err := r.Queue.DeferRemoval(context.Background(), turn, retryDelay, 5*time.Minute, "waiting for app cleanup"); err != nil {
 			log.Error("could not release the app turn", "error", err)
 		}
@@ -198,7 +198,7 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 	if err != nil || !state.Wanted() {
 		return false, err
 	}
-	// 외부 빌드는 VM의 경로와 컨테이너를 건드리지 않는다. 트래픽을 끊은 뒤 저장소를 지우기 전에만 기다린다.
+	// 외부 빌드는 VM의 경로와 컨테이너를 건드리지 않아, 저장소를 지우기 전에만 기다린다.
 	if err := r.stopAfterRetire(ctx, turn, state); err != nil || !state.Deleting {
 		return false, err
 	}
@@ -207,7 +207,7 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 		return false, errors.New("delete requested during takedown retire; retrying with image removal")
 	}
 	if !result.Clean() {
-		// 외부 태그가 붙었거나 다른 컨테이너가 쓰는 이미지는 지우지 않고 남는다. 운영팀이 찾을 수 있게 남은 것을 적는다.
+		// 외부 태그가 붙었거나 다른 컨테이너가 쓰는 이미지는 남는다. 운영팀이 찾을 수 있게 적는다.
 		return false, remainError(result)
 	}
 	if r.Images != nil {
@@ -223,13 +223,13 @@ func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor)
 	return err == nil, err
 }
 
-// remainError는 retire 뒤 머신에 남은 그 앱의 것을 적은 오류다. 이름과 ID뿐이라 비밀값이 없다.
+// remainError는 retire 뒤 머신에 남은 것의 이름과 ID를 적은 오류다.
 func remainError(r protocol.RetireResult) error {
 	return fmt.Errorf("app resources remain: targets=%v containers=%v images=%v networks=%v",
 		r.Targets, r.Containers, r.Images, r.Networks)
 }
 
-// 앱 차례와 별개로 중단된 외부 빌드를 회수한다. 에이전트가 오프라인이어도 동작한다.
+// cleanInterrupted는 중단된 외부 빌드를 회수한다. 에이전트가 오프라인이어도 동작한다.
 func (r *Runner) cleanInterrupted(ctx context.Context) {
 	ticker := time.NewTicker(retryDelay)
 	defer ticker.Stop()

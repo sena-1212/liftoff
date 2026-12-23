@@ -14,21 +14,18 @@ import (
 )
 
 const (
-	// HeaderSignature는 본문의 HMAC-SHA256 서명을 담는 헤더다.
+	// 본문의 HMAC-SHA256 서명.
 	HeaderSignature = "X-Hub-Signature-256"
-	// HeaderDelivery는 전달마다 고유한 ID를 담는 헤더다. 재전송은 같은 ID를 쓴다.
+	// 전달마다 고유한 ID. 재전송은 같은 ID를 쓴다.
 	HeaderDelivery = "X-GitHub-Delivery"
-	// HeaderEvent는 이벤트 종류를 담는 헤더다.
-	HeaderEvent = "X-GitHub-Event"
+	HeaderEvent    = "X-GitHub-Event"
 
 	signaturePrefix = "sha256="
 	branchRefPrefix = "refs/heads/"
 )
 
 var (
-	// ErrMissingSignature는 서명 헤더가 없을 때 돌려준다.
 	ErrMissingSignature = errors.New("webhook: missing signature")
-	// ErrInvalidSignature는 서명이 본문과 맞지 않을 때 돌려준다.
 	ErrInvalidSignature = errors.New("webhook: invalid signature")
 )
 
@@ -69,7 +66,6 @@ type Push struct {
 	CloneURL               string
 }
 
-// ParsePush는 push 이벤트의 본문을 해석한다.
 func ParsePush(body []byte) (Push, error) {
 	var payload struct {
 		Ref        string `json:"ref"`
@@ -93,8 +89,7 @@ func ParsePush(body []byte) (Push, error) {
 	}, nil
 }
 
-// Branch는 브랜치가 새 커밋을 가리키게 된 push일 때 그 브랜치 이름을 돌려준다.
-// 태그 push와 브랜치 삭제는 ok가 false다.
+// Branch는 push가 갱신한 브랜치 이름이다. 태그 push와 브랜치 삭제는 ok가 false다.
 func (p Push) Branch() (name string, ok bool) {
 	name, isBranch := strings.CutPrefix(p.Ref, branchRefPrefix)
 	if !isBranch || name == "" || p.Deleted || !gitref.IsCommitSHA(p.After) {
@@ -103,8 +98,7 @@ func (p Push) Branch() (name string, ok bool) {
 	return name, true
 }
 
-// AccessTargets는 설치 변경 뒤에 다시 확인할 설치와 저장소를 고른다.
-// 재설치하면 설치 ID가 달라지므로 저장소 ID도 본다.
+// AccessTargets는 설치가 바뀐 뒤 다시 확인할 설치와 저장소를 고른다. 재설치하면 설치 ID가 달라져 저장소 ID도 본다.
 func AccessTargets(event string, body []byte) (int64, []int64, error) {
 	type repo struct{ ID int64 }
 	var p struct {

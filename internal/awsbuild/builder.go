@@ -26,7 +26,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/logship"
 )
 
-// startAdapter·buildAdapter는 공통 빌드 스크립트(internal/buildscript)가 부르는 AWS 부분이다.
+// 공통 빌드 스크립트(internal/buildscript)가 부르는 AWS 부분.
 var (
 	//go:embed identity_adapter.sh
 	identityAdapter string
@@ -36,7 +36,7 @@ var (
 	buildAdapter string
 )
 
-// startScript·buildScript·finishScript는 pre_build·build·post_build 단계의 명령이다. 로그를 끈 빌드는 build만 쓴다.
+// pre_build·build·post_build 단계의 명령. 로그를 끈 빌드는 build만 쓴다.
 var (
 	startScript  = buildscript.StartLogs(identityAdapter + startAdapter)
 	buildScript  = buildscript.Build(identityAdapter + buildAdapter)
@@ -46,7 +46,7 @@ var (
 const (
 	pollInterval = 5 * time.Second
 	pollDeadline = 10 * time.Minute
-	// limitWarnInterval은 CodeBuild 한도로 시작하지 못하는 동안 경고를 남기는 간격이다.
+	// CodeBuild 한도로 시작하지 못하는 동안 경고를 남기는 간격.
 	limitWarnInterval = 10 * time.Minute
 	// 첫 요청이 도착한 시각을 모르므로 토큰 유효 기간(5분)보다 먼저 보낸다.
 	startDeadline = 5*time.Minute - 5*time.Second
@@ -70,14 +70,14 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 	if err != nil {
 		return result, b.failure(ctx, req, "invalid ECR repository", err)
 	}
-	// 로컬 저장소는 에이전트 개발용이다. 원격 빌드가 호스트의 경로를 열 수 없다.
+	// 원격 빌드는 호스트의 경로를 열 수 없다.
 	if !strings.HasPrefix(req.RepoURL, "https://") && !strings.HasPrefix(req.RepoURL, "http://") {
 		return result, deploy.Failf("CodeBuild requires an HTTP or HTTPS repository URL")
 	}
 	if req.CommitSHA != "" && !gitref.IsCommitSHA(req.CommitSHA) {
 		return result, deploy.Failf("invalid commit SHA")
 	}
-	// 예약에 걸린 시간도 저장소 준비 한도에 넣어 예약이 먼저 끝나지 않게 한다.
+	// 예약이 먼저 끝나지 않게 예약 시간도 저장소 준비 한도에 넣는다.
 	prepare, cancel := context.WithTimeout(ctx, callTimeout)
 	if tracker != nil {
 		if err := tracker.Reserve(prepare, callTimeout); err != nil {
@@ -138,8 +138,7 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 	return result, ctx.Err()
 }
 
-// startLog는 이 시도의 빌드 로그를 시작해, 빌드가 토큰을 받지 못해도 상세에 로그를 받지 못했다고 보이게 한다. 로그를 끄거나(공개
-// 주소 없음) 처리기 이미지가 없으면 하지 않는다. 실패해도 빌드가 토큰을 받을 때 서버가 다시 시작하므로 경고만 남긴다.
+// startLog는 빌드 로그를 시작해, 빌드가 토큰을 받지 못해도 화면에 로그를 받지 못했다고 보이게 한다. 실패하면 경고만 남긴다.
 func (b *Builder) startLog(ctx context.Context, req deploy.BuildRequest, tracker deploy.BuildTracker) {
 	logs, ok := tracker.(deploy.BuildLogTracker)
 	if b.logURL == "" || b.helper.Image == "" || !ok {
@@ -160,11 +159,8 @@ func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason s
 	return deploy.Failf("%s", reason)
 }
 
-// startInput은 StartBuild 요청을 만든다. 로그를 끈 빌드(공개 주소 없음)는 build 단계만 있는 기존 요청이다. 로그를 켠 빌드는
-// 로그 주소와 처리기 이미지를 넘기고, 처리기를 받아 전송 프로세스를 띄우는 pre_build와 로그를 마저 보내는 post_build를
-// 더한다(둘 다 빌드 사용량 구간 밖이다, buildTiming). 환경 변수는 BatchGetBuilds와 콘솔에 보이므로 비밀값을 넣지 않는다. 로그
-// 토큰과 저장소 자격 증명은 받을 주소만 넘기고, 빌드가 자기 역할로 신원을 증명해 받는다(VerifyBuild). 저장소 자격 증명의
-// 주소가 없으면 인증 없이 받으므로 공개 저장소만 빌드된다.
+// startInput은 StartBuild 요청을 만든다. 로그를 켠 빌드에는 pre_build와 post_build를 더한다.
+// 환경 변수는 콘솔에 보이므로 비밀값을 넣지 않는다. 토큰은 빌드가 신원을 증명하고 받는다(VerifyBuild).
 func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.StartBuildInput, string, error) {
 	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
 	phases := map[string]any{"build": map[string]any{"commands": []string{buildScript}}}
@@ -223,7 +219,7 @@ func (b *Builder) start(ctx context.Context, input *codebuild.StartBuildInput, d
 	var warned time.Time
 	for ctx.Err() == nil {
 		if tracker != nil {
-			// AWS StartBuild의 대기·실행 한도와 응답 유실 재시도 시간을 합친다.
+			// StartBuild의 대기·실행 한도와 재시도 시간을 합친다.
 			// https://docs.aws.amazon.com/codebuild/latest/APIReference/API_StartBuild.html
 			within := startDeadline + (time.Duration(aws.ToInt32(input.QueuedTimeoutInMinutesOverride))+time.Duration(aws.ToInt32(input.TimeoutInMinutesOverride)))*time.Minute
 			if err := tracker.Reserve(ctx, within); err != nil {
@@ -239,7 +235,7 @@ func (b *Builder) start(ctx context.Context, input *codebuild.StartBuildInput, d
 				return "", err
 			}
 		}
-		// 한도가 풀리지 않으면 배포가 끝없이 기다리므로 이유를 로그에 남긴다.
+		// 한도가 풀리지 않으면 배포가 끝없이 기다리므로 이유를 남긴다.
 		if time.Since(warned) >= limitWarnInterval {
 			b.log.Warn("CodeBuild limit reached; waiting to start", "deployment_id", deploymentID, "error", err)
 			warned = time.Now()
@@ -290,7 +286,7 @@ func (b *Builder) startAttempt(ctx context.Context, input *codebuild.StartBuildI
 				}
 			}
 		}
-		// 뒤늦은 한도 응답은 앞선 요청의 수락 여부를 알려주지 않는다.
+		// 뒤늦은 한도 응답은 앞선 요청이 수락됐는지 알려 주지 않는다.
 		ambiguous = true
 		b.log.Warn("CodeBuild start response unavailable", "deployment_id", deploymentID, "error", err)
 		if waitErr := pause(resolve, delay); waitErr != nil {
@@ -362,7 +358,7 @@ func pause(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-// queueExpired는 시작하지 못하고 대기열에서 만료됐는지다. 이때 CodeBuild는 빌드 전체 상태를 FAILED로 알리므로 단계로 판정한다.
+// queueExpired는 시작하지 못하고 대기열에서 만료됐는지다. CodeBuild는 전체 상태를 FAILED로 알린다.
 func queueExpired(build cb.Build) bool {
 	return slices.ContainsFunc(build.Phases, func(p cb.BuildPhase) bool {
 		return p.PhaseType == cb.BuildPhaseTypeQueued && p.PhaseStatus == cb.StatusTypeTimedOut
@@ -397,8 +393,7 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 					if values["LIFTOFF_FAILURE_CLASSIFIED"] != "1" {
 						return result, secrets.BuildError(strings.TrimPrefix(string(reason), dockerBuildFailed+": "))
 					}
-					// 로그를 켠 빌드는 로그 처리기가 빌더 안에서 원문 끝부분으로 분류했고, 출력은 가린 요약이다. 가린 요약으로
-					// 다시 분류하면 결과가 바뀔 수 있으므로 코드는 그대로 두고 출력만 다시 가린다.
+					// 처리기가 원문으로 정한 코드를 그대로 쓴다. 가린 요약으로 다시 분류하면 결과가 바뀔 수 있다.
 					output := ""
 					if rest, ok := strings.CutPrefix(string(reason), dockerBuildFailed+": "); ok {
 						output = secrets.Redact(rest)
@@ -442,10 +437,8 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 	return result, deploy.Failf("CodeBuild %s: %s", phase, status)
 }
 
-// warnWithoutLogHelper는 로그를 켠 빌드가 로그 처리기 없이(또는 처리기가 도중에 죽어) 돌았거나, 빌드가 끝날 때 로그가
-// 서버에 다 가지 못했음(logship.CutReasons: 토큰을 받지 못함, 전송 프로세스가 없거나 죽었거나 멈춤, 로그를 끊음, 줄을 버림, 보내지 못함)을
-// 알린다. 빌드 결과에는 영향이 없지만 로그가 빠지고 처리기가 없으면 실패가 면제되므로 운영자가 봐야 한다. BuildFinished는
-// 배포 번호를 모르므로 빌드에 넘긴 환경 변수에서 읽는다.
+// warnWithoutLogHelper는 로그 처리기가 없었거나 로그가 서버에 다 가지 못한 빌드를 경고로 남긴다.
+// 처리기가 없으면 실패가 면제되므로 운영자가 봐야 한다.
 func (b *Builder) warnWithoutLogHelper(build cb.Build, deploymentID int64, reason string) {
 	if deploymentID == 0 && build.Environment != nil {
 		for _, v := range build.Environment.EnvironmentVariables {
@@ -489,24 +482,21 @@ func (b *Builder) BuildFinished(ctx context.Context, id string) (bool, *deploy.B
 	case build.BuildStatus != cb.StatusTypeStopped:
 		_, failure = b.readResult(build, deploy.BuildRequest{})
 	case stoppedAfterBuild(build):
-		// build 단계가 끝난 뒤(post_build에서 로그를 마저 보내는 동안) 멈췄다. build 단계가 정한 결과로 판정하고, 결과를
-		// 읽지 못하면 Liftoff 쪽 실패로 보아 면제한다. 사용자 실패가 아닌 빌드를 사용자 실패로 과금하지 않는다.
+		// post_build에서 멈춘 빌드는 build 단계의 결과로 판정한다. 결과를 모르면 사용자 실패로 보지 않는다.
 		build.BuildStatus = cb.StatusTypeSucceeded
 		_, failure = b.readResult(build, deploy.BuildRequest{})
 	}
 	return true, buildTiming(build, failure), nil
 }
 
-// stoppedAfterBuild는 build 단계가 성공으로 끝난 뒤 멈춘 빌드인지다.
 func stoppedAfterBuild(build cb.Build) bool {
 	return slices.ContainsFunc(build.Phases, func(p cb.BuildPhase) bool {
 		return p.PhaseType == cb.BuildPhaseTypeBuild && p.PhaseStatus == cb.StatusTypeSucceeded
 	})
 }
 
-// buildTiming은 빌드 사용량 구간이다. 시작은 pre_build가 끝난 때(로그를 켠 빌드는 처리기를 받아 띄운 뒤), 끝은 build 단계가
-// 끝난 때다. 로그를 마저 보내는 post_build는 넣지 않는다. 두 시각은 실제 시각이라 사용량의 주기는 실제로 빌드가 끝난 때를
-// 따른다. pre_build 끝을 모르면 기존처럼 시작에서 QUEUED 시간을 뺀다.
+// buildTiming은 빌드 사용량 구간이다. pre_build가 끝난 때부터 build 단계가 끝난 때까지다.
+// pre_build의 끝을 모르면 시작에서 QUEUED 시간을 뺀다.
 func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
 	t := &deploy.BuildTiming{StartedAt: aws.ToTime(build.StartTime), FinishedAt: aws.ToTime(build.EndTime)}
 	var failure *deploy.Failure

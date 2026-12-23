@@ -9,12 +9,12 @@ import (
 
 var (
 	registryHost = regexp.MustCompile(`(?i)\b[0-9]{12}\.dkr\.ecr[.-][a-z0-9.-]+\.amazonaws\.com(\.cn)?\b`)
-	// GitHub 토큰(gh?_)은 점과 -로 끝날 수 있어 \b로 끝을 정하지 않는다(ghs_<App ID>_<JWT>, 약 520자).
+	// GitHub 토큰은 점과 -로 끝날 수 있어 \b로 끝을 정하지 않는다(ghs_<App ID>_<JWT>, 약 520자).
 	credential = regexp.MustCompile(`(?i)\bgh[pousr]_[a-z0-9_.-]+|\b(?:(?:AKIA|ASIA)[A-Z0-9]{16}|[0-9]{12}|github_pat_[a-z0-9_]+|liftoff-[a-z0-9-]+-[0-9]+)\b|authorization[ \t]*[:=][ \t]*(?:[a-z0-9._~-]+[ \t]+)?[^\s]+|(?:password|token|secret|access_key|LIFTOFF_[A-Z_]+)[ \t]*[:=][ \t]*(?:bearer[ \t]+)?[^\s]+|[a-z]+://[^/\s]+@|\b(?:10|127)(?:\.[0-9]{1,3}){3}\b|\b(?:192\.168|172\.(?:1[6-9]|2[0-9]|3[01]))(?:\.[0-9]{1,3}){2}\b`)
 	privateKey = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)`)
 )
 
-// Redact는 명령 결과와 로그에 넣기 전에 두 빌더의 출력을 같은 방식으로 가린다.
+// Redact는 text에서 알려진 형식의 비밀값을 가린다.
 func Redact(text string) string {
 	text = normalizeText(text)
 	text = privateKey.ReplaceAllString(text, "[redacted]")
@@ -22,9 +22,8 @@ func Redact(text string) string {
 	return credential.ReplaceAllString(text, "[redacted]")
 }
 
-// Secrets는 가릴 비밀값과 그 표시 문자열을 보관한다. 다 채운 뒤에는 읽기만 하므로 여러 빌드가 함께 써도 된다.
-// 빌드마다 다른 값(사용자 비밀 변수 등)은 그 빌드에서 따로 만든 Secrets에 넣는다.
-// normalizeText는 잘못된 UTF-8과 NUL을 지운다. 지우면 앞뒤가 붙어 값이 새로 생기므로 값과 비교하기 전에 부른다.
+// Secrets는 가릴 비밀값과 표시 문자열이다. 다 채운 뒤에는 읽기만 하므로 여러 빌드가 함께 써도 된다.
+// normalizeText는 잘못된 UTF-8과 NUL을 지운다. 지우면 값이 새로 이어질 수 있어 비교하기 전에 부른다.
 func normalizeText(text string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", "")
 }
@@ -44,7 +43,7 @@ func (s *Secrets) add(value, replacement string) {
 	if s.values == nil {
 		s.values = make(map[string]string)
 	}
-	// 출력은 정리한 뒤 비교하므로 원문 꼴도 정리한 값으로 둔다.
+	// 출력은 정리한 뒤 비교하므로 값도 정리해 둔다.
 	if clean := normalizeText(value); len(clean) >= 6 {
 		s.values[clean] = replacement
 	}

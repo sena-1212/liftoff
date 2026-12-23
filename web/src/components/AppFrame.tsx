@@ -21,18 +21,14 @@ interface AppFrameProps {
   titleRef?: Ref<HTMLHeadingElement>;
   /** 제목으로 초점이 갈 때 함께 읽을 요소의 id. */
   titleDescribedBy?: string;
-  /** 제목 위의 경로. */
   above?: ReactNode;
-  /** 제목 오른쪽에 붙는 상태. */
   beside?: ReactNode;
-  /** 제목 아래의 설명 한 줄. 글이 아닌 목록 등도 넣을 수 있다. */
   below?: ReactNode;
-  /** 제목 줄의 오른쪽 끝. */
   aside?: ReactNode;
   children: ReactNode;
 }
 
-/** 로그인한 화면의 틀: 위 막대, 탭, 화면 제목. 승인 대기 중에는 쓸 수 있는 탭이 없다. */
+/** 로그인한 화면의 틀: 위 막대, 탭, 화면 제목. */
 export function AppFrame({
   me,
   title,
@@ -80,7 +76,6 @@ export function AppFrame({
               Apps
             </Link>
             <NavLink to="/deployments">Deployments</NavLink>
-            {/* 관리자 메뉴는 내 메뉴 뒤에 선으로 나눠 둔다. */}
             {me.admin && (
               <>
                 <span className={css.divider} aria-hidden="true" />
@@ -157,7 +152,7 @@ function ThemeMenu() {
 function AccountMenu({ me }: { me: Me }) {
   const navigate = useNavigate();
   const toast = useToast();
-  // 바로 옮기지 않으면 보던 화면이 로그아웃된 것을 먼저 알고 `/login`으로 보낸다.
+  // 바로 옮기지 않으면 보던 화면이 로그아웃을 먼저 알고 `/login`으로 보낸다.
   const logout = useLogout(() => navigate('/', { replace: true, flushSync: true }));
   const onLogout = () =>
     logout.mutate(undefined, {
