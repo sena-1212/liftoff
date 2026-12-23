@@ -59,12 +59,18 @@ func (s *Store) ExternalLogToken(ctx context.Context, buildID string) (string, e
 	}
 	defer tx.Rollback(ctx)
 	var (
-		ref     BuildLogRef
-		running bool
+		ref        BuildLogRef
+		generation int64
+		running    bool
 	)
-	err = tx.QueryRow(ctx, `SELECT d.id, coalesce(d.generation, 0),
-		coalesce(d.status = 'running' AND d.build_finished_at IS NULL AND a.generation = d.generation, false)
-		FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.external_build_id = $1`, buildID).Scan(&ref.DeploymentID, &ref.Generation, &running)
+	// 앱 행을 잠근 뒤에 배포를 읽어, 그사이 취소되거나 다른 서버가 넘겨받은 빌드에 토큰을 주지 않는다.
+	err = tx.QueryRow(ctx, `SELECT generation FROM apps WHERE id = (SELECT app_id FROM deployments WHERE external_build_id = $1)
+		FOR NO KEY UPDATE`, buildID).Scan(&generation)
+	if err == nil {
+		err = tx.QueryRow(ctx, `SELECT id, coalesce(generation, 0),
+			coalesce(status = 'running' AND build_finished_at IS NULL AND generation = $2, false)
+			FROM deployments WHERE external_build_id = $1`, buildID, generation).Scan(&ref.DeploymentID, &ref.Generation, &running)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}

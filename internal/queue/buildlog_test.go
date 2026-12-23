@@ -79,6 +79,38 @@ func TestExternalLogFollowsGeneration(t *testing.T) {
 	}
 }
 
+// 토큰을 요청하는 사이에 앱의 차례가 넘어가면 앞 빌드는 토큰을 받지 못한다.
+func TestExternalLogTokenDuringTakeover(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.push(f.app("blog"))
+	job := f.claim()
+	if err := f.q.RecordBuild(ctx, job.DeploymentID, "build-1"); err != nil {
+		t.Fatal(err)
+	}
+	takeover, err := f.st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer takeover.Rollback(ctx)
+	var pid int
+	if err := takeover.QueryRow(ctx, `UPDATE apps SET generation = generation + 1 WHERE id = $1 RETURNING pg_backend_pid()`, job.AppID).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan error, 1)
+	go func() {
+		_, err := f.st.ExternalLogToken(ctx, "build-1")
+		got <- err
+	}()
+	f.waitBlocked(pid, 1)
+	if err := takeover.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-got; !errors.Is(err, store.ErrBuildNotRunning) {
+		t.Fatalf("token during takeover = %v; want ErrBuildNotRunning", err)
+	}
+}
+
 // 다른 요청이 로그 행을 오래 잠그고 있어도 빌드 명령은 제한 시간 안에 만들어진다.
 func TestBuildCommandWhileLogLocked(t *testing.T) {
 	f := newFixture(t)

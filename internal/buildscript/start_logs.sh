@@ -5,7 +5,7 @@
 # 서버)나 신원을 인정하지 않는 서버에는 다시 묻지 않는다.
 get_log_token() {
     local proof delay remaining deadline=$((SECONDS + 30))
-    for delay in 2 5 ""; do
+    for delay in 2 ""; do
         proof=$(prove_to "$1")
         [[ -z "$proof" && -n "$delay" ]] || break
         sleep "$delay"

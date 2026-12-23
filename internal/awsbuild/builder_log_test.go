@@ -396,7 +396,7 @@ func TestBuildPassesSourceURL(t *testing.T) {
 				for _, v := range input.EnvironmentVariablesOverride {
 					name := aws.ToString(v.Name)
 					if strings.Contains(aws.ToString(v.Value), "source-credential") && name != "LIFTOFF_SOURCE_URL" ||
-						strings.HasSuffix(name, "_TOKEN") {
+						strings.Contains(name, "TOKEN") {
 						t.Errorf("the build environment has %s", name)
 					}
 				}
