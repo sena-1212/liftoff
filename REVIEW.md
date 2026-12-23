@@ -24,7 +24,6 @@ blocking에는 문제가 생기는 입력이나 순서, 그 결과, 근거가 �
 ## 보고하지 않을 것 / Do not report
 
 - PR의 CI가 막는 것: Go vet·golangci-lint(gosec 포함), 화면의 biome·타입 검사, hadolint, gitleaks, govulncheck, 새 의존성의 high 이상 취약점. 단, PR이 `#nosec`·`//nolint`나 `.golangci.yml`·`.gitleaksignore`·`.trivyignore.yaml`에 예외를 더하면 이유가 맞는지 본다.
-- `.github/pr-review/history.md`의 내용. 스크립트가 만든다.
 - `.agents/skills/`와 `.github/pr-review/*.py`에 테스트가 없다는 것. `sena-1212/review-skills`에서 받은 사본이고 테스트는 그쪽에 있다. 동작 버그는 보고한다.
 - 원인이 분명한 버그 수정, 문구 수정, 동작이 그대로인 변경에 spec·plan 문서가 없다는 것. `AGENTS.md`가 문서 없이 하도록 정했다.
 - 토큰 API(`/apps/...`)가 앱 주인을 확인하지 않는다는 것. 운영 토큰으로만 쓰고 없앨 예정이다. 사용자 API(`/api/...`)에는 해당하지 않는다.
