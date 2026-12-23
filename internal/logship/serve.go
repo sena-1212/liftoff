@@ -39,6 +39,8 @@ const (
 
 // 빌드가 끝날 때(post_build) 로그가 서버에 다 가지 못한 까닭이다. 빌더는 이 분류 단어만 서버에 넘긴다(출력은 넘기지 않는다).
 const (
+	// CutTokenMissing은 빌드가 서버에서 로그 토큰을 받지 못해 아무것도 보내지 않았다는 것이다. 빌드 스크립트가 정한다.
+	CutTokenMissing = "token_missing"
 	// CutServeMissing은 전송 프로세스의 소켓이 없다는 것이다(뜨지 못했거나 끝났다). 빌드 스크립트가 정한다.
 	CutServeMissing = "serve_missing"
 	// CutServeDead는 소켓은 있지만 전송 프로세스가 없다는 것이다(죽었다).
@@ -54,7 +56,7 @@ const (
 )
 
 // CutReasons는 위 분류 단어 모두다.
-var CutReasons = []string{CutServeMissing, CutServeDead, CutServeUnresponsive, CutHalted, CutDropped, CutUnsent}
+var CutReasons = []string{CutTokenMissing, CutServeMissing, CutServeDead, CutServeUnresponsive, CutHalted, CutDropped, CutUnsent}
 
 // message는 스풀 기록과 소켓으로 오가는 flush 요청·응답이다.
 type message struct {

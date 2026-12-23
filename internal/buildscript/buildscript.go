@@ -3,13 +3,18 @@
 // 정하는 어댑터만 넘기고, 단계를 빌드 서비스에 싣는 일과 결과를 읽는 일을 맡는다.
 package buildscript
 
-import _ "embed"
+import (
+	_ "embed"
+	"regexp"
+)
 
 var (
 	//go:embed build.sh
 	build string
 	//go:embed start_logs.sh
 	startLogs string
+	//go:embed identity.sh
+	identity string
 	//go:embed finish_logs.sh
 	finishLogs string
 )
@@ -34,7 +39,7 @@ var (
 // 차단 앞에 허용 규칙 추가) 모두 열어 둔다.
 //
 // 함수는 실패를 0이 아닌 종료값으로 알리고, 비밀값을 표준 오류에 쓰지 않는다.
-func Build(adapter string) string { return adapter + build }
+func Build(adapter string) string { return withoutComments(adapter + identity + build) }
 
 // StartLogs는 로그를 켠 빌드의 build 단계 전 스크립트다. adapter는 다음을 정한다.
 //
@@ -42,8 +47,15 @@ func Build(adapter string) string { return adapter + build }
 //     <파일>의 폴더 안에만 두고 지운다(그 폴더는 받은 뒤 통째로 지운다). 전체가 60초로 제한된 새 bash에서 셸 함수만
 //     넘겨받아 실행되므로 내보내지 않은 변수는 쓰지 못한다. 시간이 지나면 프로세스 그룹이 TERM을 받고 5초 뒤 KILL된다.
 //     컨테이너처럼 폴더 밖에 남는 것은 trap으로 지운다. 안에서 timeout을 쓰면 그룹이 갈라져 함께 끝나지 않는다.
+//   - prove_build <서버 호스트>: Build의 것과 같다. 로그 토큰을 받을 때 쓴다
 //   - registry_account <레지스트리 호스트>: 로그에서 가릴 계정 이름을 표준 출력에 쓰는 함수. 없으면 아무것도 쓰지 않는다.
-func StartLogs(adapter string) string { return adapter + startLogs }
+func StartLogs(adapter string) string { return withoutComments(adapter + identity + startLogs) }
 
 // FinishLogs는 로그를 켠 빌드의 build 단계 뒤 스크립트다.
-func FinishLogs() string { return finishLogs }
+func FinishLogs() string { return withoutComments(finishLogs) }
+
+var commentLine = regexp.MustCompile(`(?m)^[ \t]*#.*\n`)
+
+// withoutComments는 주석만 있는 줄을 뺀다. 스크립트는 빌드를 시작하는 요청에 실리고 그 크기에는 상한이 있다(CodeBuild는
+// 25,600자). 스크립트에는 줄이 #로 시작하는 문자열이나 here-document를 쓰지 않는다.
+func withoutComments(script string) string { return commentLine.ReplaceAllString(script, "") }

@@ -87,6 +87,11 @@ type SourceCredentialResponse struct {
 	Token string `json:"token"`
 }
 
+// LogTokenResponse는 외부 빌드가 자기 시도의 로그에 덧붙이는 데만 쓰는 토큰이다.
+type LogTokenResponse struct {
+	Token string `json:"token"`
+}
+
 // 저장소 자격 증명 요청을 거절한 까닭(응답의 error.code)이다.
 const (
 	CodeBuildNotRunning   = "build_not_running"

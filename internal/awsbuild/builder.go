@@ -28,6 +28,8 @@ import (
 
 // startAdapter·buildAdapter는 공통 빌드 스크립트(internal/buildscript)가 부르는 AWS 부분이다.
 var (
+	//go:embed identity_adapter.sh
+	identityAdapter string
 	//go:embed start_adapter.sh
 	startAdapter string
 	//go:embed build_adapter.sh
@@ -36,8 +38,8 @@ var (
 
 // startScript·buildScript·finishScript는 pre_build·build·post_build 단계의 명령이다. 로그를 끈 빌드는 build만 쓴다.
 var (
-	startScript  = buildscript.StartLogs(startAdapter)
-	buildScript  = buildscript.Build(buildAdapter)
+	startScript  = buildscript.StartLogs(identityAdapter + startAdapter)
+	buildScript  = buildscript.Build(identityAdapter + buildAdapter)
 	finishScript = buildscript.FinishLogs()
 )
 
@@ -89,10 +91,10 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 		return result, b.failure(ctx, req, "could not prepare ECR repository", err)
 	}
 	image := b.registry.host + "/" + repo
-	// 대기열에서 만료돼 다시 시작해도 같은 시도이므로 토큰과 로그 번호를 그대로 쓴다.
-	logToken := b.logToken(ctx, req, tracker)
+	// 대기열에서 만료돼 다시 시작해도 같은 시도이므로 로그는 한 번만 시작한다.
+	b.startLog(ctx, req, tracker)
 	for ctx.Err() == nil {
-		input, tag, err := b.startInput(req, image, logToken)
+		input, tag, err := b.startInput(req, image)
 		if err != nil {
 			return result, b.failure(ctx, req, "could not prepare CodeBuild request", err)
 		}
@@ -120,7 +122,7 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 			b.log.Info("CodeBuild queue timed out; starting again", "deployment_id", req.DeploymentID, "build_id", id)
 			continue
 		}
-		result, err = b.readResultFor(build, req, logToken)
+		result, err = b.readResult(build, req)
 		result.Timing = buildTiming(build, err)
 		if err != nil {
 			return result, err
@@ -136,21 +138,18 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 	return result, ctx.Err()
 }
 
-// logToken은 빌드 로그를 보낼 토큰을 받는다. 로그를 끄거나(공개 주소 없음) 처리기 이미지가 없거나 토큰을 받지 못하면 ""다.
-// 공개 주소가 있으면 토큰이 없어도 로그를 켠 빌드로 시작해 가리기 전 출력을 남기지 않는다(startInput).
-func (b *Builder) logToken(ctx context.Context, req deploy.BuildRequest, tracker deploy.BuildTracker) string {
+// startLog는 이 시도의 빌드 로그를 시작해, 빌드가 토큰을 받지 못해도 상세에 로그를 받지 못했다고 보이게 한다. 로그를 끄거나(공개
+// 주소 없음) 처리기 이미지가 없으면 하지 않는다. 실패해도 빌드가 토큰을 받을 때 서버가 다시 시작하므로 경고만 남긴다.
+func (b *Builder) startLog(ctx context.Context, req deploy.BuildRequest, tracker deploy.BuildTracker) {
 	logs, ok := tracker.(deploy.BuildLogTracker)
 	if b.logURL == "" || b.helper.Image == "" || !ok {
-		return ""
+		return
 	}
 	call, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	token, err := logs.LogToken(call)
-	if err != nil {
-		b.log.Warn("building without logs; could not start the build log", "deployment_id", req.DeploymentID, "error", err)
-		return ""
+	if err := logs.StartLog(call); err != nil {
+		b.log.Warn("could not start the build log", "deployment_id", req.DeploymentID, "error", err)
 	}
-	return token
 }
 
 func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason string, err error) error {
@@ -163,10 +162,10 @@ func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason s
 
 // startInput은 StartBuild 요청을 만든다. 로그를 끈 빌드(공개 주소 없음)는 build 단계만 있는 기존 요청이다. 로그를 켠 빌드는
 // 로그 주소와 처리기 이미지를 넘기고, 처리기를 받아 전송 프로세스를 띄우는 pre_build와 로그를 마저 보내는 post_build를
-// 더한다(둘 다 빌드 사용량 구간 밖이다, buildTiming). 로그 토큰은 환경 변수라 BatchGetBuilds와 콘솔에 보이므로,
-// 이 시도의 로그에 덧붙이는 데만 쓸 수 있고 배포가 끝난 뒤 곧 만료된다. 저장소 자격 증명은 받을 주소만 넘기고, 빌드가 자기
-// 역할로 신원을 증명해 받는다(VerifyBuild). 주소가 없으면 인증 없이 받으므로 공개 저장소만 빌드된다.
-func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*codebuild.StartBuildInput, string, error) {
+// 더한다(둘 다 빌드 사용량 구간 밖이다, buildTiming). 환경 변수는 BatchGetBuilds와 콘솔에 보이므로 비밀값을 넣지 않는다. 로그
+// 토큰과 저장소 자격 증명은 받을 주소만 넘기고, 빌드가 자기 역할로 신원을 증명해 받는다(VerifyBuild). 저장소 자격 증명의
+// 주소가 없으면 인증 없이 받으므로 공개 저장소만 빌드된다.
+func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.StartBuildInput, string, error) {
 	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
 	phases := map[string]any{"build": map[string]any{"commands": []string{buildScript}}}
 	if b.logURL != "" {
@@ -202,9 +201,6 @@ func (b *Builder) startInput(req deploy.BuildRequest, image, logToken string) (*
 		env = append(env, plainEnv("LIFTOFF_LOG_URL", b.logURL))
 		if b.helper.Image != "" {
 			env = append(env, plainEnv("LIFTOFF_LOG_HELPER_IMAGE", b.helper.Image), plainEnv("LIFTOFF_LOG_HELPER_SHA256", b.helper.SHA256))
-		}
-		if logToken != "" {
-			env = append(env, plainEnv("LIFTOFF_LOG_TOKEN", logToken))
 		}
 	}
 	if req.NeedsSourceCredential && b.logURL != "" {
@@ -374,11 +370,6 @@ func queueExpired(build cb.Build) bool {
 }
 
 func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.BuildResult, error) {
-	return b.readResultFor(build, req, "")
-}
-
-// readResultFor는 readResult와 같고, 이 시도의 로그 토큰도 실패 사유에서 가린다.
-func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToken string) (deploy.BuildResult, error) {
 	values := map[string]string{}
 	for _, v := range build.ExportedEnvironmentVariables {
 		values[aws.ToString(v.Name)] = aws.ToString(v.Value)
@@ -400,7 +391,6 @@ func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToke
 			if reason, err := base64.StdEncoding.DecodeString(values["LIFTOFF_FAILURE"]); err == nil && len(reason) > 0 && len(reason) <= 2200 {
 				var secrets deploy.Secrets
 				secrets.AddRegistry(b.registry.host, b.registry.account)
-				secrets.Add(logToken)
 				b.log.Warn("CodeBuild script failed", "deployment_id", req.DeploymentID)
 				code := deploy.ReasonCode(values["LIFTOFF_FAILURE_CODE"])
 				if code == deploy.BuildFailed {
@@ -453,7 +443,7 @@ func (b *Builder) readResultFor(build cb.Build, req deploy.BuildRequest, logToke
 }
 
 // warnWithoutLogHelper는 로그를 켠 빌드가 로그 처리기 없이(또는 처리기가 도중에 죽어) 돌았거나, 빌드가 끝날 때 로그가
-// 서버에 다 가지 못했음(logship.CutReasons: 전송 프로세스가 없거나 죽었거나 멈춤, 로그를 끊음, 줄을 버림, 보내지 못함)을
+// 서버에 다 가지 못했음(logship.CutReasons: 토큰을 받지 못함, 전송 프로세스가 없거나 죽었거나 멈춤, 로그를 끊음, 줄을 버림, 보내지 못함)을
 // 알린다. 빌드 결과에는 영향이 없지만 로그가 빠지고 처리기가 없으면 실패가 면제되므로 운영자가 봐야 한다. BuildFinished는
 // 배포 번호를 모르므로 빌드에 넘긴 환경 변수에서 읽는다.
 func (b *Builder) warnWithoutLogHelper(build cb.Build, deploymentID int64, reason string) {

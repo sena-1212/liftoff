@@ -124,11 +124,11 @@ type BuildTracker interface {
 	Record(context.Context, string) error
 }
 
-// BuildLogTracker는 빌드 로그도 받는 BuildTracker다. LogToken은 이 시도의 빌드 로그를 서버에 덧붙일 수 있는 토큰을
-// 돌려준다. 구현하지 않았거나 실패하면 빌더는 로그 없이 빌드한다.
+// BuildLogTracker는 빌드 로그도 받는 BuildTracker다. StartLog는 이 시도의 빌드 로그를 시작한다. 로그에 덧붙일 토큰은 빌드가
+// 자기 신원을 증명하고 서버에서 받는다(BuildVerifier).
 type BuildLogTracker interface {
 	BuildTracker
-	LogToken(context.Context) (string, error)
+	StartLog(context.Context) error
 }
 
 // ErrBuildIdentity는 증명에 서명한 것이 지금 도는 빌드가 아닐 때 돌려준다.

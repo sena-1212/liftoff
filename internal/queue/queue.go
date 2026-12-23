@@ -628,32 +628,32 @@ func (q *Queue) startBuildLog(ctx context.Context, tx pgx.Tx, job Job) {
 	}
 }
 
-// BuildLogToken은 외부 빌더가 이 시도의 로그에 덧붙일 토큰을 만든다. 이 실행이 아직 그 기록을 맡고 있을 때만 만든다.
-func (q *Queue) BuildLogToken(ctx context.Context, job Job) (string, error) {
+// StartExternalLog는 외부 빌더가 덧붙일 이 시도의 로그를 시작한다. 이 실행이 아직 그 기록을 맡고 있을 때만 시작한다. 토큰은 빌드가
+// 신원을 증명하면 store.ExternalLogToken이 만든다.
+func (q *Queue) StartExternalLog(ctx context.Context, job Job) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer tx.Rollback(ctx)
 	generation, err := lockApp(ctx, tx, job.AppID)
 	if err != nil {
-		return "", err
+		return err
 	}
 	var running bool
 	if err := tx.QueryRow(ctx, `SELECT status = 'running' AND generation = $2 FROM deployments WHERE id = $1`,
 		job.DeploymentID, job.Generation).Scan(&running); err != nil {
-		return "", err
+		return err
 	}
 	if generation != job.Generation || !running {
-		return "", ErrLost
+		return ErrLost
 	}
-	token, err := q.st.StartBuildLog(ctx, tx, job.DeploymentID, job.Generation)
-	if err != nil {
-		return "", err
+	if _, err := q.st.StartBuildLog(ctx, tx, job.DeploymentID, job.Generation); err != nil {
+		return err
 	}
-	return token, tx.Commit(ctx)
+	return tx.Commit(ctx)
 }
 
 // WaitCommand는 명령이 끝나거나(finished) 무효가 될 때까지 기다렸다가 그 명령을 돌려준다.

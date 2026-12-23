@@ -109,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/v1/commands/{id}/logs", s.handleAgentBuildLog)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/source-credential", s.handleAgentSourceCredential)
 	mux.HandleFunc("POST /build/v1/logs", s.handleExternalBuildLog)
+	mux.HandleFunc("POST /build/v1/log-token", s.handleExternalLogToken)
 	mux.HandleFunc("POST /build/v1/source-credential", s.handleExternalSourceCredential)
 	mux.Handle("/api/", s.webAPI())
 	// 에이전트의 폴링 제한(10초)과 웹훅 본문 읽기 제한(20초)보다 길게 둔다.
