@@ -130,11 +130,16 @@ WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < n
 SELECT id, github_login FROM users WHERE github_login = '<GitHub 로그인>';
 UPDATE users SET build_concurrency = 3, monthly_build_minutes = 1000 WHERE id = <사용자 ID>;
 UPDATE users SET app_limit = NULL, build_concurrency = NULL, monthly_build_minutes = NULL WHERE id = <사용자 ID>;
--- 지금 주기(가입한 날부터 한 달씩, 한국 시간)의 사용량과, 아직 끝나지 않은 빌드가 쥔 자리
-SELECT sum(d.build_minutes) FROM users u JOIN apps a ON a.owner_id = u.id JOIN deployments d ON d.app_id = a.id
-WHERE u.id = <사용자 ID> AND d.build_charge = 'charged' AND d.build_charged_at >= (
-  SELECT max(day) FROM (SELECT date_trunc('day', u.created_at AT TIME ZONE 'Asia/Seoul') + make_interval(months => n) AS day
-    FROM generate_series(0, 1200) n) periods WHERE day <= now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul';
+-- 모든 사용자의 지금 주기(가입한 날부터 한 달씩, 한국 시간) 사용량. limit_minutes가 비어 있으면 서버 값을 따른다.
+SELECT u.id, u.github_login, u.monthly_build_minutes AS limit_minutes, coalesce(sum(d.build_minutes), 0) AS used_minutes
+FROM users u
+CROSS JOIN LATERAL (SELECT max(day) AT TIME ZONE 'Asia/Seoul' AS start FROM (
+  SELECT date_trunc('day', u.created_at AT TIME ZONE 'Asia/Seoul') + make_interval(months => n) AS day
+  FROM generate_series(0, 1200) n) days WHERE day <= now() AT TIME ZONE 'Asia/Seoul') period
+LEFT JOIN apps a ON a.owner_id = u.id
+LEFT JOIN deployments d ON d.app_id = a.id AND d.build_charge = 'charged' AND d.build_charged_at >= period.start
+GROUP BY u.id ORDER BY used_minutes DESC;
+-- 아직 끝나지 않은 빌드가 쥔 자리
 SELECT d.id, a.name, d.status, d.build_started_at, d.external_build_id, d.external_build_until FROM apps a JOIN deployments d ON d.app_id = a.id
 WHERE a.owner_id = <사용자 ID> AND d.build_started_at IS NOT NULL AND d.build_finished_at IS NULL;
 ```
