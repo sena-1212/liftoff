@@ -1630,7 +1630,11 @@ describe('저장소 선택', () => {
       await waitFor(async () => expect((await branch()).textContent).toContain('branch-1499'));
     });
 
-    test('읽다가 떠난 지 30초가 지난 브랜치 목록은 처음부터 다시 읽는다', async () => {
+    test.each([
+      ['', 0],
+      [' 첫 쪽부터 실패했다가 다시 시도해도 같다.', 1],
+      [' 둘째 쪽에서 실패했다가 다시 시도해도 같다.', 2],
+    ])('읽다가 떠난 지 30초가 지난 브랜치 목록은 처음부터 다시 읽는다.%s', async (_, failed) => {
       let now = Date.now();
       vi.spyOn(Date, 'now').mockImplementation(() => now);
       server.repositories[1] = {
@@ -1647,10 +1651,16 @@ describe('저장소 선택', () => {
       server.override.clear();
       server.branches['haneul-dev/my-app'] = { branches: ['a-new', 'main', ...names] };
       now += 31_000;
+      if (failed) server.fail(failed === 1 ? BRANCHES : second, 503, 'github_unavailable');
       await pick('my-app');
-      await waitFor(() => expect([count(BRANCHES), count(second)]).toEqual([2, 2]));
+      if (failed) {
+        await button('다시 시도');
+        server.override.clear();
+        await click('다시 시도');
+      }
       fireEvent.click(await branch());
-      await screen.findByRole('option', { name: 'a-new' });
+      await screen.findByRole('option', { name: 'branch-150' });
+      expect(screen.getByRole('option', { name: 'a-new' })).toBeTruthy();
     });
 
     test('1,001번째 계정의 저장소도 고를 수 있다', async () => {

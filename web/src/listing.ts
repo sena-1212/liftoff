@@ -47,7 +47,7 @@ function toListing<T extends string | { id: number }, P extends ListPage<T>>(
 
 /**
  * 목록을 끝까지 읽는다. 처음 읽는 동안에는 읽은 것까지 바로 보이고, 실패해도 남겨 다음에 이어 읽는다.
- * 처음부터 다시 읽을 때는 끝난 뒤에 한 번에 바꾼다.
+ * 다 읽은 목록을 다시 읽을 때는 끝난 뒤에 한 번에 바꾼다.
  */
 export async function readListing<T extends string | { id: number }, P extends ListPage<T>>(
   { client, queryKey, signal }: Pick<QueryFunctionContext, 'client' | 'queryKey' | 'signal'>,
@@ -55,11 +55,11 @@ export async function readListing<T extends string | { id: number }, P extends L
 ): Promise<Listing<P>> {
   const state = client.getQueryState<Listing<P>>(queryKey);
   const previous = state?.data;
-  // 실패한 뒤에는 이어 읽는다. 읽다가 떠난 지 오래됐으면 그사이 바뀌었을 수 있어 처음부터 읽는다.
-  const canResume =
-    state?.status === 'error' || Date.now() - (state?.dataUpdatedAt ?? 0) < GITHUB_FRESH_MS;
+  // 실패로 멈췄으면 이어 읽는다. 읽다가 떠난 지 오래됐으면 그사이 바뀌었을 수 있어 처음부터 읽는다.
+  const stoppedAt = state?.status === 'error' ? state.errorUpdatedAt : Date.now();
+  const canResume = stoppedAt - (state?.dataUpdatedAt ?? 0) < GITHUB_FRESH_MS;
   let pages = previous && !previous.isComplete && canResume ? [...previous.pages] : [];
-  let isShown = !previous || pages.length > 0;
+  let isShown = !previous?.isComplete;
 
   for (let restarts = 0; ; restarts += 1) {
     const reading = new Set<number>();
