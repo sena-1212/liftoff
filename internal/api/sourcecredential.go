@@ -53,6 +53,7 @@ func (s *Server) handleExternalSourceCredential(w http.ResponseWriter, r *http.R
 	defer cancel()
 	id, err := s.Builds.VerifyBuild(verify, proof)
 	if errors.Is(err, deploy.ErrBuildIdentity) {
+		s.log.WarnContext(r.Context(), "refused the build identity", "error", err)
 		writeError(w, http.StatusUnauthorized, "invalid_build_identity", "build identity is missing or invalid")
 		return
 	}

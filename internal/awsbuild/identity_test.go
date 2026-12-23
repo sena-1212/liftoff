@@ -44,16 +44,17 @@ func TestVerifyBuild(t *testing.T) {
 		readErr error
 		want    string // 비어 있으면 거절
 		unknown bool   // 확인하지 못함
+		reason  string // 오류에 남는 까닭
 	}{
 		{name: "running build", status: 200, body: callerAnswer(session), build: running, want: "liftoff:" + proofUUID},
 		{name: "role with a path", status: 200, body: callerAnswer(session), build: cb.Build{ServiceRole: aws.String("arn:aws:iam::123456789012:role/ci/liftoff-app-build")}, want: "liftoff:" + proofUUID},
-		{name: "finished build", status: 200, body: callerAnswer(session), build: cb.Build{ServiceRole: aws.String(buildRole), BuildComplete: true}},
+		{name: "finished build", status: 200, body: callerAnswer(session), build: cb.Build{ServiceRole: aws.String(buildRole), BuildComplete: true}, reason: "has finished"},
 		// 세션 이름은 역할을 맡는 쪽이 정한다.
-		{name: "another role with the session name", status: 200, body: callerAnswer("123456789012:assumed-role/admin/AWSCodeBuild-" + proofUUID), build: running},
+		{name: "another role with the session name", status: 200, body: callerAnswer("123456789012:assumed-role/admin/AWSCodeBuild-" + proofUUID), build: running, reason: "role of build"},
 		{name: "same role name in another account", status: 200, body: callerAnswer("210987654321:assumed-role/liftoff-app-build/AWSCodeBuild-" + proofUUID), build: running},
-		{name: "another session of the role", status: 200, body: callerAnswer("123456789012:assumed-role/liftoff-app-build/someone"), build: running},
+		{name: "another session of the role", status: 200, body: callerAnswer("123456789012:assumed-role/liftoff-app-build/someone"), build: running, reason: "not a CodeBuild session"},
 		{name: "user", status: 200, body: callerAnswer("123456789012:user/AWSCodeBuild-" + proofUUID), build: running},
-		{name: "wrong signature", status: 403, body: `{"Error":{"Code":"SignatureDoesNotMatch"}}`, build: running},
+		{name: "wrong signature", status: 403, body: `{"Error":{"Code":"SignatureDoesNotMatch"}}`, build: running, reason: "SignatureDoesNotMatch"},
 		{name: "expired", status: 403, body: `{"Error":{"Code":"ExpiredToken"}}`, build: running},
 		{name: "redirect", status: 302, build: running, unknown: true},
 		{name: "throttled", status: 400, body: `{"Error":{"Code":"Throttling"}}`, build: running, unknown: true},
@@ -80,6 +81,9 @@ func TestVerifyBuild(t *testing.T) {
 			got, err := b.VerifyBuild(t.Context(), signedURL("https://sts.ap-northeast-2.amazonaws.com/?"+proofValues))
 			if got != tc.want || (err == nil) != (tc.want != "") || (err != nil && errors.Is(err, deploy.ErrBuildIdentity) == tc.unknown) {
 				t.Errorf("VerifyBuild = %q, %v", got, err)
+			}
+			if err != nil && (!strings.Contains(err.Error(), tc.reason) || strings.Contains(err.Error(), "signature-value")) {
+				t.Errorf("error = %v; want the reason %q without the signature", err, tc.reason)
 			}
 		})
 	}

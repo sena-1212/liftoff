@@ -1,12 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -275,6 +277,12 @@ func TestSourceCredentialAuthorization(t *testing.T) {
 	} {
 		status, resp := f.post(f.a, tc.path, tc.token, "", tc.body)
 		wantCredential(t, tc.name, status, resp, tc.status, tc.code)
+	}
+	var logs bytes.Buffer
+	f.a.api.log = slog.New(slog.NewTextHandler(&logs, nil))
+	f.post(f.a, external, "nope", "", "")
+	if !strings.Contains(logs.String(), "refused the build identity") || strings.Contains(logs.String(), "nope") {
+		t.Errorf("log of a refused identity = %q", logs.String())
 	}
 	f.b.api.Builds = nil // 에이전트가 빌드하는 서버
 	status, resp := f.post(f.b, external, testProof+"liftoff:1", "", "")

@@ -43,8 +43,8 @@ var _ deploy.BuildVerifier = (*Builder)(nil)
 // 쪽이 정하므로, 역할도 CodeBuild가 그 빌드에 쓴 것과 같아야 한다. 그 역할은 CodeBuild만 맡을 수 있다(liftoff-infra).
 func (b *Builder) VerifyBuild(ctx context.Context, proof string) (string, error) {
 	query, err := proofQuery(proof)
-	if err != nil || b.logURL == "" {
-		return "", deploy.ErrBuildIdentity
+	if err != nil {
+		return "", refuse("%v", err)
 	}
 	arn, err := b.callerARN(ctx, query)
 	if err != nil {
@@ -52,21 +52,29 @@ func (b *Builder) VerifyBuild(ctx context.Context, proof string) (string, error)
 	}
 	session := buildSession.FindStringSubmatch(arn)
 	if session == nil {
-		return "", deploy.ErrBuildIdentity
+		return "", refuse("the caller %q is not a CodeBuild session", arn)
 	}
 	id := b.project + ":" + session[3]
 	out, err := b.builds.BatchGetBuilds(ctx, &codebuild.BatchGetBuildsInput{Ids: []string{id}})
 	if err != nil {
 		return "", fmt.Errorf("read the build of the caller: %w", err)
 	}
-	if out == nil || len(out.Builds) != 1 || aws.ToString(out.Builds[0].Id) != id || out.Builds[0].BuildComplete {
-		return "", deploy.ErrBuildIdentity
+	if out == nil || len(out.Builds) != 1 || aws.ToString(out.Builds[0].Id) != id {
+		return "", refuse("no build %q", id)
+	}
+	if out.Builds[0].BuildComplete {
+		return "", refuse("build %q has finished", id)
 	}
 	role := serviceRole.FindStringSubmatch(aws.ToString(out.Builds[0].ServiceRole))
 	if role == nil || role[1] != session[1] || role[2] != session[2] {
-		return "", deploy.ErrBuildIdentity
+		return "", refuse("the caller %q does not have the role of build %q", arn, id)
 	}
 	return id, nil
+}
+
+// refuse는 거절한 까닭을 붙인 ErrBuildIdentity다. 서버 로그에 남으므로 증명이나 서명을 넣지 않는다.
+func refuse(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", deploy.ErrBuildIdentity, fmt.Sprintf(format, args...))
 }
 
 // proofQuery는 증명에서 STS에 보낼 쿼리만 꺼낸다. 주소는 서버가 정하므로 증명이 다른 곳을 가리켜도 그곳에 보내지 않고,
@@ -76,17 +84,19 @@ func proofQuery(proof string) (string, error) {
 	if !ok || len(proof) > maxProof {
 		return "", errors.New("not a signed caller identity request")
 	}
+	// 디코딩·주소 오류의 원문에는 서명이 들어갈 수 있어 쓰지 않는다.
+	malformed := errors.New("malformed caller identity request")
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
-		return "", err
+		return "", malformed
 	}
 	u, err := url.Parse(string(raw))
 	if err != nil {
-		return "", err
+		return "", malformed
 	}
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
-		return "", err
+		return "", malformed
 	}
 	for name, values := range query {
 		switch strings.ToLower(name) {
@@ -110,7 +120,7 @@ func proofQuery(proof string) (string, error) {
 func (b *Builder) callerARN(ctx context.Context, query string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.stsURL+"?"+query, nil)
 	if err != nil {
-		return "", deploy.ErrBuildIdentity
+		return "", refuse("malformed caller identity request")
 	}
 	server, _, _ := strings.Cut(strings.TrimPrefix(b.logURL, "https://"), "/")
 	req.Header.Set(proofHeader, server)
@@ -144,7 +154,7 @@ func (b *Builder) callerARN(ctx context.Context, query string) (string, error) {
 	case resp.StatusCode == http.StatusOK && parsed == nil:
 		return answer.GetCallerIdentityResponse.GetCallerIdentityResult.Arn, nil
 	case resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusTooManyRequests && !throttled:
-		return "", deploy.ErrBuildIdentity // 서명이 틀렸거나 만료됐다.
+		return "", refuse("AWS STS refused the signature: status %d, code %q", resp.StatusCode, answer.Error.Code)
 	default:
 		return "", fmt.Errorf("AWS STS answered with status %d", resp.StatusCode)
 	}

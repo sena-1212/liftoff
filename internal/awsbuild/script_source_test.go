@@ -1,6 +1,7 @@
 package awsbuild
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -44,6 +45,7 @@ type sourceScript struct {
 	repo          *gittest.Server
 	dropped, head string // 브랜치에서 빠진 커밋과 브랜치의 최신 커밋
 	web           *httptest.Server
+	proof         string // 서버가 받을 증명. 비어 있으면 scriptProof다
 
 	mu      sync.Mutex
 	answers []sourceAnswer // 차례로 답하고, 마지막 답을 되풀이한다
@@ -69,7 +71,7 @@ func newSourceScript(t *testing.T, answers ...sourceAnswer) *sourceScript {
 	mux.HandleFunc("POST /build/v1/source-credential", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if got := r.Header.Get("Authorization"); got != "Bearer "+scriptProof {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+cmp.Or(s.proof, scriptProof) {
 			t.Errorf("Authorization = %q", got)
 		}
 		answer := s.answers[min(s.asked, len(s.answers)-1)]
@@ -184,7 +186,7 @@ func TestBuildScriptPrivateRepository(t *testing.T) {
 	}
 }
 
-// 7단위 기준 8·9·19·20·22: 자격 증명을 받지 못한 까닭이 실패 사유 코드가 된다. 자격 증명 없이 도는 빌드는 공개 저장소만 받는다.
+// 7단위 기준 8·9·19·20·22: 자격 증명을 받지 못한 까닭이 실패 사유 코드가 된다. 신원을 인정받지 못했거나 자격 증명 없이 도는 빌드는 공개 저장소만 받는다.
 func TestBuildScriptSourceFailures(t *testing.T) {
 	const failFetch = `[[ " $* " != *" fetch "* ]] || exit 1`
 	for _, tc := range []struct {
@@ -205,7 +207,9 @@ func TestBuildScriptSourceFailures(t *testing.T) {
 		{name: "server unavailable", answers: []sourceAnswer{serverDown}, password: scriptCredential, asked: 5},
 		{name: "invalid identity", answers: []sourceAnswer{refused(401, "invalid_build_identity")}, password: scriptCredential, asked: 1},
 		{name: "asked before the server recorded the build", answers: []sourceAnswer{refused(503, "build_not_recorded"), given}, password: scriptCredential, result: "succeeded", asked: 2},
-		{name: "no identity", noProof: true},
+		{name: "invalid identity, public", answers: []sourceAnswer{refused(401, "invalid_build_identity")}, result: "succeeded", asked: 1},
+		{name: "no identity", noProof: true, answers: []sourceAnswer{refused(401, "invalid_build_identity")}, password: scriptCredential, asked: 1},
+		{name: "no identity, public", noProof: true, answers: []sourceAnswer{refused(401, "invalid_build_identity")}, result: "succeeded", asked: 1},
 		{name: "not running", answers: []sourceAnswer{refused(409, "build_not_running")}, password: scriptCredential, asked: 1},
 		{name: "lost while cloning", answers: []sourceAnswer{given, lostAccess}, password: "another-value", code: "access_lost", asked: 2},
 		{name: "lost while fetching the commit", answers: []sourceAnswer{given, lostAccess}, password: scriptCredential, git: failFetch, commit: true, code: "access_lost", asked: 2},
@@ -224,6 +228,7 @@ func TestBuildScriptSourceFailures(t *testing.T) {
 				cfg.env = s.sourceEnv()
 			}
 			if tc.noProof {
+				s.proof = "unproven"
 				cfg.env = append(cfg.env, "SCRIPT_TEST_NO_PROOF=1")
 			}
 			if tc.commit {

@@ -180,10 +180,11 @@ prove_source_build() {
 
 # 서버에 저장소 자격 증명을 한 번 요청한다. source_status(연결하지 못했으면 000), source_code(응답의 error.code), source_answer
 # (자격 증명), source_retry_after를 정한다. 증명은 표준 입력으로 넘겨 프로세스 목록에 보이지 않게 하고, 응답은 파일에 쓰지 않는다.
+# 증명을 만들지 못했으면 서버가 거절하고 로그에 남기도록 증명이 아닌 값을 보낸다.
 request_source_credential() {
     local response
     source_status=000 source_code="" source_answer="" source_retry_after=0
-    response=$(printf 'header = "Authorization: Bearer %s"\n' "$source_proof" |
+    response=$(printf 'header = "Authorization: Bearer %s"\n' "${source_proof:-unproven}" |
         curl --silent --config - --request POST --max-time "$1" --write-out '\n%{http_code} %header{retry-after}' \
             -- "$source_url" 2>/dev/null) || return 0
     if [[ "${response##*$'\n'}" =~ ^([0-9]{3})\ ([0-9]{0,4}) ]]; then
@@ -198,11 +199,12 @@ request_source_credential() {
 }
 
 # 소스를 받을 자격 증명을 받아 git의 helper만 읽는 파일에 둔다. 시도 횟수와 합친 시간은 에이전트(internal/agent/source.go)와 같다.
-# 이 경로를 모르는 서버(이전 버전으로 되돌린 서버)면 인증 없이 받는다.
+# 이 경로를 모르는 서버(이전 버전으로 되돌린 서버)거나 신원을 인정받지 못했으면(까닭은 서버 로그에 남는다) 인증 없이 받는다.
+# 그러면 비공개 저장소만 실패하고 공개 저장소는 계속 배포된다.
 get_source_credential() {
     local attempt delay remaining deadline=$((SECONDS + 120))
     [[ -n "$source_url" ]] || return 0
-    remember_login build "$source_proof"
+    [[ -z "$source_proof" ]] || remember_login build "$source_proof"
     for attempt in 1 2 3 4 5; do
         remaining=$((deadline - SECONDS))
         (( remaining > 0 )) || break
@@ -219,7 +221,7 @@ get_source_credential() {
         *:access_lost)
             fail "repository access lost" access_lost
             return 1 ;;
-        404:)
+        404: | 401:invalid_build_identity)
             return 0 ;;
         000:* | 429:* | 5??:*) ;;
         *)
@@ -371,10 +373,7 @@ main() {
     fi
 
     # 증명은 빌더의 자격 증명으로 만들므로 주소를 막기 전에 한다. 사용자 저장소는 아직 받지 않았다.
-    if [[ -n "$source_url" ]] && ! retry_login prove_source_build; then
-        fail "could not prove the build identity"
-        return
-    fi
+    [[ -z "$source_url" ]] || retry_login prove_source_build || source_proof=""
     credential_access -I || return 0
     local -a secrets=()
     get_source_credential || return 0
