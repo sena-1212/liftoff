@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# docker save로 만든 이미지 파일 하나를 태그 하나로 게시하고, 게시된 다이제스트만 stdout에 낸다.
-# 사용법: publish-image.sh <이미지 파일> <저장소:태그>
+# 이미지 하나를 태그 하나로 게시하고, 게시된 다이제스트만 stdout에 낸다.
+# 사용법: publish-image.sh <docker save 파일 또는 OCI 레이아웃 폴더> <저장소:태그>
+# OCI 폴더는 다시 압축하지 않고 올려 다이제스트가 폴더의 것과 같다.
 # 레지스트리 로그인은 호출하는 쪽이 먼저 한다(skopeo가 REGISTRY_AUTH_FILE을 읽는다).
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
-  echo "사용법: $0 <이미지 파일> <저장소:태그>" >&2
+  echo "사용법: $0 <이미지 파일 또는 폴더> <저장소:태그>" >&2
   exit 2
 fi
 source=docker-archive:$1
+copy=(skopeo copy)
+if [ -d "$1" ]; then
+  source=oci:$1
+  copy+=(--preserve-digests)
+fi
 target=docker://$2
 
 work=$(mktemp -d)
@@ -27,9 +33,9 @@ if ! grep -q 'manifest unknown' "$work/error"; then
   exit 1
 fi
 
-# 레이어를 다시 압축하면 매니페스트 다이제스트는 달라지므로, 이미지 내용을 가리키는 config 다이제스트로 비교한다.
+# docker save 파일은 레이어를 다시 압축해 매니페스트 다이제스트가 달라지므로, 이미지 내용을 가리키는 config 다이제스트로 비교한다.
 want=$(skopeo inspect --raw "$source" | jq -er .config.digest)
-skopeo copy "$source" "$target" >&2
+"${copy[@]}" "$source" "$target" >&2
 skopeo inspect --raw "$target" >"$work/published"
 got=$(jq -er .config.digest "$work/published")
 if [ "$got" != "$want" ]; then

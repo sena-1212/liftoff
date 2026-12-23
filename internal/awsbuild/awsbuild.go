@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
-	"github.com/sena-1212/liftoff/internal/logship"
 )
 
 const (
@@ -48,8 +47,8 @@ type Builder struct {
 	// logURL은 빌드가 로그 토큰과 저장소 자격 증명을 받는 서버의 주소다. 비어 있으면 로그 없이 인증 없는 저장소만 받는다.
 	logURL string
 	stsURL string
-	// helper는 로그 처리기 이미지다. 비어 있으면 로그를 보내지 않는다.
-	helper logship.Helper
+	// helperImage는 빌드 스크립트와 로그 처리기가 든 이미지다(<저장소>@<다이제스트>).
+	helperImage string
 }
 
 type Option func(*Builder) error
@@ -66,14 +65,6 @@ func WithPublicURL(publicURL string) Option {
 			return fmt.Errorf("LIFTOFF_PUBLIC_URL must be an https address without a path")
 		}
 		b.logURL = "https://" + u.Host + "/build/v1"
-		return nil
-	}
-}
-
-// WithLogHelper는 빌드가 받아 쓰는 로그 처리기 이미지(linux/amd64)를 정한다. 바이너리는 helper.SHA256으로 확인한다.
-func WithLogHelper(helper logship.Helper) Option {
-	return func(b *Builder) error {
-		b.helper = helper
 		return nil
 	}
 }
@@ -105,8 +96,8 @@ func (r registry) repository(appID int64, appName string) (string, error) {
 	return fmt.Sprintf("%s/%d-%s", r.prefix, appID, appName), nil
 }
 
-// New는 AWS 클라이언트를 구성한다. 자격 증명은 SDK가 읽고 갱신한다.
-func New(ctx context.Context, region, project, appRegistry string, timeout time.Duration, log *slog.Logger, opts ...Option) (*Builder, error) {
+// New는 AWS 클라이언트를 구성한다. 자격 증명은 SDK가 읽고 갱신한다. helperImage는 빌드가 받아 쓰는 처리기 이미지(linux/amd64)다.
+func New(ctx context.Context, region, project, appRegistry, helperImage string, timeout time.Duration, log *slog.Logger, opts ...Option) (*Builder, error) {
 	if region == "" || strings.TrimSpace(region) != region {
 		return nil, fmt.Errorf("AWS_REGION is required")
 	}
@@ -126,7 +117,7 @@ func New(ctx context.Context, region, project, appRegistry string, timeout time.
 	}
 	b := &Builder{
 		builds: codebuild.NewFromConfig(cfg), images: ecr.NewFromConfig(cfg), log: log,
-		project: project, registry: reg, timeout: timeout, stsURL: "https://sts." + region + ".amazonaws.com/",
+		project: project, registry: reg, helperImage: helperImage, timeout: timeout, stsURL: "https://sts." + region + ".amazonaws.com/",
 	}
 	for _, opt := range opts {
 		if err := opt(b); err != nil {

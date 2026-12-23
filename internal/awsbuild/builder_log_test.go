@@ -22,7 +22,6 @@ import (
 	et "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
-	"github.com/sena-1212/liftoff/internal/logship"
 )
 
 const (
@@ -30,12 +29,13 @@ const (
 	testLogURL    = testPublicURL + "/build/v1"
 )
 
-// testHelper는 빌드가 받아 쓰는 로그 처리기 이미지다(태그는 바이너리의 SHA-256).
-var testHelper = logship.Helper{Image: testHelperRepository + ":" + testHelperSHA, SHA256: testHelperSHA}
+// testExports는 빌드가 서버에 돌려주는 환경 변수다.
+var testExports = []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT",
+	"LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE"}
 
 const (
 	testHelperRepository = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/liftoff-buildlog"
-	testHelperSHA        = "28f3b5a6288d4af6cab5a22397b674200dcd83833247d874ce1928358dcb2d13"
+	testHelperImage      = testHelperRepository + "@sha256:28f3b5a6288d4af6cab5a22397b674200dcd83833247d874ce1928358dcb2d13"
 )
 
 // logTracker는 빌드 로그를 시작한 횟수를 세는 추적기다.
@@ -62,8 +62,8 @@ func withOptions(t *testing.T, b *Builder, opts ...Option) *Builder {
 	return b
 }
 
-// 로그는 시도마다 한 번 시작하고, 대기열에서 만료돼 다시 시작해도 그대로 이어 쓴다. 빌드에는 로그 API 주소와 로그 처리기 이미지와
-// 그 바이너리의 SHA-256만 넘기고 토큰은 넘기지 않는다.
+// 로그는 시도마다 한 번 시작하고, 대기열에서 만료돼 다시 시작해도 그대로 이어 쓴다. 빌드에는 로그 API 주소와 처리기 이미지만
+// 넘기고 토큰은 넘기지 않는다.
 func TestBuildStartsLogOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var inputs []*codebuild.StartBuildInput
@@ -85,7 +85,7 @@ func TestBuildStartsLogOnce(t *testing.T) {
 				return build, nil
 			},
 		}
-		b := withOptions(t, testBuilder(builds, fakeImages{}), WithPublicURL(testPublicURL), WithLogHelper(testHelper))
+		b := withOptions(t, testBuilder(builds, fakeImages{}), WithPublicURL(testPublicURL))
 		tracker := &logTracker{}
 		_, err := b.BuildTracked(t.Context(), testRequest, tracker)
 		var f *deploy.Failure
@@ -96,30 +96,26 @@ func TestBuildStartsLogOnce(t *testing.T) {
 			t.Fatalf("%d builds and %d logs started, want the expired build, its restart and one log", len(inputs), tracker.started)
 		}
 		for i, in := range inputs {
-			if envValue(in, "LIFTOFF_LOG_URL") != testLogURL || envValue(in, "LIFTOFF_LOG_HELPER_IMAGE") != testHelper.Image ||
-				envValue(in, "LIFTOFF_LOG_HELPER_SHA256") != testHelperSHA {
-				t.Fatalf("build %d log settings = %q %q %q, want %q, %q and %q", i, envValue(in, "LIFTOFF_LOG_URL"),
-					envValue(in, "LIFTOFF_LOG_HELPER_IMAGE"), envValue(in, "LIFTOFF_LOG_HELPER_SHA256"), testLogURL, testHelper.Image, testHelperSHA)
+			if envValue(in, "LIFTOFF_LOG_URL") != testLogURL || envValue(in, "LIFTOFF_LOG_HELPER_IMAGE") != testHelperImage {
+				t.Fatalf("build %d log settings = %q %q, want %q and %q", i, envValue(in, "LIFTOFF_LOG_URL"),
+					envValue(in, "LIFTOFF_LOG_HELPER_IMAGE"), testLogURL, testHelperImage)
 			}
 		}
 	})
 }
 
-// 공개 주소가 없으면(로그를 끔) 기존과 같은 빌드다: build 단계만 있고 로그 설정을 넘기지 않는다. 공개 주소가 있으면
-// 로그 처리기 이미지가 없거나 로그를 시작하지 못해도 로그를 켠 빌드로 시작해 가리기 전 출력을 남기지 않는다. 로그를 시작하지
-// 못해도 처리기는 받아 실패를 분류하고 가린 요약을 남긴다.
+// 공개 주소가 없으면 로그 주소를 넘기지 않는다. 공개 주소가 있으면 로그를 시작하지 못해도 로그를 켠 빌드로 시작해 가리기 전
+// 출력을 남기지 않는다. 어느 경우에도 처리기 이미지를 다이제스트로 넘기고 단계는 같다.
 func TestBuildWithoutLog(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		opts     []Option
 		tracker  deploy.BuildTracker
 		intended bool
-		helper   bool
 	}{
-		{"no public URL", []Option{WithLogHelper(testHelper)}, &logTracker{}, false, false},
-		{"no log helper", []Option{WithPublicURL(testPublicURL), WithLogHelper(logship.Helper{})}, &logTracker{}, true, false},
-		{"log not started", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &logTracker{err: errors.New("database unavailable")}, true, true},
-		{"tracker without logs", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, &slowReservation{}, true, true},
+		{"no public URL", nil, &logTracker{}, false},
+		{"log not started", []Option{WithPublicURL(testPublicURL)}, &logTracker{err: errors.New("database unavailable")}, true},
+		{"tracker without logs", []Option{WithPublicURL(testPublicURL)}, &slowReservation{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -155,34 +151,37 @@ func TestBuildWithoutLog(t *testing.T) {
 					t.Fatal(err)
 				}
 				phases := slices.Sorted(maps.Keys(spec.Phases))
-				wantEnv, wantPhases := []string(nil), []string{"build"}
-				wantExported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
+				wantEnv, wantPhases := []string{"LIFTOFF_LOG_HELPER_IMAGE=" + testHelperImage}, []string{"build", "post_build", "pre_build"}
 				if tc.intended {
-					wantEnv, wantPhases = []string{"LIFTOFF_LOG_URL=" + testLogURL}, []string{"build", "post_build", "pre_build"}
-					wantExported = append(wantExported, "LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE")
+					wantEnv = append(wantEnv, "LIFTOFF_LOG_URL="+testLogURL)
 				}
-				if tc.helper {
-					wantEnv = append(wantEnv, "LIFTOFF_LOG_HELPER_IMAGE="+testHelper.Image, "LIFTOFF_LOG_HELPER_SHA256="+testHelperSHA)
-				}
-				if !slices.Equal(logEnv, wantEnv) || !slices.Equal(phases, wantPhases) || !slices.Equal(spec.Env.ExportedVariables, wantExported) {
+				if !slices.Equal(logEnv, wantEnv) || !slices.Equal(phases, wantPhases) || !slices.Equal(spec.Env.ExportedVariables, testExports) {
 					t.Fatalf("log settings %q, phases %q, exported %q; want %q, %q, %q", logEnv, phases, spec.Env.ExportedVariables,
-						wantEnv, wantPhases, wantExported)
+						wantEnv, wantPhases, testExports)
 				}
 			})
 		})
 	}
 }
 
-// CodeBuild는 25,600자를 넘는 buildspec을 "Max buildspec length is 25600"으로 거절해 모든 빌드가 시작하지 못한다.
-func TestBuildspecFitsCodeBuildLimit(t *testing.T) {
-	const limit = 25600
-	b := withOptions(t, testBuilder(fakeBuilds{}, fakeImages{}), WithPublicURL(testPublicURL), WithLogHelper(testHelper))
-	in, _, err := b.startInput(testRequest, "image")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := utf8.RuneCountInString(aws.ToString(in.BuildspecOverride)); n > limit {
-		t.Fatalf("buildspec is %d characters, CodeBuild accepts %d", n, limit)
+// build-script-image 기준 1: CodeBuild는 25,600자를 넘는 buildspec을 거절한다. 빌드 절차는 처리기에 있어, 공개 주소와 상관없이
+// 요청은 8,000자 이하이고 소스 받기·빌드·게시 명령이 없다.
+func TestBuildspecLeavesOutBuildSteps(t *testing.T) {
+	for _, publicURL := range []string{"", testPublicURL} {
+		b := withOptions(t, testBuilder(fakeBuilds{}, fakeImages{}), WithPublicURL(publicURL))
+		in, _, err := b.startInput(testRequest, "image")
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := aws.ToString(in.BuildspecOverride)
+		if n := utf8.RuneCountInString(spec); n > 8000 {
+			t.Errorf("public URL %q: buildspec is %d characters, want at most 8000", publicURL, n)
+		}
+		for _, step := range []string{" clone ", "docker build", "docker push", "Dockerfile"} {
+			if strings.Contains(spec, step) {
+				t.Errorf("public URL %q: buildspec contains %q", publicURL, step)
+			}
+		}
 	}
 }
 
@@ -308,9 +307,9 @@ func TestBuildTimingUsesBuildPhaseInterval(t *testing.T) {
 	}
 }
 
-// 로그를 켠 빌드가 처리기 없이 돌았다고 알리면 서버는 배포 번호와 까닭을 담은 경고를 한 번 남기고, 그렇지 않으면 남기지
-// 않는다. 빌드 결과는 경고와 상관없다.
-func TestBuildWarnsWithoutLogHelper(t *testing.T) {
+// 처리기를 쓰지 못했다고 알리면 서버는 배포 번호와 까닭을 담은 경고를 한 번 남기고, 그렇지 않으면 남기지 않는다. 빌드 결과는
+// 경고와 상관없다.
+func TestBuildWarnsWhenHelperFails(t *testing.T) {
 	withHelperFailure := func(build cb.Build, reason string) cb.Build {
 		if reason != "" {
 			build.ExportedEnvironmentVariables = append(build.ExportedEnvironmentVariables,
@@ -333,7 +332,7 @@ func TestBuildWarnsWithoutLogHelper(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.want == "" {
-				if strings.Contains(log.String(), "build ran without log helper") {
+				if strings.Contains(log.String(), "build helper failed") {
 					t.Fatalf("unexpected warning: %s", log.String())
 				}
 				return
@@ -346,7 +345,7 @@ func TestBuildWarnsWithoutLogHelper(t *testing.T) {
 			if err := json.Unmarshal(log.Bytes(), &record); err != nil {
 				t.Fatalf("want one record, got %q: %v", log.String(), err)
 			}
-			if record.Level != "WARN" || record.Msg != "build ran without log helper" || record.Reason != tc.want ||
+			if record.Level != "WARN" || record.Msg != "build helper failed" || record.Reason != tc.want ||
 				record.DeploymentID != testRequest.DeploymentID || record.BuildID != "build-1" {
 				t.Fatalf("record = %+v, want reason %q", record, tc.want)
 			}
@@ -355,7 +354,7 @@ func TestBuildWarnsWithoutLogHelper(t *testing.T) {
 }
 
 // 7단위 기준 17·20: 주인이 있는 앱의 빌드에는 자격 증명을 받을 주소만 넘긴다. 콘솔에 보이는 환경 변수에는 자격 증명도, 그것을 받을 수
-// 있는 토큰도 없다. 로그 처리기가 없어도 넘기고, 공개 주소가 없거나 자격 증명이 필요 없는 앱(토큰 API)이면 넘기지 않는다.
+// 있는 토큰도 없다. 공개 주소가 없거나 자격 증명이 필요 없는 앱(토큰 API)이면 넘기지 않는다.
 func TestBuildPassesSourceURL(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -363,8 +362,7 @@ func TestBuildPassesSourceURL(t *testing.T) {
 		needs bool
 		want  string
 	}{
-		{"with logs", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, true, testPublicURL + "/build/v1/source-credential"},
-		{"no log helper", []Option{WithPublicURL(testPublicURL)}, true, testPublicURL + "/build/v1/source-credential"},
+		{"public URL", []Option{WithPublicURL(testPublicURL)}, true, testPublicURL + "/build/v1/source-credential"},
 		{"no public URL", nil, true, ""},
 		{"not needed", []Option{WithPublicURL(testPublicURL)}, false, ""},
 	} {

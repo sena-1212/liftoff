@@ -32,7 +32,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/logship"
 )
 
-// 빌드 스크립트 시험은 실제 로그 처리기(cmd/liftoff-buildlog)를 한 번 빌드해 가짜 레지스트리의 처리기 이미지에 넣는다.
+// 빌드 스크립트 시험은 실제 처리기(cmd/liftoff-buildlog)를 한 번 빌드해 가짜 레지스트리의 처리기 이미지에 넣는다.
 var logHelper struct {
 	once     sync.Once
 	dir      string
@@ -50,7 +50,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// helperBinary는 로그 처리기와 그 SHA-256이다.
+// helperBinary는 처리기와 그 SHA-256이다. 가짜 레지스트리는 이 값을 처리기 이미지의 다이제스트로 쓴다.
 func helperBinary(t *testing.T) ([]byte, string) {
 	t.Helper()
 	logHelper.once.Do(func() {
@@ -238,7 +238,7 @@ func (r scriptLogRun) warning(t *testing.T) (msg, reason string) {
 		if err := json.Unmarshal(line, &record); err != nil {
 			t.Fatal(err)
 		}
-		if record.Msg == "build log incomplete" || record.Msg == "build ran without log helper" {
+		if record.Msg == "build log incomplete" || record.Msg == "build helper failed" {
 			return record.Msg, record.Reason
 		}
 	}
@@ -257,13 +257,10 @@ const (
 func codeBuildPhases(t *testing.T, mode logMode, logURL string) (map[string]string, []string) {
 	t.Helper()
 	b := testBuilder(fakeBuilds{}, fakeImages{})
+	_, sha := helperBinary(t)
+	b.helperImage = testHelperRepository + "@sha256:" + sha
 	if mode != logsOff {
-		_, sha := helperBinary(t)
-		helper, err := logship.NewHelper(testHelperRepository, sha)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b = withOptions(t, b, WithPublicURL(testPublicURL), WithLogHelper(helper))
+		b = withOptions(t, b, WithPublicURL(testPublicURL))
 	}
 	in, _, err := b.startInput(testRequest, "image")
 	if err != nil {
@@ -345,14 +342,12 @@ func runScript(t *testing.T, cfg scriptConfig) scriptLogRun {
 			t.Fatal(err)
 		}
 	}
-	if cfg.mode != logsOff {
-		binary, sha := helperBinary(t)
-		if cfg.image != nil {
-			binary = cfg.image(binary)
-		}
-		if binary != nil {
-			writeScriptFile(t, registry, sha, string(binary), 0o755)
-		}
+	binary, sha := helperBinary(t)
+	if cfg.image != nil {
+		binary = cfg.image(binary)
+	}
+	if binary != nil {
+		writeScriptFile(t, registry, sha, string(binary), 0o755)
 	}
 	writeScriptFile(t, bin, "iptables", "#!/bin/sh\nexit 0\n", 0o700)
 	writeScriptFile(t, bin, "aws", `#!/usr/bin/env bash
@@ -376,9 +371,12 @@ dir=`+dir+`
 case "$1" in
 login) cat >/dev/null; mkdir -p "$DOCKER_CONFIG" && echo auth > "$DOCKER_CONFIG/config.json" ;;
 rm) echo "$*" >> "$dir/removed" ;;
-"${SCRIPT_TEST_STALL:-none}") echo $$ > "$dir/stalled"; exec sleep 600 >/dev/null 2>&1 ;;
-pull) image=${!#} && [[ "$image" == `+testHelperRepository+`:* && -f "$dir/registry/${image##*:}" ]] ;;
-create) [[ "$2" == `+testHelperRepository+`:* && -f "$dir/registry/${2##*:}" ]] && echo "c${2##*:}" ;;
+"${SCRIPT_TEST_STALL:-none}") echo $$ >> "$dir/stalled"; exec sleep 600 >/dev/null 2>&1 ;;
+pull)
+    echo pull >> "$dir/pulls"
+    (( $(wc -l < "$dir/pulls") > ${SCRIPT_TEST_PULL_FAILURES:-0} )) || exit 1
+    image=${!#} && [[ "$image" == `+testHelperRepository+`@sha256:* && -f "$dir/registry/${image##*:}" ]] ;;
+create) [[ "$2" == `+testHelperRepository+`@sha256:* && -f "$dir/registry/${2##*:}" ]] && echo "c${2##*:}" ;;
 cp) [[ "$2" == c*:/liftoff-buildlog ]] && src=${2%%:*} && cp -- "$dir/registry/${src#c}" "$3" ;;
 build)
 `+cfg.build+`
@@ -651,9 +649,8 @@ exit 1`
 	}
 }
 
-// 로그 서버나 처리기 이미지에 문제가 있어도 빌드는 같은 시간 안에 끝난다. 처리기를 받지 못하면(이미지 없음, 해시
-// 불일치) 받은 파일을 실행하지 않고 로그 없이 빌드하며, 실패 이유에 출력을 남기지 않고 분류하지 못한 실패로 면제한다.
-// 처리기를 받았으면 토큰이 없거나 로그 전송이 막혀도 결과(코드와 실패 요약)는 로그를 끈 빌드와 같다.
+// 로그 서버에 문제가 있어도 빌드는 같은 시간 안에 끝나고, 토큰이 없거나 로그 전송이 막혀도 결과(코드와 실패 요약)는 로그를
+// 끈 빌드와 같다.
 func TestBuildScriptLogServerFailures(t *testing.T) {
 	build := `echo 'step output'
 echo 'last error'
@@ -663,19 +660,16 @@ exit 1`
 		name  string
 		mode  logMode
 		setup func(t *testing.T, s *scriptLogServer)
-		image func([]byte) []byte
-		// helper는 처리기를 받아 쓰는 경우, posts는 로그 서버가 조각을 받는 경우다.
-		helper, posts bool
+		// posts는 로그 서버가 조각을 받는 경우다.
+		posts bool
 	}{
 		{name: "identity refused", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) {
 			s.set(func(s *scriptLogServer) { s.answers = []sourceAnswer{refused(401, "invalid_build_identity")} })
-		}, helper: true},
-		{name: "closed", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) { s.Close() }, helper: true},
-		{name: "helper image missing", mode: logsOn, image: func([]byte) []byte { return nil }},
-		{name: "hash mismatch", mode: logsOn, image: func(b []byte) []byte { return append(append([]byte(nil), b...), 0) }},
+		}},
+		{name: "closed", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) { s.Close() }},
 		{name: "logs hang", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) {
 			s.set(func(s *scriptLogServer) { s.hook = hang(t) })
-		}, helper: true, posts: true},
+		}, posts: true},
 		{name: "logs rejected", mode: logsOn, setup: func(t *testing.T, s *scriptLogServer) {
 			s.set(func(s *scriptLogServer) {
 				s.hook = func(w http.ResponseWriter, _ *http.Request, _ logChunk) bool {
@@ -683,7 +677,7 @@ exit 1`
 					return true
 				}
 			})
-		}, helper: true, posts: true},
+		}, posts: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -691,18 +685,12 @@ exit 1`
 			if tc.setup != nil {
 				tc.setup(t, srv)
 			}
-			got := runScript(t, scriptConfig{mode: tc.mode, logURL: srv.URL + "/build/v1", build: build, image: tc.image})
-			wantCode, wantReason := "", "docker build failed"
-			if tc.helper {
-				wantCode, wantReason = want.code, want.reason
+			got := runScript(t, scriptConfig{mode: tc.mode, logURL: srv.URL + "/build/v1", build: build})
+			if got.result != want.result || got.code != want.code || got.reason != want.reason {
+				t.Fatalf("result = %q %q %q, want %q %q %q", got.result, got.code, got.reason, want.result, want.code, want.reason)
 			}
-			if got.result != want.result || got.code != wantCode || got.reason != wantReason {
-				t.Fatalf("result = %q %q %q, want %q %q %q", got.result, got.code, got.reason, want.result, wantCode, wantReason)
-			}
-			if f, w := got.failure(t), want.failure(t); tc.helper && (f.Code != w.Code || f.Reason != w.Reason) {
+			if f, w := got.failure(t), want.failure(t); f.Code != w.Code || f.Reason != w.Reason {
 				t.Fatalf("failure = %+v, want %+v as without logs", f, w)
-			} else if !tc.helper && (f.Code != "" || f.Reason != "docker build failed") {
-				t.Fatalf("failure = %+v, want an unclassified failure without output", f)
 			}
 			if strings.Contains(got.raw, scriptLogToken) || strings.Contains(got.raw, "step output") {
 				t.Fatalf("script output leaked the build output or token:\n%s", got.raw)
@@ -1029,41 +1017,115 @@ func TestBuildScriptSendsBetweenCommands(t *testing.T) {
 	}
 }
 
-// 처리기 받기가 멈추면 모두 합쳐 60초(강제 종료까지 5초 더)에서 끊고, 받지 못한 것과 똑같이 빌드한다. 멈춘 docker 명령과
-// 로그인 정보, 만든 컨테이너를 남기지 않는다.
+// build-script-image 기준 3: 처리기를 네 번 받지 못하고 다섯 번째에 받아도 빌드가 이어지고 로그가 간다.
+func TestBuildScriptRetriesHelperFetch(t *testing.T) {
+	srv := newScriptLogServer(t)
+	got := runScript(t, scriptConfig{mode: logsOn, logURL: srv.URL + "/build/v1", build: "echo built",
+		env: []string{"SCRIPT_TEST_PULL_FAILURES=4"}, stubs: map[string]string{"sleep": `echo "$1" >> 'DIR/slept'`}})
+	if msg, reason := got.warning(t); got.result != "succeeded" || msg != "" {
+		t.Fatalf("result = %q %q, warning %q (%s); want a successful build", got.result, got.reason, msg, reason)
+	}
+	if slept, _ := os.ReadFile(filepath.Join(got.dir, "slept")); !strings.HasPrefix(string(slept), "2\n4\n8\n16\n") {
+		t.Errorf("waited %q between attempts, want 2, 4, 8 and 16 seconds", slept)
+	}
+	if chunks, log := srv.log(); len(chunks) == 0 || !chunks[len(chunks)-1].end || !strings.Contains(log, "built\n") {
+		t.Errorf("log = %q, want the whole build log", log)
+	}
+}
+
+// build-script-image 기준 4: 처리기를 끝내 받지 못하거나 받은 것을 실행하지 못하면 소스를 받지 않고 Liftoff 쪽 실패(면제)로 끝나고,
+// 서버가 까닭을 경고로 남긴다. 공개 주소가 없는 빌드도 같다.
+func TestBuildScriptFailsWithoutHelper(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		image  func([]byte) []byte
+		env    []string
+		reason string
+		pulls  int
+	}{
+		{name: "never fetched", env: []string{"SCRIPT_TEST_PULL_FAILURES=99"}, reason: "fetch_failed", pulls: 5},
+		{name: "no image", image: func([]byte) []byte { return nil }, reason: "fetch_failed", pulls: 5},
+		{name: "not runnable", image: func([]byte) []byte { return []byte("broken") }, reason: "prepare_failed", pulls: 1},
+	} {
+		for name, mode := range map[string]logMode{"logs on": logsOn, "logs off": logsOff} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				srv := newScriptLogServer(t)
+				got := runScript(t, scriptConfig{mode: mode, logURL: srv.URL + "/build/v1", build: `echo built > "$dir/built"`,
+					image: tc.image, env: tc.env, stubs: map[string]string{"sleep": "exit 0", "git": "echo git >> 'DIR/fetched'"}})
+				wantHelperFailure(t, got, srv, tc.reason)
+				for _, name := range []string{"fetched", "built"} {
+					if _, err := os.Stat(filepath.Join(got.dir, name)); err == nil {
+						t.Errorf("the build went on without the helper (%s)", name)
+					}
+				}
+				if pulls, _ := os.ReadFile(filepath.Join(got.dir, "pulls")); strings.Count(string(pulls), "pull") != tc.pulls {
+					t.Errorf("pulled %d times, want %d", strings.Count(string(pulls), "pull"), tc.pulls)
+				}
+			})
+		}
+	}
+}
+
+// wantHelperFailure는 처리기를 쓰지 못한 빌드의 결과를 본다.
+func wantHelperFailure(t *testing.T, got scriptLogRun, srv *scriptLogServer, reason string) {
+	t.Helper()
+	if f := got.failure(t); got.result != "failed" || f.Code != "" || !buildTiming(cb.Build{}, f).Waived {
+		t.Errorf("result = %q, failure = %+v; want an exempt failure without a code", got.result, f)
+	}
+	if msg, r := got.warning(t); msg != "build helper failed" || r != reason {
+		t.Errorf("warning = %q (%s), want build helper failed (%s)", msg, r, reason)
+	}
+	if srv.posts() != 0 {
+		t.Error("logs were sent without the helper")
+	}
+}
+
+// build-script-image 기준 6: 공개 주소가 없는 빌드도 처리기의 스크립트로 성공하고, 로그 경고를 남기지 않고, 폴더를 남기지 않는다.
+func TestBuildScriptWithoutPublicURL(t *testing.T) {
+	got := runLogScript(t, nil, "exit 0")
+	if msg, reason := got.warning(t); got.result != "succeeded" || msg != "" || got.exportedFailure != "" {
+		t.Fatalf("result = %q %q, warning %q (%s), exported %q; want a successful build", got.result, got.reason, msg, reason, got.exportedFailure)
+	}
+	if proofs, err := os.ReadFile(filepath.Join(got.dir, "proofs")); err == nil {
+		t.Errorf("asked for an identity proof: %s", proofs)
+	}
+	if left, _ := filepath.Glob(filepath.Join(got.dir, "tmp.*")); len(left) != 0 {
+		t.Errorf("folders left behind: %q", left)
+	}
+}
+
+// build-script-image 기준 4: 처리기 받기가 멈추면 한 번에 60초, 모두 합쳐 120초에서 끊고(강제 종료까지 5초씩 더) 실패로 끝낸다.
+// 멈춘 docker 명령과 로그인 정보, 만든 컨테이너를 남기지 않는다.
 func TestBuildScriptFetchDeadline(t *testing.T) {
-	// docker build 때 받기용 폴더(로그인 정보 포함)가 남았는지 본다.
-	build := `find "$dir" -path '*/fetch*' > "$dir/left"
-echo 'step output'
-exit 1`
 	for _, stall := range []string{"pull", "cp"} {
 		t.Run(stall, func(t *testing.T) {
 			t.Parallel()
 			srv := newScriptLogServer(t)
-			got := runScript(t, scriptConfig{mode: logsOn, logURL: srv.URL + "/build/v1", build: build,
-				env: []string{"SCRIPT_TEST_STALL=" + stall}})
-			if got.preElapsed > 75*time.Second {
-				t.Fatalf("pre_build took %s, want the fetch cut off after 60 seconds", got.preElapsed)
+			got := runScript(t, scriptConfig{mode: logsOn, logURL: srv.URL + "/build/v1", build: "exit 0", env: []string{"SCRIPT_TEST_STALL=" + stall}})
+			if got.preElapsed > 135*time.Second {
+				t.Errorf("pre_build took %s, want the fetch cut off after 120 seconds", got.preElapsed)
 			}
-			if got.result != "failed" || got.code != "" || got.reason != "docker build failed" || got.helperFailure != "fetch_timeout" {
-				t.Fatalf("result = %q %q %q, helper failure %q; want the same as a build without the helper",
-					got.result, got.code, got.reason, got.helperFailure)
-			}
-			if strings.Contains(got.raw, "step output") || srv.posts() != 0 {
-				t.Fatalf("output leaked or logs were sent:\n%s", got.raw)
-			}
-			pid, err := os.ReadFile(filepath.Join(got.dir, "stalled"))
+			wantHelperFailure(t, got, srv, "fetch_timeout")
+			raw, err := os.ReadFile(filepath.Join(got.dir, "stalled"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if stat, err := os.ReadFile("/proc/" + strings.TrimSpace(string(pid)) + "/stat"); err == nil && !strings.Contains(string(stat), ") Z ") {
-				t.Fatalf("docker %s is still running", stall)
+			pids := strings.Fields(string(raw))
+			if len(pids) < 2 {
+				t.Errorf("tried %d times, want another attempt after the first was cut off", len(pids))
 			}
-			if left, err := os.ReadFile(filepath.Join(got.dir, "left")); err != nil || len(left) != 0 {
-				t.Fatalf("fetch files left behind: %q, %v", left, err)
+			for _, pid := range pids {
+				if stat, err := os.ReadFile("/proc/" + pid + "/stat"); err == nil && !strings.Contains(string(stat), ") Z ") {
+					t.Errorf("docker %s is still running", stall)
+				}
 			}
-			if removed, _ := os.ReadFile(filepath.Join(got.dir, "removed")); (stall == "cp") != strings.Contains(string(removed), "rm --force c") {
-				t.Fatalf("removed containers %q", removed)
+			if left, _ := filepath.Glob(filepath.Join(got.dir, "tmp.*")); len(left) != 0 {
+				t.Errorf("fetch files left behind: %q", left)
+			}
+			removed, _ := os.ReadFile(filepath.Join(got.dir, "removed"))
+			if want := map[string]int{"pull": 0, "cp": len(pids)}[stall]; strings.Count(string(removed), "rm --force c") != want {
+				t.Errorf("removed containers %q, want %d", removed, want)
 			}
 		})
 	}

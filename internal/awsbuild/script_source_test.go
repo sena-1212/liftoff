@@ -137,19 +137,17 @@ func wantNoSourceValues(t *testing.T, dir, text string) {
 	}
 }
 
-// 7단위 기준 2·3·17: 로그 처리기가 있든 없든 비공개 저장소를 자격 증명으로 받고, 고른 커밋이 브랜치에서 빠졌어도 받는다. 공개로
+// 7단위 기준 2·3·17: 비공개 저장소를 자격 증명으로 받고, 고른 커밋이 브랜치에서 빠졌어도 받는다. 공개로
 // 바뀌어도 같은 요청으로 받는다. 자격 증명과 신원 증명은 명령 인자, docker의 환경, 이미지에 복사할 수 있는 .git, 로그에 남지 않는다.
 func TestBuildScriptPrivateRepository(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		commit         bool
-		public         bool
-		withoutLogShip bool
+		name   string
+		commit bool
+		public bool
 	}{
 		{name: "latest"},
 		{name: "dropped commit", commit: true},
 		{name: "became public", public: true},
-		{name: "no log helper", commit: true, withoutLogShip: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newSourceScript(t, given)
@@ -162,9 +160,6 @@ func TestBuildScriptPrivateRepository(t *testing.T) {
 			}
 			if tc.public {
 				s.repo.SetPassword("")
-			}
-			if tc.withoutLogShip {
-				cfg.image = func([]byte) []byte { return nil }
 			}
 			got := s.run(t, cfg)
 			if got.result != "succeeded" {

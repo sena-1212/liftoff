@@ -2,11 +2,18 @@ name: image
 description: >-
   Dockerfile의 타깃 하나를 linux/amd64 이미지로 빌드해 러너의 Docker에 넣고(레지스트리 push 없음),
   Trivy로 CRITICAL·HIGH 취약점을 검사한다. 통과한 이미지는 파일(image-<target>.tar)로 남긴다.
+  oci가 true면 러너의 Docker에 넣지 않고 올릴 형식 그대로 OCI 레이아웃 폴더(image-<target>)로 남기고 다이제스트를 낸다.
   SARIF(trivy-<target>.sarif)와 이미지 파일은 호출한 job이 올린다.
 inputs:
   target:
     description: Dockerfile의 최종 타깃(server, agent, buildlog). 이미지 이름은 liftoff-<target>이다.
     required: true
+  build-args:
+    description: docker build에 넘길 인자(한 줄에 하나)
+    default: ""
+  oci:
+    description: true면 다이제스트로 가리킬 이미지다. 시각과 커밋 정보를 넣지 않아 내용이 같으면 다이제스트가 같다.
+    default: "false"
 outputs:
   image:
     description: 빌드한 이미지 참조(첫 번째 태그)
@@ -17,12 +24,39 @@ outputs:
   archive-file:
     description: 스캔을 통과한 이미지 파일 경로(docker save)
     value: image-${{ inputs.target }}.tar
+  digest:
+    description: oci가 true일 때 이미지의 다이제스트(sha256:...)
+    value: ${{ steps.oci.outputs.digest }}
 runs:
   using: composite
   steps:
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+    - if: inputs.oci == 'true'
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      env:
+        SOURCE_DATE_EPOCH: 0
+      with:
+        context: .
+        target: ${{ inputs.target }}
+        platforms: linux/amd64
+        build-args: ${{ inputs.build-args }}
+        provenance: false
+        outputs: type=oci,tar=false,dest=image-${{ inputs.target }},rewrite-timestamp=true
+        cache-from: type=gha,scope=${{ inputs.target }}
+        cache-to: type=gha,mode=max,scope=${{ inputs.target }}
+
+    - id: oci
+      if: inputs.oci == 'true'
+      shell: bash
+      env:
+        LAYOUT: image-${{ inputs.target }}
+      run: |
+        digest=$(jq -er '.manifests | select(length == 1) | .[0].digest' "$LAYOUT/index.json")
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
     - id: meta
+      if: inputs.oci != 'true'
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
       with:
         images: liftoff-${{ inputs.target }}
@@ -30,11 +64,13 @@ runs:
           type=sha,format=long
           type=ref,event=branch
 
-    - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+    - if: inputs.oci != 'true'
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: .
         target: ${{ inputs.target }}
         platforms: linux/amd64
+        build-args: ${{ inputs.build-args }}
         push: false
         load: true
         tags: ${{ steps.meta.outputs.tags }}
@@ -44,10 +80,13 @@ runs:
         cache-to: type=gha,mode=max,scope=${{ inputs.target }}
 
     - id: ref
+      if: inputs.oci != 'true'
       shell: bash
       env:
-        IMAGE: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
-      run: echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+        META: ${{ steps.meta.outputs.json }}
+      run: |
+        image=$(jq -er '.tags[0]' <<<"$META")
+        echo "image=$image" >> "$GITHUB_OUTPUT"
 
     # Trivy 액션은 2026-03 태그 덮어쓰기 사고가 있었으므로 커밋 SHA로만 고정한다.
     # SARIF 형식에서는 limit-severities-for-sarif가 없으면 severity가 무시된다.
@@ -56,6 +95,7 @@ runs:
       with:
         version: v0.77.0
         image-ref: ${{ steps.ref.outputs.image }}
+        input: ${{ inputs.oci == 'true' && format('image-{0}', inputs.target) || '' }}
         scanners: vuln
         severity: CRITICAL,HIGH
         limit-severities-for-sarif: true
@@ -71,6 +111,7 @@ runs:
         # 바로 앞 단계가 설치한 Trivy와 받아 둔 DB를 그대로 쓴다.
         skip-setup-trivy: true
         image-ref: ${{ steps.ref.outputs.image }}
+        input: ${{ inputs.oci == 'true' && format('image-{0}', inputs.target) || '' }}
         scanners: vuln
         severity: CRITICAL,HIGH
         ignore-unfixed: true
@@ -80,6 +121,7 @@ runs:
 
     # 게시 job이 다시 빌드하지 않고 스캔한 이 이미지를 그대로 올리게 한다. 앞의 검사가 실패하면 남기지 않는다.
     - name: Save image
+      if: inputs.oci != 'true'
       shell: bash
       env:
         IMAGE: ${{ steps.ref.outputs.image }}

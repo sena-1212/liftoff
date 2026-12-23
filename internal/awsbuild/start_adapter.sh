@@ -1,4 +1,4 @@
-# AWS CodeBuild의 pre_build 단계 어댑터다. 함수의 약속은 buildscript.StartLogs에 있다.
+# AWS CodeBuild의 pre_build 단계 어댑터다. 함수의 약속은 buildscript.Prepare에 있다.
 fetch_helper() {
     local image="$1" dest="$2"
     # 부르는 쪽이 전체 제한 시간을 둔다. TERM을 받아도 컨테이너는 지운다.

@@ -380,3 +380,34 @@ func TestRunWithoutLogsWhenSecretsUnreadable(t *testing.T) {
 		t.Fatalf("log = %q, want nothing from the command", text)
 	}
 }
+
+// script는 단계마다 실행할 셸 스크립트를 쓰고, 모르는 단계면 아무것도 쓰지 않고 실패한다.
+func TestScript(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"script", "start"}, true},
+		{[]string{"script", "build"}, true},
+		{[]string{"script", "finish"}, true},
+		{[]string{"script", "other"}, false},
+		{[]string{"script"}, false},
+	} {
+		cmd := exec.CommandContext(t.Context(), exe, tc.args...) // #nosec G204 -- 시험 바이너리를 다시 실행한다.
+		cmd.Env = append(os.Environ(), asHelper+"=1")
+		out, err := cmd.Output()
+		if (err == nil) != tc.ok || (len(out) > 0) != tc.ok {
+			t.Errorf("%q = %d bytes, %v; want a script %v", tc.args, len(out), err, tc.ok)
+			continue
+		}
+		check := exec.CommandContext(t.Context(), "bash", "-n")
+		check.Stdin = strings.NewReader(string(out))
+		if msg, err := check.CombinedOutput(); err != nil {
+			t.Errorf("%q is not a valid script: %v\n%s", tc.args, err, msg)
+		}
+	}
+}

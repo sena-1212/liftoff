@@ -217,9 +217,6 @@ func run(logger *slog.Logger) error {
 	return srv.Shutdown(shutdownCtx)
 }
 
-// logHelperSum은 빌드 로그 처리기의 SHA-256이 든 파일이다. 처리기 이미지의 태그로 쓴다.
-const logHelperSum = "/usr/local/lib/liftoff/liftoff-buildlog.sha256"
-
 func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error) {
 	switch os.Getenv("LIFTOFF_BUILDER") {
 	case "":
@@ -229,22 +226,16 @@ func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error
 		if err != nil {
 			return nil, err
 		}
-		var helper logship.Helper
+		// 다이제스트는 서버 이미지를 만들 때 들어간다(Dockerfile).
+		helper, err := logship.HelperImage(os.Getenv("LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY"), os.Getenv("LIFTOFF_BUILD_LOG_HELPER_DIGEST"))
+		if err != nil {
+			return nil, fmt.Errorf("LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY, LIFTOFF_BUILD_LOG_HELPER_DIGEST: %w", err)
+		}
 		if os.Getenv("LIFTOFF_PUBLIC_URL") == "" {
 			log.Warn("LIFTOFF_PUBLIC_URL is not set; CodeBuild builds run without logs and cannot fetch private repositories")
-		} else {
-			// 처리기 이미지 저장소나 해시가 없으면(로컬 실행 등) 로그 없이 빌드한다.
-			sum, err := os.ReadFile(logHelperSum)
-			if err == nil {
-				helper, err = logship.NewHelper(os.Getenv("LIFTOFF_AWS_BUILD_LOG_HELPER_REPOSITORY"), string(sum))
-			}
-			if err != nil {
-				log.Warn("CodeBuild builds run without logs; no build log helper image", "error", err)
-			}
 		}
 		return awsbuild.New(ctx, os.Getenv("AWS_REGION"), os.Getenv("LIFTOFF_AWS_BUILD_PROJECT"),
-			os.Getenv("LIFTOFF_AWS_APP_REGISTRY"), timeout, log, awsbuild.WithPublicURL(os.Getenv("LIFTOFF_PUBLIC_URL")),
-			awsbuild.WithLogHelper(helper))
+			os.Getenv("LIFTOFF_AWS_APP_REGISTRY"), helper, timeout, log, awsbuild.WithPublicURL(os.Getenv("LIFTOFF_PUBLIC_URL")))
 	default:
 		return nil, errors.New("LIFTOFF_BUILDER must be empty or aws")
 	}

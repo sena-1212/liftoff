@@ -90,7 +90,7 @@ func (f fakeImages) BatchDeleteImage(_ context.Context, in *ecr.BatchDeleteImage
 func testBuilder(builds buildAPI, images imageAPI) *Builder {
 	return &Builder{
 		builds: builds, images: images, registry: testRegistry, timeout: DefaultBuildTimeout,
-		project: "liftoff", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		project: "liftoff", helperImage: testHelperImage, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 }
 
@@ -225,8 +225,8 @@ func TestBuildRetriesQueueAndPublishesDigest(t *testing.T) {
 		}
 		if in.SourceTypeOverride != cb.SourceTypeNoSource || aws.ToInt32(in.QueuedTimeoutInMinutesOverride) != 480 ||
 			aws.ToInt32(in.TimeoutInMinutesOverride) != 40 || spec.Env.Shell != "bash" ||
-			!slices.Equal(spec.Env.Exports, []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}) ||
-			!slices.Equal(spec.Phases["build"].Commands, []string{buildScript}) ||
+			!slices.Equal(spec.Env.Exports, testExports) ||
+			len(spec.Phases) != 3 ||
 			envValue(in, "LIFTOFF_REPO_URL") != testRequest.RepoURL {
 			t.Fatalf("unexpected build configuration: %+v", in.EnvironmentVariablesOverride)
 		}

@@ -36,12 +36,12 @@ var (
 	buildAdapter string
 )
 
-// pre_build·build·post_build 단계의 명령. 로그를 끈 빌드는 build만 쓴다.
-var (
-	startScript  = buildscript.StartLogs(identityAdapter + startAdapter)
-	buildScript  = buildscript.Build(identityAdapter + buildAdapter)
-	finishScript = buildscript.FinishLogs()
-)
+// 단계별 명령. 빌드 절차는 처리기 이미지에서 꺼내 실행하고 요청에는 싣지 않는다.
+var phases = map[string]any{
+	"pre_build":  map[string]any{"commands": []string{buildscript.Prepare(identityAdapter + startAdapter)}},
+	"build":      map[string]any{"commands": []string{buildscript.Build(identityAdapter + buildAdapter)}},
+	"post_build": map[string]any{"commands": []string{buildscript.Finish()}},
+}
 
 const (
 	pollInterval = 5 * time.Second
@@ -141,7 +141,7 @@ func (b *Builder) BuildTracked(ctx context.Context, req deploy.BuildRequest, tra
 // startLog는 빌드 로그를 시작해, 빌드가 토큰을 받지 못해도 화면에 로그를 받지 못했다고 보이게 한다. 실패하면 경고만 남긴다.
 func (b *Builder) startLog(ctx context.Context, req deploy.BuildRequest, tracker deploy.BuildTracker) {
 	logs, ok := tracker.(deploy.BuildLogTracker)
-	if b.logURL == "" || b.helper.Image == "" || !ok {
+	if b.logURL == "" || !ok {
 		return
 	}
 	call, cancel := context.WithTimeout(ctx, callTimeout)
@@ -159,16 +159,11 @@ func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason s
 	return deploy.Failf("%s", reason)
 }
 
-// startInput은 StartBuild 요청을 만든다. 로그를 켠 빌드에는 pre_build와 post_build를 더한다.
+// startInput은 StartBuild 요청을 만든다.
 // 환경 변수는 콘솔에 보이므로 비밀값을 넣지 않는다. 토큰은 빌드가 신원을 증명하고 받는다(VerifyBuild).
 func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.StartBuildInput, string, error) {
-	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT"}
-	phases := map[string]any{"build": map[string]any{"commands": []string{buildScript}}}
-	if b.logURL != "" {
-		exported = append(exported, "LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE")
-		phases["pre_build"] = map[string]any{"commands": []string{startScript}}
-		phases["post_build"] = map[string]any{"commands": []string{finishScript}}
-	}
+	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT",
+		"LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE"}
 	spec, err := json.Marshal(map[string]any{
 		"version": 0.2,
 		"env":     map[string]any{"shell": "bash", "exported-variables": exported},
@@ -192,12 +187,10 @@ func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.
 		plainEnv("LIFTOFF_DEPLOYMENT_ID", strconv.FormatInt(req.DeploymentID, 10)),
 		plainEnv("LIFTOFF_BUILD_SECONDS", strconv.FormatFloat(b.timeout.Seconds(), 'f', -1, 64)+"s"),
 		plainEnv("LIFTOFF_BUILD_DURATION", b.timeout.String()),
+		plainEnv("LIFTOFF_LOG_HELPER_IMAGE", b.helperImage),
 	}
 	if b.logURL != "" {
 		env = append(env, plainEnv("LIFTOFF_LOG_URL", b.logURL))
-		if b.helper.Image != "" {
-			env = append(env, plainEnv("LIFTOFF_LOG_HELPER_IMAGE", b.helper.Image), plainEnv("LIFTOFF_LOG_HELPER_SHA256", b.helper.SHA256))
-		}
 	}
 	if req.NeedsSourceCredential && b.logURL != "" {
 		env = append(env, plainEnv("LIFTOFF_SOURCE_URL", b.logURL+"/source-credential"))
@@ -371,7 +364,7 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 		values[aws.ToString(v.Name)] = aws.ToString(v.Value)
 	}
 	if reason := values["LIFTOFF_LOG_HELPER_FAILURE"]; reason != "" {
-		b.warnWithoutLogHelper(build, req.DeploymentID, reason)
+		b.warnLogHelper(build, req.DeploymentID, reason)
 	}
 	var result deploy.BuildResult
 	if sha := values["LIFTOFF_COMMIT"]; gitref.IsCommitSHA(sha) {
@@ -437,9 +430,9 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 	return result, deploy.Failf("CodeBuild %s: %s", phase, status)
 }
 
-// warnWithoutLogHelper는 로그 처리기가 없었거나 로그가 서버에 다 가지 못한 빌드를 경고로 남긴다.
-// 처리기가 없으면 실패가 면제되므로 운영자가 봐야 한다.
-func (b *Builder) warnWithoutLogHelper(build cb.Build, deploymentID int64, reason string) {
+// warnLogHelper는 처리기를 쓰지 못해 실패했거나 로그가 서버에 다 가지 못한 빌드를 경고로 남긴다.
+// 처리기를 쓰지 못한 실패는 면제되므로 운영자가 봐야 한다.
+func (b *Builder) warnLogHelper(build cb.Build, deploymentID int64, reason string) {
 	if deploymentID == 0 && build.Environment != nil {
 		for _, v := range build.Environment.EnvironmentVariables {
 			if aws.ToString(v.Name) == "LIFTOFF_DEPLOYMENT_ID" {
@@ -451,10 +444,10 @@ func (b *Builder) warnWithoutLogHelper(build cb.Build, deploymentID int64, reaso
 		b.log.Warn("build log incomplete", "deployment_id", deploymentID, "build_id", aws.ToString(build.Id), "reason", reason)
 		return
 	}
-	if !slices.Contains([]string{"fetch_failed", "fetch_timeout", "hash_mismatch", "prepare_failed", "not_prepared", "run_failed"}, reason) {
+	if !slices.Contains([]string{"fetch_failed", "fetch_timeout", "prepare_failed", "not_prepared", "run_failed"}, reason) {
 		reason = "unknown"
 	}
-	b.log.Warn("build ran without log helper", "deployment_id", deploymentID, "build_id", aws.ToString(build.Id), "reason", reason)
+	b.log.Warn("build helper failed", "deployment_id", deploymentID, "build_id", aws.ToString(build.Id), "reason", reason)
 }
 
 func (b *Builder) StopBuild(ctx context.Context, id string) error {
