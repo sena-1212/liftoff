@@ -135,6 +135,35 @@ func TestBuildExhaustion(t *testing.T) {
 	}
 }
 
+func TestBuildExhaustionEndsAtReset(t *testing.T) {
+	f := newTimedFixture(t)
+	_, owner := f.people()
+	ctx := t.Context()
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE users SET created_at = '2025-12-10 12:00+09' WHERE id = $1`, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	app, id := f.servingUserApp("one", owner)
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE deployments SET build_charge='charged',build_minutes=200,build_charged_at=$2 WHERE id=$1`, id, f.st.Now()); err != nil {
+		t.Fatal(err)
+	}
+	cond := queue.AppCondition{Name: app.Name, OwnerID: owner.ID}
+	reset := time.Date(2026, 1, 9, 15, 0, 0, 0, time.UTC) // 한국 시간 1월 10일 0시
+	f.clock.Set(reset.Add(-time.Second))
+	var exhausted *store.ErrBuildMinutesExhausted
+	if _, _, err := f.q.RequestDeployLatest(ctx, app.ID, cond); !errors.As(err, &exhausted) || !exhausted.ResetAt.Equal(reset) {
+		t.Fatalf("a second before the reset: %v", err)
+	}
+	f.clock.Set(reset)
+	f.connectAgent()
+	latest, _, err := f.q.RequestDeployLatest(ctx, app.ID, cond)
+	if err != nil {
+		t.Fatalf("at the reset: %v", err)
+	}
+	if job := f.claim(); job == nil || job.DeploymentID != latest {
+		t.Fatalf("started %+v, want deployment %d", job, latest)
+	}
+}
+
 func TestDisconnectedAppDoesNotBlockBuild(t *testing.T) {
 	f := newTimedFixture(t)
 	_, owner := f.people()
@@ -162,6 +191,9 @@ func TestBuildMinutesAtActualFinish(t *testing.T) {
 			f := newTimedFixture(t)
 			ctx := t.Context()
 			admin, owner := f.people()
+			if _, err := f.st.Pool().Exec(ctx, `UPDATE users SET created_at = '2025-12-10 12:00+09' WHERE id = $1`, owner.ID); err != nil {
+				t.Fatal(err)
+			}
 			app := f.userApp("one", owner)
 			if tc.name == "token" {
 				if _, _, err := f.q.RequestDeployLatest(ctx, app.ID); err != nil {
@@ -180,7 +212,7 @@ func TestBuildMinutesAtActualFinish(t *testing.T) {
 				t.Fatal(ok, err)
 			}
 			second := queue.New(f.st, "server-2")
-			end := time.Date(2026, 1, 31, 15, 0, 1, 0, time.UTC)
+			end := time.Date(2026, 1, 9, 15, 0, 1, 0, time.UTC) // 한국 시간 10일, 둘째 주기의 첫 1초
 			result := deploy.BuildResult{Timing: &deploy.BuildTiming{StartedAt: end.Add(-61 * time.Second), FinishedAt: end}}
 			outcome := queue.OutcomeOK
 			switch tc.name {

@@ -3100,18 +3100,18 @@ describe('앱 화면', () => {
     server.override.set('GET /api/apps/my-app', () => ({ status: 200, body: old }));
     const router = open();
     await screen.findByRole('article', { name: 'my-app' });
-    expect(screen.queryByRole('region', { name: '이번 달 빌드 시간' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '빌드 시간' })).toBeNull();
     await act(() => router.navigate('/app/my-app'));
     await lastSection();
-    expect(screen.queryByRole('region', { name: '이번 달 빌드 시간' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '빌드 시간' })).toBeNull();
   });
 
-  test('이번 달 사용한 빌드 시간과 상한, 초기화 날짜가 앱 화면과 목록에 한 줄로 보인다', async () => {
+  test('사용한 빌드 시간과 상한, 초기화 날짜가 앱 화면과 목록에 한 줄로 보인다', async () => {
     server.usage = { used_minutes: 37, limit_minutes: 300, reset_at: RESET_AT };
     server.apps = [app('my-app', 'haneul-dev/my-app')];
     const router = open();
     const usage = async () => {
-      const shown = await screen.findByRole('region', { name: '이번 달 빌드 시간' });
+      const shown = await screen.findByRole('region', { name: '빌드 시간' });
       expect(shown.textContent).toMatch(
         new RegExp(`빌드 시간 37 / 300분.* · ${shownDay(RESET_AT)} 초기화`),
       );
@@ -3286,7 +3286,7 @@ describe('배포 결과의 이유', () => {
     await openDetail({ last_deployment: paused() });
     expect(
       screen.getByText(
-        `이번 달 빌드 시간을 모두 썼습니다. ${shownResetTime(RESET_AT)}에 초기화됩니다. ${RESUME}`,
+        `빌드 시간을 모두 썼습니다. ${shownResetTime(RESET_AT)}에 초기화됩니다. ${RESUME}`,
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/최신 커밋 배포’로/)).toBeNull();
@@ -3427,8 +3427,8 @@ describe('배포 요청', () => {
     // 화면을 연 뒤에 시간이 다 쓰였다.
     exhaust();
     await click('최신 커밋 배포');
-    await screen.findByText(/^이번 달 빌드 시간을 모두 썼습니다\. .+에 초기화됩니다\.$/);
-    await screen.findByText('이번 달 빌드 시간을 모두 썼습니다');
+    await screen.findByText(/^빌드 시간을 모두 썼습니다\. .+에 초기화됩니다\.$/);
+    await screen.findByText('빌드 시간을 모두 썼습니다');
     expect(latestButton()).toBeNull();
     expect(redeployMenu()).toBeNull();
   });
@@ -3436,7 +3436,7 @@ describe('배포 요청', () => {
   test('빌드 시간을 다 썼으면 두 동작 대신 안내와 초기화 시각이 보인다', async () => {
     exhaust();
     openApp();
-    await screen.findByText('이번 달 빌드 시간을 모두 썼습니다');
+    await screen.findByText('빌드 시간을 모두 썼습니다');
     expect(
       screen.getByText(new RegExp(`^${shownResetTime(RESET_AT)}에 초기화됩니다\\. 그때까지`)),
     ).toBeTruthy();
@@ -3450,7 +3450,7 @@ describe('배포 요청', () => {
       reason: { code: 'build_minutes_exhausted', detail: { reset_at: '2026-11-30T15:00:00Z' } },
     });
 
-  test('지난달 소진으로 건너뛴 기록이 마지막이고 이번 달도 다 썼으면 지난 초기화 시각은 보이지 않는다', async () => {
+  test('지난 주기의 소진으로 건너뛴 기록이 마지막이고 지금도 다 썼으면 지난 초기화 시각은 보이지 않는다', async () => {
     exhaust();
     await openDetail({ last_deployment: lastMonthExhausted() });
     expect(page().getByText('건너뛴 배포는 자동으로 다시 시작되지 않습니다.')).toBeTruthy();
@@ -3467,7 +3467,7 @@ describe('배포 요청', () => {
     const reconnect = 'https://github.com/settings/installations/7';
     exhaust();
     openApp({ access: { lost: true, reason: 'installation_suspended', reconnect_url: reconnect } });
-    await screen.findByText('이번 달 빌드 시간을 모두 썼습니다');
+    await screen.findByText('빌드 시간을 모두 썼습니다');
     expect((await screen.findByRole('link', { name: '다시 연결' })).getAttribute('href')).toBe(
       reconnect,
     );
@@ -3480,7 +3480,7 @@ describe('배포 요청', () => {
       1: { repositories: [repository(10, 'haneul-dev/my-app')], truncated: false },
     };
     open('/apps/new');
-    await screen.findByText('이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다');
+    await screen.findByText('빌드 시간을 모두 써서 앱을 만들 수 없습니다');
     expect(screen.getByText(`${shownResetTime(RESET_AT)}에 초기화됩니다.`)).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('button', { name: '배포하기' })).toBeNull();
@@ -3497,7 +3497,7 @@ describe('배포 요청', () => {
     const submit = await button('배포하기');
     exhaust();
     fireEvent.click(submit);
-    await screen.findByText('이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다');
+    await screen.findByText('빌드 시간을 모두 써서 앱을 만들 수 없습니다');
     expect(server.apps).toEqual([]);
     expect(screen.queryByRole('button', { name: '배포하기' })).toBeNull();
   });
@@ -3577,14 +3577,12 @@ describe('화면 검토 뒤 고친 것', () => {
       }
     };
     await screen.findByRole('article', { name: 'my-app' });
-    expect(screen.getByRole('region', { name: '이번 달 빌드 시간' }).textContent).not.toMatch(
-      /오전|오후/,
-    );
+    expect(screen.getByRole('region', { name: '빌드 시간' }).textContent).not.toMatch(/오전|오후/);
     await act(() => router.navigate('/app/my-app'));
     await lastSection();
     await shown();
     await act(() => router.navigate('/apps/new'));
-    await screen.findByText('이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다');
+    await screen.findByText('빌드 시간을 모두 써서 앱을 만들 수 없습니다');
     await shown();
   });
 
@@ -3984,7 +3982,7 @@ describe('배포 이력', () => {
   test('빌드 시간 사용량이 한 줄로 보인다', async () => {
     server.usage = { used_minutes: 130, limit_minutes: 200, reset_at: RESET_AT };
     open('/deployments');
-    const usage = await screen.findByRole('region', { name: '이번 달 빌드 시간' });
+    const usage = await screen.findByRole('region', { name: '빌드 시간' });
     expect(usage.textContent).toMatch(
       new RegExp(`빌드 시간 130 / 200분.* · ${shownDay(RESET_AT)} 초기화`),
     );
@@ -4057,7 +4055,7 @@ describe('배포 이력', () => {
     vi.useFakeTimers();
     many(1);
     open('/deployments');
-    const usage = await screen.findByRole('region', { name: '이번 달 빌드 시간' });
+    const usage = await screen.findByRole('region', { name: '빌드 시간' });
     expect(usage.textContent).toContain('12 / 200분');
     server.usage = { ...server.usage, used_minutes: 15 };
     server.apps.push(app('later', 'haneul-dev/later', 'main', { last_deployment: null }));
@@ -4076,7 +4074,7 @@ describe('배포 이력', () => {
     expect(subjects()).toEqual(['변경 1']);
     server.override.clear();
     await click('다시 시도');
-    await screen.findByRole('region', { name: '이번 달 빌드 시간' });
+    await screen.findByRole('region', { name: '빌드 시간' });
     expect(screen.queryByText('앱 목록을 불러오지 못했습니다')).toBeNull();
     server.fail('GET /api/apps', 500);
     await advance(10_000);
@@ -4399,7 +4397,7 @@ describe('배포 상세', () => {
     await openDetail();
     exhaust();
     await click('다시 배포');
-    await screen.findByText(/^이번 달 빌드 시간을 모두 썼습니다\. .+에 초기화됩니다\.$/);
+    await screen.findByText(/^빌드 시간을 모두 썼습니다\. .+에 초기화됩니다\.$/);
     await waitFor(() => expect(redeployButton()).toBeNull());
   });
 

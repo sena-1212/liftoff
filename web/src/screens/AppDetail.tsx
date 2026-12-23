@@ -174,7 +174,7 @@ function Overview({ app, block, stale, isSending, onRedeploy }: OverviewProps) {
       {stale}
       {app.takedown && <TakenDown reason={app.takedown.reason} />}
       {block && <Blocked block={block} app={app} />}
-      {/* 빌드 시간 소진은 다음 달에 풀리므로, 목록처럼 다시 연결은 그대로 권한다. */}
+      {/* 빌드 시간 소진은 초기화되면 풀리므로, 목록처럼 다시 연결은 그대로 권한다. */}
       {app.access.lost && (
         <AccessLost app={app} isBlocked={block !== null && block !== 'exhausted'} />
       )}
@@ -261,7 +261,7 @@ function Blocked({ block, app }: { block: DeployBlock; app: Detail }) {
   return (
     <Banner
       status="warning"
-      title="이번 달 빌드 시간을 모두 썼습니다"
+      title="빌드 시간을 모두 썼습니다"
       description={`${app.usage ? `${formatResetTime(app.usage.reset_at)}에 초기화됩니다. ` : ''}그때까지는 배포할 수 없고, 서비스 중인 앱은 계속 응답합니다.`}
     />
   );

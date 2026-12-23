@@ -184,7 +184,7 @@ const NOT_RESTARTED = '건너뛴 배포는 자동으로 다시 시작되지 않�
 const exhaustedNotice = (resetAt: string) =>
   `${formatResetTime(resetAt)}에 초기화됩니다. ${NOT_RESTARTED}`;
 
-/** 기록의 초기화 시각은 지난달 것일 수 있어, 앱 화면에서는 지금 상태로 안내한다. 이번 달 초기화 시각은 소진 안내에 있다. */
+/** 기록의 초기화 시각은 지난 주기 것일 수 있어, 앱 화면에서는 지금 상태로 안내한다. */
 function exhaustedBody(resetAt: string | undefined, context: ReasonContext | undefined) {
   if (!context) return resetAt && exhaustedNotice(resetAt);
   const now = '지금은 빌드 시간이 남아 있습니다.';
@@ -296,7 +296,7 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
     const resume = '자동 배포를 다시 켜려면 관리자에게 문의해 주세요.';
     const now =
       context?.block === 'exhausted' && context.usage
-        ? `이번 달 빌드 시간을 모두 썼습니다. ${formatResetTime(context.usage.reset_at)}에 초기화됩니다.`
+        ? `빌드 시간을 모두 썼습니다. ${formatResetTime(context.usage.reset_at)}에 초기화됩니다.`
         : context?.canDeployLatest
           ? '앱 화면의 ‘최신 커밋 배포’로 지금 배포할 수 있습니다.'
           : undefined;

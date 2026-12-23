@@ -205,7 +205,7 @@ export interface ServingVersion {
 /** `checking`은 프록시 상태가 기록과 달라 서비스 중인지 확인하는 중이다. */
 export type ServiceState = 'serving' | 'checking' | 'none';
 
-/** 앱 주인의 이번 달 빌드 시간. */
+/** 앱 주인이 지금 주기에 쓴 빌드 시간. */
 export interface Usage {
   used_minutes: number;
   limit_minutes: number;

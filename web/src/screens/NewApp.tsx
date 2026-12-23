@@ -101,7 +101,7 @@ function Source({ me }: { me: Me }) {
           <div role="status">
             <Banner
               status="warning"
-              title="이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다"
+              title="빌드 시간을 모두 써서 앱을 만들 수 없습니다"
               description={`${formatResetTime(usage.reset_at)}에 초기화됩니다.`}
               endContent={<Button label="앱 목록으로" size="sm" as={Link} href="/" />}
             />
@@ -470,7 +470,7 @@ function explainCreate(
     case 'build_minutes_exhausted': {
       const at = error instanceof ApiError ? error.retryAt : undefined;
       return {
-        title: '이번 달 빌드 시간을 모두 써서 앱을 만들 수 없습니다',
+        title: '빌드 시간을 모두 써서 앱을 만들 수 없습니다',
         description: at && `${formatResetTime(at.toISOString())}에 초기화됩니다.`,
       };
     }

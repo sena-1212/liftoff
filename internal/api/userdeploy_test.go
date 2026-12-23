@@ -5,11 +5,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/deploy/deploytest"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/remote"
+	"github.com/sena-1212/liftoff/internal/store"
 )
 
 func TestUserDeploymentRequests(t *testing.T) {
@@ -49,6 +51,28 @@ func TestUserDeploymentRequests(t *testing.T) {
 	}
 }
 
+// signUpOn15th는 가입한 날을 15일(한국 시간)로 바꾼다.
+func signUpOn15th(t *testing.T, st *store.Store, userID int64) {
+	t.Helper()
+	if _, err := st.Pool().Exec(t.Context(), `UPDATE users SET created_at = '2026-01-15 12:00+09' WHERE id = $1`, userID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantRetryOn15th는 Retry-After가 다음 15일 0시(한국 시간)까지 남은 초인지 본다.
+func wantRetryOn15th(t *testing.T, header string) {
+	t.Helper()
+	now := time.Now().In(time.FixedZone("KST", 9*60*60))
+	reset := time.Date(now.Year(), now.Month(), 15, 0, 0, 0, 0, now.Location())
+	if !reset.After(now) {
+		reset = reset.AddDate(0, 1, 0)
+	}
+	seconds, err := strconv.Atoi(header)
+	if off := time.Duration(seconds)*time.Second - reset.Sub(now); err != nil || off.Abs() > time.Minute {
+		t.Fatalf("Retry-After = %q, want the seconds until %v", header, reset)
+	}
+}
+
 func TestUserDeploymentFailureAndUsage(t *testing.T) {
 	f := newRemovalFixture(t)
 	ctx := t.Context()
@@ -56,6 +80,7 @@ func TestUserDeploymentFailureAndUsage(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, `UPDATE users SET app_limit=5,monthly_build_minutes=2 WHERE id=$1`, f.ownerID); err != nil {
 		t.Fatal(err)
 	}
+	signUpOn15th(t, st, f.ownerID)
 	empty := f.wantOK(f.owner, f.b, "GET", "/api/apps", "", 200)
 	if field(empty, "limit") != float64(5) || field(empty, "usage", "limit_minutes") != float64(2) || field(empty, "usage", "reset_at") == nil {
 		t.Fatal(empty)
@@ -135,10 +160,10 @@ func TestUserDeploymentFailureAndUsage(t *testing.T) {
 	}
 	for _, path := range []string{latest, fmt.Sprintf("/api/apps/blog/deployments/%d/redeploy?id=%d", first.DeploymentID, app.ID)} {
 		w := f.owner.appRequest(f.b, "POST", path, "")
-		seconds, err := strconv.Atoi(w.Header().Get("Retry-After"))
-		if w.Code != 429 || !strings.Contains(w.Body.String(), "build_minutes_exhausted") || err != nil || seconds < 1 {
-			t.Fatal(w.Code, w.Body, err)
+		if w.Code != 429 || !strings.Contains(w.Body.String(), "build_minutes_exhausted") {
+			t.Fatal(w.Code, w.Body)
 		}
+		wantRetryOn15th(t, w.Header().Get("Retry-After"))
 	}
 }
 
@@ -169,8 +194,10 @@ func TestAdminBuildLimitAndCreateRejection(t *testing.T) {
 	if _, err := f.a.store.Pool().Exec(t.Context(), `UPDATE deployments SET build_charge='charged',build_minutes=200,build_charged_at=now() WHERE app_id=$1 AND status='skipped'`, id); err != nil {
 		t.Fatal(err)
 	}
+	signUpOn15th(t, f.a.store, userID(t, f.a, 1))
 	w := f.admin.postApp(f.b, strings.Replace(userAppBody, "blog", "second", 1))
-	if w.Code != 429 || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "build_minutes_exhausted") {
+	wantRetryOn15th(t, w.Header().Get("Retry-After"))
+	if w.Code != 429 || !strings.Contains(w.Body.String(), "build_minutes_exhausted") {
 		t.Fatal(w.Code, w.Body)
 	}
 	f.admin.wantError(f.a, "/api/apps/second", 404, "app_not_found")
