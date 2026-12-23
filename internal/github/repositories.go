@@ -346,7 +346,7 @@ func statusError(action string, resp *http.Response) error {
 }
 
 // rateLimit은 403이나 429가 요청 한도 때문인지와 기다릴 시간을 본다.
-// retry-after, x-ratelimit-reset 순서로 보고 둘 다 없는 429는 1분이다. 둘 다 없는 403은 권한 오류다.
+// retry-after가 있으면 그 시간, x-ratelimit-remaining이 0이면 x-ratelimit-reset까지다. 둘 다 아니면 429는 1분, 403은 권한 오류다.
 func rateLimit(resp *http.Response, now time.Time) (retryAfter time.Duration, limited bool) {
 	after, exhausted := resp.Header.Get("Retry-After"), resp.Header.Get("X-RateLimit-Remaining") == "0"
 	if after == "" && !exhausted {

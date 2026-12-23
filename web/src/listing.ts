@@ -67,7 +67,7 @@ export async function readListing<T extends string | { id: number }, P extends L
 ): Promise<Listing<P>> {
   const state = client.getQueryState<Listing<P>>(queryKey);
   const previous = state?.data;
-  // 읽다가 멈춘 지 오래됐으면 그사이 바뀌었을 수 있어 처음부터 읽는다.
+  // 실패로 멈췄으면 이어 읽는다. 읽다가 떠난 지 오래됐으면 그사이 바뀌었을 수 있어 처음부터 읽는다.
   const stoppedAt = state?.status === 'error' ? state.errorUpdatedAt : Date.now();
   const canResume = stoppedAt - (state?.dataUpdatedAt ?? 0) < GITHUB_FRESH_MS;
   let pages = previous && !previous.isComplete && canResume ? [...previous.pages] : [];

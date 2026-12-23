@@ -19,11 +19,13 @@ var (
 )
 
 // Build는 build 단계 스크립트다. adapter가 정할 것:
-// - secret_store_name, read_hub_token: Docker Hub 토큰을 두는 곳의 이름과 토큰을 출력하는 함수
-// - registry_name, registry_user, read_registry_password: 앱 이미지 레지스트리의 이름, 사용자, 암호를 출력하는 함수
-// - prove_build <서버 호스트>: 신원 증명(줄바꿈·따옴표 없음)을 출력하는 함수. 서버가 deploy.BuildVerifier로 확인한다
-// - block_build_credentials: 빌드 컨테이너가 빌더의 자격 증명 주소에 닿지 못하게 막는 함수. 처음에 한 번 불린다
-// - credential_access -I|-D: 빌더 셸의 자격 증명 주소를 막거나 푸는 함수. 레지스트리 로그인과 게시 동안에만 푼다
+//   - secret_store_name, read_hub_token: Docker Hub 토큰을 두는 곳의 이름과 토큰을 출력하는 함수
+//   - registry_name, registry_user, read_registry_password: 앱 이미지 레지스트리의 이름, 사용자, 암호를 출력하는 함수
+//   - prove_build <서버 호스트>: 신원 증명(줄바꿈·따옴표 없음)을 출력하는 함수. 서버가 deploy.BuildVerifier로 확인한다
+//   - block_build_credentials: 빌드 컨테이너가 자격 증명 주소에 닿지 못하게 하고, 빌더 셸에도 필요 없는 주소는 OUTPUT에서 빌드 내내
+//     막는 함수. 처음에 한 번 불린다. 셸의 네트워크를 쓰는 Git·BuildKit 원격 소스도 자격 증명에 닿지 않아야 한다
+//   - credential_access -I|-D: 빌더 셸의 자격 증명 주소를 막거나 푸는 함수. 레지스트리 로그인과 게시 동안에만 푼다
+//
 // 자격 증명이 169.254.169.254에서 오는 클라우드(GCP·Azure·OCI)는 이 주소를 credential_access로 여닫고,
 // 그 주소가 DNS도 맡으면 53번은 셸과 컨테이너 모두 열어 둔다.
 func Build(adapter string) string { return withoutComments(adapter + identity + build) }

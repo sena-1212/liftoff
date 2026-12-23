@@ -41,7 +41,7 @@ func (s *Server) sealGitHubToken(userID int64, t github.Token) store.SealedGitHu
 }
 
 // withGitHubToken은 사용자의 GitHub 토큰으로 call을 부른다. 만료됐으면 먼저 갱신하고, 그사이 바뀌었으면 한 번 더 부른다.
-// 오류는 errGitHubReconnect, github.ErrNotFound, *github.RateLimitError이고 나머지는 errGitHubUnavailable이다.
+// 오류는 errGitHubReconnect, github.ErrNotFound, *github.RateLimitError이고 call의 나머지 오류는 errGitHubUnavailable이다. DB 오류는 그대로다.
 func (s *Server) withGitHubToken(ctx context.Context, userID int64, call func(ctx context.Context, token string) error) error {
 	for range 2 {
 		stored, token, err := s.githubToken(ctx, userID)

@@ -209,7 +209,7 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// 잠금을 기다리는 사이 갱신됐거나 놓였을 수 있다.
+	// 고른 뒤 잠그기 전에 갱신됐거나 놓였을 수 있어 다시 확인한다.
 	var expired bool
 	if err := tx.QueryRow(ctx, `
 		SELECT turn_holder IS NOT NULL AND turn_expires_at < coalesce($2::timestamptz, now()) FROM apps WHERE id = $1`,

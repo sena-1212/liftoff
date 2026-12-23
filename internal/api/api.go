@@ -30,7 +30,8 @@ type Server struct {
 	// 토큰 API가 받는 운영 토큰의 SHA-256.
 	operatorTokenHash []byte
 	log               *slog.Logger
-	// ClientIPHeader는 요청 로그의 IP를 읽을 헤더다. 앞단 프록시가 반드시 넣어 줄 때만 설정한다. 비어 있으면 연결한 쪽의 IP다.
+	// ClientIPHeader는 요청 로그의 IP를 읽을 헤더다. 비어 있으면 연결한 쪽의 IP다.
+	// 프록시가 이 값을 넣고, 프록시를 거치지 않은 요청은 서버에 닿지 않을 때만 설정한다. 아니면 IP를 속일 수 있다.
 	ClientIPHeader string
 	// AppDomain은 앱 호스트의 도메인이다. 비어 있으면 localhost다.
 	AppDomain           string

@@ -133,7 +133,7 @@ export interface Repository {
   full_name: string;
   private: boolean;
   default_branch: string;
-  /** 마지막으로 푸시한 시각. 푸시한 적이 없으면 null이다. */
+  /** 마지막으로 푸시한 시각. GitHub가 주지 않으면 null이다. */
   pushed_at: string | null;
 }
 

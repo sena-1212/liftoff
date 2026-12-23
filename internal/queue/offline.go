@@ -50,6 +50,7 @@ func (q *Queue) ReserveBuild(ctx context.Context, job Job, within time.Duration)
 }
 
 // RecordBuild는 외부 빌드의 ID를 적는다. 취소된 뒤에 도착한 ID도 보관한다.
+// 빈 ID는 예약까지 지우므로, 빌드가 끝났거나 시작되지 않은 것이 확실할 때만 넘긴다.
 func (q *Queue) RecordBuild(ctx context.Context, deploymentID int64, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()

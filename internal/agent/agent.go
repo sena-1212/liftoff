@@ -120,7 +120,8 @@ type ImagePuller interface {
 	EnsureImage(ctx context.Context, ref string) error
 }
 
-// Agent는 명령을 가져와 실행한다. 아래 필드가 없으면 그것이 필요한 명령은 실패로 답한다.
+// Agent는 명령을 가져와 실행한다. ProxyNetworks와 ImagePuller가 없으면 그 일만 건너뛰고, States가 없으면 observe가
+// 상태를 알리지 않는다. 그 밖의 선택 필드가 없으면 그것이 필요한 명령은 실패로 답한다.
 type Agent struct {
 	BuildSecrets  deploy.Secrets
 	Server        Server

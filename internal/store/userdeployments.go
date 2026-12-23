@@ -26,7 +26,7 @@ type UserDeploymentDetail struct {
 	// 진행 단계를 정하는 값. 빌드하지 않은 배포는 BuildStartedAt이 없다.
 	BuildStartedAt, BuildFinishedAt *time.Time
 	CompletedStage                  *string
-	// Log는 저장한 빌드 로그의 상태다. 로그가 없는 배포는 nil이다.
+	// Log는 저장한 빌드 로그의 상태다. 로그를 남긴 적이 없으면 nil이고, 보관 기간이 지나 지운 로그는 nil이 아니다.
 	Log         *BuildLogState
 	LogsExpired bool
 }

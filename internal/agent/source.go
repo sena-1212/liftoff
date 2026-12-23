@@ -17,7 +17,7 @@ type SourceServer interface {
 	SourceCredential(ctx context.Context, commandID string, req protocol.SourceCredentialRequest) (protocol.SourceCredentialResponse, error)
 }
 
-// build.sh의 get_source_credential과 같다. 한 번의 요청은 서버가 GitHub를 기다리는 시간보다 길다.
+// 자격 증명 요청의 시도 횟수와 모든 시도를 합친 제한 시간. build.sh의 get_source_credential과 같다.
 const (
 	sourceAttempts = 5
 	sourceTimeout  = 2 * time.Minute

@@ -74,7 +74,7 @@ type message struct {
 type ServeOptions struct {
 	// 듣는 유닉스 소켓 경로. 없어지면 남은 조각을 끝 표시 없이 보내고 끝난다.
 	Socket string
-	// 로그 API 주소와 이 빌드 시도의 토큰. 하나라도 없으면 보내지 않고 가릴 값 파일만 만든다.
+	// 로그 API 주소와 이 빌드 시도의 토큰. 하나라도 없으면 보내지 않는다. 요약은 그대로 가린다.
 	URL, Token string
 	// 이미지를 올리는 레지스트리 호스트와 계정. 둘 다 가린다.
 	Registry, RegistryAccount string

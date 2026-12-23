@@ -129,7 +129,7 @@ func (s *Server) handleAgentResult(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"accepted": accepted})
 }
 
-// commandIDFromPath는 경로의 명령 ID를 읽는다. UUID가 아니면 400을 쓴다.
+// commandIDFromPath는 경로의 명령 ID를 읽는다. UUID가 아니면 404를 쓰고 false다.
 func commandIDFromPath(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
 	if len(id) != 36 {

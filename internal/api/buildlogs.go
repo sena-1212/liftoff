@@ -153,7 +153,7 @@ type stageResponse struct {
 }
 
 // deploymentStages는 배포의 진행 단계(소스 가져오기, 빌드, 배포)와 상태·시각을 정한다.
-// 머문 단계는 배포의 상태를 따르고, 앞은 성공, 뒤는 대기나 건너뜀이다. 실행하지 않은 단계에는 시각이 없다.
+// 머문 단계는 배포의 상태를 따르고, 앞은 성공(빌드하지 않은 배포면 건너뜀), 뒤는 대기나 건너뜀이다. 실행하지 않은 단계에는 시각이 없다.
 func deploymentStages(d store.UserDeploymentDetail) []stageResponse {
 	stages := []stageResponse{{Name: stageSource}, {Name: stageBuild}, {Name: stageDeploy}}
 	set := func(status string) []stageResponse {

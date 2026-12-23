@@ -314,6 +314,7 @@ func (b *Builder) runCommand(ctx context.Context, c command, timeout time.Durati
 }
 
 // commandOutput은 명령의 출력을 분류용 원문 끝부분, 가린 실패 요약, 빌드 로그에 함께 쓴다.
+// 잠금이 없으므로 Stdout과 Stderr에 같은 값을 넣는다. 그래야 exec가 Write를 한 번에 하나씩 부른다.
 type commandOutput struct {
 	tail    outputTail
 	summary *deploy.LogStream

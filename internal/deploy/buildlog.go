@@ -282,7 +282,7 @@ func (l *LogStream) splitLong() {
 }
 
 // formatCut은 cut에 걸친 비밀값이 끝나는 자리를 돌려준다. 값이 출력 끝까지 이어지면 cut과 true다.
-// 값 앞의 이름(token= 등)과 떨어져 있을 수 있어 cut 앞 carryWindow부터 본다.
+// 값 앞의 이름(token= 등)과 떨어져 있을 수 있어, 걸친 값이 시작된 자리 앞 carryWindow부터 본다.
 func (l *LogStream) formatCut(cut int) (int, bool) {
 	start := cut
 	for start > 0 && !isBlank(l.line[start-1]) {

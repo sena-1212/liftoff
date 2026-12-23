@@ -38,7 +38,7 @@ var (
 var _ deploy.BuildVerifier = (*Builder)(nil)
 
 // VerifyBuild는 증명에 서명한 것이 이 프로젝트에서 지금 도는 빌드인지 확인하고 빌드 ID를 돌려준다.
-// 세션 이름은 역할을 맡는 쪽이 정하므로, 역할도 CodeBuild의 것과 같아야 한다.
+// 세션 이름은 역할을 맡는 쪽이 정하므로, 역할도 CodeBuild의 것과 같아야 한다. 그 역할은 CodeBuild만 맡을 수 있다(liftoff-infra).
 func (b *Builder) VerifyBuild(ctx context.Context, proof string) (string, error) {
 	query, err := proofQuery(proof)
 	if err != nil {

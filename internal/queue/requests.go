@@ -139,7 +139,7 @@ func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64, conditions
 }
 
 // RequestRollback은 targetID가 서비스했던 이미지로 되돌리는 롤백을 접수하고 그 ID를 돌려준다.
-// 자동 배포를 멈추고, 대기 중인 기록은 건너뛰며, 아직 전환하지 않은 진행 중 기록은 취소한다.
+// 자동 배포를 멈추고, 대기 중인 기록은 건너뛰며, 전환 명령을 만들지 않은 진행 중 기록은 취소한다(만들었으면 ErrSwitchSent).
 func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, conditions ...AppCondition) (int64, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
@@ -270,7 +270,7 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 }
 
 // ResumeAutoDeploy는 자동 배포를 재개한다. deployLatest면 멈춘 동안 가장 나중에 받은 push를 배포하고 그 ID를 돌려준다.
-// 더 나중에 접수된 최신 배포가 있거나 성공했으면 새로 배포하지 않는다.
+// 더 나중에 접수된 최신 배포가 끝나지 않았거나 성공했으면 새로 배포하지 않는다.
 func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool, conditions ...AppCondition) (*int64, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {

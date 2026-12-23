@@ -22,12 +22,12 @@ func Redact(text string) string {
 	return credential.ReplaceAllString(text, "[redacted]")
 }
 
-// Secrets는 가릴 비밀값과 표시 문자열이다. 다 채운 뒤에는 읽기만 하므로 여러 빌드가 함께 써도 된다.
 // normalizeText는 잘못된 UTF-8과 NUL을 지운다. 지우면 값이 새로 이어질 수 있어 비교하기 전에 부른다.
 func normalizeText(text string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", "")
 }
 
+// Secrets는 가릴 비밀값과 표시 문자열이다. 다 채운 뒤에는 읽기만 하므로 여러 빌드가 함께 써도 된다.
 type Secrets struct {
 	values map[string]string
 }

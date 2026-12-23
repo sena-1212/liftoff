@@ -230,7 +230,7 @@ function useAwaiting(isRequested: boolean, lists: Record<string, number[] | unde
   return [isAwaiting, () => setAwaiting(false)] as const;
 }
 
-/** 보고 있는 계정. 새로 연결한 계정을 놓치지 않게 목록을 다 읽은 뒤에 정한다. */
+/** 보고 있는 계정. 새로 연결한 계정을 놓치지 않게, 목록을 다 읽었거나 읽지 못했을 때 정한다. */
 function useAccount({ data, error }: UseQueryResult<Listing<InstallationPage>>) {
   const [seen] = useState(readSeen);
   const [id, setId] = useState<number>();
@@ -389,7 +389,7 @@ const ORDERS: { value: Order; label: string }[] = [
   { value: 'pushed', label: '최근 푸시순' },
 ];
 
-/** 푸시한 적이 없는 저장소는 마지막에 둔다. */
+/** 푸시한 시각이 없는 저장소는 마지막에 둔다. */
 function sortRepositories(list: Repository[], order: Order): Repository[] {
   const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const byName = (a: Repository, b: Repository) =>

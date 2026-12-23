@@ -50,7 +50,7 @@ type RunResult struct {
 	Code deploy.ReasonCode
 	// 가린 출력의 끝부분. 가릴 값을 몰랐으면 비어 있다.
 	Summary string
-	// 이 명령의 로그를 스풀에 끝까지 썼다는 뜻이다. false면 빌드 스크립트는 남은 명령의 로그를 넘기지 않는다.
+	// 로그를 스풀에 끝까지 쓰고 개인 키 상태를 다음 명령에 넘겼다는 뜻이다. false면 빌드 스크립트는 남은 명령의 로그를 넘기지 않는다.
 	Shipped bool
 }
 
