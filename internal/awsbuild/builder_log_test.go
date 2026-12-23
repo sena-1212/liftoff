@@ -285,7 +285,7 @@ func TestBuildStoppedDuringPostBuild(t *testing.T) {
 }
 
 // 빌드 사용량 구간은 pre_build가 끝난 때부터 build 단계가 끝난 때까지다. 처리기를 받는 시간과 로그를 마저 보내는 시간은
-// 넣지 않고, 사용량의 월은 build 단계가 실제로 끝난 때를 따른다. pre_build 끝을 모르면 기존처럼 QUEUED 시간만 뺀다.
+// 넣지 않고, 사용량의 주기는 build 단계가 실제로 끝난 때를 따른다. pre_build 끝을 모르면 기존처럼 QUEUED 시간만 뺀다.
 func TestBuildTimingUsesBuildPhaseInterval(t *testing.T) {
 	// 한국 시간 2026-01-01 00:00:20에 build 단계가 끝났고, 처리기를 받는 데 40초가 걸렸다.
 	start := time.Date(2025, 12, 31, 14, 58, 0, 0, time.UTC)
