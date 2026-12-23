@@ -62,30 +62,48 @@ func TestUserLimitsAndBuildUsage(t *testing.T) {
 		}
 	}
 
-	// 한국 시간 1월 1일 자정 전후. 실패한 빌드도 세고 면제된 빌드는 빼야 한다.
+	// 한국 시간 12월 10일 8시(UTC로는 9일)와 12월 25일에 가입했다. 초기화 1초 전과 초기화 시각에 끝난 빌드가 갈린다.
+	kst := time.FixedZone("KST", 9*60*60)
+	day := func(year int, month time.Month, day int) time.Time {
+		return time.Date(year, month, day, 0, 0, 0, 0, kst)
+	}
+	signUp := func(id int64, at time.Time) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, `UPDATE users SET created_at = $2 WHERE id = $1`, id, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signUp(owner.ID, day(2026, 12, 10).Add(8*time.Hour))
+	signUp(other.ID, day(2026, 12, 25).Add(15*time.Hour))
+	reset := day(2027, 1, 10)
 	_, err = tx.Exec(ctx, `INSERT INTO deployments(app_id, origin, kind, status, commit_sha, build_charge, build_minutes, build_charged_at) VALUES
-		($1,'push','auto','failed','a','charged',4,'2026-12-31 14:59:59Z'),
-		($1,'push','auto','failed','b','charged',2,'2026-12-31 15:00:00Z'),
-		($1,'push','auto','failed','c','waived',9,'2026-12-31 15:01:00Z'),
-		($1,'push','auto','canceled','d','charged',1,'2026-12-31 15:02:00Z')`, app.ID)
+		($1,'push','auto','failed','a','charged',4,$2::timestamptz - interval '1 second'),
+		($1,'push','auto','failed','b','charged',2,$2),
+		($1,'push','auto','failed','c','waived',9,$2::timestamptz + interval '1 minute'),
+		($1,'push','auto','canceled','d','charged',1,$2::timestamptz + interval '2 minutes')`, app.ID, reset)
 	if err != nil {
 		t.Fatal(err)
 	}
-	boundary := time.Date(2026, 12, 31, 15, 0, 0, 0, time.UTC)
-	next := boundary.AddDate(0, 1, 0)
-	for _, tc := range []struct {
-		id         int64
-		now, reset time.Time
-		minutes    int
-	}{
-		{owner.ID, boundary.Add(-time.Second), boundary, 4},
-		{owner.ID, boundary.Add(time.Hour), next, 3},
-		{other.ID, boundary.Add(time.Hour), next, 0},
-		{owner.ID, next, next.AddDate(0, 0, 28), 0},
-	} {
-		got, err := store.BuildUsage(ctx, tx, tc.id, &tc.now)
-		if err != nil || got.UsedMinutes != tc.minutes || !got.ResetAt.Equal(tc.reset) {
-			t.Fatalf("usage for %d at %v = %+v, %v, want %d minutes resetting at %v", tc.id, tc.now, got, err, tc.minutes, tc.reset)
+	usage := func(id int64, now, wantReset time.Time, minutes int) {
+		t.Helper()
+		got, err := store.BuildUsage(ctx, tx, id, &now)
+		if err != nil || got.UsedMinutes != minutes || !got.ResetAt.Equal(wantReset) {
+			t.Fatalf("usage for %d at %v = %+v, %v, want %d minutes resetting at %v", id, now, got, err, minutes, wantReset)
 		}
 	}
+	usage(owner.ID, day(2026, 12, 10).Add(8*time.Hour), reset, 4)
+	usage(owner.ID, day(2027, 1, 1), reset, 4)
+	usage(owner.ID, reset.Add(-time.Second), reset, 4)
+	usage(owner.ID, reset, day(2027, 2, 10), 3)
+	usage(owner.ID, day(2027, 2, 10), day(2027, 3, 10), 0)
+	usage(other.ID, reset, day(2027, 1, 25), 0)
+
+	// 가입한 날이 없는 달은 마지막 날에 초기화하고, 다음 달에는 가입한 날로 돌아온다.
+	signUp(other.ID, day(2027, 1, 31))
+	resets := []time.Time{day(2027, 2, 28), day(2027, 3, 31), day(2027, 4, 30), day(2027, 5, 31)}
+	for i, at := range resets[:len(resets)-1] {
+		usage(other.ID, at.Add(-time.Second), at, 0)
+		usage(other.ID, at, resets[i+1], 0)
+	}
+	usage(other.ID, day(2028, 2, 1), day(2028, 2, 29), 0)
 }

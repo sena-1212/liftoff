@@ -3,11 +3,11 @@ import type { Usage } from '../api';
 import { formatDay, isExhausted } from '../deploymentText';
 import css from './BuildUsage.module.css';
 
-/** 이번 달에 쓴 빌드 시간과 상한, 초기화 날짜를 한 줄로 보인다. */
+/** 지금 주기에 쓴 빌드 시간과 상한, 초기화 날짜를 한 줄로 보인다. */
 export function BuildUsage({ usage }: { usage: Usage }) {
   const { used_minutes: used, limit_minutes: limit, reset_at: resetAt } = usage;
   return (
-    <section className={css.usage} aria-label="이번 달 빌드 시간">
+    <section className={css.usage} aria-label="빌드 시간">
       <span>
         빌드 시간{' '}
         <strong>
@@ -16,7 +16,7 @@ export function BuildUsage({ usage }: { usage: Usage }) {
       </span>
       <div className={css.bar}>
         <ProgressBar
-          label="이번 달 빌드 시간 사용량"
+          label="빌드 시간 사용량"
           isLabelHidden
           value={used}
           max={limit}

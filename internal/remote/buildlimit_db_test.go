@@ -182,8 +182,8 @@ func TestRollbackAndRestoreSkipBuildSlot(t *testing.T) {
 	}
 }
 
-// 기준 30: 빌드를 시작할 때 이번 달 빌드 시간이 없으면 빌드하지 않고 초기화 시각과 함께 건너뛴다. 다음 달이 되어도 다시 시작하지 않는다.
-func TestExhaustedPushIsNotRestartedNextMonth(t *testing.T) {
+// 기준 30: 빌드를 시작할 때 남은 빌드 시간이 없으면 빌드하지 않고 초기화 시각과 함께 건너뛴다. 초기화된 뒤에도 다시 시작하지 않는다.
+func TestExhaustedPushIsNotRestartedNextPeriod(t *testing.T) {
 	f := startUserRunner(t, true, func(*Runner) {})
 	ctx := t.Context()
 	f.agent.set(func(a *fakeAgent) {
@@ -193,7 +193,7 @@ func TestExhaustedPushIsNotRestartedNextMonth(t *testing.T) {
 		}
 	})
 	owner, browser := f.user(1, "owner")
-	if _, err := f.st.Pool().Exec(ctx, `UPDATE users SET monthly_build_minutes = 1 WHERE id = $1`, owner); err != nil {
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE users SET monthly_build_minutes = 1, created_at = '2025-12-10 12:00+09' WHERE id = $1`, owner); err != nil {
 		t.Fatal(err)
 	}
 	created := f.userApp(owner, "site")
@@ -205,9 +205,9 @@ func TestExhaustedPushIsNotRestartedNextMonth(t *testing.T) {
 	f.eventually("the push ends", func() bool { return f.status(pushed) != string(store.StatusQueued) })
 	got := browser.app(h, "site")
 	last := field(got.body, "last_deployment")
-	// 시험 시계는 2026-01-01 00:00 UTC(한국 1월 1일 9시)에서 시작한다. 초기화는 한국 2월 1일 0시다.
+	// 시험 시계는 2026-01-01 00:00 UTC(한국 1월 1일 9시)에서 시작한다. 12월 10일에 가입했으므로 초기화는 한국 1월 10일 0시다.
 	if field(last, "id") != float64(pushed) || field(last, "status") != "skipped" || field(last, "reason", "code") != "build_minutes_exhausted" ||
-		!sameTime(field(last, "reason", "detail", "reset_at"), "2026-01-31T15:00:00Z") || field(last, "started_at") != nil {
+		!sameTime(field(last, "reason", "detail", "reset_at"), "2026-01-09T15:00:00Z") || field(last, "started_at") != nil {
 		t.Fatalf("exhausted push: %v", last)
 	}
 	if field(got.body, "usage", "used_minutes") != float64(2) || field(got.body, "usage", "limit_minutes") != float64(1) || f.buildsOf("site") != 1 {
@@ -215,13 +215,13 @@ func TestExhaustedPushIsNotRestartedNextMonth(t *testing.T) {
 	}
 
 	f.waitReleased(app)
-	f.clock.Set(time.Date(2026, 2, 2, 0, 0, 0, 0, time.UTC))
+	f.clock.Set(time.Date(2026, 1, 11, 0, 0, 0, 0, time.UTC))
 	for range 2 {
 		ended := f.turnsEnded(app)
-		f.eventually("the app is checked in the next month", func() bool { return f.turnsEnded(app) > ended })
+		f.eventually("the app is checked in the next period", func() bool { return f.turnsEnded(app) > ended })
 		f.checkNow(app)
 	}
-	// 세션도 DB 시계로 만료되므로 다음 달에 다시 로그인한다.
+	// 세션도 DB 시계로 만료되므로 다시 로그인한다.
 	session, err := f.st.CreateSession(ctx, owner)
 	if err != nil {
 		t.Fatal(err)
@@ -229,10 +229,10 @@ func TestExhaustedPushIsNotRestartedNextMonth(t *testing.T) {
 	browser.session = session
 	got = browser.app(h, "site")
 	if field(got.body, "last_deployment", "id") != float64(pushed) || f.status(pushed) != string(store.StatusSkipped) || f.buildsOf("site") != 1 {
-		t.Fatalf("next month: %s, %d builds", got.raw, f.buildsOf("site"))
+		t.Fatalf("next period: %s, %d builds", got.raw, f.buildsOf("site"))
 	}
-	if field(got.body, "usage", "used_minutes") != float64(0) || !sameTime(field(got.body, "usage", "reset_at"), "2026-02-28T15:00:00Z") {
-		t.Fatalf("next month usage: %v", field(got.body, "usage"))
+	if field(got.body, "usage", "used_minutes") != float64(0) || !sameTime(field(got.body, "usage", "reset_at"), "2026-02-09T15:00:00Z") {
+		t.Fatalf("next period usage: %v", field(got.body, "usage"))
 	}
 }
 

@@ -31,26 +31,37 @@ type Usage struct {
 	ResetAt     time.Time
 }
 
+// usageSQL은 사용자($1)의 지금($2, 없으면 DB 시각) 주기에 끝난 빌드의 분 합계, 다음 주기의 시작, 지금을 읽는다.
+// 31일에 가입하면 짧은 달은 마지막 날에 시작하고 다음 달에 31일로 돌아오도록, 늘 가입한 날에서 달 수를 더한다.
 const usageSQL = `
-		WITH month AS (
-			SELECT date_trunc('month', coalesce($2::timestamptz, statement_timestamp()) AT TIME ZONE 'Asia/Seoul') AS first_day
+		WITH signup AS (
+			SELECT date_trunc('day', created_at AT TIME ZONE 'Asia/Seoul') AS day,
+			       coalesce($2::timestamptz, statement_timestamp()) AS now
+			FROM users WHERE id = $1
+		), elapsed AS (
+			SELECT day, now, now AT TIME ZONE 'Asia/Seoul' AS local,
+			       ((extract(year FROM now AT TIME ZONE 'Asia/Seoul') - extract(year FROM day)) * 12
+			        + extract(month FROM now AT TIME ZONE 'Asia/Seoul') - extract(month FROM day))::int AS months
+			FROM signup
+		), period AS (
+			SELECT day, now, months - (day + make_interval(months => months) > local)::int AS months FROM elapsed
 		)
 		SELECT (SELECT coalesce(sum(d.build_minutes), 0)
 			FROM apps a JOIN deployments d ON d.app_id = a.id
 			WHERE a.owner_id = $1 AND d.build_charge = 'charged'
-			  AND d.build_charged_at >= first_day AT TIME ZONE 'Asia/Seoul'
-			  AND d.build_charged_at < (first_day + interval '1 month') AT TIME ZONE 'Asia/Seoul') AS used_minutes,
-			(first_day + interval '1 month') AT TIME ZONE 'Asia/Seoul', coalesce($2::timestamptz,statement_timestamp())
-		FROM month`
+			  AND d.build_charged_at >= (day + make_interval(months => months)) AT TIME ZONE 'Asia/Seoul'
+			  AND d.build_charged_at < (day + make_interval(months => months + 1)) AT TIME ZONE 'Asia/Seoul') AS used_minutes,
+			(day + make_interval(months => months + 1)) AT TIME ZONE 'Asia/Seoul', now
+		FROM period`
 
-// BuildUsage는 지운 앱도 포함해 한국 시간으로 이번 달에 끝난 빌드의 사용량을 읽는다.
+// BuildUsage는 사용자의 지금 주기 사용량을 읽는다. 주기는 가입한 날(한국 시간) 0시부터 한 달씩이고, 지운 앱의 빌드도 센다.
 func BuildUsage(ctx context.Context, tx pgx.Tx, userID int64, now *time.Time) (Usage, error) {
 	var usage Usage
 	err := tx.QueryRow(ctx, usageSQL, userID, now).Scan(&usage.UsedMinutes, &usage.ResetAt, &usage.Now)
 	return usage, err
 }
 
-// ErrBuildMinutesExhausted에는 다음 달 시작 시각과 판정에 쓴 DB 시각을 담는다.
+// ErrBuildMinutesExhausted에는 다음 주기의 시작 시각과 판정에 쓴 DB 시각을 담는다.
 type ErrBuildMinutesExhausted struct{ ResetAt, Now time.Time }
 
 func (*ErrBuildMinutesExhausted) Error() string { return "monthly build minutes exhausted" }

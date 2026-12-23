@@ -37,7 +37,7 @@ function explain(error: Error): string {
     const until = error.retryAt
       ? ` ${formatResetTime(error.retryAt.toISOString())}에 초기화됩니다.`
       : '';
-    return `이번 달 빌드 시간을 모두 썼습니다.${until}`;
+    return `빌드 시간을 모두 썼습니다.${until}`;
   }
   const code = error instanceof ApiError ? error.code : undefined;
   return code && Object.hasOwn(REFUSED, code)

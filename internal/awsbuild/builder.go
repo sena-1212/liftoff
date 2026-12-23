@@ -505,7 +505,7 @@ func stoppedAfterBuild(build cb.Build) bool {
 }
 
 // buildTiming은 빌드 사용량 구간이다. 시작은 pre_build가 끝난 때(로그를 켠 빌드는 처리기를 받아 띄운 뒤), 끝은 build 단계가
-// 끝난 때다. 로그를 마저 보내는 post_build는 넣지 않는다. 두 시각은 실제 시각이라 사용량의 월은 실제로 빌드가 끝난 때를
+// 끝난 때다. 로그를 마저 보내는 post_build는 넣지 않는다. 두 시각은 실제 시각이라 사용량의 주기는 실제로 빌드가 끝난 때를
 // 따른다. pre_build 끝을 모르면 기존처럼 시작에서 QUEUED 시간을 뺀다.
 func buildTiming(build cb.Build, err error) *deploy.BuildTiming {
 	t := &deploy.BuildTiming{StartedAt: aws.ToTime(build.StartTime), FinishedAt: aws.ToTime(build.EndTime)}

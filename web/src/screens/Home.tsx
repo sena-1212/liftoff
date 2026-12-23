@@ -77,7 +77,7 @@ export function Home({ me, titleRef }: HomeProps) {
               GitHub 저장소를 연결하면 push할 때마다 앱을 배포하고 접속 주소를 만듭니다.
             </p>
           )}
-          {/* 앱을 모두 삭제했어도 이번 달에 쓴 시간은 남는다. */}
+          {/* 앱을 모두 삭제했어도 쓴 시간은 남는다. */}
           {apps.data?.usage && apps.data.usage.used_minutes > 0 && (
             <div className={css.usage}>
               <BuildUsage usage={apps.data.usage} />
