@@ -3,14 +3,15 @@ import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
-import { useQuery } from '@tanstack/react-query';
-import { lazy, type MouseEvent, type RefObject, Suspense, useState } from 'react';
+import { type UseQueryResult, useQuery } from '@tanstack/react-query';
+import { lazy, type MouseEvent, type ReactNode, type RefObject, Suspense, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import type { App, Deployment, Me, Usage } from '../api';
+import type { App, Apps, Deployment, Me, Usage } from '../api';
 import { AppExample } from '../components/AppExample';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
 import { BuildUsage } from '../components/BuildUsage';
+import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { StatusText } from '../components/StatusText';
@@ -50,12 +51,11 @@ export function Home({ me, titleRef }: HomeProps) {
       )}
       {apps.isRefetchError && (
         <div role="alert" className={css.stale}>
-          <ReadFailed
+          <Banner
             status="warning"
-            title="앱 목록을 새로 읽지 못했습니다"
-            description="마지막으로 읽은 내용입니다."
-            isLoading={apps.isFetching}
-            onRetry={() => apps.refetch()}
+            title="앱 목록을 새로 불러오지 못했습니다"
+            description="이전에 불러온 내용입니다."
+            endContent={<Retry apps={apps} />}
           />
         </div>
       )}
@@ -72,7 +72,7 @@ export function Home({ me, titleRef }: HomeProps) {
         />
       ) : (
         <>
-          {!isRevoked && (
+          {apps.data && !isRevoked && (
             <p className={css.about}>
               GitHub 저장소를 연결하면 push할 때마다 앱을 배포하고 접속 주소를 만듭니다.
             </p>
@@ -99,13 +99,7 @@ export function Home({ me, titleRef }: HomeProps) {
             )
           ) : apps.errorUpdatedAt > 0 ? (
             <div role="alert" className={css.failure}>
-              <ReadFailed
-                status="error"
-                title="앱 목록을 불러오지 못했습니다"
-                description="잠시 후 다시 시도해 주세요."
-                isLoading={apps.isFetching}
-                onRetry={() => apps.refetch()}
-              />
+              <EmptyState title="앱 목록을 불러오지 못했습니다" action={<Retry apps={apps} />} />
             </div>
           ) : (
             <LoadingCards />
@@ -116,21 +110,14 @@ export function Home({ me, titleRef }: HomeProps) {
   );
 }
 
-interface ReadFailedProps {
-  status: 'error' | 'warning';
-  title: string;
-  description: string;
-  isLoading: boolean;
-  onRetry: () => void;
-}
-
-function ReadFailed({ status, title, description, isLoading, onRetry }: ReadFailedProps) {
+// 다시 읽는 중인지는 버튼이 보일 때만 읽는다. 늘 읽으면 화면이 더 그려져 목록을 한 번 더 요청한다.
+function Retry({ apps }: { apps: UseQueryResult<Apps> }) {
   return (
-    <Banner
-      status={status}
-      title={title}
-      description={description}
-      endContent={<Button label="다시 시도" size="sm" isLoading={isLoading} onClick={onRetry} />}
+    <Button
+      label="다시 시도"
+      size="sm"
+      isLoading={apps.isFetching}
+      onClick={() => apps.refetch()}
     />
   );
 }
@@ -185,12 +172,6 @@ function ImportButton() {
   );
 }
 
-const ACCESS_LOST: Record<string, string> = {
-  installation_deleted: 'GitHub에서 Liftoff 설치가 삭제되었거나 이 저장소가 빠졌습니다.',
-  installation_suspended: 'GitHub에서 Liftoff 앱 설치가 정지되었습니다.',
-  repository_removed: '저장소가 Liftoff 연결 목록에서 빠졌습니다.',
-};
-
 interface AppCardProps {
   app: App;
   isRevoked: boolean;
@@ -204,8 +185,8 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
   // 일시 중지했거나 일시 중지하는 중인 앱은 관리자가 재개해야 삭제할 수 있다. 이미 삭제 중이면 다시 삭제할 수 없다.
   const isTakenDown = app.state === 'taking_down' || app.state === 'down';
   const canDelete = app.state === 'active' || app.state === 'restoring';
-  // 승인이 취소됐거나 일시 중지·삭제 중이면 접근을 되찾아도 배포가 시작되지 않는다.
-  const isBlocked = isRevoked || isTakenDown || app.state === 'deleting';
+  // 승인이 취소됐거나 삭제 중이면 접근을 되찾아도 배포가 시작되지 않는다.
+  const isBlocked = isRevoked || app.state === 'deleting';
   const host = app.url.replace(/^https?:\/\//, '');
   const navigate = useNavigate();
   // 카드의 빈 곳을 눌러도 앱 화면으로 간다. 카드 안의 링크·버튼·대화상자와 글자 선택은 그대로 둔다.
@@ -245,7 +226,6 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
           />
         )}
       </div>
-      {app.takedown && <TakenDown reason={app.takedown.reason} />}
       <dl className={css.rows}>
         <div>
           <dt>
@@ -275,8 +255,26 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
           </dd>
         </div>
       </dl>
-      {app.access.lost && <AccessLost app={app} isBlocked={isBlocked} />}
-      {isTakenDown && <p className={css.cannotDelete}>관리자가 재개해야 삭제할 수 있습니다.</p>}
+      {isTakenDown || app.takedown ? (
+        <Notice title="관리자가 일시 중지했습니다">
+          {app.takedown && <p className={css.reason}>{app.takedown.reason}</p>}
+          {isTakenDown && <p>관리자가 재개해야 삭제할 수 있습니다.</p>}
+        </Notice>
+      ) : (
+        app.access.lost && (
+          <Notice
+            title={
+              isBlocked ? '저장소 연결이 끊겼습니다' : '저장소 연결이 끊겨 배포가 중지되었습니다'
+            }
+            action={
+              !isBlocked &&
+              app.access.reconnect_url && (
+                <TextLink href={app.access.reconnect_url}>다시 연결</TextLink>
+              )
+            }
+          />
+        )
+      )}
       {last ? (
         <LastDeployment app={app} last={last} />
       ) : (
@@ -300,6 +298,26 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
   );
 }
 
+interface NoticeProps {
+  title: string;
+  action?: ReactNode;
+  children?: ReactNode;
+}
+
+/** 카드의 주소·저장소 아래에 같은 칸으로 이어지는 주의 안내. */
+function Notice({ title, action, children }: NoticeProps) {
+  return (
+    <div className={css.notice}>
+      <Icon name="warning" />
+      <div className={css.noticeHead}>
+        <p>{title}</p>
+        {action}
+      </div>
+      {children && <div className={css.noticeBody}>{children}</div>}
+    </div>
+  );
+}
+
 /** 카드의 마지막 배포 요약. 누르면 그 배포의 상세로 간다. */
 function LastDeployment({ app, last }: { app: App; last: Deployment }) {
   const { label, tone } = STATUS[last.status];
@@ -314,32 +332,6 @@ function LastDeployment({ app, last }: { app: App; last: Deployment }) {
       </span>
       {reason && <span className={css.why}>{reason.title}</span>}
     </Link>
-  );
-}
-
-export function TakenDown({ reason }: { reason: string }) {
-  return (
-    <Banner
-      status="warning"
-      title="관리자가 이 앱을 일시 중지했습니다"
-      description={<span className={css.reason}>{reason}</span>}
-    />
-  );
-}
-
-/** 배포가 다른 이유로 막혀 있으면(`isBlocked`) 접근이 끊긴 사실만 알린다. 다시 연결해도 배포되지 않는다. */
-export function AccessLost({ app, isBlocked }: { app: App; isBlocked: boolean }) {
-  const { reason, reconnect_url: reconnect } = app.access;
-  const why = reason && Object.hasOwn(ACCESS_LOST, reason) ? ACCESS_LOST[reason] : undefined;
-  if (isBlocked)
-    return <Banner status="warning" title="저장소에 접근할 수 없습니다" description={why} />;
-  return (
-    <Banner
-      status="warning"
-      title="저장소에 접근할 수 없어 배포가 중지되었습니다"
-      description={`${why ?? ''} 다시 연결하면 다음 push부터 배포합니다.`.trim()}
-      endContent={reconnect && <Button label="다시 연결" size="sm" href={reconnect} />}
-    />
   );
 }
 

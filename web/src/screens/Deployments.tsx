@@ -149,9 +149,9 @@ interface ListProps {
 
 /** 목록 위에 보일 읽기 실패 안내. 한 번에 하나만 보이고, 이력의 것이 먼저다. */
 function readFailure(list: UseQueryResult, apps: UseQueryResult<Apps>) {
-  const stale = { status: 'warning', description: '마지막으로 읽은 내용입니다.' } as const;
-  if (list.isRefetchError) return { ...stale, title: '배포 이력을 새로 읽지 못했습니다' };
-  if (apps.isRefetchError) return { ...stale, title: '앱 목록을 새로 읽지 못했습니다' };
+  const stale = { status: 'warning', description: '이전에 불러온 내용입니다.' } as const;
+  if (list.isRefetchError) return { ...stale, title: '배포 이력을 새로 불러오지 못했습니다' };
+  if (apps.isRefetchError) return { ...stale, title: '앱 목록을 새로 불러오지 못했습니다' };
   if (apps.data || apps.errorUpdatedAt === 0) return null;
   return {
     status: 'error',

@@ -29,7 +29,6 @@ import {
 import { meQuery } from '../queries';
 import css from './AppDetail.module.css';
 import { appDetailQuery, useDeploy } from './appDetailQueries';
-import { AccessLost, TakenDown } from './Home';
 
 /** `/app/:name`. 로그인하지 않았으면 `/login`으로, 승인 전이면 `/`로 보낸다. */
 export function AppDetail() {
@@ -63,8 +62,8 @@ function Screen({ me, name }: { me: Me; name: string }) {
     <div role="alert">
       <Banner
         status="warning"
-        title="앱 상태를 새로 읽지 못했습니다"
-        description="마지막으로 읽은 내용입니다."
+        title="앱 상태를 새로 불러오지 못했습니다"
+        description="이전에 불러온 내용입니다."
         endContent={retry}
       />
     </div>
@@ -185,13 +184,8 @@ function Overview({ app, block, stale, isSending, onRedeploy }: OverviewProps) {
         <section className={css.card} aria-labelledby="last-deployment">
           <div className={css.head}>
             <h2 id="last-deployment">마지막 배포</h2>
-            <div className={css.headEnd}>
-              {last && (
-                <Link to={`/deployments?app=${app.id}`} className={css.more}>
-                  이력 보기
-                </Link>
-              )}
-              {last && canRedeploy && (
+            {last && canRedeploy && (
+              <div className={css.menu}>
                 <MoreMenu
                   label="마지막 배포 메뉴"
                   size="sm"
@@ -204,11 +198,16 @@ function Overview({ app, block, stale, isSending, onRedeploy }: OverviewProps) {
                     },
                   ]}
                 />
-              )}
-            </div>
+              </div>
+            )}
           </div>
           {last ? (
-            <LastDeployment app={app} last={last} />
+            <>
+              <LastDeployment app={app} last={last} />
+              <Link to={`/deployments?app=${app.id}`} className={css.history}>
+                배포 이력 전체 보기
+              </Link>
+            </>
           ) : (
             <p className={css.none}>아직 배포한 적이 없습니다.</p>
           )}
@@ -236,8 +235,39 @@ function LastDeployment({ app, last }: { app: Detail; last: Deployment }) {
         <time dateTime={createdAt}>{formatTime(createdAt)}</time>
       </span>
       {reason && <span className={css.why}>{reason.title}</span>}
-      <span className={css.go}>상세 보기</span>
     </Link>
+  );
+}
+
+const ACCESS_LOST: Record<string, string> = {
+  installation_deleted: 'GitHub에서 Liftoff 설치가 삭제되었거나 이 저장소가 빠졌습니다.',
+  installation_suspended: 'GitHub에서 Liftoff 앱 설치가 정지되었습니다.',
+  repository_removed: '저장소가 Liftoff 연결 목록에서 빠졌습니다.',
+};
+
+function TakenDown({ reason }: { reason: string }) {
+  return (
+    <Banner
+      status="warning"
+      title="관리자가 이 앱을 일시 중지했습니다"
+      description={<span className={css.reason}>{reason}</span>}
+    />
+  );
+}
+
+/** 배포가 다른 이유로 막혀 있으면(`isBlocked`) 접근이 끊긴 사실만 알린다. 다시 연결해도 배포되지 않는다. */
+function AccessLost({ app, isBlocked }: { app: Detail; isBlocked: boolean }) {
+  const { reason, reconnect_url: reconnect } = app.access;
+  const why = reason && Object.hasOwn(ACCESS_LOST, reason) ? ACCESS_LOST[reason] : undefined;
+  if (isBlocked)
+    return <Banner status="warning" title="저장소 연결이 끊겼습니다" description={why} />;
+  return (
+    <Banner
+      status="warning"
+      title="저장소 연결이 끊겨 배포가 중지되었습니다"
+      description={`${why ?? ''} 다시 연결하면 다음 push부터 배포합니다.`.trim()}
+      endContent={reconnect && <Button label="다시 연결" size="sm" href={reconnect} />}
+    />
   );
 }
 

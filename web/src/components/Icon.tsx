@@ -62,6 +62,7 @@ const PATHS = {
       <path d="M8 1.6v1.2M8 13.2v1.2M1.6 8h1.2M13.2 8h1.2M3.5 3.5l.8.8M11.7 11.7l.8.8M12.5 3.5l-.8.8M4.3 11.7l-.8.8" />
     </>
   ),
+  warning: <path d="M8 2.4 14.4 13.4H1.6L8 2.4ZM8 6.6v3M8 11.5h.01" />,
 };
 
 export function Icon({ name }: { name: keyof typeof PATHS }) {

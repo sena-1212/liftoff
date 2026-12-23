@@ -66,6 +66,8 @@ export const liftoffTheme = defineTheme({
     '--color-text-green': ['#1c7a60', '#63c7a5'],
     '--color-text-yellow': ['#8a5a00', '#e5b84f'],
     '--color-info-muted': ['#eaf2ff', '#16243a'],
+    '--color-warning-muted': ['#fff7e3', '#2a2414'],
+    '--color-on-warning-muted': ['#6f4b00', '#e8c675'],
     '--color-error-muted': ['#fdeceb', '#3a1a1c'],
     '--color-on-error-muted': ['#8f1d25', '#ffc2bc'],
 

@@ -63,7 +63,7 @@ export function NewApp() {
 }
 
 function Source({ me }: { me: Me }) {
-  const notice = useArrival();
+  const { loginError, isRequested } = useArrival();
   const installations = useQuery(installationsQuery);
   const usage = useQuery(appsQuery).data?.usage;
   const list = installations.data?.installations;
@@ -84,20 +84,47 @@ function Source({ me }: { me: Me }) {
   const needsReconnect = [installations, repositories, branches].some(
     ({ error }) => error instanceof ApiError && error.code === 'github_reconnect_required',
   );
+  const [isAwaiting, stopAwaiting] = useAwaiting(isRequested, {
+    accounts: list?.map(({ id }) => id),
+    [String(account?.id)]: repositories.data?.repositories.map(({ id }) => id),
+  });
   const panel = useRef<HTMLDivElement>(null);
   // 앱을 만드는 동안 다른 저장소를 고르면 새 폼이 열려 앱을 하나 더 만들 수 있다.
   const isCreating = useIsMutating({ mutationKey: CREATE_APP_KEY }) > 0;
 
+  // 빌드할 시간이 없으면 만들 수 없으므로, 저장소를 고르게 하지 않는다.
+  const cannotBuild = usage !== undefined && isExhausted(usage);
+  // 연결한 계정이 없으면 목록 자리의 안내가 대신하고, 불러오는 동안에는 아직 정하지 않는다.
+  const showsRequest =
+    isAwaiting && (cannotBuild || needsReconnect || !!installationsError || !!account);
+
   return (
     <AppFrame me={me} title="저장소 가져오기">
       <title>저장소 가져오기 | Liftoff</title>
-      {/* 빌드할 시간이 없으면 만들 수 없으므로, 저장소를 고르게 하지 않는다. */}
-      {!(usage && isExhausted(usage)) && (
-        <p className={css.about}>배포할 GitHub 저장소와 브랜치를 선택해 주세요.</p>
-      )}
+      {!cannotBuild && <p className={css.about}>배포할 GitHub 저장소와 브랜치를 선택해 주세요.</p>}
       <div className={css.panel} ref={panel} tabIndex={-1}>
-        {notice}
-        {usage && isExhausted(usage) ? (
+        {loginError && (
+          <div role="alert">
+            <Banner status="error" title={loginError} />
+          </div>
+        )}
+        {showsRequest && (
+          <div role="status">
+            <Banner
+              status="info"
+              title="조직 관리자에게 승인을 요청했습니다"
+              description="승인되면 여기에 저장소가 표시됩니다."
+              isDismissable
+              dismissLabel="닫기"
+              onDismiss={() => {
+                stopAwaiting();
+                // 누른 버튼이 사라지므로 초점을 옮긴다.
+                panel.current?.focus({ preventScroll: true });
+              }}
+            />
+          </div>
+        )}
+        {cannotBuild ? (
           <div role="status">
             <Banner
               status="warning"
@@ -116,6 +143,7 @@ function Source({ me }: { me: Me }) {
                 what="저장소를"
                 query={installations}
                 region={panel}
+                isList
               />
             )}
             {installations.data && account && list ? (
@@ -139,7 +167,7 @@ function Source({ me }: { me: Me }) {
                 )}
               </>
             ) : installations.data ? (
-              <Connect url={installations.data.install_url} />
+              <Connect url={installations.data.install_url} isAwaiting={isAwaiting} />
             ) : (
               !installationsError && <LoadingRows />
             )}
@@ -150,11 +178,11 @@ function Source({ me }: { me: Me }) {
   );
 }
 
-/** 주소에 적혀 온 결과를 한 번 읽어 안내로 바꾸고, 주소에서 지운다. GitHub가 붙인 설치 ID는 읽지 않는다. */
-function useArrival(): ReactNode {
+/** 주소에 적혀 온 결과를 한 번 읽고 주소에서 지운다. GitHub가 붙인 설치 ID는 읽지 않는다. */
+function useArrival(): { loginError: string | null; isRequested: boolean } {
   const [params, setParams] = useSearchParams();
-  const [{ loginError, isRequested }] = useState(() => ({
-    loginError: params.get('login_error'),
+  const [{ code, isRequested }] = useState(() => ({
+    code: params.get('login_error'),
     isRequested: params.get('setup_action') === 'request',
   }));
   const hasParams = params.size > 0;
@@ -162,26 +190,27 @@ function useArrival(): ReactNode {
     if (hasParams) setParams({}, { replace: true });
   }, [hasParams, setParams]);
 
-  if (loginError !== null) {
-    const known = Object.hasOwn(LOGIN_ERRORS, loginError) ? LOGIN_ERRORS[loginError] : undefined;
-    return (
-      <div role="alert">
-        <Banner status="error" title={known ?? OTHER_LOGIN_ERROR} />
-      </div>
-    );
+  if (code === null) return { loginError: null, isRequested };
+  const known = Object.hasOwn(LOGIN_ERRORS, code) ? LOGIN_ERRORS[code] : undefined;
+  return { loginError: known ?? OTHER_LOGIN_ERROR, isRequested: false };
+}
+
+/**
+ * 조직 관리자의 승인을 기다리는지와, 그만 기다리게 하는 함수.
+ * `lists`는 이름별 ID 목록이다. 목록마다 처음 불러온 것에 없던 ID가 나타나면 승인된 것으로 본다.
+ */
+function useAwaiting(isRequested: boolean, lists: Record<string, number[] | undefined>) {
+  const [isAwaiting, setAwaiting] = useState(isRequested);
+  const [first, setFirst] = useState<Record<string, number[]>>({});
+  if (isAwaiting) {
+    const loaded = Object.entries(lists).filter((each): each is [string, number[]] => !!each[1]);
+    const added = loaded.filter(([name]) => !Object.hasOwn(first, name));
+    if (added.length > 0) setFirst({ ...first, ...Object.fromEntries(added) });
+    if (loaded.some(([name, ids]) => ids.some((id) => first[name]?.includes(id) === false))) {
+      setAwaiting(false);
+    }
   }
-  if (isRequested) {
-    return (
-      <div role="status">
-        <Banner
-          status="info"
-          title="조직 관리자에게 승인을 요청했습니다"
-          description="승인되면 여기에 저장소가 표시됩니다."
-        />
-      </div>
-    );
-  }
-  return null;
+  return [isAwaiting, () => setAwaiting(false)] as const;
 }
 
 /** 보고 있는 계정. */
@@ -242,22 +271,34 @@ interface FailureProps {
   query: UseQueryResult<unknown>;
   /** 다시 읽으면 누른 버튼이 사라지므로 초점을 옮길 곳. */
   region: RefObject<HTMLElement | null>;
+  /** 목록 자리의 안내인지. 보던 목록이 없으면 그 자리를 채운다. */
+  isList?: boolean;
 }
 
-function Failure({ error, what, query, region }: FailureProps) {
+function Failure({ error, what, query, region, isList }: FailureProps) {
   const retry = async () => {
     const { isSuccess } = await query.refetch();
     if (isSuccess) region.current?.focus({ preventScroll: true });
   };
+  const { title, description } = explain(error, what);
+  const button = (
+    <Button label="다시 시도" size="sm" isLoading={query.isFetching} onClick={retry} />
+  );
   return (
     <div role="alert">
-      <Banner
-        status="error"
-        {...explain(error, what)}
-        endContent={
-          <Button label="다시 시도" size="sm" isLoading={query.isFetching} onClick={retry} />
-        }
-      />
+      {isList && query.data === undefined ? (
+        <EmptyState
+          title={title}
+          action={
+            <>
+              <p className={css.why}>{description}</p>
+              {button}
+            </>
+          }
+        />
+      ) : (
+        <Banner status="error" title={title} description={description} endContent={button} />
+      )}
     </div>
   );
 }
@@ -283,7 +324,22 @@ function Reconnect() {
 
 const ORGANIZATION_HELP = '조직 저장소는 조직 관리자의 승인이 필요할 수 있습니다.';
 
-function Connect({ url }: { url: string }) {
+function Connect({ url, isAwaiting }: { url: string; isAwaiting: boolean }) {
+  if (isAwaiting) {
+    return (
+      <div role="status">
+        <EmptyState
+          title="조직 관리자의 승인을 기다리고 있습니다"
+          action={
+            <div className={css.action}>
+              <p>승인되면 저장소가 여기에 표시됩니다.</p>
+              <Button label="다른 저장소 연결" icon={<GitHubMark />} href={url} />
+            </div>
+          }
+        />
+      </div>
+    );
+  }
   return (
     <EmptyState
       title="연결한 저장소가 없습니다"
@@ -371,7 +427,7 @@ function RepositoryPicker({
           isDisabled={isDisabled}
         />
       </div>
-      {error && <Failure error={error} what="저장소를" query={query} region={region} />}
+      {error && <Failure error={error} what="저장소를" query={query} region={region} isList />}
       {isGone && (
         <div role="status">
           <Banner
@@ -792,7 +848,10 @@ function BranchPicker({
             isDisabled={isDisabled}
             status={
               isGone
-                ? { type: 'error', message: '고른 브랜치가 없어졌습니다. 다시 골라 주세요.' }
+                ? {
+                    type: 'error',
+                    message: '선택한 브랜치를 찾을 수 없습니다. 다른 브랜치를 선택해 주세요.',
+                  }
                 : undefined
             }
             statusVariant="detached"

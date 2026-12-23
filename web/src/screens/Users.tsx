@@ -76,8 +76,8 @@ function UserList({ status }: { status: Status }) {
         <div role="alert" className={css.stale}>
           <Banner
             status="warning"
-            title="사용자 목록을 새로 읽지 못했습니다"
-            description="마지막으로 읽은 내용입니다. 방금 처리한 사용자는 목록을 다시 읽을 때까지 누를 수 없습니다."
+            title="사용자 목록을 새로 불러오지 못했습니다"
+            description="이전에 불러온 내용입니다. 방금 처리한 사용자는 목록을 새로 불러온 뒤에 누를 수 있습니다."
             endContent={
               <Button
                 label="다시 시도"
