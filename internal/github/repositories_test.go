@@ -308,6 +308,24 @@ func TestRepositories(t *testing.T) {
 	}
 }
 
+// 쓸 수 있는 설치를 찾으면 남은 쪽을 읽지 않고, 1,000번째 뒤의 설치도 찾는다. 일시 중지된 설치는 없는 것과 같다.
+func TestHasInstallation(t *testing.T) {
+	for _, c := range []struct {
+		id    int64
+		found bool
+		calls int32
+	}{{0, true, 1}, {599, true, 6}, {1200, true, 13}, {1, false, 13}, {9999, false, 13}} {
+		login, calls := listServer(t, "/user/installations", 1201, func(from, to int) string {
+			body := items(`{"id":%d,"account":{"login":"octo"}}`, from, to)
+			return `{"installations":[` + strings.Replace(body, `{"id":1,`, `{"id":1,"suspended_at":"2026-12-01T00:00:00Z",`, 1) + `]}`
+		})
+		found, err := login.HasInstallation(t.Context(), testToken, c.id)
+		if err != nil || found != c.found || calls.Load() != c.calls {
+			t.Errorf("installation %d = %t in %d calls, %v; want %t in %d", c.id, found, calls.Load(), err, c.found, c.calls)
+		}
+	}
+}
+
 // 일시 중지된 설치는 목록에 없다.
 func TestInstallations(t *testing.T) {
 	login, _ := listServer(t, "/user/installations", 1, func(int, int) string {

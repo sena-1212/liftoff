@@ -59,7 +59,15 @@ export async function readListing<T extends string | { id: number }, P extends L
   const stoppedAt = state?.status === 'error' ? state.errorUpdatedAt : Date.now();
   const canResume = stoppedAt - (state?.dataUpdatedAt ?? 0) < GITHUB_FRESH_MS;
   let pages = previous && !previous.isComplete && canResume ? [...previous.pages] : [];
-  let isShown = !previous?.isComplete;
+
+  // 다시 읽는 동안 보던 것이 줄지 않게, 새로 읽은 것이 더 많아질 때까지 보던 것을 남긴다.
+  const save = () => {
+    if (previous?.isComplete || signal.aborted) return;
+    const next = toListing<T, P>(pages);
+    const shown = client.getQueryData<Listing<P>>(queryKey)?.items ?? [];
+    const isShorter = !next.isComplete && next.items.length < shown.length;
+    client.setQueryData(queryKey, isShorter ? { ...next, items: shown } : next);
+  };
 
   for (let restarts = 0; ; restarts += 1) {
     const reading = new Set<number>();
@@ -86,7 +94,7 @@ export async function readListing<T extends string | { id: number }, P extends L
         } finally {
           reading.delete(number);
         }
-        if (isShown && !signal.aborted) client.setQueryData(queryKey, toListing<T, P>(pages));
+        save();
       }
     };
 
@@ -94,17 +102,15 @@ export async function readListing<T extends string | { id: number }, P extends L
     if (!pages[0]) {
       const first = await read(1, signal);
       pages[0] = first;
-      if (isShown && !signal.aborted) client.setQueryData(queryKey, toListing<T, P>(pages));
+      save();
     }
     await Promise.all(Array.from({ length: AT_ONCE }, readRest));
     if (failure) {
       // 실패할 때마다 남긴 때를 새로 적어, 여러 번 실패해도 이어 읽는다.
-      if (isShown && !signal.aborted) client.setQueryData(queryKey, toListing<T, P>(pages));
+      save();
       throw (failure as { error: unknown }).error;
     }
     if (!isChanged) return toListing<T, P>(pages);
-    // 보던 것을 줄이지 않게, 다시 읽는 동안에는 앞서 읽은 것을 그대로 보인다.
     pages = [];
-    isShown = false;
   }
 }

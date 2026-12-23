@@ -6,7 +6,6 @@ import (
 	"math"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"time"
 
@@ -120,11 +119,11 @@ func (s *Server) handleListInstallations(w http.ResponseWriter, r *http.Request,
 
 // checkUserInstallation은 사용자가 쓸 수 있는 설치인지 확인한다. 일시 중지된 설치는 목록에서 빠진다.
 func (s *Server) checkUserInstallation(ctx context.Context, token string, installationID int64) error {
-	installations, err := s.GitHubLogin.Installations(ctx, token)
+	found, err := s.GitHubLogin.HasInstallation(ctx, token, installationID)
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(installations, func(i github.Installation) bool { return i.ID == installationID }) {
+	if !found {
 		return github.ErrNotFound
 	}
 	return nil

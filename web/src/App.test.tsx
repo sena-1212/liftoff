@@ -1557,6 +1557,25 @@ describe('저장소 선택', () => {
       expect([count(at(1)), count(at(2)), count(at(3))]).toEqual([1, 1, 3]);
     });
 
+    test('개수가 바뀌어 다시 읽다가 실패해도 보던 것을 남기고, 다시 시도하면 이어 읽는다', async () => {
+      const release = hold(...Array.from({ length: 12 }, (_, i) => i + 4));
+      open('/apps/new');
+      await loaded('300');
+      server.override.clear();
+      server.repositories[1]?.repositories.unshift(repository(9001, 'haneul-dev/zz-new'));
+      server.fail(at(16), 503, 'github_unavailable');
+      release();
+      await button('다시 시도');
+      expect(listed()).toHaveLength(10);
+      const before = [count(at(1)), count(at(2)), count(at(16))];
+      server.override.clear();
+      await click('다시 시도');
+      await isDone();
+      expect([count(at(1)), count(at(2)), count(at(16))]).toEqual([before[0], before[1], 2]);
+      await search('zz-new');
+      await waitFor(() => expect(listed()).toEqual(['9001']));
+    });
+
     test('저장소가 100개면 한 번만 요청한다', async () => {
       server.repositories[1] = { repositories: many(100) };
       open('/apps/new');
