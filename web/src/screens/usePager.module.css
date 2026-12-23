@@ -1,0 +1,6 @@
+/* 부품의 가장 큰 크기도 숫자 칸이 좁아, 누르기 쉬운 정사각형으로 키운다. */
+.pager button {
+  min-width: 40px;
+  height: 40px;
+  font-size: 15px;
+}

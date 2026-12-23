@@ -26,8 +26,12 @@ const MAX_RESTARTS = 3;
 const lastOf = (pages: Listing<ListPage<unknown>>['pages']) =>
   pages.reduce((last, page) => Math.max(last, page?.last ?? 1), 1);
 
+const keyOf = (item: string | { id: number }) => (typeof item === 'string' ? item : item.id);
+
+/** `shown`은 보던 것이다. 다 읽기 전에는 아직 다시 읽지 않은 것도 남겨, 고른 것이 사라지지 않게 한다. */
 function toListing<T extends string | { id: number }, P extends ListPage<T>>(
   pages: (P | undefined)[],
+  shown: T[] = [],
 ): Listing<P> {
   // 읽는 사이 목록이 밀리면 같은 것이 두 쪽에 온다.
   const items = new Map<string | number, T>();
@@ -35,12 +39,16 @@ function toListing<T extends string | { id: number }, P extends ListPage<T>>(
   for (const page of pages) {
     if (!page) continue;
     read += 1;
-    for (const item of page.items) items.set(typeof item === 'string' ? item : item.id, item);
+    for (const item of page.items) items.set(keyOf(item), item);
+  }
+  const isComplete = read === lastOf(pages);
+  if (!isComplete) {
+    for (const item of shown) if (!items.has(keyOf(item))) items.set(keyOf(item), item);
   }
   return {
     items: [...items.values()],
     total: pages.find((page) => page)?.total,
-    isComplete: read === lastOf(pages),
+    isComplete,
     pages: [...pages],
   };
 }
@@ -59,7 +67,12 @@ export async function readListing<T extends string | { id: number }, P extends L
   const stoppedAt = state?.status === 'error' ? state.errorUpdatedAt : Date.now();
   const canResume = stoppedAt - (state?.dataUpdatedAt ?? 0) < GITHUB_FRESH_MS;
   let pages = previous && !previous.isComplete && canResume ? [...previous.pages] : [];
-  let isShown = !previous?.isComplete;
+
+  const save = () => {
+    if (previous?.isComplete || signal.aborted) return;
+    const shown = client.getQueryData<Listing<P>>(queryKey)?.items as T[] | undefined;
+    client.setQueryData(queryKey, toListing<T, P>(pages, shown));
+  };
 
   for (let restarts = 0; ; restarts += 1) {
     const reading = new Set<number>();
@@ -86,7 +99,7 @@ export async function readListing<T extends string | { id: number }, P extends L
         } finally {
           reading.delete(number);
         }
-        if (isShown && !signal.aborted) client.setQueryData(queryKey, toListing<T, P>(pages));
+        save();
       }
     };
 
@@ -94,17 +107,15 @@ export async function readListing<T extends string | { id: number }, P extends L
     if (!pages[0]) {
       const first = await read(1, signal);
       pages[0] = first;
-      if (isShown && !signal.aborted) client.setQueryData(queryKey, toListing<T, P>(pages));
+      save();
     }
     await Promise.all(Array.from({ length: AT_ONCE }, readRest));
     if (failure) {
       // 실패할 때마다 남긴 때를 새로 적어, 여러 번 실패해도 이어 읽는다.
-      if (isShown && !signal.aborted) client.setQueryData(queryKey, toListing<T, P>(pages));
+      save();
       throw (failure as { error: unknown }).error;
     }
     if (!isChanged) return toListing<T, P>(pages);
-    // 보던 것을 줄이지 않게, 다시 읽는 동안에는 앞서 읽은 것을 그대로 보인다.
     pages = [];
-    isShown = false;
   }
 }

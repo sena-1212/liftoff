@@ -99,6 +99,32 @@ func (l Login) Installations(ctx context.Context, token string) ([]Installation,
 	return installations, nil
 }
 
+// HasInstallation은 사용자가 쓸 수 있는 설치인지 본다. 찾으면 남은 쪽은 읽지 않는다.
+func (l Login) HasInstallation(ctx context.Context, token string, id int64) (bool, error) {
+	// 첫 쪽에서 대부분 찾으므로 혼자 읽고, 나머지는 몇 쪽씩 함께 읽는다.
+	for number, last := 1, 1; number <= last; {
+		pages := make([]Page[Installation], min(last-number+1, pagesAtOnce))
+		group, ctx := errgroup.WithContext(ctx)
+		for i := range pages {
+			group.Go(func() (err error) {
+				pages[i], err = l.InstallationsPage(ctx, token, number+i)
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return false, err
+		}
+		for _, page := range pages {
+			if slices.ContainsFunc(page.Items, func(i Installation) bool { return i.ID == id }) {
+				return true, nil
+			}
+			last = max(last, page.Last)
+		}
+		number += len(pages)
+	}
+	return false, nil
+}
+
 // InstallationsPage는 Installations의 한 쪽이다.
 func (l Login) InstallationsPage(ctx context.Context, token string, number int) (Page[Installation], error) {
 	p, last, err := readPage[installationsPage](ctx, l, token, listInstallations, installationsPath, number)

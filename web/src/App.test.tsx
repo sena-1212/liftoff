@@ -1557,6 +1557,71 @@ describe('저장소 선택', () => {
       expect([count(at(1)), count(at(2)), count(at(3))]).toEqual([1, 1, 3]);
     });
 
+    test('개수가 바뀌어 다시 읽다가 실패해도 보던 것을 남기고, 다시 시도하면 이어 읽는다', async () => {
+      const release = hold(...Array.from({ length: 12 }, (_, i) => i + 4));
+      open('/apps/new');
+      await loaded('300');
+      server.override.clear();
+      server.repositories[1]?.repositories.unshift(repository(9001, 'haneul-dev/zz-new'));
+      server.fail(at(16), 503, 'github_unavailable');
+      release();
+      await button('다시 시도');
+      expect(listed()).toHaveLength(10);
+      const before = [count(at(1)), count(at(2)), count(at(16))];
+      server.override.clear();
+      await click('다시 시도');
+      await isDone();
+      expect([count(at(1)), count(at(2)), count(at(16))]).toEqual([before[0], before[1], 2]);
+      await search('zz-new');
+      await waitFor(() => expect(listed()).toEqual(['9001']));
+    });
+
+    test.each(['늦게 와도', '실패해도'])(
+      '개수가 바뀌어 다시 읽는 중에 고른 저장소의 쪽이 %s 적던 값이 남는다',
+      async (how) => {
+        const all: Repository[] = many();
+        server.repositories[1] = { repositories: all };
+        server.branches[`haneul-dev/${name(150)}`] = { branches: ['main'] };
+        const release = hold(...Array.from({ length: 12 }, (_, i) => i + 4));
+        open('/apps/new');
+        await loaded('300');
+        await search(name(150));
+        await pick(name(150));
+        const typed = () =>
+          screen.getByRole<HTMLInputElement>('textbox', { name: '앱 이름' }).value;
+        fireEvent.change(await screen.findByRole('textbox', { name: '앱 이름' }), {
+          target: { value: 'my-typed' },
+        });
+        server.override.clear();
+        all.push(repository(9001, 'haneul-dev/zz-new'));
+        let answer = () => {};
+        if (how === '실패해도') server.fail(at(2), 503, 'github_unavailable');
+        else {
+          server.override.set(
+            at(2),
+            (url) =>
+              new Promise((resolve) => {
+                answer = () => resolve(server.github(url.pathname, 2));
+              }),
+          );
+        }
+        release();
+        await waitFor(() => expect(count(at(2))).toBe(2));
+        if (how === '실패해도') {
+          await button('다시 시도');
+          expect(typed()).toBe('my-typed');
+          server.override.clear();
+          await click('다시 시도');
+        } else {
+          await waitFor(() => expect(count(at(16))).toBe(1));
+          expect(typed()).toBe('my-typed');
+          answer();
+        }
+        await isDone();
+        expect(typed()).toBe('my-typed');
+      },
+    );
+
     test('저장소가 100개면 한 번만 요청한다', async () => {
       server.repositories[1] = { repositories: many(100) };
       open('/apps/new');

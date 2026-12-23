@@ -537,11 +537,13 @@ function RepositoryPicker({
         </div>
       )}
       {total !== undefined && total > PAGE_SIZE && (
-        <Pager page={page} total={total} onChange={setPage} />
+        <div className={css.pages}>
+          <Pager page={page} total={total} onChange={setPage} />
+        </div>
       )}
       {all && !isComplete && (
         <p className={css.small}>
-          {`저장소 ${count.toLocaleString('ko-KR')}개 중 ${all.length.toLocaleString('ko-KR')}개를 불러왔습니다.`}
+          {`저장소 ${Math.max(count, all.length).toLocaleString('ko-KR')}개 중 ${all.length.toLocaleString('ko-KR')}개를 불러왔습니다.`}
         </p>
       )}
     </div>

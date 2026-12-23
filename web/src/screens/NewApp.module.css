@@ -47,6 +47,11 @@
   gap: 0;
 }
 
+.pages {
+  display: grid;
+  justify-items: center;
+}
+
 .row {
   display: flex;
   align-items: center;

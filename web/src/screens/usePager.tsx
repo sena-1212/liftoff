@@ -4,6 +4,7 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { PAGE_SIZE } from '../api';
+import css from './usePager.module.css';
 
 // 서버가 받는 가장 큰 페이지. 이보다 커도 마지막 페이지로 가게 한다.
 const MAX_PAGE = 2 ** 31 - 1;
@@ -77,7 +78,8 @@ export function Pager({ page, total, onChange }: PagerProps) {
   const isNarrow = useMediaQuery('(max-width: 479px)');
   return (
     <Pagination
-      size="sm"
+      className={css.pager}
+      size="md"
       variant="pages"
       siblingCount={isNarrow ? 0 : 1}
       page={page}
