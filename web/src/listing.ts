@@ -11,6 +11,8 @@ export interface ListPage<T> {
 export interface Listing<P extends ListPage<unknown>> {
   items: P['items'];
   total: number | undefined;
+  /** 이번에 읽은 개수. `items`에는 아직 다시 읽지 않은 보던 것도 있어 더 많을 수 있다. */
+  loaded: number;
   isComplete: boolean;
   /** 쪽 번호 순서. 아직 읽지 않은 쪽은 비어 있다. */
   pages: (P | undefined)[];
@@ -41,6 +43,7 @@ function toListing<T extends string | { id: number }, P extends ListPage<T>>(
     read += 1;
     for (const item of page.items) items.set(keyOf(item), item);
   }
+  const loaded = items.size;
   const isComplete = read === lastOf(pages);
   if (!isComplete) {
     for (const item of shown) if (!items.has(keyOf(item))) items.set(keyOf(item), item);
@@ -48,6 +51,7 @@ function toListing<T extends string | { id: number }, P extends ListPage<T>>(
   return {
     items: [...items.values()],
     total: pages.find((page) => page)?.total,
+    loaded,
     isComplete,
     pages: [...pages],
   };
