@@ -107,6 +107,7 @@ e2e·문서
   - 9: 두 빌더의 실패 표(`TestUserAPIReasons*`)에서 `github_unavailable`은 `build_charge=waived`, `access_lost`는 `charged`.
   - 19·21: 옛 에이전트 바이너리와 새 서버, 옛 서버 바이너리와 새 에이전트(DB는 `0026`까지 적용)로 `TestUserApp/custom=true`, `TestDeployDirectPushAndMerge`, `TestFailureKeepsCurrentVersion`이 모두 통과. 이전 커밋의 `store`·`queue`·`remote`·`api` DB 시험도 `0026`을 더한 스키마에서 `ok`.
   - 신원 증명으로 바꾼 뒤(위의 전체 e2e·`make web-check`·섞인 버전 확인은 바꾸기 전 결과다. 화면과 에이전트 코드는 그 뒤 바뀌지 않았다): `make test`와 같은 명령을 두 묶음으로 나눠 모든 패키지 `ok`, `make lint` `0 issues`, `make e2e RUN='TestUserApp'` `ok`.
+  - 리뷰 반영 뒤(`488c4de`): 바뀐 `internal/awsbuild`·`internal/api` 전체 `ok`, `make lint` `0 issues`, `scripts/check.sh` 통과. e2e는 에이전트가 빌드해 바뀐 CodeBuild 경로를 지나지 않으므로 다시 돌리지 않았다.
   - 실제 AWS STS: `prove_build`가 만든 증명을 서버 코드가 읽었고, CodeBuild가 아닌 신원과 다른 서버 호스트로 만든 증명은 거절했다. 실제 CodeBuild 안에서 증명을 만들어 서버까지 가는 전체 경로는 출시 뒤 운영 확인에서 본다.
 - GitHub 확인(2026-12-23)
   - GitHub가 공개한 권한 데이터(`github/docs`)에서 두 조회 모두 설치 토큰으로 부를 수 있고, 권한 조회에는 Metadata 읽기만 필요하다.
