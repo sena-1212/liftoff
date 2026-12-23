@@ -51,7 +51,7 @@
   - tracker가 있으면 ctx가 끝나도 빌드를 중지하지 않는다. 사용자가 취소한 빌드는 지금 있는 `cleanInterrupted`와 `CanceledBuilds`가 멈춘다. tracker가 없으면 지금처럼 중지한다.
   - CodeBuild: 시작과 기다리기를 나눠 `ResumeBuild`가 함께 쓴다. 이미지 태그는 빌드의 `LIFTOFF_IMAGE`에서 읽는다.
     - `STOPPED`는 build 단계의 결과가 있으면 그것을 쓰고, 없으면 취소 여부와 상관없이 `ErrBuildLost`다. 취소된 배포는 `RetryBuild`가 `ErrLost`로 거른다.
-    - `BuildsNotFound` 응답이 10분 이어지면 `ErrBuildLost`다. 조회 자체가 10분 실패하면 지금처럼 중지를 요청하고 Liftoff 쪽 문제로 실패시킨다(R-04).
+    - `BuildsNotFound` 응답이 10분 이어지면 `ErrBuildLost`다. 조회 자체가 10분 실패하면 Liftoff 쪽 문제로 실패시키고(R-04), 도는 빌드는 `cleanInterrupted`가 멈춘다.
     - 대기열 만료는 지금처럼 같은 시도로 다시 시작한다.
   - 에이전트(`remote.Executor`): 무효, `OutcomeUnknown`, `not started: `로 시작하는 실패, 이미지 없는 성공은 `ErrBuildLost`다.
   - 두 빌더 모두 코드 없이 `could not get the repository credential from the server`로 실패하면 `ErrBuildLost`다. 이 문구와 `not started: `는 상수로 두고 `build.sh`, `internal/agent/agent.go`와 같은지 시험한다.
@@ -87,6 +87,7 @@
 - 결과나 예약을 적다가 난 DB 오류는 빌드 실패로 확정하지 않는다 — 기다리면 풀리는 오류로 사용자의 배포를 실패시키지 않는다 — 틀렸을 때 비용: 임대가 만료될 때까지(15초) 늦게 이어받는다.
 - 이어받는 빌드에서 이미지 이름을 읽지 못하거나, CodeBuild를 끈 서버가 CodeBuild 빌드를 이어받으면 잃은 빌드로 본다 — 결과를 알 방법이 없다 — 틀렸을 때 비용: 빌드를 한 번 더 한다.
 - 에이전트의 침묵 한도를 연결 끊김 판정(5초)보다 짧게 설정하면 짧은 쪽으로 연결을 판정한다 — e2e에서 방금 끊긴 에이전트의 빌드를 잃은 것으로 보고 다시 빌드했다 — 틀렸을 때 비용: 이어받기가 폴링 한 번만큼 늦다.
+- 상태 조회가 10분 실패해도 기다리던 서버가 빌드를 직접 중지하지 않는다 — 오래 멈췄다 깨어난 서버가 다른 서버가 이어받은 빌드를 중지할 수 있다 — 틀렸을 때 비용: 실패로 끝난 배포의 빌드가 다음 뒷정리 때까지 더 돈다.
 
 ### 확인한 결과
 - 이전 버전(`0a4520e`)의 `internal/queue`와 `internal/api` 시험을 `0027`을 더한 DB에서 돌림: 모두 `ok`(기준 14의 "그대로 동작").

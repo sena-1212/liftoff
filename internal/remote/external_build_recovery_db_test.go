@@ -18,11 +18,12 @@ import (
 
 // externalBuild는 externalBuilder가 시작한 빌드 하나다. done이 닫히면 image와 err가 결과다.
 type externalBuild struct {
-	req   deploy.BuildRequest
-	done  chan struct{}
-	image string
-	err   error
-	waits int // 지금 결과를 기다리는 서버 수
+	req        deploy.BuildRequest
+	done       chan struct{}
+	image      string
+	err        error
+	waits      int           // 지금 결과를 기다리는 서버 수
+	unreadable chan struct{} // 닫히면 빌드는 도는데 상태를 조회할 수 없다
 }
 
 // externalBuilder는 서버와 따로 도는 시험용 빌더다. 빌드는 시험이 끝내거나 중지할 때까지 돈다.
@@ -51,7 +52,7 @@ func (b *externalBuilder) BuildTracked(ctx context.Context, req deploy.BuildRequ
 		<-gate // 보낸 시작 요청은 ctx가 끝나도 답을 받는다
 	}
 	b.mu.Lock()
-	build := &externalBuild{req: req, done: make(chan struct{})}
+	build := &externalBuild{req: req, done: make(chan struct{}), unreadable: make(chan struct{})}
 	b.builds = append(b.builds, build)
 	id := fmt.Sprintf("build-%d", len(b.builds))
 	if b.losing && req.DeploymentID == b.builds[0].req.DeploymentID {
@@ -72,6 +73,8 @@ func (b *externalBuilder) ResumeBuild(ctx context.Context, id string, _ deploy.B
 	select {
 	case <-ctx.Done():
 		return deploy.BuildResult{}, ctx.Err()
+	case <-build.unreadable:
+		return deploy.BuildResult{}, deploy.Failf("could not read the build status").WithCode(deploy.Liftoff)
 	case <-build.done:
 		return deploy.BuildResult{Image: build.image, Timing: buildTime()}, build.err
 	}
@@ -466,6 +469,21 @@ func TestRunnerStopsCanceledExternalBuild(t *testing.T) {
 		t.Fatalf("the canceled deployment is %s after %d builds, want canceled without a container", f.status(third), b.count())
 	}
 	f.wantServing(app, rollback)
+}
+
+// 빌드 상태를 끝내 조회하지 못하면 배포는 Liftoff 쪽 실패로 끝나고, 아직 도는 빌드는 뒷정리가 중지한다.
+func TestRunnerStopsUnreadableExternalBuild(t *testing.T) {
+	b := &externalBuilder{}
+	f := startTimedRunner(t, func(r *Runner) { r.Builder = b })
+	app, first, second := f.servedApp(b)
+	close(b.get("build-2").unreadable)
+	f.eventually("the deployment fails and its build stops", func() bool {
+		return f.status(second) == "failed" && slices.Equal(b.stops(), []string{"build-2"})
+	})
+	if d := f.deployment(second); d.ReasonCode != deploy.Liftoff || b.count() != 2 {
+		t.Fatalf("deployment = %+v after %d builds, want a failure on the Liftoff side without another build", d, b.count())
+	}
+	f.wantServing(app, first)
 }
 
 // 기준 11: 빌드를 계속 잃으면 5번까지 새로 하고, 그래도 잃으면 실패로 끝낸 뒤 다음 배포를 진행한다.

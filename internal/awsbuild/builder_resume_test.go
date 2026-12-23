@@ -166,8 +166,8 @@ func TestResumeUnknownBuild(t *testing.T) {
 		}, fakeImages{})
 		_, err := b.ResumeBuild(t.Context(), "build", testRequest, &recordTracker{})
 		requireFailure(t, err, "could not read CodeBuild status for 10 minutes")
-		if !slices.Equal(stops, []string{"build"}) {
-			t.Fatalf("stopped %v, want the unreadable build", stops)
+		if len(stops) != 0 {
+			t.Fatalf("stopped %v, want the build left to the server that holds the turn", stops)
 		}
 	})
 }

@@ -352,8 +352,8 @@ func (b *Builder) stop(ctx context.Context, id string) {
 	}
 }
 
-// wait는 빌드가 끝나기를 기다린다. keep이면 ctx가 끝나도 빌드를 중지하지 않는다.
-// 조회가 pollDeadline 동안 실패하면 중지를 요청하고, 그동안 빌드가 없다고 답하면 ErrBuildLost다.
+// wait는 빌드가 끝나기를 기다린다. pollDeadline 동안 조회가 실패하면 그 오류를, 빌드가 없다고 답하면 ErrBuildLost를 돌려준다.
+// keep이면 다른 서버가 이어받았을 수 있으므로 어떤 경우에도 빌드를 중지하지 않는다.
 func (b *Builder) wait(ctx context.Context, id string, keep bool) (cb.Build, error) {
 	interrupted := func(err error) (cb.Build, error) {
 		if !keep {
@@ -394,8 +394,7 @@ func (b *Builder) wait(ctx context.Context, id string, keep bool) (cb.Build, err
 			}
 			b.log.Warn("could not poll CodeBuild", "build_id", id, "error", err)
 			if !time.Now().Before(deadline) {
-				b.stop(ctx, id)
-				return cb.Build{}, err
+				return interrupted(err)
 			}
 		}
 	}
