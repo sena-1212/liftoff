@@ -17,7 +17,8 @@ const (
 	BranchMissing         ReasonCode = "branch_missing"
 	OwnerNotApproved      ReasonCode = "owner_not_approved"
 	AccessLost            ReasonCode = "access_lost"
-	RepoPrivate           ReasonCode = "repo_private"
+	OwnerAccessLost       ReasonCode = "owner_access_lost"
+	RepoPrivate           ReasonCode = "repo_private" // 비공개 저장소를 지원하기 전의 기록에만 있다.
 	GitHubUnavailable     ReasonCode = "github_unavailable"
 	BuildMinutesExhausted ReasonCode = "build_minutes_exhausted"
 	TakenDown             ReasonCode = "taken_down"
@@ -45,6 +46,11 @@ func (r Result) FailureCode() ReasonCode {
 		return Liftoff
 	}
 	return r.Code
+}
+
+// WaivesBuild는 이 사유로 실패한 빌드를 주인의 한 달 빌드 시간에 세지 않는지다. Liftoff나 GitHub 쪽 문제다.
+func (c ReasonCode) WaivesBuild() bool {
+	return c == "" || c == Liftoff || c == GitHubUnavailable
 }
 
 func (f *Failure) WithCode(code ReasonCode) *Failure {

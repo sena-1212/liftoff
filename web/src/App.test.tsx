@@ -1104,6 +1104,7 @@ describe('저장소 선택', () => {
     server.branches = {
       'haneul-dev/blog': { branches: ['main'], truncated: false },
       'haneul-dev/my-app': { branches: ['develop', 'feat/login', 'main'], truncated: false },
+      'haneul-dev/secret': { branches: ['develop', 'main'], truncated: false },
     };
   });
 
@@ -1293,7 +1294,6 @@ describe('저장소 선택', () => {
     await repo('blog');
     expect(screen.getAllByRole('radio')).toHaveLength(3);
     await repo(/^secret\s*비공개$/);
-    expect(screen.queryByRole('button', { name: /^브랜치/ })).toBeNull();
     expect((await link('GitHub에서 권한 설정')).getAttribute('href')).toBe(INSTALL_URL);
   });
 
@@ -1455,12 +1455,16 @@ describe('저장소 선택', () => {
       ]);
     });
 
-    test('비공개 저장소를 고르면 만들기 대신 배포할 수 없다고 알린다', async () => {
+    test('비공개 저장소도 공개 저장소처럼 브랜치를 고르고 앱을 만든다', async () => {
       open('/apps/new');
       await pick(/^secret/);
-      await screen.findByText('비공개 저장소는 배포할 수 없습니다');
-      expect(screen.queryByRole('button', { name: '배포하기' })).toBeNull();
-      expect(server.requests.some((each) => each.includes('secret'))).toBe(false);
+      fireEvent.click(await branch());
+      fireEvent.click(await screen.findByRole('option', { name: 'develop' }));
+      await waitFor(async () => expect((await branch()).textContent).toContain('develop'));
+      await create();
+      await heading('앱');
+      expect(server.posted).toHaveLength(1);
+      expect(server.posted[0]).toMatchObject({ branch: 'develop', name: 'secret' });
     });
 
     test.each([
@@ -1581,12 +1585,6 @@ describe('저장소 선택', () => {
         'dockerfile_missing',
         '저장소 루트에 Dockerfile이 없습니다',
         'main 브랜치에 Dockerfile을 추가한 뒤',
-      ],
-      [
-        400,
-        'private_repository',
-        '비공개 저장소는 배포할 수 없습니다',
-        '공개 저장소를 선택해 주세요.',
       ],
       [404, 'branch_not_found', '브랜치를 찾을 수 없습니다', '다른 브랜치를 선택해 주세요.'],
       [503, 'github_unavailable', 'GitHub에 연결할 수 없습니다', '잠시 후 다시 시도해 주세요.'],
@@ -2053,17 +2051,6 @@ describe('앱 목록', () => {
     expect((await card('my-app')).queryByRole('link', { name: '다시 연결' })).toBeNull();
   });
 
-  test('비공개로 바뀐 앱은 배포할 수 없다고 알리고 다시 연결 링크는 두지 않는다', async () => {
-    server.apps[1] = {
-      ...app('blog', 'haneul-dev/blog'),
-      access: { lost: true, reason: 'private_repository' },
-    };
-    open();
-    const lost = await card('blog');
-    expect(lost.getByText('비공개 저장소는 배포할 수 없습니다')).toBeTruthy();
-    expect(lost.queryByRole('link', { name: '다시 연결' })).toBeNull();
-  });
-
   test.each([
     ['승인이 취소된 주인', 'revoked', {}],
     ['일시 중지하는 중', 'approved', { state: 'taking_down' }],
@@ -2089,18 +2076,6 @@ describe('앱 목록', () => {
       expect(lost.queryByRole('link', { name: '다시 연결' })).toBeNull();
     },
   );
-
-  test('승인이 취소된 주인의 비공개 저장소 앱에는 공개로 바꾸면 배포한다는 안내를 두지 않는다', async () => {
-    server.me = me('revoked');
-    server.apps[1] = {
-      ...app('blog', 'haneul-dev/blog'),
-      access: { lost: true, reason: 'private_repository' },
-    };
-    open();
-    const lost = await card('blog');
-    expect(lost.getByText('비공개 저장소는 배포할 수 없습니다')).toBeTruthy();
-    expect(lost.queryByText(/다음 push부터 배포/)).toBeNull();
-  });
 
   describe('진행 중인 배포를 지켜볼 때', () => {
     const deploying = () =>
@@ -3191,7 +3166,20 @@ describe('배포 결과의 이유', () => {
       [/관리자에게 문의/],
     ],
     ['failed', 'access_lost', undefined, '저장소에 접근할 수 없습니다', [/접근할 수 있는지 확인/]],
-    ['failed', 'repo_private', undefined, '비공개 저장소는 배포할 수 없습니다', [/공개로 바꾼 뒤/]],
+    [
+      'failed',
+      'owner_access_lost',
+      undefined,
+      '저장소 권한이 없어 배포하지 않았습니다',
+      [/앱을 만든 GitHub 계정에 이 저장소를 읽을 권한이 없습니다/],
+    ],
+    [
+      'failed',
+      'repo_private',
+      undefined,
+      '당시에는 비공개 저장소를 지원하지 않아 배포하지 못했습니다',
+      [/지금은 비공개 저장소도 배포할 수 있습니다/],
+    ],
     [
       'failed',
       'github_unavailable',

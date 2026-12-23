@@ -69,7 +69,15 @@ type BuildRequest struct {
 	CommitSHA    string // 비어 있으면 빌드가 등록 브랜치의 HEAD를 정한다.
 	// Log는 빌드 출력을 단계별로 받는다. nil이면 버린다. 에이전트에게 보내는 명령에는 넣지 않는다.
 	Log BuildLog `json:"-"`
+	// NeedsSourceCredential은 사용자 앱이라 저장소 자격 증명으로 소스를 받아야 한다는 표시다. 이 값을 모르는 옛 에이전트는
+	// 인증 없이 받는다. 명령은 DB에 남으므로 자격 증명 자체는 요청에 넣지 않는다.
+	NeedsSourceCredential bool `json:",omitempty"`
+	// SourceCredential은 소스를 받기 직전에 자격 증명(SourceUser의 암호)을 새로 받는다. 빈 값이면 인증 없이 받는다.
+	SourceCredential func(context.Context) (string, error) `json:"-"`
 }
+
+// SourceUser는 저장소 자격 증명을 쓸 때 git에 주는 사용자 이름이다.
+const SourceUser = "x-access-token"
 
 // BuildTiming은 서비스 대기를 뺀 실제 실행 구간이다. 종료 시각으로 사용 월을 정한다.
 type BuildTiming struct {
@@ -121,6 +129,15 @@ type BuildTracker interface {
 type BuildLogTracker interface {
 	BuildTracker
 	LogToken(context.Context) (string, error)
+}
+
+// ErrBuildIdentity는 증명에 서명한 것이 지금 도는 빌드가 아닐 때 돌려준다.
+var ErrBuildIdentity = errors.New("not a running build")
+
+// BuildVerifier는 빌드가 자기 신원을 증명할 수 있는 외부 빌더다. VerifyBuild는 빌드가 서버에 보낸 증명을 확인하고 그 빌드의
+// ID(BuildTracker.Record에 넘긴 값)를 돌려준다. 확인하지 못했으면 ErrBuildIdentity가 아닌 오류다.
+type BuildVerifier interface {
+	VerifyBuild(ctx context.Context, proof string) (string, error)
 }
 
 // ContainerSpec은 띄울 컨테이너다.

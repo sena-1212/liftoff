@@ -281,6 +281,27 @@ func TestAWSBuilderConfiguration(t *testing.T) {
 	}
 }
 
+// 7단위 기준 20: 공개 주소 없이 CodeBuild를 쓰면 비공개 저장소를 받지 못한다고 시작할 때 알린다.
+func TestAWSBuilderWarnsWithoutPublicURL(t *testing.T) {
+	t.Setenv("LIFTOFF_BUILDER", "aws")
+	t.Setenv("AWS_REGION", "ap-southeast-2")
+	t.Setenv("LIFTOFF_AWS_BUILD_PROJECT", "liftoff")
+	t.Setenv("LIFTOFF_AWS_APP_REGISTRY", "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/liftoff-apps")
+	dir := t.TempDir()
+	t.Setenv("AWS_CONFIG_FILE", dir+"/aws-config")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", dir+"/aws-credentials")
+	for publicURL, want := range map[string]bool{"": true, "https://liftoff.example.com": false} {
+		t.Setenv("LIFTOFF_PUBLIC_URL", publicURL)
+		var out strings.Builder
+		if _, err := awsBuilder(t.Context(), slog.New(slog.NewTextHandler(&out, nil))); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(out.String(), "cannot fetch private repositories"); got != want {
+			t.Errorf("LIFTOFF_PUBLIC_URL %q: warned = %t, want %t\n%s", publicURL, got, want, out.String())
+		}
+	}
+}
+
 // 포트 0이면 OS가 고른 포트로 받고, 주소 파일에 실제로 받는 주소를 쓴다. 파일을 지정하지 않으면 아무것도 쓰지 않는다.
 func TestListenWritesActualAddress(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "addr")

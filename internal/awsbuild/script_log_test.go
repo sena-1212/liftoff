@@ -83,6 +83,7 @@ type logChunk struct {
 
 const (
 	scriptLogToken = "test-log-token-0123456789abcdef"
+	scriptProof    = "k8s-aws-v1.build-identity-0123456789"
 	scriptHubValue = "fake+hub/value="
 	scriptRegistry = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com"
 )
@@ -290,6 +291,10 @@ type scriptConfig struct {
 	// build는 docker build가 실행할 bash 명령이다. $dir은 시험 폴더다.
 	build string
 	env   []string
+	// stubs는 PATH 앞에 더 두는 bash 명령의 내용이다. DIR은 시험 폴더로 바뀐다.
+	stubs map[string]string
+	// iptables는 소스 시험이 방화벽 명령 대신 실행할 bash 명령이다.
+	iptables string
 	// image는 가짜 레지스트리의 처리기 이미지에 든 바이너리다. nil이면 실제 처리기, 빈 값이 아닌 함수가 nil을 돌려주면
 	// 이미지가 없다.
 	image func(binary []byte) []byte
@@ -348,6 +353,10 @@ ssm)
     fi
     printf '%s\n' "${SCRIPT_TEST_HUB_VALUE:-`+scriptHubValue+`}" ;;
 ecr) echo ecr-value ;;
+eks)
+    printf '%s\n' "$*" >> "`+dir+`/proofs"
+    [[ -z "${SCRIPT_TEST_NO_PROOF:-}" ]] || exit 1
+    echo `+scriptProof+` ;;
 esac
 `, 0o700)
 	writeScriptFile(t, bin, "docker", `#!/usr/bin/env bash
@@ -364,6 +373,9 @@ build)
 ;;
 esac
 `, 0o700)
+	for name, body := range cfg.stubs {
+		writeScriptFile(t, bin, name, "#!/usr/bin/env bash\n"+strings.ReplaceAll(body, "DIR", dir)+"\n", 0o700)
+	}
 	envs := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "TMPDIR=" + dir, "LIFTOFF_REPO_URL=file://" + repo,
 		"LIFTOFF_BRANCH=main", "LIFTOFF_DOCKERHUB_USERNAME=tester", "LIFTOFF_BUILD_SECONDS=120s", "LIFTOFF_BUILD_DURATION=2m0s",
 		"AWS_REGION=ap-northeast-2"}

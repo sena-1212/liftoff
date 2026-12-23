@@ -77,7 +77,7 @@ function Source({ me }: { me: Me }) {
   const repository = repositories.data?.repositories.find(({ id }) => id === repositoryId);
   const branches = useQuery({
     ...branchesQuery(repository?.full_name ?? ''),
-    enabled: repository !== undefined && !repository.private,
+    enabled: repository !== undefined,
   });
 
   const installationsError = useFailure(installations, 'installations');
@@ -134,18 +134,8 @@ function Source({ me }: { me: Me }) {
                   isDisabled={isCreating}
                 />
                 <Help url={installations.data.install_url} />
-                {repository?.private ? (
-                  <div role="status">
-                    <Banner
-                      status="info"
-                      title="비공개 저장소는 배포할 수 없습니다"
-                      description="공개 저장소를 선택해 주세요."
-                    />
-                  </div>
-                ) : (
-                  repository && (
-                    <CreateForm key={repository.id} repository={repository} query={branches} />
-                  )
+                {repository && (
+                  <CreateForm key={repository.id} repository={repository} query={branches} />
                 )}
               </>
             ) : installations.data ? (
@@ -467,11 +457,6 @@ function explainCreate(
 ): { title: string; description?: ReactNode } {
   const later = '잠시 후 다시 시도해 주세요.';
   switch (error instanceof ApiError && error.code) {
-    case 'private_repository':
-      return {
-        title: '비공개 저장소는 배포할 수 없습니다',
-        description: '공개 저장소를 선택해 주세요.',
-      };
     case 'dockerfile_missing':
       return {
         title: '저장소 루트에 Dockerfile이 없습니다',

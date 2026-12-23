@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"testing"
 )
@@ -69,16 +70,16 @@ func newUserAppsFixture(t *testing.T, limit int) *userAppsFixture {
 		case "/repos/o/r":
 			fmt.Fprint(w, `{"id":7,"full_name":"o/r"}`)
 		case "/repos/o/private":
-			fmt.Fprint(w, `{"id":7,"full_name":"o/private","private":true}`)
-		case "/repos/o/r/branches/main", "/repos/o/r/branches/empty":
-			fmt.Fprintf(w, `{"commit":{"sha":%q}}`, strings.TrimPrefix(r.URL.Path, "/repos/o/r/branches/"))
-		case "/repos/o/r/contents/Dockerfile":
+			fmt.Fprint(w, `{"id":8,"full_name":"o/private","private":true}`)
+		case "/repos/o/r/branches/main", "/repos/o/r/branches/empty", "/repos/o/private/branches/main":
+			fmt.Fprintf(w, `{"commit":{"sha":%q}}`, path.Base(r.URL.Path))
+		case "/repos/o/r/contents/Dockerfile", "/repos/o/private/contents/Dockerfile":
 			if r.URL.Query().Get("ref") == "empty" {
 				http.NotFound(w, r)
 				return
 			}
 			fmt.Fprint(w, `{"type":"file"}`)
-		case "/repos/o/r/installation":
+		case "/repos/o/r/installation", "/repos/o/private/installation":
 			fmt.Fprint(w, `{"id":3}`)
 		case "/repos/o/error":
 			http.Error(w, "SECRET", 500)
@@ -122,7 +123,7 @@ func TestCreateUserAppRejections(t *testing.T) {
 		status         int
 	}{
 		{"blog", "-a", "invalid_name", 400}, {"blog", "A", "invalid_name", 400}, {"}", `,"port":0}`, "invalid_port", 400}, {"}", `,"port":65536}`, "invalid_port", 400}, {"}", `,"health_path":"//other"}`, "invalid_health_path", 400},
-		{`"r"`, `"private"`, "private_repository", 400}, {"main", "empty", "dockerfile_missing", 400}, {"main", "other", "branch_not_found", 404}, {`"r"`, `"unknown"`, "repository_not_found", 404}, {`"r"`, `"error"`, "github_unavailable", 503}, {`"r"`, `"limited"`, "github_rate_limited", 429},
+		{"main", "empty", "dockerfile_missing", 400}, {"main", "other", "branch_not_found", 404}, {`"r"`, `"unknown"`, "repository_not_found", 404}, {`"r"`, `"error"`, "github_unavailable", 503}, {`"r"`, `"limited"`, "github_rate_limited", 429},
 	} {
 		body := strings.Replace(userAppBody, tc.from, tc.to, 1)
 		got := postAppResult(t, f.user, f.a, body)
@@ -134,6 +135,28 @@ func TestCreateUserAppRejections(t *testing.T) {
 		if got := who.send(f.a, "GET", "/api/apps", nil); got.status != 200 || got.body["count"] != float64(0) {
 			t.Errorf("apps after the rejections = %d %s, want none", got.status, got.raw)
 		}
+	}
+}
+
+// 7단위 기준 1·4·6: 비공개 저장소도 공개 저장소처럼 앱을 만든다. 이 단위 전에 비공개라서 막힌 앱도 접근이 끊긴 것으로 보이지
+// 않고, 읽을 수 없는 비공개 저장소는 없는 저장소와 같은 응답이다.
+func TestCreateUserAppFromPrivateRepository(t *testing.T) {
+	f := newUserAppsFixture(t, 1)
+	body := strings.Replace(userAppBody, `"r"`, `"private"`, 1)
+	hidden := postAppResult(t, f.other, f.a, body)
+	missing := postAppResult(t, f.other, f.a, strings.Replace(userAppBody, `"r"`, `"unknown"`, 1))
+	if hidden.status != 404 || hidden.raw != missing.raw {
+		t.Errorf("a private repository of others = %d %s, a missing one = %d %s; want the same 404", hidden.status, hidden.raw, missing.status, missing.raw)
+	}
+	got := postAppResult(t, f.user, f.a, body)
+	if got.status != 201 || field(got.body, "repository", "full_name") != "o/private" || field(got.body, "last_deployment", "status") != "queued" {
+		t.Fatalf("app of a private repository = %d %s", got.status, got.raw)
+	}
+	if _, err := f.a.store.Pool().Exec(t.Context(), `UPDATE apps SET access_lost_reason = 'private_repository'`); err != nil {
+		t.Fatal(err)
+	}
+	if list := f.user.send(f.b, "GET", "/api/apps", nil); field(list.body, "apps", "0", "access", "lost") != false || strings.Contains(list.raw, "private_repository") {
+		t.Errorf("app blocked before private repositories were supported = %s", list.raw)
 	}
 }
 

@@ -316,10 +316,20 @@ func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result 
 		// 서버는 허락한 명령을 시작한 것으로 보므로, 결과를 보내 유실 판정까지 기다리지 않게 한다.
 		return nil, false, deploy.Failf("not started: agent is stopping")
 	}
+	var shipper *buildLogShipper
 	if server, ok := a.Server.(LogServer); ok {
-		shipper := a.shipBuildLog(server, cmd.ID)
+		shipper = a.shipBuildLog(server, cmd.ID)
 		req.Log = shipper
 		defer shipper.Close()
+	}
+	if server, ok := a.Server.(SourceServer); ok && req.NeedsSourceCredential {
+		req.SourceCredential = func(ctx context.Context) (string, error) {
+			credential, err := a.sourceCredential(ctx, server, cmd.ID)
+			if shipper != nil && credential != "" {
+				shipper.addCredential(credential)
+			}
+			return credential, err
+		}
 	}
 	started := time.Now()
 	built, err := a.Builder.Build(ctx, req)
@@ -333,7 +343,7 @@ func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result 
 			built.CommitSHA = ""
 		}
 		// 서버가 취소한 빌드(롤백·일시 중지·삭제)는 돈 만큼 세고, 에이전트가 멈춰서 끝난 빌드는 Liftoff 쪽이라 세지 않는다.
-		built.Timing.Waived = (built.Code == "" || built.Code == deploy.Liftoff) && !errors.Is(context.Cause(ctx), errCommandCanceled)
+		built.Timing.Waived = built.Code.WaivesBuild() && !errors.Is(context.Cause(ctx), errCommandCanceled)
 	}
 	return built, false, err
 }

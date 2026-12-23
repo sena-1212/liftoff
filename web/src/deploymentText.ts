@@ -268,9 +268,14 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
     title: '저장소에 접근할 수 없습니다',
     body: 'GitHub에서 Liftoff가 이 저장소에 접근할 수 있는지 확인해 주세요.',
   }),
+  owner_access_lost: () => ({
+    title: '저장소 권한이 없어 배포하지 않았습니다',
+    body: '앱을 만든 GitHub 계정에 이 저장소를 읽을 권한이 없습니다. 권한을 되찾으면 다음 push부터 배포합니다.',
+  }),
+  // 비공개 저장소를 지원하기 전의 배포 기록에만 있다.
   repo_private: () => ({
-    title: '비공개 저장소는 배포할 수 없습니다',
-    body: '저장소를 공개로 바꾼 뒤 다시 push해 주세요.',
+    title: '당시에는 비공개 저장소를 지원하지 않아 배포하지 못했습니다',
+    body: '지금은 비공개 저장소도 배포할 수 있습니다.',
   }),
   github_unavailable: ({ context }) => ({
     title: 'GitHub를 확인하지 못했습니다',

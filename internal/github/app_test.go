@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -150,5 +151,39 @@ func TestRepositoryByID(t *testing.T) {
 				t.Fatalf("RepositoryByID = %+v, %q, %v; want %+v with the installation token", repo, token, err, want)
 			}
 		})
+	}
+}
+
+// 7단위 기준 14: 소스 토큰은 저장소 하나와 내용 읽기로 제한해 요청한다. 설치에서 빠진 저장소(422)는 찾을 수 없음으로 돌려준다.
+func TestSourceToken(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for status, want := range map[int]error{201: nil, 422: ErrNotFound, 404: ErrInstallationNotFound, 500: nil} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			wantBody := map[string]any{"repository_ids": []any{42.0}, "permissions": map[string]any{"contents": "read", "metadata": "read"}}
+			if r.Method+" "+r.URL.Path != "POST /app/installations/7/access_tokens" || r.Header.Get("Content-Type") != "application/json" || !reflect.DeepEqual(body, wantBody) {
+				t.Errorf("%s %s %v, want a token limited to repository 42", r.Method, r.URL.Path, body)
+			}
+			w.WriteHeader(status)
+			fmt.Fprint(w, `{"token":"source-token"}`)
+		}))
+		app := App{Login: Login{ClientID: "sample", APIURL: srv.URL}, PrivateKey: key}
+		token, err := app.SourceToken(t.Context(), 7, 42)
+		srv.Close()
+		if status == 201 {
+			if token != "source-token" || err != nil {
+				t.Errorf("SourceToken = %q, %v", token, err)
+			}
+			continue
+		}
+		if token != "" || err == nil || (want != nil && !errors.Is(err, want)) || (want == nil && errors.Is(err, ErrNotFound)) || strings.Contains(err.Error(), "source-token") {
+			t.Errorf("status %d: SourceToken = %q, %v; want %v", status, token, err, want)
+		}
 	}
 }

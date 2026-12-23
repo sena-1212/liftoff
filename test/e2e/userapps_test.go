@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,18 +29,27 @@ import (
 )
 
 func TestUserApp(t *testing.T) {
-	for _, custom := range []bool{false, true} {
-		t.Run(fmt.Sprintf("custom=%t", custom), func(t *testing.T) { testUserApp(t, custom, false) })
+	for name, c := range map[string]userAppCase{"custom=false": {}, "custom=true": {custom: true}, "private": {private: true}} {
+		t.Run(name, func(t *testing.T) { testUserApp(t, c) })
 	}
 }
 
-func testUserApp(t *testing.T, custom, statusScenario bool) {
+// userAppCase는 사용자 앱 시험의 경우다. status는 앱 상태·로그 화면의 시나리오, private은 비공개 저장소다.
+type userAppCase struct{ custom, status, private bool }
+
+func testUserApp(t *testing.T, c userAppCase) {
+	custom, statusScenario := c.custom, c.status
 	repo := newRepo(t)
 	first := repo.commitApp(sampleConfig{Redirect: !custom})
-	// 에이전트가 시험 저장소에서만 소스를 받게 한다.
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "url."+repo.dir+".insteadOf")
-	t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/o/r")
+	source := newSourceHost(t, repo)
+	if c.private {
+		first = source.makePrivate(repo)
+	} else {
+		// 에이전트가 시험 저장소에서만 소스를 받게 한다.
+		t.Setenv("GIT_CONFIG_COUNT", "1")
+		t.Setenv("GIT_CONFIG_KEY_0", "url."+repo.dir+".insteadOf")
+		t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/o/r")
+	}
 	var head atomic.Value
 	head.Store(first)
 	var lost atomic.Bool
@@ -47,7 +58,15 @@ func testUserApp(t *testing.T, custom, statusScenario bool) {
 		case "/user/installations":
 			fmt.Fprint(w, `{"installations":[{"id":3}]}`)
 		case "/repos/o/r", "/repositories/2":
-			fmt.Fprint(w, `{"id":2,"full_name":"o/r"}`)
+			fmt.Fprintf(w, `{"id":2,"full_name":"o/r","private":%t}`, source.private.Load())
+		case "/user/2":
+			fmt.Fprint(w, `{"id":2,"login":"owner"}`)
+		case "/repos/o/r/collaborators/owner/permission":
+			permission := "read"
+			if source.ownerLost.Load() {
+				permission = "none"
+			}
+			fmt.Fprintf(w, `{"permission":%q,"user":{"id":2,"login":"owner"}}`, permission)
 		case "/repos/o/r/installation":
 			if lost.Load() {
 				http.NotFound(w, r)
@@ -55,6 +74,16 @@ func testUserApp(t *testing.T, custom, statusScenario bool) {
 			}
 			fmt.Fprint(w, `{"id":3}`)
 		case "/app/installations/3/access_tokens":
+			// 저장소 하나와 읽기로 제한한 요청이 빌더에게 줄 자격 증명이다.
+			var body struct {
+				Repositories []int64           `json:"repository_ids"`
+				Permissions  map[string]string `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err == nil && slices.Equal(body.Repositories, []int64{2}) &&
+				maps.Equal(body.Permissions, map[string]string{"contents": "read", "metadata": "read"}) {
+				fmt.Fprintf(w, `{"token":%q}`, source.credential)
+				return
+			}
 			fmt.Fprint(w, `{"token":"test-installation-token"}`)
 		case "/repos/o/r/branches/main":
 			sha := head.Load().(string)
@@ -211,7 +240,7 @@ func testUserApp(t *testing.T, custom, statusScenario bool) {
 	}
 	// blocked는 빌드 전 확인에서 막혀 실패한 기록이 빌드 없이 사유를 남겼는지 보고 그 사유를 돌려준다.
 	// 막힌 동안에도 serving이 계속 응답한다.
-	blocked := func(id int64, wantLost bool, serving string) string {
+	blocked := func(id int64, wantLost bool, wantReason, serving string) {
 		t.Helper()
 		rec := wait(id, "failed", serving)
 		if rec.Failure == nil || rec.Failure.Reason == "" {
@@ -221,14 +250,9 @@ func testUserApp(t *testing.T, custom, statusScenario bool) {
 			t.Fatalf("blocked deployment %d sent %d build commands, want none", id, n)
 		}
 		lost, lastReason := userApp()
-		wantReason := "owner_not_approved"
-		if wantLost {
-			wantReason = "access_lost"
-		}
 		if lost != wantLost || lastReason != wantReason {
 			t.Fatalf("owner sees access lost %t, last failure %q; want %t, %q", lost, lastReason, wantLost, wantReason)
 		}
-		return lastReason
 	}
 	if custom {
 		bad := repo.commitApp(sampleConfig{HealthFail: true})
@@ -238,6 +262,14 @@ func testUserApp(t *testing.T, custom, statusScenario bool) {
 	}
 	latest := repo.commit("latest")
 	head.Store(latest)
+	if c.private {
+		// 공개로 바뀌어도 그대로 배포되고, 다시 비공개로 바뀐 뒤에도 배포된다.
+		source.setPrivate(false)
+		wait(push(latest), "succeeded", latest)
+		source.setPrivate(true)
+		latest = repo.commit("private again")
+		head.Store(latest)
+	}
 	wait(push(latest), "succeeded", latest)
 	wait(push(first), "skipped", latest)
 	next := repo.commit("blocked")
@@ -246,16 +278,20 @@ func testUserApp(t *testing.T, custom, statusScenario bool) {
 	if _, err = st.RevokeUser(ctx, user.ID, user.ID); err != nil {
 		t.Fatal(err)
 	}
-	revokedReason := blocked(push(next), false, latest)
+	blocked(push(next), false, "owner_not_approved", latest)
 	if _, err = st.ApproveUser(ctx, user.ID, user.ID); err != nil {
 		t.Fatal(err)
+	}
+	if c.private {
+		// 주인이 저장소를 읽을 수 없으면 빌드하지 않는다. 앱의 저장소 접근은 그대로다.
+		source.ownerLost.Store(true)
+		blocked(push(next), false, "owner_access_lost", latest)
+		source.ownerLost.Store(false)
 	}
 	// 다시 승인돼도 GitHub App의 접근이 끊겼으면 빌드하지 않고, 다른 사유로 실패하며 접근 끊김이 보인다.
 	lost.Store(true)
 	failedID := push(next)
-	if lostReason := blocked(failedID, true, latest); lostReason == revokedReason {
-		t.Fatalf("access lost and revoked approval share the reason %q", lostReason)
-	}
+	blocked(failedID, true, "access_lost", latest)
 	lost.Store(false)
 	// 브랜치가 앞서가도 실패한 배포의 커밋으로 다시 배포한다.
 	newer := repo.commit("newer")
@@ -303,6 +339,9 @@ func testUserApp(t *testing.T, custom, statusScenario bool) {
 		t.Fatal(status, history)
 	}
 	reasons := fmt.Sprint(history)
+	if c.private {
+		source.wantNoCredential(s, app, logs.String()+string(raw)+reasons)
+	}
 	apiHost.Close()
 	for _, secret := range []string{testKeyBase64(), "PRIVATE KEY", "test-installation-token", "test-user-token", string(server.AppWebhookSecret)} {
 		if strings.Contains(logs.String()+string(raw)+reasons, secret) {

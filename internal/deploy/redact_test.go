@@ -3,6 +3,7 @@ package deploy_test
 import (
 	"encoding/base64"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -95,5 +96,41 @@ func TestRedactAuthorization(t *testing.T) {
 		if got := deploy.Redact(in); got != in {
 			t.Errorf("%q: got %q", in, got)
 		}
+	}
+}
+
+// 7단위 기준 18: 점과 -가 든 약 520자의 새 GitHub 설치 토큰도 끝까지 가린다. 한 번에 받지 않거나 줄이 나뉘어도 같다.
+func TestRedactLongInstallationToken(t *testing.T) {
+	part := strings.Repeat("aB3-_x9Z", 30)
+	for _, token := range []string{"ghs_" + "123456_" + part + "." + part + "." + strings.Repeat("Qw-", 12), "ghs_" + "123456_" + part + "." + part + ".end-_"} {
+		if got := deploy.Redact("fatal: '" + token + "' rejected"); got != "fatal: '[redacted]' rejected" {
+			t.Errorf("Redact = %q", got)
+		}
+		for cut := 1; cut < len(token); cut += 97 {
+			lines, summary := streamLines(deploy.Secrets{}, strings.Repeat("a ", deploy.MaxLogLine/2-cut/2)+token[:cut], token[cut:]+" "+strings.Repeat("b ", 10)+"\n")
+			for _, text := range append(lines, summary) {
+				if strings.Contains(text, part[:16]) || strings.Contains(text, "Qw-Qw") || strings.Contains(text, "end-_") {
+					t.Fatalf("cut at %d leaves a part of the token: %.300q", cut, text)
+				}
+			}
+		}
+	}
+}
+
+// 스트림을 만든 뒤에 받은 값도 그 뒤의 출력에서 가리고, 처음에 받은 Secrets는 바꾸지 않는다.
+func TestLogStreamAddSecrets(t *testing.T) {
+	var shared, more deploy.Secrets
+	shared.Add("shared-secret")
+	more.AddBasic(deploy.SourceUser, "late-secret")
+	var lines []string
+	s := deploy.NewLogStream(shared, func(line string) { lines = append(lines, line) })
+	s.AddSecrets(more)
+	basic := base64.StdEncoding.EncodeToString([]byte(deploy.SourceUser + ":late-secret"))
+	s.Write([]byte("shared-secret late-secret " + basic + "\n"))
+	if len(lines) != 1 || lines[0] != "[redacted] [redacted] [redacted]" {
+		t.Errorf("lines = %q", lines)
+	}
+	if got := shared.Redact("late-secret"); got != "late-secret" {
+		t.Errorf("the shared secrets were changed: %q", got)
 	}
 }

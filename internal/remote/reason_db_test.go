@@ -76,6 +76,16 @@ var reasonCases = []reasonCase{
 			return deploy.Failf("branch %q not found on remote", "main").WithCode(deploy.BranchMissing)
 		},
 		codebuild: scriptFailure("fetch repository failed: fatal: Remote branch main not found", deploy.BranchMissing)},
+	{name: "repository access lost while fetching", status: store.StatusFailed, code: deploy.AccessLost,
+		localBuild: func(deploy.BuildRequest) *deploy.Failure {
+			return deploy.Failf("repository access lost").WithCode(deploy.AccessLost)
+		},
+		codebuild: scriptFailure("repository access lost", deploy.AccessLost)},
+	{name: "GitHub unavailable while fetching", status: store.StatusFailed, code: deploy.GitHubUnavailable,
+		localBuild: func(deploy.BuildRequest) *deploy.Failure {
+			return deploy.Failf("could not get the repository credential from GitHub").WithCode(deploy.GitHubUnavailable)
+		},
+		codebuild: scriptFailure("could not get the repository credential from GitHub", deploy.GitHubUnavailable)},
 	{name: "registry failure", status: store.StatusFailed, code: deploy.Liftoff,
 		localBuild: func(deploy.BuildRequest) *deploy.Failure {
 			return deploy.BuildError(deploy.Redact("failed to authorize: " + testRegistryHost + " 403 Forbidden " + testAccessKeyID))
@@ -97,7 +107,7 @@ var reasonCases = []reasonCase{
 			a.startFailure = deploy.Failf("create container liftoff-site-3: Error response from daemon: dial %s", testInternalIP)
 		}},
 	{name: "branch missing at the check", github: githubNoBranch, status: store.StatusFailed, code: deploy.BranchMissing},
-	{name: "repository made private", github: githubPrivate, status: store.StatusFailed, code: deploy.RepoPrivate},
+	{name: "owner lost access to the private repository", github: githubOwnerLost, status: store.StatusFailed, code: deploy.OwnerAccessLost},
 	{name: "repository access lost", github: githubRemoved, status: store.StatusFailed, code: deploy.AccessLost},
 }
 
@@ -112,6 +122,9 @@ func runReasonCase(t *testing.T, c reasonCase, builder deploy.Builder) {
 		}
 		if builder == nil {
 			a.buildFailure = c.localBuild
+			a.buildTiming = func() *deploy.BuildTiming {
+				return &deploy.BuildTiming{StartedAt: time.Now().Add(-30 * time.Second), FinishedAt: time.Now()}
+			}
 		}
 	})
 	owner, browser := f.user(1, "owner")
@@ -123,6 +136,16 @@ func runReasonCase(t *testing.T, c reasonCase, builder deploy.Builder) {
 	})
 	if builder != nil {
 		f.noAgentBuild()
+	}
+	if c.localBuild != nil {
+		// 사용자의 코드나 저장소 때문에 실패한 빌드만 주인의 빌드 시간에 센다.
+		var charge string
+		if err := f.st.Pool().QueryRow(t.Context(), `SELECT build_charge FROM deployments WHERE id = $1`, created.Last.ID).Scan(&charge); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]string{true: "waived", false: "charged"}[c.code == deploy.Liftoff || c.code == deploy.GitHubUnavailable]; charge != want {
+			t.Errorf("build charge = %q, want %q", charge, want)
+		}
 	}
 	detail := browser.app(h, "site")
 	list := browser.do(h, "GET", "/api/apps", "")

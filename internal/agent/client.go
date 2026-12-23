@@ -62,6 +62,13 @@ func (s *HTTPServer) Result(ctx context.Context, commandID string, req protocol.
 	return s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/result", req, nil)
 }
 
+// SourceCredential은 빌드 명령의 저장소 자격 증명을 요청한다.
+func (s *HTTPServer) SourceCredential(ctx context.Context, commandID string, req protocol.SourceCredentialRequest) (protocol.SourceCredentialResponse, error) {
+	var resp protocol.SourceCredentialResponse
+	err := s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/source-credential", req, &resp)
+	return resp, err
+}
+
 // BuildLog는 빌드 로그 조각 하나를 텍스트 본문으로 보낸다.
 func (s *HTTPServer) BuildLog(ctx context.Context, commandID string, c protocol.LogChunk) (bool, error) {
 	query := url.Values{"stage": {string(c.Stage)}, "seq": {strconv.FormatInt(c.Seq, 10)}}
@@ -80,8 +87,9 @@ func (s *HTTPServer) BuildLog(ctx context.Context, commandID string, c protocol.
 }
 
 type responseError struct {
-	status int
-	body   string
+	status     int
+	body       string
+	retryAfter time.Duration // 서버가 정한 다시 요청할 때까지의 시간. 없으면 0
 }
 
 func (e *responseError) Error() string {
@@ -121,7 +129,8 @@ func (s *HTTPServer) do(req *http.Request, out any) error {
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode/100 != 2 {
-		return &responseError{status: resp.StatusCode, body: strings.TrimSpace(string(data))}
+		seconds, _ := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 32)
+		return &responseError{status: resp.StatusCode, body: strings.TrimSpace(string(data)), retryAfter: time.Duration(max(seconds, 0)) * time.Second}
 	}
 	if err != nil {
 		return err

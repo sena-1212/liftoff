@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/secretbox"
 	"github.com/sena-1212/liftoff/internal/store"
@@ -51,6 +52,8 @@ type Server struct {
 	AdminGitHubIDs []int64
 	GitHubApp      github.App
 	Limits         store.LimitDefaults
+	// Builds는 외부 빌드의 신원 증명을 확인한다. nil이면(에이전트가 빌드하는 서버) 외부 빌드의 자격 증명 요청을 모두 거절한다.
+	Builds deploy.BuildVerifier
 
 	// webTimeout은 webRequestTimeout이다. 시험에서만 줄인다.
 	webTimeout time.Duration
@@ -84,7 +87,7 @@ func New(st *store.Store, q interface {
 
 // Handler는 API의 경로를 묶은 핸들러를 돌려준다. 요청마다 로그 한 줄을 남긴다(logRequests).
 // 토큰 API 경로는 운영 토큰(requireAPIToken)으로, 웹훅은 서명으로, 에이전트 API는 에이전트 토큰으로, 화면의 API는 세션 쿠키로 검사한다.
-// 외부 빌더의 로그 API는 빌드 시도마다 만든 토큰으로 검사한다.
+// 외부 빌더의 로그 API는 빌드 시도마다 만든 토큰으로, 자격 증명 API는 빌드의 신원 증명(Builds)으로 검사한다.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +107,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", s.handleAgentGrant)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/logs", s.handleAgentBuildLog)
+	mux.HandleFunc("POST /agent/v1/commands/{id}/source-credential", s.handleAgentSourceCredential)
 	mux.HandleFunc("POST /build/v1/logs", s.handleExternalBuildLog)
+	mux.HandleFunc("POST /build/v1/source-credential", s.handleExternalSourceCredential)
 	mux.Handle("/api/", s.webAPI())
 	// 에이전트의 폴링 제한(10초)과 웹훅 본문 읽기 제한(20초)보다 길게 둔다.
 	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

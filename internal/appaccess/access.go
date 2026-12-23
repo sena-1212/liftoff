@@ -32,8 +32,10 @@ const (
 	removed   = "repository_removed"
 	deleted   = "installation_deleted"
 	suspended = "installation_suspended"
-	private   = "private_repository"
 )
+
+// ErrAccessLost는 앱의 저장소가 GitHub App 설치에서 빠졌거나 설치가 삭제·중지됐다는 뜻이다.
+var ErrAccessLost = errors.New("appaccess: repository access lost")
 
 func retryDelay(attempts int, err error, maxDelay time.Duration) time.Duration {
 	var limit *github.RateLimitError
@@ -85,8 +87,16 @@ func (w Worker) repository(ctx context.Context, c *store.AccessCheck) (github.Re
 	return repo, token, nil
 }
 
+// connection은 확인한 저장소의 지금 상태다. reason이 있으면 접근이 끊겼다.
+type connection struct {
+	name, token, reason string
+	installation        int64
+	private             bool
+}
+
 // check는 확인이 끝난 경우에만 접근 상태를 저장한다. 설치 토큰은 이 확인에서만 쓴다.
-func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (name, token, reason string, err error) {
+func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (connection, error) {
+	var reason string
 	repo, token, err := w.repository(read, &c)
 	switch {
 	case errors.Is(err, github.ErrSuspended):
@@ -96,14 +106,30 @@ func (w Worker) check(ctx, read context.Context, c store.AccessCheck) (name, tok
 	case errors.Is(err, github.ErrNotFound):
 		reason = removed
 	case err != nil:
-		return "", "", "", err
+		return connection{}, err
 	default:
 		c.FullName = repo.FullName
-		if repo.Private {
-			reason = private
-		}
 	}
-	return c.FullName, token, reason, w.Store.SaveAccess(ctx, c, reason)
+	return connection{name: c.FullName, token: token, reason: reason, installation: c.InstallationID, private: repo.Private},
+		w.Store.SaveAccess(ctx, c, reason)
+}
+
+// SourceToken은 앱의 저장소 하나의 내용 읽기만 할 수 있는 토큰을 새로 만든다. 접근이 끊겼으면 상태를 저장하고
+// ErrAccessLost다. 확인하지 못했으면 다른 오류이고 다시 시도할 수 있다. read는 GitHub를 읽는 제한 시간이다.
+func (w Worker) SourceToken(ctx, read context.Context, c store.AccessCheck) (string, error) {
+	token, err := w.App.SourceToken(read, c.InstallationID, c.RepoID)
+	if !errors.Is(err, github.ErrNotFound) {
+		return token, err
+	}
+	// 설치를 다시 만들었거나 저장소를 뺐다 넣었을 수 있어, 저장소와 설치를 다시 확인한 뒤에 정한다.
+	found, err := w.check(ctx, read, c)
+	if err != nil {
+		return "", err
+	}
+	if found.reason != "" {
+		return "", ErrAccessLost
+	}
+	return w.App.SourceToken(read, found.installation, c.RepoID)
 }
 
 func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decision, error) {
@@ -116,19 +142,24 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 	}
 	read, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	name, token, reason, err := w.check(ctx, read, p.AccessCheck)
-	if err == nil && reason != "" {
-		if reason == private {
-			return queue.Decision{Code: deploy.RepoPrivate, Failure: "private repositories are not supported"}, nil
-		}
+	found, err := w.check(ctx, read, p.AccessCheck)
+	if err == nil && found.reason != "" {
 		return queue.Decision{Code: deploy.AccessLost, Failure: "repository access lost"}, nil
+	}
+	if err == nil && found.private {
+		// 공개 저장소는 누구나 읽을 수 있으므로 비공개일 때만 주인의 권한을 본다.
+		var allowed bool
+		allowed, err = w.App.UserCanRead(read, found.token, found.name, owner.GitHubID)
+		if err == nil && !allowed {
+			return queue.Decision{Code: deploy.OwnerAccessLost, Failure: "app owner can no longer read the repository"}, nil
+		}
 	}
 	if err == nil {
 		// 롤백과 다시 배포는 접수할 때 고른 커밋을 그대로 쓴다.
 		if p.Kind != store.KindAuto && p.Kind != store.KindDeployLatest {
 			return queue.Decision{}, nil
 		}
-		sha, message, branchErr := w.App.BranchHead(read, token, name, p.Branch)
+		sha, message, branchErr := w.App.BranchHead(read, found.token, found.name, p.Branch)
 		if branchErr == nil {
 			return queue.Decision{SHA: sha, Message: message, Skip: sha == p.ServingSHA}, nil
 		}
@@ -156,7 +187,7 @@ func (w Worker) process(ctx context.Context) error {
 	}
 	read, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _, _, err = w.check(ctx, read, c)
+	_, err = w.check(ctx, read, c)
 	if err != nil {
 		return w.Store.RetryAccessCheck(ctx, c, retryDelay(c.Attempts, err, 5*time.Minute))
 	}

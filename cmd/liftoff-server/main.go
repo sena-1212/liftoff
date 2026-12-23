@@ -180,6 +180,7 @@ func run(logger *slog.Logger) error {
 	if builder != nil {
 		runner.Builder = builder
 		runner.Images = builder
+		apiServer.Builds = builder
 	}
 	srv := newHTTPServer(listenAddr, apiServer.Handler(), slog.NewLogLogger(apiLog.Handler(), slog.LevelError))
 	ln, err := listen(listenAddr, os.Getenv("LIFTOFF_LISTEN_ADDR_FILE"))
@@ -232,7 +233,9 @@ func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error
 			return nil, err
 		}
 		var helper logship.Helper
-		if os.Getenv("LIFTOFF_PUBLIC_URL") != "" {
+		if os.Getenv("LIFTOFF_PUBLIC_URL") == "" {
+			log.Warn("LIFTOFF_PUBLIC_URL is not set; CodeBuild builds run without logs and cannot fetch private repositories")
+		} else {
 			// 처리기 이미지 저장소나 해시가 없으면(로컬 실행 등) CodeBuild는 로그 없이 빌드한다.
 			sum, err := os.ReadFile(logHelperSum)
 			if err == nil {

@@ -5,14 +5,19 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base32"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -106,7 +111,73 @@ func failAfter(args []string) int {
 	return 1
 }
 
+// search는 `search 파일 값...`으로 이미지의 모든 파일과 볼 수 있는 프로세스의 환경·인자에 값(base32)이 있는지 찾는다. 파일은 꼭 있어야
+// 하는 것으로, 찾으려는 곳이 이미지에 들어 있는지 확인한다. Dockerfile의 RUN과 완성된 이미지에서 쓴다.
+func search(args []string) int {
+	if _, err := os.Stat(args[0]); err != nil {
+		fmt.Println("search failed:", err)
+		return 2
+	}
+	var values [][]byte
+	for _, arg := range args[1:] {
+		value, err := base32.StdEncoding.DecodeString(arg)
+		if err != nil || len(value) == 0 {
+			fmt.Println("search failed: bad value")
+			return 2
+		}
+		values = append(values, value)
+	}
+	searched, found := 0, false
+	check := func(name string, data []byte) {
+		searched++
+		for _, value := range values {
+			if bytes.Contains(data, value) {
+				fmt.Println("search found the value in", name)
+				found = true
+			}
+		}
+	}
+	check("environment", []byte(strings.Join(os.Environ(), "\n")))
+	for _, pattern := range []string{"/proc/*/environ", "/proc/*/cmdline"} {
+		names, _ := filepath.Glob(pattern)
+		for _, name := range names {
+			if data, err := os.ReadFile(name); err == nil {
+				check(name, data)
+			}
+		}
+	}
+	err := filepath.WalkDir("/", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == "/proc" || path == "/sys" || path == "/dev" {
+			return fs.SkipDir
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		check(path, data)
+		return nil
+	})
+	if err != nil {
+		fmt.Println("search failed:", err)
+		return 2
+	}
+	if found {
+		return 1
+	}
+	fmt.Println("search ok:", searched, "places")
+	return 0
+}
+
 func main() {
+	if len(os.Args) > 3 && os.Args[1] == "search" {
+		os.Exit(search(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "probe" {
 		os.Exit(probe(os.Args[2:]))
 	}

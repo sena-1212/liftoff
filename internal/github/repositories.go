@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -192,17 +193,29 @@ func lastPage(link string) int {
 
 // get은 GitHub API의 path를 사용자의 토큰으로 읽어 out에 담고 응답 헤더를 돌려준다.
 func (l Login) get(ctx context.Context, token, action, path string, out any) (http.Header, error) {
-	return l.request(ctx, http.MethodGet, token, action, path, out)
+	return l.request(ctx, http.MethodGet, token, action, path, nil, out)
 }
 
-func (l Login) request(ctx context.Context, method, token, action, path string, out any) (http.Header, error) {
+// request는 body가 nil이 아니면 JSON 본문으로 보낸다.
+func (l Login) request(ctx context.Context, method, token, action, path string, body, out any) (http.Header, error) {
 	base := l.APIURL
 	if base == "" {
 		base = defaultAPIURL
 	}
-	req, err := http.NewRequestWithContext(ctx, method, base+path, nil)
+	var content io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("github: %s: %w", action, err)
+		}
+		content = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, content)
 	if err != nil {
 		return nil, fmt.Errorf("github: %s: %w", action, err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -224,7 +237,10 @@ func (l Login) request(ctx context.Context, method, token, action, path string, 
 	return resp.Header, nil
 }
 
-var errForbidden = errors.New("status 403")
+var (
+	errForbidden     = errors.New("status 403")
+	errUnprocessable = errors.New("status 422")
+)
 
 func statusError(action string, resp *http.Response) error {
 	switch resp.StatusCode {
@@ -239,6 +255,8 @@ func statusError(action string, resp *http.Response) error {
 		if resp.StatusCode == http.StatusForbidden {
 			return fmt.Errorf("github: %s: %w", action, errForbidden)
 		}
+	case http.StatusUnprocessableEntity:
+		return fmt.Errorf("github: %s: %w", action, errUnprocessable)
 	}
 	return fmt.Errorf("github: %s: status %d", action, resp.StatusCode)
 }

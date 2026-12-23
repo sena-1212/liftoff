@@ -509,6 +509,16 @@ func TestDeploymentStages(t *testing.T) {
 		{"branch missing without a log", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
 			d.FinishedAt, d.BuildFinishedAt, d.FailureStage, d.ReasonCode = at(9), at(2), str("build"), deploy.BranchMissing
 		}), [3]stage{{"failed", at(1), at(2)}, {"skipped", nil, nil}, {"skipped", nil, nil}}},
+		{"access lost while fetching source", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
+			d.FinishedAt, d.BuildFinishedAt, d.FailureStage, d.ReasonCode = at(9), at(2), str("build"), deploy.AccessLost
+		}), [3]stage{{"failed", at(1), at(2)}, {"skipped", nil, nil}, {"skipped", nil, nil}}},
+		{"GitHub unavailable while fetching source", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
+			d.FinishedAt, d.BuildFinishedAt, d.FailureStage, d.ReasonCode = at(9), at(2), str("build"), deploy.GitHubUnavailable
+		}), [3]stage{{"failed", at(1), at(2)}, {"skipped", nil, nil}, {"skipped", nil, nil}}},
+		// 배포 전 확인에서 막히면 소스를 받기 시작하지 않았다.
+		{"access lost before the build", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
+			d.BuildStartedAt, d.FinishedAt, d.FailureStage, d.ReasonCode = nil, at(9), str("check"), deploy.AccessLost
+		}), [3]stage{{"skipped", nil, nil}, {"skipped", nil, nil}, {"skipped", nil, nil}}},
 		{"build failed", detail(store.StatusFailed, finished("build")),
 			[3]stage{{"succeeded", at(1), at(3)}, {"failed", at(3), at(5)}, {"skipped", nil, nil}}},
 		{"build failed without a log", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {

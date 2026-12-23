@@ -112,6 +112,7 @@ type Job struct {
 	Generation   int64
 	Kind         store.Kind
 	AppName      string
+	OwnerID      int64 // 사용자 앱의 주인. 토큰 API로 등록한 앱이면 0
 	RepoURL      string
 	Branch       string
 	CommitSHA    string
@@ -1024,7 +1025,7 @@ func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, i
 	if err == nil {
 		if dep != nil {
 			var built protocol.BuildResult
-			if json.Unmarshal(result, &built) != nil || (outcome == OutcomeFailed && (built.Code == "" || built.Code == deploy.Liftoff)) {
+			if json.Unmarshal(result, &built) != nil || (outcome == OutcomeFailed && built.Code.WaivesBuild()) {
 				built.Timing = nil
 			}
 			if err := q.completeBuild(ctx, tx, *dep, built.Timing); err != nil {

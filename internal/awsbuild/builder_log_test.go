@@ -352,3 +352,54 @@ func TestBuildWarnsWithoutLogHelper(t *testing.T) {
 		})
 	}
 }
+
+// 7단위 기준 17·20: 주인이 있는 앱의 빌드에는 자격 증명을 받을 주소만 넘긴다. 콘솔에 보이는 환경 변수에는 자격 증명도, 그것을 받을 수
+// 있는 토큰도 없다. 로그 처리기가 없어도 넘기고, 공개 주소가 없거나 자격 증명이 필요 없는 앱(토큰 API)이면 넘기지 않는다.
+func TestBuildPassesSourceURL(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		opts  []Option
+		needs bool
+		want  string
+	}{
+		{"with logs", []Option{WithPublicURL(testPublicURL), WithLogHelper(testHelper)}, true, testPublicURL + "/build/v1/source-credential"},
+		{"no log helper", []Option{WithPublicURL(testPublicURL)}, true, testPublicURL + "/build/v1/source-credential"},
+		{"no public URL", nil, true, ""},
+		{"not needed", []Option{WithPublicURL(testPublicURL)}, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var input *codebuild.StartBuildInput
+				builds := fakeBuilds{
+					start: func(_ context.Context, in *codebuild.StartBuildInput) (*codebuild.StartBuildOutput, error) {
+						input = in
+						return accepted("built"), nil
+					},
+					poll: func(context.Context, string) (cb.Build, error) {
+						build := scriptFailure("access_lost", "repository access lost", "")
+						build.BuildComplete = true
+						return build, nil
+					},
+				}
+				req := testRequest
+				req.NeedsSourceCredential = tc.needs
+				req.SourceCredential = func(context.Context) (string, error) { return "source-credential", nil }
+				_, err := withOptions(t, testBuilder(builds, fakeImages{}), tc.opts...).BuildTracked(t.Context(), req, &logTracker{})
+				var f *deploy.Failure
+				if !errors.As(err, &f) || f.Code != deploy.AccessLost {
+					t.Fatalf("BuildTracked error = %v, want access lost", err)
+				}
+				if got := envValue(input, "LIFTOFF_SOURCE_URL"); got != tc.want {
+					t.Errorf("source URL = %q, want %q", got, tc.want)
+				}
+				for _, v := range input.EnvironmentVariablesOverride {
+					name := aws.ToString(v.Name)
+					if strings.Contains(aws.ToString(v.Value), "source-credential") && name != "LIFTOFF_SOURCE_URL" ||
+						strings.Contains(name, "TOKEN") && name != "LIFTOFF_LOG_TOKEN" {
+						t.Errorf("the build environment has %s", name)
+					}
+				}
+			})
+		})
+	}
+}
