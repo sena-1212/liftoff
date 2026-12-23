@@ -537,7 +537,9 @@ function RepositoryPicker({
         </div>
       )}
       {total !== undefined && total > PAGE_SIZE && (
-        <Pager page={page} total={total} onChange={setPage} />
+        <div className={css.pages}>
+          <Pager page={page} total={total} onChange={setPage} />
+        </div>
       )}
       {all && !isComplete && (
         <p className={css.small}>
