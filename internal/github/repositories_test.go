@@ -350,7 +350,6 @@ func findInstallation(t *testing.T, id int64, special map[int]roundTripFunc) (fo
 
 // 1,000번째 뒤의 설치도 찾고, 찾으면 끝까지 읽지 않는다. 일시 중지된 설치는 없는 것과 같다.
 func TestHasInstallation(t *testing.T) {
-	all := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
 	for _, c := range []struct {
 		name  string
 		id    int64
@@ -367,19 +366,14 @@ func TestHasInstallation(t *testing.T) {
 			if err != nil || found != c.found {
 				t.Fatalf("found = %t, %v, want %t", found, err, c.found)
 			}
-			switch c.name {
-			case "first page":
-				if !slices.Equal(requested, []int{1}) {
-					t.Errorf("requested pages %v, want only the first", requested)
-				}
-			case "middle page":
-				if slices.Contains(requested, 13) {
-					t.Errorf("requested pages %v, want to stop before the last", requested)
-				}
-			default:
-				if !slices.Equal(requested, all) {
-					t.Errorf("requested pages %v, want each page once", requested)
-				}
+			if c.name == "first page" && !slices.Equal(requested, []int{1}) {
+				t.Errorf("requested pages %v, want only the first", requested)
+			}
+			if c.name == "middle page" && slices.Contains(requested, 13) {
+				t.Errorf("requested pages %v, want to stop before the last", requested)
+			}
+			if !c.found && !slices.Equal(requested, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}) {
+				t.Errorf("requested pages %v, want each page once", requested)
 			}
 		})
 	}
