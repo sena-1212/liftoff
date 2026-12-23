@@ -541,7 +541,7 @@ function RepositoryPicker({
       )}
       {all && !isComplete && (
         <p className={css.small}>
-          {`저장소 ${count.toLocaleString('ko-KR')}개 중 ${all.length.toLocaleString('ko-KR')}개를 불러왔습니다.`}
+          {`저장소 ${Math.max(count, all.length).toLocaleString('ko-KR')}개 중 ${all.length.toLocaleString('ko-KR')}개를 불러왔습니다.`}
         </p>
       )}
     </div>

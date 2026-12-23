@@ -26,8 +26,12 @@ const MAX_RESTARTS = 3;
 const lastOf = (pages: Listing<ListPage<unknown>>['pages']) =>
   pages.reduce((last, page) => Math.max(last, page?.last ?? 1), 1);
 
+const keyOf = (item: string | { id: number }) => (typeof item === 'string' ? item : item.id);
+
+/** `shown`은 보던 것이다. 다 읽기 전에는 아직 다시 읽지 않은 것도 남겨, 고른 것이 사라지지 않게 한다. */
 function toListing<T extends string | { id: number }, P extends ListPage<T>>(
   pages: (P | undefined)[],
+  shown: T[] = [],
 ): Listing<P> {
   // 읽는 사이 목록이 밀리면 같은 것이 두 쪽에 온다.
   const items = new Map<string | number, T>();
@@ -35,12 +39,16 @@ function toListing<T extends string | { id: number }, P extends ListPage<T>>(
   for (const page of pages) {
     if (!page) continue;
     read += 1;
-    for (const item of page.items) items.set(typeof item === 'string' ? item : item.id, item);
+    for (const item of page.items) items.set(keyOf(item), item);
+  }
+  const isComplete = read === lastOf(pages);
+  if (!isComplete) {
+    for (const item of shown) if (!items.has(keyOf(item))) items.set(keyOf(item), item);
   }
   return {
     items: [...items.values()],
     total: pages.find((page) => page)?.total,
-    isComplete: read === lastOf(pages),
+    isComplete,
     pages: [...pages],
   };
 }
@@ -60,13 +68,10 @@ export async function readListing<T extends string | { id: number }, P extends L
   const canResume = stoppedAt - (state?.dataUpdatedAt ?? 0) < GITHUB_FRESH_MS;
   let pages = previous && !previous.isComplete && canResume ? [...previous.pages] : [];
 
-  // 다시 읽는 동안 보던 것이 줄지 않게, 새로 읽은 것이 더 많아질 때까지 보던 것을 남긴다.
   const save = () => {
     if (previous?.isComplete || signal.aborted) return;
-    const next = toListing<T, P>(pages);
-    const shown = client.getQueryData<Listing<P>>(queryKey)?.items ?? [];
-    const isShorter = !next.isComplete && next.items.length < shown.length;
-    client.setQueryData(queryKey, isShorter ? { ...next, items: shown } : next);
+    const shown = client.getQueryData<Listing<P>>(queryKey)?.items as T[] | undefined;
+    client.setQueryData(queryKey, toListing<T, P>(pages, shown));
   };
 
   for (let restarts = 0; ; restarts += 1) {
