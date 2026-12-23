@@ -1,11 +1,16 @@
 # 클라우드별 어댑터(buildscript.StartLogs)가 정한 fetch_helper·registry_account와 identity.sh의 함수를 쓴다.
 
-# get_log_token <주소>: 신원을 증명해 이 시도의 로그 토큰을 받아 표준 출력에 쓴다. 30초 안에 세 번까지 묻고, 받지 못하면 아무것도
-# 쓰지 않는다. 이 경로를 모르는 서버(이전 버전으로 되돌린 서버)나 신원을 인정하지 않는 서버에는 다시 묻지 않는다.
+# get_log_token <주소>: 신원을 증명해 이 시도의 로그 토큰을 받아 표준 출력에 쓴다. 받지 못하면 아무것도 쓰지 않는다. 증명 만들기와
+# 요청의 순간 오류(서버 재시작 등)는 30초 안에서 간격을 늘려 가며 다시 시도한다. 이 경로를 모르는 서버(이전 버전으로 되돌린
+# 서버)나 신원을 인정하지 않는 서버에는 다시 묻지 않는다.
 get_log_token() {
-    local proof attempt remaining deadline=$((SECONDS + 30))
-    proof=$(prove_to "$1")
-    for attempt in 1 2 3; do
+    local proof delay remaining deadline=$((SECONDS + 30))
+    for delay in 2 5 ""; do
+        proof=$(prove_to "$1")
+        [[ -z "$proof" && -n "$delay" ]] || break
+        sleep "$delay"
+    done
+    for delay in 1 2 4 8 8 ""; do
         remaining=$((deadline - SECONDS))
         (( remaining > 0 )) || return
         request_token "$1" "$proof" "$remaining"
@@ -14,7 +19,8 @@ get_log_token() {
         000 | 429 | 5??) ;;
         *) return ;;
         esac
-        (( attempt == 3 )) || sleep 2
+        [[ -n "$delay" ]] && (( SECONDS + delay < deadline )) || return
+        sleep "$delay"
     done
 }
 

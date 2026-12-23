@@ -367,6 +367,7 @@ ecr) echo ecr-value ;;
 eks)
     printf '%s\n' "$*" >> "`+dir+`/proofs"
     [[ -z "${SCRIPT_TEST_NO_PROOF:-}" ]] || exit 1
+    [[ -z "${SCRIPT_TEST_LATE_PROOF:-}" || $(wc -l < "`+dir+`/proofs") -gt 1 ]] || exit 1
     echo `+scriptProof+` ;;
 esac
 `, 0o700)
@@ -531,9 +532,10 @@ func TestBuildScriptGetsLogToken(t *testing.T) {
 		sent    bool
 	}{
 		{name: "given", asked: []string{scriptProof}, sent: true},
-		{name: "recovers", answers: []sourceAnswer{refused(503, "build_not_recorded"), serverDown, {200, `{"token":"` + scriptLogToken + `"}`}},
-			asked: []string{scriptProof, scriptProof, scriptProof}, sent: true},
-		{name: "unavailable", answers: []sourceAnswer{refused(503, "identity_unavailable")}, asked: []string{scriptProof, scriptProof, scriptProof}},
+		{name: "recovers", answers: []sourceAnswer{refused(503, "build_not_recorded"), serverDown, serverDown, serverDown, {200, `{"token":"` + scriptLogToken + `"}`}},
+			asked: slices.Repeat([]string{scriptProof}, 5), sent: true},
+		{name: "late proof", env: []string{"SCRIPT_TEST_LATE_PROOF=1"}, asked: []string{scriptProof}, sent: true},
+		{name: "unavailable", answers: []sourceAnswer{refused(503, "identity_unavailable")}, asked: slices.Repeat([]string{scriptProof}, 6)},
 		{name: "refused", answers: []sourceAnswer{refused(401, "invalid_build_identity")}, asked: []string{scriptProof}},
 		{name: "not running", answers: []sourceAnswer{refused(409, "build_not_running")}, asked: []string{scriptProof}},
 		{name: "old server", answers: []sourceAnswer{unknownPath}, asked: []string{scriptProof}},
