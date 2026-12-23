@@ -174,8 +174,8 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
           <div role="alert">
             <Banner
               status="warning"
-              title="배포 상태를 새로 읽지 못했습니다"
-              description="마지막으로 읽은 내용입니다."
+              title="배포 상태를 새로 불러오지 못했습니다"
+              description="이전에 불러온 내용입니다."
               endContent={stale}
             />
           </div>

@@ -1001,7 +1001,7 @@ describe('사용자 페이지', () => {
     await button('user-2 승인');
     server.fail(list, 500);
     await click('user-2 승인');
-    await screen.findByText('사용자 목록을 새로 읽지 못했습니다');
+    await screen.findByText('사용자 목록을 새로 불러오지 못했습니다');
     await waitFor(async () => expect((await button('user-2 승인')).ariaDisabled).toBe('true'));
     expect((await button('user-1 승인')).ariaDisabled).not.toBe('true');
     expect(server.requests.filter((r) => r.startsWith('POST'))).toHaveLength(1);
@@ -1009,7 +1009,7 @@ describe('사용자 페이지', () => {
     server.override.clear();
     await click('다시 시도');
     await waitFor(() => expect(names()).toEqual(['user-1']));
-    expect(screen.queryByText('사용자 목록을 새로 읽지 못했습니다')).toBeNull();
+    expect(screen.queryByText('사용자 목록을 새로 불러오지 못했습니다')).toBeNull();
   });
 
   test('마지막 페이지가 비면 이전 페이지로, 첫 페이지까지 비면 빈 화면으로 간다', async () => {
@@ -1276,18 +1276,88 @@ describe('저장소 선택', () => {
     expect(screen.queryByText('조직 관리자에게 승인을 요청했습니다')).toBeNull();
   });
 
-  test.each([0, 1])(
-    '승인을 요청하고 돌아오면(연결한 계정 %i개) 승인 뒤에 보인다고 알린다',
-    async (n) => {
-      server.installations = server.installations.slice(0, n);
+  describe('조직 관리자에게 승인을 요청하고 돌아오면', () => {
+    const REQUESTED = '조직 관리자에게 승인을 요청했습니다';
+    const WAITING = '조직 관리자의 승인을 기다리고 있습니다';
+    const requested = async () => {
       const router = open('/apps/new?setup_action=request');
-      expect((await alert('조직 관리자에게 승인을 요청했습니다'))?.textContent).toContain(
+      await repo('blog');
+      return router;
+    };
+
+    test('승인 뒤에 보인다고 알리고, 목록이 그대로거나 계정만 바꾸면 남아 있다', async () => {
+      server.installations.push(installation(2, 'moon-labs'));
+      server.repositories[2] = {
+        repositories: [repository(21, 'moon-labs/site')],
+        truncated: false,
+      };
+      const router = await requested();
+      expect((await alert(REQUESTED))?.textContent).toContain(
         '승인되면 여기에 저장소가 표시됩니다.',
       );
       await waitFor(() => expect(router.state.location.search).toBe(''));
-      expect(screen.getByText('조직 관리자에게 승인을 요청했습니다')).toBeTruthy();
-    },
-  );
+      const before = count(REPOSITORIES);
+      comeBack();
+      await waitFor(() => expect(count(REPOSITORIES)).toBe(before + 1));
+      await repo('blog');
+      expect(screen.getByText(REQUESTED)).toBeTruthy();
+      await chooseAccount('moon-labs');
+      await repo('site');
+      expect(screen.getByText(REQUESTED)).toBeTruthy();
+    });
+
+    test('새 계정이 나타나면 사라진다', async () => {
+      await requested();
+      server.installations = [...server.installations, installation(9, 'new-org')];
+      comeBack();
+      await waitFor(() => expect(screen.queryByText(REQUESTED)).toBeNull());
+    });
+
+    test('보던 계정에 새 저장소가 나타나면 사라진다', async () => {
+      await requested();
+      server.repositories[1]?.repositories.push(repository(99, 'haneul-dev/approved'));
+      comeBack();
+      await repo('approved');
+      expect(screen.queryByText(REQUESTED)).toBeNull();
+    });
+
+    test('닫으면 목록을 다시 불러와도 나오지 않는다', async () => {
+      await requested();
+      await click('닫기');
+      expect(screen.queryByText(REQUESTED)).toBeNull();
+      const before = count(REPOSITORIES);
+      comeBack();
+      await waitFor(() => expect(count(REPOSITORIES)).toBe(before + 1));
+      await repo('blog');
+      expect(screen.queryByText(REQUESTED)).toBeNull();
+    });
+
+    test('연결한 계정이 없으면 안내 하나만 보이고, 계정이 나타나면 저장소를 보인다', async () => {
+      const all = server.installations;
+      server.installations = [];
+      open('/apps/new?setup_action=request');
+      await screen.findByRole('heading', { name: WAITING });
+      expect(screen.queryByText(REQUESTED)).toBeNull();
+      expect(screen.queryByText('연결한 저장소가 없습니다')).toBeNull();
+      expect((await link('다른 저장소 연결')).getAttribute('href')).toBe(INSTALL_URL);
+      server.installations = all;
+      comeBack();
+      await repo('blog');
+      expect(screen.queryByText(WAITING)).toBeNull();
+      expect(screen.queryByText(REQUESTED)).toBeNull();
+    });
+
+    test('연결한 계정이 없는 채로 다시 불러오지 못해도 안내는 하나만 보인다', async () => {
+      server.installations = [];
+      open('/apps/new?setup_action=request');
+      await screen.findByRole('heading', { name: WAITING });
+      server.fail(INSTALLATIONS, 503, 'github_unavailable');
+      comeBack();
+      await screen.findByText('GitHub에 연결할 수 없습니다');
+      expect(screen.getByRole('heading', { name: WAITING })).toBeTruthy();
+      expect(screen.queryByText(REQUESTED)).toBeNull();
+    });
+  });
 
   test('저장소를 보이고, 비공개는 표시하고, 저장소와 계정을 바꾸러 갈 수 있다', async () => {
     open('/apps/new');
@@ -1565,7 +1635,7 @@ describe('저장소 선택', () => {
       await waitFor(async () => expect((await branch()).textContent).toContain('develop'));
       server.branches['haneul-dev/my-app'] = { branches: ['feat/login', 'main'], truncated: false };
       comeBack();
-      await screen.findByText('고른 브랜치가 없어졌습니다. 다시 골라 주세요.');
+      await screen.findByText('선택한 브랜치를 찾을 수 없습니다. 다른 브랜치를 선택해 주세요.');
       expect((await branch()).textContent).not.toMatch(/develop|main/);
       expect(screen.queryByText(/브랜치의 최신 커밋을 바로 배포/)).toBeNull();
       await create();
@@ -1914,6 +1984,9 @@ describe('저장소 선택', () => {
       server.fail(request, status, code);
       await show();
       expect((await alert(text))?.textContent).toContain('잠시 후 다시 시도해 주세요.');
+      // 목록 자리는 빈 화면 안내로 채우고, 폼 안의 브랜치만 띠로 알린다.
+      const isHeading = screen.queryByRole('heading', { name: text }) !== null;
+      expect(isHeading).toBe(request !== BRANCHES);
       comeBack();
       expect(count(request)).toBe(1);
 
@@ -2037,7 +2110,7 @@ describe('앱 목록', () => {
     expect(screen.queryByRole('link', { name: '저장소 가져오기' })).toBeNull();
   });
 
-  test('접근이 끊긴 앱에만 이유와 다시 연결 링크를 보인다', async () => {
+  test('접근이 끊긴 앱에만 안내와 다시 연결 링크를 보인다', async () => {
     const reconnect = 'https://github.com/settings/installations/7';
     server.apps[1] = {
       ...app('blog', 'haneul-dev/blog'),
@@ -2045,16 +2118,13 @@ describe('앱 목록', () => {
     };
     open();
     const lost = await card('blog');
-    expect(lost.getByText('저장소에 접근할 수 없어 배포가 중지되었습니다')).toBeTruthy();
-    expect(lost.getByText(/GitHub에서 Liftoff 앱 설치가 정지되었습니다/)).toBeTruthy();
+    expect(lost.getByText('저장소 연결이 끊겨 배포가 중지되었습니다')).toBeTruthy();
     expect(lost.getByRole('link', { name: '다시 연결' }).getAttribute('href')).toBe(reconnect);
     expect((await card('my-app')).queryByRole('link', { name: '다시 연결' })).toBeNull();
   });
 
   test.each([
     ['승인이 취소된 주인', 'revoked', {}],
-    ['일시 중지하는 중', 'approved', { state: 'taking_down' }],
-    ['일시 중지됨', 'approved', { state: 'down', serving: false }],
     ['삭제 중', 'approved', { state: 'deleting' }],
   ] as const)(
     '%s의 앱은 접근이 끊긴 사실만 알리고 배포 재개 안내와 다시 연결 링크는 두지 않는다',
@@ -2070,9 +2140,8 @@ describe('앱 목록', () => {
       };
       open();
       const lost = await card('blog');
-      expect(lost.getByText('저장소에 접근할 수 없습니다')).toBeTruthy();
-      expect(lost.getByText('GitHub에서 Liftoff 앱 설치가 정지되었습니다.')).toBeTruthy();
-      expect(lost.queryByText(/다음 push부터 배포/)).toBeNull();
+      expect(lost.getByText('저장소 연결이 끊겼습니다')).toBeTruthy();
+      expect(lost.queryByText(/배포가 중지/)).toBeNull();
       expect(lost.queryByRole('link', { name: '다시 연결' })).toBeNull();
     },
   );
@@ -2150,22 +2219,43 @@ describe('앱 목록', () => {
     await card('my-app');
     server.fail('GET /api/apps', 500);
     comeBack();
-    await screen.findByText('앱 목록을 새로 읽지 못했습니다');
+    await screen.findByText('앱 목록을 새로 불러오지 못했습니다');
     expect(screen.getAllByRole('article')).toHaveLength(2);
     server.override.clear();
     await click('다시 시도');
-    await waitFor(() => expect(screen.queryByText('앱 목록을 새로 읽지 못했습니다')).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText('앱 목록을 새로 불러오지 못했습니다')).toBeNull(),
+    );
     expect(screen.getAllByRole('article')).toHaveLength(2);
+  });
+
+  test('목록을 불러오는 동안에는 소개 문구를 보이지 않는다', async () => {
+    let answer = () => {};
+    server.override.set(
+      'GET /api/apps',
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ status: 200, body: { apps: [], count: 0, limit: 1 } });
+        }),
+    );
+    open();
+    await screen.findByText('불러오는 중');
+    await heading('앱');
+    expect(screen.queryByText(/GitHub 저장소를 연결하면/)).toBeNull();
+    await act(async () => answer());
+    await screen.findByText(/GitHub 저장소를 연결하면/);
   });
 
   test('목록을 불러오지 못하면 다시 시도할 수 있다', async () => {
     server.fail('GET /api/apps', 500);
     server.apps = [];
     open();
-    await screen.findByText('앱 목록을 불러오지 못했습니다');
+    await screen.findByRole('heading', { name: '앱 목록을 불러오지 못했습니다' });
+    expect(screen.queryByText(/GitHub 저장소를 연결하면/)).toBeNull();
     server.override.clear();
     await click('다시 시도');
     await screen.findByText('아직 앱이 없습니다.');
+    expect(screen.getByText(/GitHub 저장소를 연결하면/)).toBeTruthy();
   });
 
   test('로그아웃하면 읽은 앱 목록이 남지 않는다', async () => {
@@ -2406,7 +2496,7 @@ describe('사용자 앱 관리', () => {
     expect((await screen.findAllByText('blog 앱이 이미 변경되었습니다.')).length).toBeGreaterThan(
       0,
     );
-    await screen.findByText('앱 목록을 새로 읽지 못했습니다');
+    await screen.findByText('앱 목록을 새로 불러오지 못했습니다');
     expect(screen.queryByText(/새로고침했습니다/)).toBeNull();
   });
 
@@ -2419,7 +2509,7 @@ describe('사용자 앱 관리', () => {
     });
     server.fail('GET /api/admin/apps', 500);
     fireEvent.click(within(dialog).getByRole('button', { name: '일시 중지' }));
-    await screen.findByText('앱 목록을 새로 읽지 못했습니다');
+    await screen.findByText('앱 목록을 새로 불러오지 못했습니다');
     const blog = await row('blog');
     expect(blog.getByText('일시 중지하는 중')).toBeTruthy();
     expect(blog.getByText('신고 접수')).toBeTruthy();
@@ -2431,7 +2521,7 @@ describe('사용자 앱 관리', () => {
     const dialog = await screen.findByRole('alertdialog');
     server.fail('GET /api/admin/apps', 500);
     fireEvent.click(within(dialog).getByRole('button', { name: '재개' }));
-    await screen.findByText('앱 목록을 새로 읽지 못했습니다');
+    await screen.findByText('앱 목록을 새로 불러오지 못했습니다');
     const shop = await row('shop');
     expect(shop.getByText('재개하는 중')).toBeTruthy();
     expect(shop.queryByText('스팸 사이트로 신고됨')).toBeNull();
@@ -2534,7 +2624,7 @@ describe('내 앱의 일시 중지와 삭제', () => {
     const down = await card('my-app');
     expect(down.getByText('일시 중지됨')).toBeTruthy();
     expect(down.queryByText('서비스 중')).toBeNull();
-    expect(down.getByText('관리자가 이 앱을 일시 중지했습니다')).toBeTruthy();
+    expect(down.getByText('관리자가 일시 중지했습니다')).toBeTruthy();
     expect(down.getByText(/약관 위반/).textContent).toBe('약관 위반\n신고 3건');
     expect(down.getByText('관리자가 재개해야 삭제할 수 있습니다.')).toBeTruthy();
     expect(down.queryByRole('button', { name: 'my-app 메뉴' })).toBeNull();
@@ -2542,6 +2632,24 @@ describe('내 앱의 일시 중지와 삭제', () => {
     const other = await card('blog');
     expect(other.queryByText('관리자가 재개해야 삭제할 수 있습니다.')).toBeNull();
     expect(other.getByRole('button', { name: 'blog 메뉴' })).toBeTruthy();
+  });
+
+  test('일시 중지된 앱은 접근도 끊겼어도 일시 중지만 알린다', async () => {
+    server.apps[0] = app('my-app', 'haneul-dev/my-app', 'main', {
+      state: 'down',
+      serving: false,
+      takedown: { reason: '약관 위반', at: '2026-12-19T01:00:00Z' },
+      access: {
+        lost: true,
+        reason: 'installation_suspended',
+        reconnect_url: 'https://github.com/settings/installations/7',
+      },
+    });
+    open();
+    const down = await card('my-app');
+    expect(down.getByText('관리자가 일시 중지했습니다')).toBeTruthy();
+    expect(down.queryByText(/저장소 연결이 끊/)).toBeNull();
+    expect(down.queryByRole('link', { name: '다시 연결' })).toBeNull();
   });
 
   test.each([
@@ -2623,7 +2731,7 @@ describe('내 앱의 일시 중지와 삭제', () => {
     });
     server.fail('GET /api/apps', 500);
     fireEvent.click(within(dialog).getByRole('button', { name: '삭제' }));
-    await screen.findByText('앱 목록을 새로 읽지 못했습니다');
+    await screen.findByText('앱 목록을 새로 불러오지 못했습니다');
     const mine = await card('my-app');
     expect(mine.getByText('삭제 중')).toBeTruthy();
     expect(mine.queryByRole('button', { name: 'my-app 메뉴' })).toBeNull();
@@ -2640,7 +2748,7 @@ describe('내 앱의 일시 중지와 삭제', () => {
     server.fail('GET /api/apps', 500);
     fireEvent.click(within(dialog).getByRole('button', { name: '삭제' }));
     await screen.findAllByText('관리자가 앱을 일시 중지해 삭제할 수 없습니다.');
-    await screen.findByText('앱 목록을 새로 읽지 못했습니다');
+    await screen.findByText('앱 목록을 새로 불러오지 못했습니다');
     expect(screen.queryByText(/새로고침했습니다/)).toBeNull();
   });
 
@@ -2980,16 +3088,16 @@ describe('앱 화면', () => {
     expect(serving.getByRole('link', { name: /^3f9c1ab/ })).toBeTruthy();
   });
 
-  test('이력 보기를 누르면 이 앱으로 거른 배포 이력으로 가고, 배포한 적 없는 앱에는 없다', async () => {
+  test('배포 이력 전체 보기를 누르면 이 앱으로 거른 배포 이력으로 가고, 배포한 적 없는 앱에는 없다', async () => {
     const router = open('/');
     const target = app('my-app', 'haneul-dev/my-app', 'main', { last_deployment: deployment() });
     const fresh = app('fresh', 'haneul-dev/fresh', 'main', { last_deployment: null });
     server.apps = [target, fresh];
     await act(() => router.navigate('/app/fresh'));
     await lastSection();
-    expect(screen.queryByRole('link', { name: '이력 보기' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '배포 이력 전체 보기' })).toBeNull();
     await act(() => router.navigate('/app/my-app'));
-    fireEvent.click(await screen.findByRole('link', { name: '이력 보기' }));
+    fireEvent.click(await screen.findByRole('link', { name: '배포 이력 전체 보기' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/deployments'));
     expect(new URLSearchParams(router.state.location.search).get('app')).toBe(String(target.id));
   });
@@ -3087,7 +3195,7 @@ describe('앱 화면', () => {
     await (await lastSection()).findByText('성공');
     server.fail('GET /api/apps/my-app', 500);
     await advance(5_000);
-    await screen.findByText('앱 상태를 새로 읽지 못했습니다');
+    await screen.findByText('앱 상태를 새로 불러오지 못했습니다');
     expect((await lastSection()).getByText('성공')).toBeTruthy();
   });
 
@@ -3461,6 +3569,39 @@ describe('배포 요청', () => {
     await openDetail({ last_deployment: lastMonthExhausted() });
     expect(page().getByText(/^지금은 빌드 시간이 남아 있습니다\. 다시 배포하려면/)).toBeTruthy();
     expect(page().queryByText(/에 초기화됩니다|잠시 후/)).toBeNull();
+  });
+
+  test('접근이 끊긴 앱은 까닭과 다시 연결하면 배포된다는 안내를 보인다', async () => {
+    openApp({
+      access: { lost: true, reason: 'installation_suspended', reconnect_url: 'https://x' },
+    });
+    await screen.findByText('저장소 연결이 끊겨 배포가 중지되었습니다');
+    expect(
+      screen.getByText(
+        'GitHub에서 Liftoff 앱 설치가 정지되었습니다. 다시 연결하면 다음 push부터 배포합니다.',
+      ),
+    ).toBeTruthy();
+  });
+
+  test('승인이 취소된 주인의 접근이 끊긴 앱은 까닭만 알리고 다시 연결을 권하지 않는다', async () => {
+    server.me = me('revoked');
+    openApp({
+      access: { lost: true, reason: 'installation_suspended', reconnect_url: 'https://x' },
+    });
+    await screen.findByText('저장소 연결이 끊겼습니다');
+    expect(screen.getByText('GitHub에서 Liftoff 앱 설치가 정지되었습니다.')).toBeTruthy();
+    expect(screen.queryByText(/다음 push부터 배포/)).toBeNull();
+    expect(screen.queryByRole('link', { name: '다시 연결' })).toBeNull();
+  });
+
+  test('일시 중지된 앱은 관리자가 적은 이유를 줄바꿈까지 보인다', async () => {
+    openApp({
+      state: 'down',
+      serving: false,
+      takedown: { reason: '약관 위반\n신고 3건', at: '2026-12-19T01:00:00Z' },
+    });
+    await screen.findByText('관리자가 이 앱을 일시 중지했습니다');
+    expect(screen.getByText(/약관 위반/).textContent).toBe('약관 위반\n신고 3건');
   });
 
   test('빌드 시간을 다 써도 접근이 끊긴 앱에는 목록처럼 다시 연결을 권한다', async () => {
@@ -3975,7 +4116,7 @@ describe('배포 이력', () => {
     await screen.findByRole('link', { name: '변경 1' });
     server.fail('GET /api/deployments', 500);
     await advance(10_000);
-    expect(screen.getByText('배포 이력을 새로 읽지 못했습니다')).toBeTruthy();
+    expect(screen.getByText('배포 이력을 새로 불러오지 못했습니다')).toBeTruthy();
     expect(subjects()).toEqual(['변경 1']);
   });
 
@@ -4078,10 +4219,12 @@ describe('배포 이력', () => {
     expect(screen.queryByText('앱 목록을 불러오지 못했습니다')).toBeNull();
     server.fail('GET /api/apps', 500);
     await advance(10_000);
-    expect(screen.getByText('앱 목록을 새로 읽지 못했습니다')).toBeTruthy();
+    expect(screen.getByText('앱 목록을 새로 불러오지 못했습니다')).toBeTruthy();
     server.override.clear();
     await click('다시 시도');
-    await waitFor(() => expect(screen.queryByText('앱 목록을 새로 읽지 못했습니다')).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText('앱 목록을 새로 불러오지 못했습니다')).toBeNull(),
+    );
   });
 
   test.each([
@@ -4094,11 +4237,13 @@ describe('배포 이력', () => {
     await screen.findByText(title);
     server.fail('GET /api/deployments', 500);
     await advance(10_000);
-    expect(screen.getByText('배포 이력을 새로 읽지 못했습니다')).toBeTruthy();
+    expect(screen.getByText('배포 이력을 새로 불러오지 못했습니다')).toBeTruthy();
     expect(screen.getByText(title)).toBeTruthy();
     server.override.clear();
     await click('다시 시도');
-    await waitFor(() => expect(screen.queryByText('배포 이력을 새로 읽지 못했습니다')).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText('배포 이력을 새로 불러오지 못했습니다')).toBeNull(),
+    );
   });
 
   test.each(['커밋 링크', '행의 빈 곳'])('%s을 누르면 그 배포의 상세가 열린다', async (where) => {

@@ -56,9 +56,9 @@
 }
 
 .card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   gap: var(--spacing-4);
   padding: var(--spacing-4) var(--spacing-5) var(--spacing-5);
   border: 1px solid var(--lift-edge);
@@ -80,37 +80,10 @@
   line-height: 22px;
 }
 
-.headEnd {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
+/* 메뉴의 점이 아래의 ›와 오른쪽 끝이 맞는다. */
+.menu {
   margin-block: -4px;
-}
-
-/* 이 앱의 배포 이력으로 가는 링크. */
-.more {
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding-inline: var(--spacing-2);
-  border-radius: var(--radius-element);
-  color: var(--color-text-secondary);
-  font-size: 13px;
-  text-decoration: none;
-}
-
-.more::after {
-  margin-left: var(--spacing-1);
-  content: "›" / "";
-}
-
-.more:hover {
-  background: var(--color-overlay-pressed);
-  color: var(--color-text-primary);
-}
-
-.more:focus-visible {
-  outline: 2px solid var(--focus-outline-color);
+  margin-inline-end: calc(-1 * var(--spacing-2));
 }
 
 .rows {
@@ -208,21 +181,47 @@
   color: var(--color-text-secondary);
 }
 
-.last > .go {
-  grid-column: 2;
-  grid-row: 1;
-  align-self: center;
+.last::after,
+.history::after {
   color: var(--color-text-secondary);
-  font-size: 13px;
+  content: "›" / "";
+  font-size: 14px;
 }
 
-.last:hover > .go {
+.last::after {
+  grid-row: 1 / span 3;
+  grid-column: 2;
+  align-self: center;
+}
+
+/* 이 앱의 배포 이력으로 가는 맨 아래 줄. 카드의 양옆과 아래 여백까지 채운다. */
+.history {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: auto calc(-1 * var(--spacing-5)) calc(-1 * var(--spacing-5));
+  padding: var(--spacing-3) var(--spacing-5);
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 calc(var(--radius-container) - 1px) calc(var(--radius-container) - 1px);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  text-decoration: none;
+  transition: background-color 120ms;
+}
+
+.history:hover {
+  background: var(--color-background-muted);
   color: var(--color-text-primary);
 }
 
-.go::after {
-  margin-left: var(--spacing-1);
-  content: "›" / "";
+.history:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+  outline-offset: -2px;
+}
+
+/* 관리자가 적은 이유. 줄바꿈을 그대로 보인다. */
+.reason {
+  white-space: pre-wrap;
 }
 
 .loading {
@@ -245,13 +244,19 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .last {
+  .last,
+  .history {
     transition: none;
   }
 }
 
 @media (max-width: 767px) {
   .card {
+    padding-inline: var(--spacing-4);
+  }
+
+  .history {
+    margin-inline: calc(-1 * var(--spacing-4));
     padding-inline: var(--spacing-4);
   }
 }

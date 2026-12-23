@@ -124,7 +124,8 @@
   justify-items: center;
 }
 
-.action p {
+.action p,
+.why {
   color: var(--color-text-secondary);
 }
 

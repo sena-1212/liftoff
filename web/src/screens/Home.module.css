@@ -75,14 +75,45 @@
   margin-inline-start: auto;
 }
 
+/* 주소·저장소 줄과 아이콘·글자의 시작을 맞춘다. */
+.notice {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 var(--spacing-2);
+  margin-top: calc(-1 * var(--spacing-2));
+  font-size: 13px;
+}
+
+.notice > svg {
+  width: 14px;
+  height: 14px;
+  margin: 3px 1px;
+  color: var(--color-text-yellow);
+}
+
+/* 좁은 카드에서는 링크가 다음 줄로 내려간다. */
+.noticeHead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--spacing-3);
+}
+
+.noticeHead p {
+  color: var(--color-text-yellow);
+}
+
+.noticeBody {
+  grid-column: 2;
+}
+
+.noticeBody p {
+  color: var(--color-text-secondary);
+}
+
 /* 관리자가 적은 이유. 줄바꿈을 그대로 보인다. */
 .reason {
   white-space: pre-wrap;
-}
-
-.cannotDelete {
-  color: var(--color-text-secondary);
-  font-size: 13px;
 }
 
 .toolbar {
