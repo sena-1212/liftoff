@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -19,8 +20,8 @@ import (
 )
 
 const (
-	// 목록은 100개씩 10번, 1,000개까지만 읽는다.
 	pageSize = 100
+	// maxPages는 쪽을 나누지 않고 부르는 옛 화면에 한 번에 주는 저장소와 브랜치의 쪽 수다.
 	maxPages = 10
 	// pagesAtOnce는 목록 하나에서 함께 읽는 쪽의 수다. 차례로 읽으면 큰 조직의 목록이 요청의 제한 시간을 넘는다.
 	pagesAtOnce = 5
@@ -64,6 +65,17 @@ type Repository struct {
 	FullName      string `json:"full_name"`
 	Private       bool   `json:"private"`
 	DefaultBranch string `json:"default_branch"`
+	// PushedAt은 마지막으로 푸시한 시각이다. 푸시한 적이 없으면 비어 있다.
+	PushedAt time.Time `json:"pushed_at"`
+}
+
+// Page는 목록의 한 쪽이다.
+type Page[T any] struct {
+	Items []T
+	// Total은 전체 개수다. GitHub가 알려 주지 않는 목록은 0이다.
+	Total int
+	// Last는 지금 아는 마지막 쪽 번호다.
+	Last int
 }
 
 // InstallURL은 사용자가 App을 설치하고, 설치한 뒤에는 저장소를 더하고 빼는 GitHub의 주소다.
@@ -77,20 +89,9 @@ func (l Login) InstallURL() string {
 
 // Installations는 사용자가 쓸 수 있는 설치를 돌려준다. 일시 중지된 설치는 뺀다.
 func (l Login) Installations(ctx context.Context, token string) ([]Installation, error) {
-	type page struct {
-		Installations []struct {
-			ID          int64   `json:"id"`
-			Account     Account `json:"account"`
-			SuspendedAt *string `json:"suspended_at"`
-		} `json:"installations"`
-	}
 	var installations []Installation
-	_, err := readPages(ctx, l, token, "list installations", "/user/installations", func(p page) {
-		for _, i := range p.Installations {
-			if i.SuspendedAt == nil {
-				installations = append(installations, Installation{ID: i.ID, Account: i.Account})
-			}
-		}
+	_, err := readPages(ctx, l, token, listInstallations, installationsPath, math.MaxInt, func(p installationsPage) {
+		installations = append(installations, p.active()...)
 	})
 	if err != nil {
 		return nil, err
@@ -98,13 +99,64 @@ func (l Login) Installations(ctx context.Context, token string) ([]Installation,
 	return installations, nil
 }
 
+// InstallationsPage는 Installations의 한 쪽이다.
+func (l Login) InstallationsPage(ctx context.Context, token string, number int) (Page[Installation], error) {
+	p, last, err := readPage[installationsPage](ctx, l, token, listInstallations, installationsPath, number)
+	return Page[Installation]{Items: p.active(), Last: last}, err
+}
+
+const (
+	installationsPath = "/user/installations"
+	listInstallations = "list installations"
+	listRepositories  = "list repositories"
+	listBranches      = "list branches"
+)
+
+type installationsPage struct {
+	Installations []struct {
+		ID          int64   `json:"id"`
+		Account     Account `json:"account"`
+		SuspendedAt *string `json:"suspended_at"`
+	} `json:"installations"`
+}
+
+// active는 일시 중지되지 않은 설치다.
+func (p installationsPage) active() (list []Installation) {
+	for _, i := range p.Installations {
+		if i.SuspendedAt == nil {
+			list = append(list, Installation{ID: i.ID, Account: i.Account})
+		}
+	}
+	return list
+}
+
+type repositoriesPage struct {
+	Total        int          `json:"total_count"`
+	Repositories []Repository `json:"repositories"`
+}
+
+func repositoriesPath(installationID int64) string {
+	return installationsPath + "/" + strconv.FormatInt(installationID, 10) + "/repositories"
+}
+
+type branchesPage []struct {
+	Name string `json:"name"`
+}
+
+func (p branchesPage) names() (list []string) {
+	for _, b := range p {
+		list = append(list, b.Name)
+	}
+	return list
+}
+
+func branchesPath(owner, repo string) string {
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/branches"
+}
+
 // Repositories는 설치 하나에 열어 준 저장소를 이름순으로 돌려준다. truncated는 1,000개를 넘어 일부만 읽었다는 뜻이다.
 func (l Login) Repositories(ctx context.Context, token string, installationID int64) (repositories []Repository, truncated bool, err error) {
-	type page struct {
-		Repositories []Repository `json:"repositories"`
-	}
-	path := "/user/installations/" + strconv.FormatInt(installationID, 10) + "/repositories"
-	truncated, err = readPages(ctx, l, token, "list repositories", path, func(p page) {
+	truncated, err = readPages(ctx, l, token, listRepositories, repositoriesPath(installationID), maxPages, func(p repositoriesPage) {
 		repositories = append(repositories, p.Repositories...)
 	})
 	if err != nil {
@@ -116,16 +168,16 @@ func (l Login) Repositories(ctx context.Context, token string, installationID in
 	return repositories, truncated, nil
 }
 
+// RepositoriesPage는 설치 하나에 열어 준 저장소의 한 쪽을 GitHub가 주는 순서로 돌려준다.
+func (l Login) RepositoriesPage(ctx context.Context, token string, installationID int64, number int) (Page[Repository], error) {
+	p, last, err := readPage[repositoriesPage](ctx, l, token, listRepositories, repositoriesPath(installationID), number)
+	return Page[Repository]{Items: p.Repositories, Total: p.Total, Last: last}, err
+}
+
 // Branches는 저장소의 브랜치 이름을 돌려준다. truncated는 1,000개를 넘어 일부만 읽었다는 뜻이다.
 func (l Login) Branches(ctx context.Context, token, owner, repo string) (branches []string, truncated bool, err error) {
-	type page []struct {
-		Name string `json:"name"`
-	}
-	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/branches"
-	truncated, err = readPages(ctx, l, token, "list branches", path, func(p page) {
-		for _, b := range p {
-			branches = append(branches, b.Name)
-		}
+	truncated, err = readPages(ctx, l, token, listBranches, branchesPath(owner, repo), maxPages, func(p branchesPage) {
+		branches = append(branches, p.names()...)
 	})
 	if err != nil {
 		return nil, false, err
@@ -133,47 +185,50 @@ func (l Login) Branches(ctx context.Context, token, owner, repo string) (branche
 	return branches, truncated, nil
 }
 
-// readPages는 목록을 앞에서부터 maxPages번까지 읽어 쪽의 순서대로 add를 부른다. 읽지 않은 쪽이 남았으면 truncated다.
-// 첫 쪽에서 마지막 쪽 번호를 알면 나머지를 함께 읽고, 모르면 차례로 읽는다.
-func readPages[P any](ctx context.Context, l Login, token, action, path string, add func(P)) (truncated bool, err error) {
-	read := func(ctx context.Context, number int, page *P) (link string, err error) {
-		header, err := l.get(ctx, token, action, fmt.Sprintf("%s?per_page=%d&page=%d", path, pageSize, number), page)
-		return strings.Join(header.Values("Link"), ","), err
-	}
-	for number := 1; number <= maxPages; number++ {
-		var page P
-		link, err := read(ctx, number, &page)
-		if err != nil {
-			return false, err
-		}
-		add(page)
-		if !strings.Contains(link, `rel="next"`) {
-			return false, nil
-		}
-		last := lastPage(link)
-		if number > 1 || last < 2 {
-			continue
-		}
+// BranchesPage는 저장소의 브랜치 이름의 한 쪽이다.
+func (l Login) BranchesPage(ctx context.Context, token, owner, repo string, number int) (Page[string], error) {
+	p, last, err := readPage[branchesPage](ctx, l, token, listBranches, branchesPath(owner, repo), number)
+	return Page[string]{Items: p.names(), Last: last}, err
+}
 
-		rest := make([]P, min(last, maxPages)-1)
+// readPage는 목록의 number쪽과 지금 아는 마지막 쪽 번호를 읽는다.
+func readPage[P any](ctx context.Context, l Login, token, action, path string, number int) (page P, last int, err error) {
+	header, err := l.get(ctx, token, action, fmt.Sprintf("%s?per_page=%d&page=%d", path, pageSize, number), &page)
+	link := strings.Join(header.Values("Link"), ",")
+	if err != nil || !strings.Contains(link, `rel="next"`) {
+		return page, number, err
+	}
+	return page, max(lastPage(link), number+1), nil
+}
+
+// readPages는 목록을 앞에서부터 limit쪽까지 읽어 쪽의 순서대로 add를 부른다. 읽지 않은 쪽이 남았으면 truncated다.
+func readPages[P any](ctx context.Context, l Login, token, action, path string, limit int, add func(P)) (truncated bool, err error) {
+	// 마지막 쪽 번호를 알면 나머지를 함께 읽고, 모르면 last가 다음 쪽이라 차례로 읽는다.
+	for number, last := 1, 1; number <= last; {
+		if number > limit {
+			return true, nil
+		}
+		pages := make([]P, min(last, limit)-number+1)
+		lasts := make([]int, len(pages))
 		// 한 쪽이 실패하면 나머지를 취소하고 처음 난 오류를 돌려준다.
 		group, ctx := errgroup.WithContext(ctx)
 		group.SetLimit(pagesAtOnce)
-		for i := range rest {
-			group.Go(func() error {
-				_, err := read(ctx, i+2, &rest[i])
+		for i := range pages {
+			group.Go(func() (err error) {
+				pages[i], lasts[i], err = readPage[P](ctx, l, token, action, path, number+i)
 				return err
 			})
 		}
 		if err := group.Wait(); err != nil {
 			return false, err
 		}
-		for _, page := range rest {
+		for _, page := range pages {
 			add(page)
 		}
-		return last > maxPages, nil
+		number += len(pages)
+		last = lasts[len(lasts)-1]
 	}
-	return true, nil
+	return false, nil
 }
 
 var lastPageLink = regexp.MustCompile(`[?&]page=(\d+)[^>]*>; rel="last"`)

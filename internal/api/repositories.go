@@ -52,27 +52,70 @@ type repositoryResponse struct {
 	DefaultBranch string `json:"default_branch"`
 }
 
+func newRepositoryResponse(r github.Repository) repositoryResponse {
+	return repositoryResponse{ID: r.ID, Name: r.Name, FullName: r.FullName, Private: r.Private, DefaultBranch: r.DefaultBranch}
+}
+
+// 쪽을 나눠 부른 목록의 응답이다. LastPage는 지금 아는 마지막 쪽 번호다.
+type installationsPageResponse struct {
+	installationsResponse
+	LastPage int `json:"last_page"`
+}
+
+type repositoriesPageResponse struct {
+	Repositories []pagedRepositoryResponse `json:"repositories"`
+	TotalCount   int                       `json:"total_count"`
+	LastPage     int                       `json:"last_page"`
+}
+
+type pagedRepositoryResponse struct {
+	repositoryResponse
+	PushedAt *time.Time `json:"pushed_at"`
+}
+
+type branchesPageResponse struct {
+	Branches []string `json:"branches"`
+	LastPage int      `json:"last_page"`
+}
+
 type branchesResponse struct {
 	Branches  []string `json:"branches"`
 	Truncated bool     `json:"truncated"`
 }
 
+// pageQuery는 요청의 page다. 쪽을 나누지 않고 부르는 옛 화면이면 0이다.
+func pageQuery(w http.ResponseWriter, r *http.Request) (int, bool) {
+	return intQuery(w, r, "page", 0, 1, math.MaxInt32)
+}
+
 // handleListInstallations는 사용자가 저장소를 열어 준 계정과 조직을 돌려준다.
 func (s *Server) handleListInstallations(w http.ResponseWriter, r *http.Request, user store.User) {
-	var installations []github.Installation
+	number, ok := pageQuery(w, r)
+	if !ok {
+		return
+	}
+	var page github.Page[github.Installation]
 	err := s.readGitHub(r, user, func(ctx context.Context, token string) (err error) {
-		installations, err = s.GitHubLogin.Installations(ctx, token)
+		if number == 0 {
+			page.Items, err = s.GitHubLogin.Installations(ctx, token)
+		} else {
+			page, err = s.GitHubLogin.InstallationsPage(ctx, token, number)
+		}
 		return err
 	})
 	if err != nil {
 		s.githubError(w, r, err)
 		return
 	}
-	resp := installationsResponse{Installations: make([]installationResponse, 0, len(installations)), InstallURL: s.GitHubLogin.InstallURL()}
-	for _, i := range installations {
+	resp := installationsResponse{Installations: make([]installationResponse, 0, len(page.Items)), InstallURL: s.GitHubLogin.InstallURL()}
+	for _, i := range page.Items {
 		resp.Installations = append(resp.Installations, installationResponse{ID: i.ID, Account: accountResponse(i.Account)})
 	}
-	writeJSON(w, http.StatusOK, resp)
+	if number == 0 {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	writeJSON(w, http.StatusOK, installationsPageResponse{installationsResponse: resp, LastPage: page.Last})
 }
 
 // checkUserInstallation은 사용자가 쓸 수 있는 설치인지 확인한다. 일시 중지된 설치는 목록에서 빠진다.
@@ -87,7 +130,7 @@ func (s *Server) checkUserInstallation(ctx context.Context, token string, instal
 	return nil
 }
 
-// handleListRepositories는 설치 하나에 열어 준 저장소를 이름순으로 돌려준다.
+// handleListRepositories는 설치 하나에 열어 준 저장소를 돌려준다. page가 있으면 그 쪽만 GitHub의 순서로, 없으면 이름순이다.
 func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request, user store.User) {
 	notFound := func() {
 		writeError(w, http.StatusNotFound, "installation_not_found", "no such installation")
@@ -97,8 +140,12 @@ func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request, 
 		notFound()
 		return
 	}
+	number, ok := pageQuery(w, r)
+	if !ok {
+		return
+	}
 	installationID := int64(id)
-	var repositories []github.Repository
+	var page github.Page[github.Repository]
 	var truncated bool
 	err = s.readGitHub(r, user, func(ctx context.Context, token string) error {
 		// GitHub는 일시 중지된 설치의 저장소도 돌려주므로, 쓸 수 있는 설치인지 먼저 본다.
@@ -106,7 +153,11 @@ func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request, 
 			return err
 		}
 		var err error
-		repositories, truncated, err = s.GitHubLogin.Repositories(ctx, token, installationID)
+		if number == 0 {
+			page.Items, truncated, err = s.GitHubLogin.Repositories(ctx, token, installationID)
+		} else {
+			page, err = s.GitHubLogin.RepositoriesPage(ctx, token, installationID, number)
+		}
 		return err
 	})
 	if errors.Is(err, github.ErrNotFound) {
@@ -117,14 +168,26 @@ func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request, 
 		s.githubError(w, r, err)
 		return
 	}
-	resp := repositoriesResponse{Repositories: make([]repositoryResponse, 0, len(repositories)), Truncated: truncated}
-	for _, repo := range repositories {
-		resp.Repositories = append(resp.Repositories, repositoryResponse(repo))
+	if number == 0 {
+		resp := repositoriesResponse{Repositories: make([]repositoryResponse, 0, len(page.Items)), Truncated: truncated}
+		for _, repo := range page.Items {
+			resp.Repositories = append(resp.Repositories, newRepositoryResponse(repo))
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	resp := repositoriesPageResponse{Repositories: make([]pagedRepositoryResponse, 0, len(page.Items)), TotalCount: page.Total, LastPage: page.Last}
+	for _, repo := range page.Items {
+		item := pagedRepositoryResponse{repositoryResponse: newRepositoryResponse(repo)}
+		if !repo.PushedAt.IsZero() {
+			item.PushedAt = &repo.PushedAt
+		}
+		resp.Repositories = append(resp.Repositories, item)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// handleListBranches는 저장소의 브랜치 이름을 돌려준다.
+// handleListBranches는 저장소의 브랜치 이름을 돌려준다. page가 있으면 그 쪽만이다.
 func (s *Server) handleListBranches(w http.ResponseWriter, r *http.Request, user store.User) {
 	notFound := func() {
 		writeError(w, http.StatusNotFound, "repository_not_found", "no such repository")
@@ -134,10 +197,18 @@ func (s *Server) handleListBranches(w http.ResponseWriter, r *http.Request, user
 		notFound()
 		return
 	}
-	resp := branchesResponse{Branches: []string{}}
-	err := s.readGitHub(r, user, func(ctx context.Context, token string) error {
-		branches, truncated, err := s.GitHubLogin.Branches(ctx, token, owner, repo)
-		resp.Branches, resp.Truncated = append(resp.Branches, branches...), truncated
+	number, ok := pageQuery(w, r)
+	if !ok {
+		return
+	}
+	var page github.Page[string]
+	var truncated bool
+	err := s.readGitHub(r, user, func(ctx context.Context, token string) (err error) {
+		if number == 0 {
+			page.Items, truncated, err = s.GitHubLogin.Branches(ctx, token, owner, repo)
+		} else {
+			page, err = s.GitHubLogin.BranchesPage(ctx, token, owner, repo, number)
+		}
 		return err
 	})
 	if errors.Is(err, github.ErrNotFound) {
@@ -148,7 +219,12 @@ func (s *Server) handleListBranches(w http.ResponseWriter, r *http.Request, user
 		s.githubError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	branches := append([]string{}, page.Items...)
+	if number == 0 {
+		writeJSON(w, http.StatusOK, branchesResponse{Branches: branches, Truncated: truncated})
+		return
+	}
+	writeJSON(w, http.StatusOK, branchesPageResponse{Branches: branches, LastPage: page.Last})
 }
 
 // readGitHub는 정한 시간 안에서 사용자의 GitHub 토큰으로 read를 부른다.

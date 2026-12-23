@@ -19,6 +19,7 @@ import {
   logout,
   type Me,
 } from './api';
+import { readListing } from './listing';
 
 export const meQuery = queryOptions({
   queryKey: ['me'],
@@ -82,21 +83,24 @@ const refetchUnlessFailed = (query: Pick<Query, 'state'>) =>
 export const GITHUB = {
   // 실패하면 사용자가 다시 시도할 때까지 GitHub를 부르지 않는다.
   retry: false,
-  staleTime: GITHUB_FRESH_MS,
+  // 읽다가 멈춘 목록은 다시 열 때 이어 읽는다.
+  staleTime: ({ state }: Pick<Query, 'state'>) =>
+    (state.data as { isComplete: boolean } | undefined)?.isComplete === false ? 0 : GITHUB_FRESH_MS,
   refetchOnWindowFocus: refetchUnlessFailed,
   refetchOnReconnect: refetchUnlessFailed,
 } as const;
 
 export const installationsQuery = queryOptions({
   queryKey: ['github', 'installations'],
-  queryFn: ({ signal }) => listInstallations(signal),
+  queryFn: (context) => readListing(context, listInstallations),
   ...GITHUB,
 });
 
 export const repositoriesQuery = (installationId: number) =>
   queryOptions({
     queryKey: ['github', 'repositories', installationId],
-    queryFn: ({ signal }) => listRepositories(installationId, signal),
+    queryFn: (context) =>
+      readListing(context, (page, signal) => listRepositories(installationId, page, signal)),
     ...GITHUB,
   });
 

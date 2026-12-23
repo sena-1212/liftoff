@@ -34,6 +34,7 @@ type fakeRepository struct {
 	name     string
 	private  bool
 	branches []string
+	pushedAt *string
 }
 
 // handleLists는 GitHub처럼 account가 볼 수 있는 설치, 저장소, 브랜치만 쪽으로 나눠 답한다. g.mu를 잡고 부른다.
@@ -45,7 +46,7 @@ func (g *fakeGitHub) handleLists(w http.ResponseWriter, r *http.Request, account
 	visible := g.installations[account.ID]
 	if r.URL.Path == "/user/installations" {
 		list := []map[string]any{}
-		for _, i := range visible {
+		for _, i := range fakePage(w, r, visible) {
 			item := map[string]any{"id": i.id, "suspended_at": nil,
 				"account": map[string]any{"login": i.login, "avatar_url": "https://avatars.test/" + i.login}}
 			if i.suspended {
@@ -61,9 +62,9 @@ func (g *fakeGitHub) handleLists(w http.ResponseWriter, r *http.Request, account
 			list := []map[string]any{}
 			for n, repo := range fakePage(w, r, i.repositories) {
 				list = append(list, map[string]any{"id": i.id*10000 + n, "name": repo.name, "full_name": i.login + "/" + repo.name,
-					"private": repo.private, "default_branch": "main"})
+					"private": repo.private, "default_branch": "main", "pushed_at": repo.pushedAt})
 			}
-			json.NewEncoder(w).Encode(map[string]any{"repositories": list})
+			json.NewEncoder(w).Encode(map[string]any{"total_count": len(i.repositories), "repositories": list})
 			return
 		}
 		for _, repo := range i.repositories {
@@ -190,7 +191,38 @@ func TestGitHubRepositoriesRequireApproval(t *testing.T) {
 	}
 }
 
-// 저장소와 브랜치가 100개를 넘어도 마지막까지 보이고, 1,000개를 넘으면 1,000개와 일부라는 표시가 온다.
+// page가 있으면 그 쪽과 마지막 쪽 번호만 오고, 1,000번째 뒤의 저장소·브랜치·계정도 읽는다.
+func TestGitHubListPages(t *testing.T) {
+	srv, gh, octo, _ := connected(t, nil)
+	repositories := repositoriesNamed(numbered("repo", 1001)...)
+	repositories[0].branches = numbered("branch", 1001)
+	pushed := "2026-12-01T00:00:00Z"
+	repositories[1000].pushedAt = &pushed
+	var installations []fakeInstallation
+	for id := 1; id <= 1000; id++ {
+		installations = append(installations, fakeInstallation{id: id, login: fmt.Sprintf("org-%d", id)})
+	}
+	gh.installations[101] = append(installations, fakeInstallation{id: 1001, login: "octo", repositories: repositories})
+
+	octo.wantJSON(srv, installationsPath+"?page=11", `{"installations":[{"id":1001,"account":{"login":"octo","avatar_url":"https://avatars.test/octo"}}],`+
+		`"install_url":"`+gh.URL+`/apps/liftoff-test/installations/new","last_page":11}`)
+	octo.wantJSON(srv, repositoriesPath(1001)+"?page=11", `{"repositories":[{"id":10010000,"name":"repo-1001","full_name":"octo/repo-1001","private":false,`+
+		`"default_branch":"main","pushed_at":"2026-12-01T00:00:00Z"}],"total_count":1001,"last_page":11}`)
+	octo.wantJSON(srv, branchesPath("octo/repo-0001")+"?page=11", `{"branches":["branch-1001"],"last_page":11}`)
+
+	resp := octo.send(srv, "GET", repositoriesPath(1001)+"?page=2", nil)
+	list, _ := resp.body["repositories"].([]any)
+	if len(list) != 100 || resp.body["last_page"] != 11.0 || list[0].(map[string]any)["name"] != "repo-0101" || list[0].(map[string]any)["pushed_at"] != nil {
+		t.Errorf("page 2 = %d repositories, last_page %v", len(list), resp.body["last_page"])
+	}
+	for _, path := range []string{installationsPath, repositoriesPath(1001), branchesPath("octo/repo-0001")} {
+		for _, page := range []string{"0", "-1", "x"} {
+			octo.wantError(srv, path+"?page="+page, http.StatusBadRequest, "invalid_request")
+		}
+	}
+}
+
+// 옛 화면은 page 없이 부른다. 저장소와 브랜치가 1,000개를 넘으면 1,000개와 일부라는 표시가 온다.
 func TestLongGitHubLists(t *testing.T) {
 	srv, gh, octo, _ := connected(t, nil)
 	for _, c := range []struct {

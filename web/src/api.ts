@@ -1,3 +1,5 @@
+import type { ListPage } from './listing';
+
 export type Status = 'pending' | 'approved' | 'revoked';
 
 export interface Me {
@@ -15,7 +17,7 @@ export interface User extends Me {
 export const LOGIN_URL = '/api/auth/github/login';
 /** 로그인이나 다시 연결이 끝나면 `/apps/new`로 돌아온다. */
 export const NEW_APP_LOGIN_URL = `${LOGIN_URL}?to=new-app`;
-/** 사용자 목록 한 페이지의 인원. */
+/** 목록 한 페이지에 보이는 개수. */
 export const PAGE_SIZE = 10;
 
 const TIMEOUT_MS = 15_000;
@@ -113,14 +115,18 @@ export interface Installation {
   account: { login: string; avatar_url: string };
 }
 
-export interface Installations {
-  installations: Installation[];
+export interface InstallationPage extends ListPage<Installation> {
   /** 계정을 골라 저장소를 연결하거나 바꾸는 GitHub 화면. */
-  install_url: string;
+  installUrl: string;
 }
 
-export async function listInstallations(signal?: AbortSignal): Promise<Installations> {
-  return (await request('/api/github/installations', { signal })).json();
+export async function listInstallations(
+  page: number,
+  signal?: AbortSignal,
+): Promise<InstallationPage> {
+  const response = await request(`/api/github/installations?page=${page}`, { signal });
+  const { installations, last_page, install_url } = await response.json();
+  return { items: installations, last: last_page, installUrl: install_url };
 }
 
 export interface Repository {
@@ -129,31 +135,29 @@ export interface Repository {
   full_name: string;
   private: boolean;
   default_branch: string;
-}
-
-export interface Repositories {
-  repositories: Repository[];
-  /** 상한을 넘어 일부만 왔는지. */
-  truncated: boolean;
+  /** 마지막으로 푸시한 시각. 푸시한 적이 없으면 null이다. */
+  pushed_at: string | null;
 }
 
 export async function listRepositories(
   installationId: number,
+  page: number,
   signal?: AbortSignal,
-): Promise<Repositories> {
-  return (
-    await request(`/api/github/installations/${installationId}/repositories`, { signal })
-  ).json();
+): Promise<ListPage<Repository>> {
+  const path = `/api/github/installations/${installationId}/repositories?page=${page}`;
+  const { repositories, last_page, total_count } = await (await request(path, { signal })).json();
+  return { items: repositories, last: last_page, total: total_count };
 }
 
-export interface Branches {
-  branches: string[];
-  truncated: boolean;
-}
-
-export async function listBranches(fullName: string, signal?: AbortSignal): Promise<Branches> {
-  const path = fullName.split('/').map(encodeURIComponent).join('/');
-  return (await request(`/api/github/repositories/${path}/branches`, { signal })).json();
+export async function listBranches(
+  fullName: string,
+  page: number,
+  signal?: AbortSignal,
+): Promise<ListPage<string>> {
+  const name = fullName.split('/').map(encodeURIComponent).join('/');
+  const path = `/api/github/repositories/${name}/branches?page=${page}`;
+  const { branches, last_page } = await (await request(path, { signal })).json();
+  return { items: branches, last: last_page };
 }
 
 export type DeploymentStatus =

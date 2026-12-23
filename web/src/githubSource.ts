@@ -38,7 +38,7 @@ function recentlyFailed(client: QueryClient, queryKey: QueryKey): boolean {
 async function prefetch(client: QueryClient): Promise<void> {
   // 읽은 목록은 화면이 같은 신선도로 이어 쓴다. 실패했어도 그동안은 다시 부르지 않는다.
   if (recentlyFailed(client, installationsQuery.queryKey)) return;
-  const { installations } = await client.query(installationsQuery);
+  const { items: installations } = await client.query(installationsQuery);
   const account = firstAccount(installations, readSeen());
   if (!account) return;
   const repositories = repositoriesQuery(account.id);

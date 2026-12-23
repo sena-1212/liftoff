@@ -2,7 +2,6 @@ import { vi } from 'vitest';
 import type {
   AdminApp,
   App,
-  Branches,
   Deployment,
   DeploymentDetail,
   DeploymentStage,
@@ -12,7 +11,6 @@ import type {
   LogSummary,
   Me,
   NewApp,
-  Repositories,
   Repository,
   Status,
   Usage,
@@ -40,15 +38,15 @@ function abortable<T>(signal: AbortSignal | null | undefined, work: Promise<T>):
   });
 }
 
-/** API 계약대로 답하는 가짜 서버. `override`에 넣은 요청은 그 답을 먼저 쓴다. */
+/** API 계약대로 답하는 가짜 서버. `override`에 넣은 요청은 그 답을 먼저 쓴다. 쿼리까지 적으면 그 요청만이다. */
 export class FakeServer {
   me: Me | null = null;
   users: User[] = [];
   installations: Installation[] = [];
   /** 설치 ID별 저장소. */
-  repositories: Record<number, Repositories> = {};
+  repositories: Record<number, { repositories: Repository[] }> = {};
   /** `소유자/저장소`별 브랜치. */
-  branches: Record<string, Branches> = {};
+  branches: Record<string, { branches: string[] }> = {};
   apps: App[] = [];
   /** 관리 화면의 모든 사용자 앱. */
   adminApps: AdminApp[] = [];
@@ -82,9 +80,11 @@ export class FakeServer {
       const sent = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       if (key === 'POST /api/apps') this.posted.push(sent);
       if (sent !== undefined) this.bodies.set(`${init?.method ?? 'GET'} ${url.pathname}`, sent);
+      const override =
+        this.override.get(`${init?.method ?? 'GET'} ${path}`) ?? this.override.get(key);
       const { status, body, headers } = await abortable(
         init?.signal,
-        Promise.resolve(this.override.get(key)?.(url, init) ?? this.reply(key, url, sent)),
+        Promise.resolve(override?.(url, init) ?? this.reply(key, url, sent)),
       );
       return new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
     });
@@ -213,7 +213,8 @@ export class FakeServer {
       this.me = null;
       return { status: 204 };
     }
-    if (key.startsWith('GET /api/github/')) return this.github(url.pathname);
+    if (key.startsWith('GET /api/github/'))
+      return this.github(url.pathname, Number(url.searchParams.get('page')));
     if (key === 'GET /api/deployments') return this.historyReply(url);
     const [, logged] = key.match(/^GET \/api\/deployments\/(\d+)\/logs$/) ?? [];
     if (logged) return this.logReply(Number(logged), url);
@@ -379,20 +380,32 @@ export class FakeServer {
     return { status: 201, body: created };
   }
 
-  private github(path: string): Reply {
+  /** GitHub 목록 API의 답. */
+  github(path: string, page: number): Reply {
     if (this.me?.status !== 'approved') return error(403, 'approval_required');
     if (path === '/api/github/installations') {
-      return { status: 200, body: { installations: this.installations, install_url: INSTALL_URL } };
+      const { items, last_page } = gitHubPage(this.installations, page);
+      return { status: 200, body: { installations: items, install_url: INSTALL_URL, last_page } };
     }
     const [, id] = path.match(/^\/api\/github\/installations\/(\d+)\/repositories$/) ?? [];
     if (id) {
-      const body = this.repositories[Number(id)];
-      return body ? { status: 200, body } : error(404, 'installation_not_found');
+      const all = this.repositories[Number(id)]?.repositories;
+      if (!all) return error(404, 'installation_not_found');
+      const { items, last_page } = gitHubPage(all, page);
+      return { status: 200, body: { repositories: items, total_count: all.length, last_page } };
     }
     const [, name] = path.match(/^\/api\/github\/repositories\/([^/]+\/[^/]+)\/branches$/) ?? [];
-    const body = this.branches[decodeURIComponent(name ?? '')];
-    return body ? { status: 200, body } : error(404, 'repository_not_found');
+    const all = this.branches[decodeURIComponent(name ?? '')]?.branches;
+    if (!all) return error(404, 'repository_not_found');
+    const { items, last_page } = gitHubPage(all, page);
+    return { status: 200, body: { branches: items, last_page } };
   }
+}
+
+/** GitHub 목록의 한 쪽. */
+function gitHubPage<T>(all: T[], page: number) {
+  const last_page = Math.max(page, Math.ceil(all.length / 100));
+  return { items: all.slice((page - 1) * 100, page * 100), last_page };
 }
 
 /** 배포 기록만으로 정한 단계. 시험이 보려는 단계는 `stages`에 직접 둔다. */
@@ -445,7 +458,14 @@ export function installation(id: number, login: string): Installation {
 
 export function repository(id: number, fullName: string, isPrivate = false): Repository {
   const name = fullName.slice(fullName.indexOf('/') + 1);
-  return { id, name, full_name: fullName, private: isPrivate, default_branch: 'main' };
+  return {
+    id,
+    name,
+    full_name: fullName,
+    private: isPrivate,
+    default_branch: 'main',
+    pushed_at: NOW,
+  };
 }
 
 const NOW = '2026-12-18T06:21:00Z';
