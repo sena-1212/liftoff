@@ -494,8 +494,9 @@ func TestRunnerGivesUpAfterRepeatedInterruptions(t *testing.T) {
 	id := f.push(app)
 	f.eventually("the first build starts", func() bool { return b.count() > 0 })
 	next := f.push(app)
-	for n := 1; n <= 1+queue.MaxBuildRetries; n++ {
-		f.eventually(fmt.Sprintf("build %d is lost", n), func() bool { return b.count() >= n && f.idle(app) })
+	// 첫 번째 새 빌드는 바로 시작하므로 두 번째부터 시계를 민다. 진행 중인 차례가 있을 때 밀면 임대가 만료된다.
+	for n := 2; n <= queue.MaxBuildRetries; n++ {
+		f.eventually(fmt.Sprintf("build %d is lost", n), func() bool { return b.count() == n && f.idle(app) })
 		f.clock.Advance(80 * time.Second)
 	}
 	f.eventually("the deployment fails", func() bool { return f.status(id) == "failed" })
