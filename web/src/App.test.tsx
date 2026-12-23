@@ -1539,6 +1539,24 @@ describe('저장소 선택', () => {
       },
     );
 
+    test('한도가 풀리기 전에 다시 시도해 또 실패해도, 그다음에 이어 읽는다', async () => {
+      let now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      server.repositories[1] = { repositories: many(300) };
+      server.fail(at(3), 429, 'github_rate_limited', { 'Retry-After': '60' });
+      open('/apps/new');
+      await button('다시 시도');
+      now += 40_000;
+      await click('다시 시도');
+      await waitFor(() => expect(count(at(3))).toBe(2));
+      await waitFor(async () => expect((await button('다시 시도')).ariaBusy).not.toBe('true'));
+      now += 40_000;
+      server.override.clear();
+      await click('다시 시도');
+      await isDone();
+      expect([count(at(1)), count(at(2)), count(at(3))]).toEqual([1, 1, 3]);
+    });
+
     test('저장소가 100개면 한 번만 요청한다', async () => {
       server.repositories[1] = { repositories: many(100) };
       open('/apps/new');

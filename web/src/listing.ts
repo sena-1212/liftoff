@@ -97,7 +97,11 @@ export async function readListing<T extends string | { id: number }, P extends L
       if (isShown && !signal.aborted) client.setQueryData(queryKey, toListing<T, P>(pages));
     }
     await Promise.all(Array.from({ length: AT_ONCE }, readRest));
-    if (failure) throw (failure as { error: unknown }).error;
+    if (failure) {
+      // 실패할 때마다 남긴 때를 새로 적어, 여러 번 실패해도 이어 읽는다.
+      if (isShown && !signal.aborted) client.setQueryData(queryKey, toListing<T, P>(pages));
+      throw (failure as { error: unknown }).error;
+    }
     if (!isChanged) return toListing<T, P>(pages);
     // 보던 것을 줄이지 않게, 다시 읽는 동안에는 앞서 읽은 것을 그대로 보인다.
     pages = [];
