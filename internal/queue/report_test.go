@@ -1106,7 +1106,7 @@ func TestReportFreshensCheckedAt(t *testing.T) {
 }
 
 // 요구 4와 기준 2: 보고하는 머신 100대의 정상 앱 1만 개에서 빈손으로 끝나는 찾기는 배포 이력을 앱마다 읽지 않고,
-// 보고 하나는 다른 머신의 앱을 읽지 않는다. 이력에는 빌드한 배포와 빌드 없이 건너뛴 배포가 섞여 있다.
+// 보고 하나는 다른 머신의 앱도, 앱이 모두 바뀌었을 때 그 앱들의 지난 배포도 읽지 않는다. 이력에는 빌드한 배포와 빌드 없이 건너뛴 배포가 섞여 있다.
 func TestSearchAndReportReadLittle(t *testing.T) {
 	const apps, machines, history = 10_000, 100, 5
 	f := newFixture(t)
@@ -1151,7 +1151,7 @@ func TestSearchAndReportReadLittle(t *testing.T) {
 		}
 	}
 
-	raw, err := f.q.ReportPlan(t.Context(), f.machine())
+	raw, current, err := f.q.ReportPlans(t.Context(), f.machine(), time.Now().Add(-5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1159,6 +1159,11 @@ func TestSearchAndReportReadLittle(t *testing.T) {
 	t.Logf("%.0f apps read in %.1fms for a report", read, ms)
 	if want := float64(apps / machines); read != want {
 		t.Errorf("a report read %.0f apps, want the %.0f of its machine:\n%s", read, want, raw)
+	}
+	read, ms = parse(current, "deployments")
+	t.Logf("%.0f deployments read in %.1fms for a report that changes every app", read, ms)
+	if read != 0 {
+		t.Errorf("a report read %.0f old deployments of the changed apps, want none:\n%s", read, current)
 	}
 }
 

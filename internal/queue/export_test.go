@@ -28,8 +28,17 @@ func (q *Queue) SearchPlans(ctx context.Context, filter ClaimFilter) ([][]byte, 
 	return plans, nil
 }
 
-// ReportPlan은 머신의 보고를 비교할 앱을 읽는 조회문을 실행하고 그 계획을 JSON으로 돌려준다.
-func (q *Queue) ReportPlan(ctx context.Context, machineID int64) (plan []byte, err error) {
-	err = q.pool.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sqlExpectedApps, machineID, []int64(nil)).Scan(&plan)
-	return plan, err
+// ReportPlans는 머신의 보고를 비교할 앱을 읽는 조회문과, 그 앱이 모두 바뀌었을 때 since 뒤의 보고를 쓸 수 있는 앱을 고르는 조회문을
+// 실행하고 그 계획을 JSON으로 돌려준다.
+func (q *Queue) ReportPlans(ctx context.Context, machineID int64, since time.Time) (compare, current []byte, err error) {
+	const explain = "EXPLAIN (ANALYZE, FORMAT JSON) "
+	if err = q.pool.QueryRow(ctx, explain+sqlExpectedApps, machineID, []int64(nil)).Scan(&compare); err != nil {
+		return nil, nil, err
+	}
+	var ids []int64
+	if err = q.pool.QueryRow(ctx, `SELECT array_agg(id) FROM apps WHERE machine_id = $1`, machineID).Scan(&ids); err != nil {
+		return nil, nil, err
+	}
+	err = q.pool.QueryRow(ctx, explain+sqlCurrentApps, ids, since).Scan(&current)
+	return compare, current, err
 }

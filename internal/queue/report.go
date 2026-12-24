@@ -66,8 +66,7 @@ func (q *Queue) applyReport(ctx context.Context, tx pgx.Tx, machineID int64, r p
 	for i, c := range changes {
 		ids[i] = c.appID
 	}
-	current := `SELECT a.id FROM apps a WHERE a.id = ANY($1) AND ` + sqlReportCurrent
-	rows, err := tx.Query(ctx, current+` FOR NO KEY UPDATE OF a SKIP LOCKED`, ids, r.Since)
+	rows, err := tx.Query(ctx, sqlCurrentApps+` FOR NO KEY UPDATE OF a SKIP LOCKED`, ids, r.Since)
 	if err != nil {
 		return err
 	}
@@ -75,7 +74,7 @@ func (q *Queue) applyReport(ctx context.Context, tx pgx.Tx, machineID int64, r p
 		return err
 	}
 	// 잠그기 전에 읽은 것은 옛 모습일 수 있어 새 문장으로 다시 본다.
-	rows, err = tx.Query(ctx, current, ids, r.Since)
+	rows, err = tx.Query(ctx, sqlCurrentApps, ids, r.Since)
 	if err != nil {
 		return err
 	}
@@ -111,10 +110,14 @@ func (q *Queue) applyReport(ctx context.Context, tx pgx.Tx, machineID int64, r p
 
 // sqlReportCurrent는 $2 뒤에 읽기 시작한 보고가 앱 a의 지금 상태를 말하는지다. 차례가 잡혀 있거나, 확정할 것이 있거나,
 // $2 뒤에 배포·일시 중지가 끝났거나 에이전트가 앱을 바꾸는 명령을 허락받았거나 끝냈으면 아니다.
+// logs_pruned_at은 끝난 지 30일이 지나야 채워진다. 최근에 끝난 배포만 색인으로 읽으려고 함께 본다.
 const sqlReportCurrent = `(a.turn_holder IS NULL AND NOT ` + sqlHasActive + ` AND NOT ` + sqlUnsettled + `
 	AND (a.offline_at IS NULL OR a.offline_at < $2) AND (a.container_restart_at IS NULL OR a.container_restart_at < $2)
-	AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.finished_at >= $2 AND d.status IN ('succeeded', 'failed', 'canceled'))
+	AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.finished_at >= $2 AND d.logs_pruned_at IS NULL AND d.status IN ('succeeded', 'failed', 'canceled'))
 	AND NOT EXISTS (SELECT 1 FROM commands c WHERE c.app_id = a.id AND c.deployment_id IS NULL AND c.finished_at >= $2 AND c.granted_at IS NOT NULL))`
+
+// sqlCurrentApps는 $1 가운데 $2 뒤에 읽기 시작한 보고를 쓸 수 있는 앱을 고르는 조회문이다.
+const sqlCurrentApps = `SELECT a.id FROM apps a WHERE a.id = ANY($1) AND ` + sqlReportCurrent
 
 // expectedApp은 DB에 적힌 앱의 기대 상태다.
 type expectedApp struct {
