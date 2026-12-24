@@ -17,5 +17,5 @@
 - `make e2e-faults`: `SEED=1` 고장 9번 1분 42초, `SEED=2` 9번 1분 36초, `SEED=3` `ok`, seed 없이(2885839485) 8번 1분 24초. 제품 결함은 나오지 않았다.
 - `make e2e RUN='^TestRandomFaults$'`: 고장을 내지 않고 건너뛴다.
 - 배포 하나의 커밋 8개 각각에서 응답만 잃게 해도 배포가 성공했다(`TestTwoServersContinueAfterLostCommitReply`).
-- 일부러 망가뜨린 2건: 이전 `release.sh`는 `test/release` 시험 3개가, `LIFTOFF_SHUTDOWN_DRAIN=0`은 `TestRollingRestartKeepsServing`이 잡았다.
+- 일부러 망가뜨린 3건: 이전 `release.sh`는 `test/release` 시험 3개가, `LIFTOFF_SHUTDOWN_DRAIN=0`은 `TestRollingRestartKeepsServing`이, 대기와 유예를 더해 기다리는 것은 `TestCloseWaitsForDrainAndWorkTogether`가 잡았다.
 - 출시 스크립트는 가짜 `gcloud`로만 확인했다. 실제 로드 밸런서가 서버를 빼는 시간은 2단위에서 본다.

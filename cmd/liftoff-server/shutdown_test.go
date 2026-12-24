@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/remote"
@@ -129,9 +130,13 @@ func TestServerFinishesReceivedRequest(t *testing.T) {
 	}
 	defer conn.Close()
 	body := `{"zen":"ok"}`
-	fmt.Fprintf(conn, "POST /webhooks/github HTTP/1.1\r\nHost: liftoff\r\nContent-Length: %d\r\n%s: ping\r\n%s: %s\r\n\r\n%s",
+	fmt.Fprintf(conn, "POST /webhooks/github HTTP/1.1\r\nHost: liftoff\r\nExpect: 100-continue\r\nContent-Length: %d\r\n%s: ping\r\n%s: %s\r\n\r\n%s",
 		len(body), webhook.HeaderEvent, webhook.HeaderSignature, webhook.Sign([]byte("webhook-secret"), []byte(body)), body[:3])
-	time.Sleep(200 * time.Millisecond) // 서버가 요청을 읽기 시작하게 한다
+	// 100은 핸들러가 본문을 읽기 시작했다는 뜻이다.
+	reader := bufio.NewReader(conn)
+	if resp, err := http.ReadResponse(reader, nil); err != nil || resp.StatusCode != http.StatusContinue {
+		t.Fatalf("before the body: %v %v, want 100", resp, err)
+	}
 	stop()
 	for deadline := time.Now().Add(5 * time.Second); statusOf(addr, "/healthz") != 0; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -140,7 +145,7 @@ func TestServerFinishesReceivedRequest(t *testing.T) {
 	}
 	time.Sleep(16 * time.Second)
 	fmt.Fprint(conn, body[3:])
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	resp, err := http.ReadResponse(reader, nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("the request received before the shutdown: %v %v, want 200", resp, err)
 	}
@@ -148,33 +153,26 @@ func TestServerFinishesReceivedRequest(t *testing.T) {
 	waitExited(t, exited, 5*time.Second)
 }
 
-// 기준 4: 대기 시간과 진행 중인 작업을 함께 기다리고, 더 늦은 쪽이 끝날 때까지 새 요청을 받는다.
+// 기준 4: 대기 시간과 진행 중인 작업을 함께 기다리고, 더 늦은 쪽이 끝날 때 새 연결을 닫는다.
 func TestCloseWaitsForDrainAndWorkTogether(t *testing.T) {
-	const short, long = 300 * time.Millisecond, 1200 * time.Millisecond
+	const short, long = 30 * time.Second, 2 * time.Minute
 	for name, tc := range map[string]struct{ drain, work time.Duration }{
 		"the work takes longer":  {short, long},
 		"the drain takes longer": {long, short},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			srv := newHTTPServer("", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), nil)
-			go func() { _ = srv.Serve(ln) }()
-			start := time.Now()
-			done := make(chan error, 1)
-			go func() { done <- closeAfter(srv, tc.drain, func() { time.Sleep(tc.work) }) }()
-			time.Sleep(long - 300*time.Millisecond)
-			if got := statusOf(ln.Addr().String(), "/"); got != http.StatusOK {
-				t.Fatalf("a new request while waiting = %d, want 200", got)
-			}
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-			if took := time.Since(start); took < long || took >= short+long {
-				t.Fatalf("closed after %s, want between %s and %s", took, long, short+long)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				srv := newHTTPServer("", http.NotFoundHandler(), nil)
+				closed := make(chan time.Time, 1)
+				srv.RegisterOnShutdown(func() { closed <- time.Now() })
+				start := time.Now()
+				if err := closeAfter(srv, tc.drain, func() { time.Sleep(tc.work) }); err != nil {
+					t.Fatal(err)
+				}
+				if took := (<-closed).Sub(start); took != long {
+					t.Fatalf("closed after %s, want %s", took, long)
+				}
+			})
 		})
 	}
 }
