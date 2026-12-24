@@ -1105,17 +1105,22 @@ func TestReportFreshensCheckedAt(t *testing.T) {
 	want("a paused app", last)
 }
 
-// 요구 4와 기준 2: 보고하는 머신의 정상 앱 1만 개에서 빈손으로 끝나는 찾기는 배포 이력을 앱마다 읽지 않는다.
-func TestIdleSearchDoesNotReadHistory(t *testing.T) {
-	const apps, history = 10_000, 5
+// 요구 4와 기준 2: 보고하는 머신 100대의 정상 앱 1만 개에서 빈손으로 끝나는 찾기는 배포 이력을 앱마다 읽지 않고,
+// 보고 하나는 다른 머신의 앱을 읽지 않는다. 이력에는 빌드한 배포와 빌드 없이 건너뛴 배포가 섞여 있다.
+func TestSearchAndReportReadLittle(t *testing.T) {
+	const apps, machines, history = 10_000, 100, 5
 	f := newFixture(t)
+	f.exec(`INSERT INTO machines (name) SELECT 'machine-' || n FROM generate_series(2, $1::int) n`, machines)
 	f.exec(`
 		INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id, next_check_at, pruned_at)
-		SELECT 'app-' || n, '/r', '/r/' || n, 'main', '/up', 80, $1, now() - interval '1 minute', now() - interval '1 minute' FROM generate_series(1, $2::int) n`, f.machine(), apps)
+		SELECT 'app-' || n, '/r', '/r/' || n, 'main', '/up', 80, (SELECT id FROM machines ORDER BY id OFFSET n % $1::int LIMIT 1),
+		       now() - interval '1 minute', now() - interval '1 minute' FROM generate_series(1, $2::int) n`, machines, apps)
 	f.exec(`
-		INSERT INTO deployments (app_id, commit_sha, kind, status, container, image, finished_at)
-		SELECT a.id, 'sha', 'redeploy', 'succeeded', 'liftoff-' || a.name || '-' || n, 'sha256:' || n, now() - interval '1 hour' FROM generate_series(1, $1::int) n, apps a`, history)
+		INSERT INTO deployments (app_id, commit_sha, kind, status, container, image, build_started_at, build_finished_at, finished_at)
+		SELECT a.id, 'sha', 'redeploy', 'succeeded', 'liftoff-' || a.name || '-' || n, 'sha256:' || n,
+		       now() - interval '2 hours', now() - interval '2 hours', now() - interval '1 hour' FROM generate_series(1, $1::int) n, apps a`, history)
 	f.exec(`UPDATE apps a SET serving_deployment_id = (SELECT max(id) FROM deployments d WHERE d.app_id = a.id)`)
+	f.exec(`INSERT INTO deployments (app_id, commit_sha, kind, status, finished_at) SELECT a.id, 'sha', 'redeploy', 'skipped', now() - interval '1 hour' FROM apps a`)
 	f.exec(`UPDATE machines SET reports_until = now() + interval '1 hour', agent_seen_at = now()`)
 	f.exec(`ANALYZE`)
 	if turn := f.turn(); turn != nil {
@@ -1125,7 +1130,7 @@ func TestIdleSearchDoesNotReadHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range plans {
+	parse := func(raw []byte, table string) (read, ms float64) {
 		var plan []struct {
 			Plan planNode
 			Time float64 `json:"Execution Time"`
@@ -1133,14 +1138,27 @@ func TestIdleSearchDoesNotReadHistory(t *testing.T) {
 		if err := json.Unmarshal(raw, &plan); err != nil {
 			t.Fatal(err)
 		}
-		read := plan[0].Plan.rowsRead("deployments")
+		return plan[0].Plan.rowsRead(table), plan[0].Time
+	}
+	for _, raw := range plans {
+		read, ms := parse(raw, "deployments")
 		if !bytes.Contains(raw, []byte(`"deployments"`)) {
 			t.Errorf("the plan does not look at deployments: %s", raw)
 		}
-		t.Logf("%.0f deployments read in %.0fms", read, plan[0].Time)
+		t.Logf("%.0f deployments read in %.0fms", read, ms)
 		if read > apps/10 {
 			t.Errorf("an empty search read %.0f rows of deployment history for %d healthy apps:\n%s", read, apps, raw)
 		}
+	}
+
+	raw, err := f.q.ReportPlan(t.Context(), f.machine())
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, ms := parse(raw, "apps")
+	t.Logf("%.0f apps read in %.1fms for a report", read, ms)
+	if want := float64(apps / machines); read != want {
+		t.Errorf("a report read %.0f apps, want the %.0f of its machine:\n%s", read, want, raw)
 	}
 }
 

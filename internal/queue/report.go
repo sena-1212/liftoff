@@ -129,14 +129,17 @@ type expectedApp struct {
 	state      string
 }
 
-// compareReport는 이 머신에 배치된 앱 가운데 보고와 달라 바꿀 앱을 돌려준다. only가 있으면 그 앱만 본다.
-func (q *Queue) compareReport(ctx context.Context, tx pgx.Tx, machineID int64, r protocol.StateReport, only []int64) ([]reportChange, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT a.id, a.name, `+store.SQLAppDeployable+`, a.taken_down_at IS NOT NULL AND a.deleted_at IS NULL AND a.offline_at IS NOT NULL,
+// sqlExpectedApps는 머신 $1에 배치된 앱의 기대 상태를 읽는 조회문이다. $2가 있으면 그 앱만 읽는다.
+const sqlExpectedApps = `
+		SELECT a.id, a.name, ` + store.SQLAppDeployable + `, a.taken_down_at IS NOT NULL AND a.deleted_at IS NULL AND a.offline_at IS NOT NULL,
 		       d.container, a.proxy_mismatch, a.check_wanted, coalesce(a.container_name, ''), coalesce(a.container_state, '')
 		FROM apps a LEFT JOIN deployments d ON d.id = a.serving_deployment_id
 		WHERE a.machine_id = $1 AND a.delete_finished_at IS NULL AND ($2::bigint[] IS NULL OR a.id = ANY($2))
-		ORDER BY a.id`, machineID, only)
+		ORDER BY a.id`
+
+// compareReport는 이 머신에 배치된 앱 가운데 보고와 달라 바꿀 앱을 돌려준다. only가 있으면 그 앱만 본다.
+func (q *Queue) compareReport(ctx context.Context, tx pgx.Tx, machineID int64, r protocol.StateReport, only []int64) ([]reportChange, error) {
+	rows, err := tx.Query(ctx, sqlExpectedApps, machineID, only)
 	if err != nil {
 		return nil, err
 	}

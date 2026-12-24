@@ -201,9 +201,11 @@ const sqlExpired = `(a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce(
 	 AND NOT ` + sqlHasRunningBuild + ` AND NOT ` + sqlHasContinuable + `)`
 
 // sqlHousekeeping은 TakeOverExpired나 UpdateWaitingReasons가 바꿀 것이 있을 수 있는지 읽는 조회문이다.
+// 끝나지 않은 빌드는 정렬해 하나만 읽어 deployments_building을 타게 한다. EXISTS로는 배포 표 전체를 훑는다.
 var sqlHousekeeping = `SELECT EXISTS (SELECT 1 FROM apps a WHERE ` + strings.ReplaceAll(sqlExpired, "$3", "$1") + `)
 	OR EXISTS (SELECT 1 FROM deployments WHERE status = 'queued')
-	OR EXISTS (SELECT 1 FROM deployments WHERE build_started_at IS NOT NULL AND build_finished_at IS NULL AND status <> 'running')`
+	OR (SELECT 1 FROM deployments WHERE build_started_at IS NOT NULL AND build_finished_at IS NULL AND status <> 'running'
+	    ORDER BY app_id LIMIT 1) IS NOT NULL`
 
 // HousekeepingDue는 TakeOverExpired와 UpdateWaitingReasons를 불러야 하는지다. 둘 다 할 일이 없는 때가 많아 한 번에 본다.
 func (q *Queue) HousekeepingDue(ctx context.Context) (due bool, err error) {

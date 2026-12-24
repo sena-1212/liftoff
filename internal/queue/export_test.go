@@ -27,3 +27,9 @@ func (q *Queue) SearchPlans(ctx context.Context, filter ClaimFilter) ([][]byte, 
 	}
 	return plans, nil
 }
+
+// ReportPlan은 머신의 보고를 비교할 앱을 읽는 조회문을 실행하고 그 계획을 JSON으로 돌려준다.
+func (q *Queue) ReportPlan(ctx context.Context, machineID int64) (plan []byte, err error) {
+	err = q.pool.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sqlExpectedApps, machineID, []int64(nil)).Scan(&plan)
+	return plan, err
+}

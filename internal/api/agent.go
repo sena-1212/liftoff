@@ -102,7 +102,9 @@ func (s *Server) poll(ctx context.Context, machine int64, req protocol.PollReque
 		if len(req.Running) > 0 {
 			if canceled, err = s.commands.CanceledBuilds(ctx, machine, req.InstanceID, req.Running); err != nil {
 				// 받은 명령은 이미 delivered라 실패해도 돌려준다. 취소가 늦지 않게 붙잡지 않고, 다음 폴링에서 다시 본다.
-				s.log.WarnContext(ctx, "canceled builds lookup failed", "machine", machine, "error", err)
+				if ctx.Err() == nil { // 에이전트가 끊은 요청은 실패가 아니다
+					s.log.WarnContext(ctx, "canceled builds lookup failed", "machine", machine, "error", err)
+				}
 				return commands, nil, seenAt, nil
 			}
 		}
