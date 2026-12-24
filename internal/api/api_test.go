@@ -1136,7 +1136,7 @@ func TestAgentAPIIgnoresOperatorToken(t *testing.T) {
 }
 
 // 요구 4: 웹훅은 서명으로만 검사한다. 운영 토큰 없이도 서명이 맞으면 접수하고, 서명을 빼고 운영 토큰만
-// 보내면 401 invalid_signature다. /healthz는 토큰 없이 200이다.
+// 보내면 401 invalid_signature다. /healthz와 /readyz는 토큰 없이 200이다.
 func TestWebhookAndHealthIgnoreOperatorToken(t *testing.T) {
 	srv := newServer(t)
 	registerBlog(t, srv)
@@ -1164,5 +1164,9 @@ func TestWebhookAndHealthIgnoreOperatorToken(t *testing.T) {
 	health, _ := http.NewRequest(http.MethodGet, srv.URL+"/healthz", nil)
 	if status, resp := do(t, health); status != http.StatusOK || resp["status"] != "ok" {
 		t.Fatalf("healthz without a token: %d %v", status, resp)
+	}
+	ready, _ := http.NewRequest(http.MethodGet, srv.URL+"/readyz", nil)
+	if status, resp := do(t, ready); status != http.StatusOK || resp["status"] != "ok" {
+		t.Fatalf("readyz without a token: %d %v", status, resp)
 	}
 }

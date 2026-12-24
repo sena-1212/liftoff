@@ -127,20 +127,10 @@ func TestRunAcceptsLoginConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, dsn := storetest.New(t)
 			addrFile := filepath.Join(t.TempDir(), "addr")
-			env := map[string]string{
-				"LIFTOFF_DATABASE_URL": dsn, "LIFTOFF_WEBHOOK_SECRET": "webhook-secret", "LIFTOFF_OPERATOR_TOKEN": secretToken,
-				"LIFTOFF_LISTEN_ADDR": "127.0.0.1:0", "LIFTOFF_LISTEN_ADDR_FILE": addrFile,
+			setServerEnv(t, map[string]string{
+				"LIFTOFF_DATABASE_URL": dsn, "LIFTOFF_LISTEN_ADDR_FILE": addrFile,
 				"LIFTOFF_WEBHOOK_SECRET_PREVIOUS": tc.operator, "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS": tc.app,
-				// 시험을 돌리는 환경의 값이 끼어들지 않게, 이 시험이 보지 않는 선택 설정은 비워 기본값으로 둔다.
-				"LIFTOFF_BUILDER": "", "LIFTOFF_CLIENT_IP_HEADER": "", "LIFTOFF_APP_DOMAIN": "", "LIFTOFF_USER_APP_LIMIT": "",
-				"LIFTOFF_MAX_DEPLOYMENTS": "", "LIFTOFF_MAX_MAINTENANCE": "", "LIFTOFF_IMAGE_RETAIN": "", "LIFTOFF_IMAGE_PRUNE_INTERVAL": "",
-				"LIFTOFF_LEASE": "", "LIFTOFF_COMMAND_SILENCE": "", "LIFTOFF_PROXY_CHECK_INTERVAL": "", "LIFTOFF_SHUTDOWN_GRACE": "",
-				"LIFTOFF_SERVER_ID": "",
-			}
-			maps.Copy(env, loginEnv)
-			for key, value := range env {
-				t.Setenv(key, value)
-			}
+			})
 			base := "http://" + startServer(t, addrFile)
 			client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
@@ -189,6 +179,24 @@ func TestRunAcceptsLoginConfig(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// setServerEnv는 run에 필요한 환경 변수를 정한다. 시험을 돌리는 환경의 값이 끼어들지 않게 나머지 설정은 비워 기본값으로 둔다.
+func setServerEnv(t *testing.T, values map[string]string) {
+	t.Helper()
+	env := map[string]string{
+		"LIFTOFF_WEBHOOK_SECRET": "webhook-secret", "LIFTOFF_OPERATOR_TOKEN": secretToken, "LIFTOFF_LISTEN_ADDR": "127.0.0.1:0",
+		"LIFTOFF_WEBHOOK_SECRET_PREVIOUS": "", "LIFTOFF_GITHUB_APP_WEBHOOK_SECRET_PREVIOUS": "",
+		"LIFTOFF_BUILDER": "", "LIFTOFF_CLIENT_IP_HEADER": "", "LIFTOFF_APP_DOMAIN": "", "LIFTOFF_USER_APP_LIMIT": "",
+		"LIFTOFF_MAX_DEPLOYMENTS": "", "LIFTOFF_MAX_MAINTENANCE": "", "LIFTOFF_IMAGE_RETAIN": "", "LIFTOFF_IMAGE_PRUNE_INTERVAL": "",
+		"LIFTOFF_LEASE": "", "LIFTOFF_COMMAND_SILENCE": "", "LIFTOFF_PROXY_CHECK_INTERVAL": "", "LIFTOFF_SHUTDOWN_GRACE": "",
+		"LIFTOFF_SHUTDOWN_DRAIN": "0s", "LIFTOFF_SERVER_ID": "",
+	}
+	maps.Copy(env, loginEnv)
+	maps.Copy(env, values)
+	for key, value := range env {
+		t.Setenv(key, value)
 	}
 }
 

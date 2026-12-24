@@ -10,7 +10,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
-// Open이 연 풀은 연결 문자열이 정하지 않은 값에 기본값(연결 8개, ping 제한 2초)을 쓰고, 정한 값은 그대로 쓴다.
+// Open이 연 풀은 연결 문자열이 정하지 않은 값에 기본값(연결 6개, ping 제한 2초)을 쓰고, 정한 값은 그대로 쓴다.
 func TestOpenAppliesPoolSettings(t *testing.T) {
 	_, dsn := storetest.New(t)
 	for _, c := range []struct {
@@ -18,7 +18,7 @@ func TestOpenAppliesPoolSettings(t *testing.T) {
 		maxConns int32
 		ping     time.Duration
 	}{
-		{nil, 8, 2 * time.Second},
+		{nil, 6, 2 * time.Second},
 		{map[string]string{"pool_max_conns": "3", "pool_ping_timeout": "700ms"}, 3, 700 * time.Millisecond},
 	} {
 		u, err := url.Parse(dsn)
@@ -42,19 +42,19 @@ func TestOpenAppliesPoolSettings(t *testing.T) {
 	}
 }
 
-// 연결 문자열이 pool_max_conns를 정하지 않으면 8을 쓰고, 정하면 그 값을 쓴다. pgx가 받는 형식(여러 호스트 URL,
+// 연결 문자열이 pool_max_conns를 정하지 않으면 6을 쓰고, 정하면 그 값을 쓴다. pgx가 받는 형식(여러 호스트 URL,
 // 따옴표로 묶은 키=값)에서도 같다. 연결 없이 설정만 만든다.
 func TestPoolMaxConns(t *testing.T) {
 	for _, c := range []struct {
 		conn string
 		want int32
 	}{
-		{"postgres://u:p@h:5432/db?sslmode=disable", 8},
+		{"postgres://u:p@h:5432/db?sslmode=disable", 6},
 		{"postgresql://u:p@h:5432/db?sslmode=disable&pool_max_conns=3", 3},
 		{"postgres://u:p@primary:5432,standby:5432/db?sslmode=disable&pool_max_conns=3", 3},
-		{"postgres://u:p@primary:5432,standby:5432/db?sslmode=disable", 8},
+		{"postgres://u:p@primary:5432,standby:5432/db?sslmode=disable", 6},
 		{"host=h dbname=db sslmode=disable pool_max_conns=3", 3},
-		{"host=h dbname=db sslmode=disable application_name='liftoff pool_max_conns=1'", 8},
+		{"host=h dbname=db sslmode=disable application_name='liftoff pool_max_conns=1'", 6},
 	} {
 		cfg, err := store.PoolConfig(c.conn)
 		if err != nil {

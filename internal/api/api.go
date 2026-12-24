@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -15,8 +16,11 @@ import (
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// 화면 요청의 제한 시간. GitHub 로그인(10초)보다 길고, 화면과 서버 종료가 기다리는 시간(15초)을 넘지 않는다.
+// 화면 요청의 제한 시간. GitHub 로그인(10초)보다 길고, 화면이 기다리는 시간(15초)을 넘지 않는다.
 const webRequestTimeout = 15 * time.Second
+
+// RequestTimeout은 요청 하나를 처리하는 제한 시간이다. 에이전트의 폴링 제한(10초)과 웹훅 본문 읽기 제한(20초)보다 길게 둔다.
+const RequestTimeout = 45 * time.Second
 
 // Server는 HTTP 요청을 처리한다. 상태는 모두 DB에 있어 여러 인스턴스를 함께 띄울 수 있다.
 type Server struct {
@@ -54,6 +58,7 @@ type Server struct {
 	webTimeout     time.Duration
 	githubTimeout  time.Duration
 	refreshTimeout time.Duration
+	stopping       atomic.Bool
 	// refreshWaitStarted는 다른 요청의 토큰 갱신을 기다리기 시작할 때 불린다. 시험에서만 넣는다.
 	refreshWaitStarted func()
 }
@@ -78,6 +83,18 @@ func New(st *store.Store, q interface {
 	}
 }
 
+// Stopping은 종료를 시작했음을 알린다. 그 뒤 /readyz는 503이고 다른 요청은 평소처럼 처리한다.
+func (s *Server) Stopping() { s.stopping.Store(true) }
+
+// handleReady는 새 요청을 받을 수 있는지 답한다. DB가 흔들릴 때 모든 서버가 함께 빠지지 않게 DB는 보지 않는다.
+func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
+	if s.stopping.Load() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "stopping"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 // Handler는 API의 경로를 묶은 핸들러다.
 // 인증: 토큰 API는 운영 토큰, 웹훅은 서명, 에이전트는 머신 토큰, 화면은 세션 쿠키, 외부 빌더는 로그 토큰과 신원 증명.
 func (s *Server) Handler() http.Handler {
@@ -85,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /readyz", s.handleReady)
 	mux.HandleFunc("POST /apps", s.requireAPIToken(s.handleCreateApp))
 	mux.HandleFunc("GET /apps/{name}", s.requireAPIToken(s.handleGetApp))
 	mux.HandleFunc("PATCH /apps/{name}", s.requireAPIToken(s.handleUpdateApp))
@@ -104,9 +122,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /build/v1/log-token", s.handleExternalLogToken)
 	mux.HandleFunc("POST /build/v1/source-credential", s.handleExternalSourceCredential)
 	mux.Handle("/api/", s.webAPI())
-	// 에이전트의 폴링 제한(10초)과 웹훅 본문 읽기 제한(20초)보다 길게 둔다.
 	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), RequestTimeout)
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	}))

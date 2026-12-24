@@ -148,6 +148,8 @@ type server struct {
 	proc *process
 	id   string // 작업 차례를 잡을 때 쓰는 서버 ID
 	url  string
+	dsn  string
+	db   *storetest.Proxy // cutDB면 이 서버의 DB 연결만 끊을 수 있는 프록시
 }
 
 type systemOptions struct {
@@ -158,6 +160,8 @@ type systemOptions struct {
 	checkInterval string // 프록시 점검 주기. 비우면 서버 기본값
 	silence       string // 에이전트가 명령을 실행 중이라고 알리지 않아도 기다리는 시간. 비우면 서버 기본값
 	grace         string // 종료 신호 뒤 진행 중인 작업을 기다리는 한도. 비우면 서버 기본값
+	drain         string // 종료 신호 뒤 새 요청을 계속 받는 시간. 비우면 0초
+	cutDB         bool   // 서버마다 DB 앞에 프록시를 둔다
 	appDomain     string // 앱 주소의 도메인. 비우면 localhost
 
 	// 아래는 에이전트의 한도 환경 변수다. 비우면 에이전트 기본값을 쓴다.
@@ -266,6 +270,9 @@ func newSystem(t *testing.T, opts systemOptions) *system {
 	if opts.servers == 0 {
 		opts.servers = 1
 	}
+	if opts.drain == "" {
+		opts.drain = "0s"
+	}
 	st, dsn := storetest.New(t)
 	s := &system{t: t, st: st, dsn: dsn, opts: opts, holdDir: t.TempDir(), operatorToken: defaultOperatorToken}
 	// 정리는 거꾸로 실행되므로 서버와 에이전트를 띄우기 전에 등록해야 그것들이 멈춘 뒤에 앱 자원을 지운다.
@@ -311,9 +318,12 @@ func (s *system) useServer(srv *server) {
 // startServer는 서버 한 대를 OS가 고른 빈 포트에 띄운다.
 func (s *system) startServer(i int) *server {
 	s.t.Helper()
-	id := fmt.Sprintf("server-%d-%d", s.starts, i+1)
-	p, url := s.startServerProcess(id)
-	return &server{proc: p, id: id, url: url}
+	srv := &server{id: fmt.Sprintf("server-%d-%d", s.starts, i+1), dsn: s.dsn}
+	if s.opts.cutDB {
+		srv.dsn, srv.db = storetest.NewProxy(s.t, s.dsn)
+	}
+	srv.proc, srv.url = s.startServerProcess(srv.id, srv.dsn)
+	return srv
 }
 
 // failOver는 서버를 한 대 더 띄운 뒤 그때까지의 서버를 강제로 멈추고, 요청과 에이전트 연결을 새 서버로 돌린다.
@@ -413,7 +423,7 @@ func (s *system) restartServer(srv *server, id string) {
 	s.t.Helper()
 	current := s.serverURL == srv.url
 	srv.id = id
-	srv.proc, srv.url = s.startServerProcess(id)
+	srv.proc, srv.url = s.startServerProcess(id, srv.dsn)
 	if current {
 		s.useServer(srv)
 	}
@@ -509,11 +519,11 @@ func dockerHost(t *testing.T) string {
 
 // startServerProcess는 서버를 OS가 고른 빈 포트에 띄우고(httptest.NewServer와 같은 방식), 연결을 받기
 // 시작하면 서버가 LIFTOFF_LISTEN_ADDR_FILE에 쓴 실제 주소의 URL과 함께 돌려준다.
-func (s *system) startServerProcess(name string) (*process, string) {
+func (s *system) startServerProcess(name, dsn string) (*process, string) {
 	s.t.Helper()
 	addrFile := filepath.Join(s.t.TempDir(), name+".addr")
 	env := []string{
-		"LIFTOFF_DATABASE_URL=" + s.dsn,
+		"LIFTOFF_DATABASE_URL=" + dsn,
 		"LIFTOFF_CONTAINER_RESTART_ENABLED=true",
 		"LIFTOFF_DEPLOY_LATEST_ENABLED=true",
 		"LIFTOFF_WEBHOOK_SECRET=" + webhookSecret,
@@ -537,6 +547,7 @@ func (s *system) startServerProcess(name string) (*process, string) {
 		"LIFTOFF_PROXY_CHECK_INTERVAL": s.opts.checkInterval,
 		"LIFTOFF_COMMAND_SILENCE":      s.opts.silence,
 		"LIFTOFF_SHUTDOWN_GRACE":       s.opts.grace,
+		"LIFTOFF_SHUTDOWN_DRAIN":       s.opts.drain,
 
 		"LIFTOFF_MAX_MAINTENANCE":      s.opts.maxMaintenance,
 		"LIFTOFF_IMAGE_RETAIN":         s.opts.imageRetain,

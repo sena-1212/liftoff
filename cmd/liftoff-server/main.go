@@ -115,6 +115,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	drain, err := envDuration("LIFTOFF_SHUTDOWN_DRAIN", defaultDrain, 0)
+	if err != nil {
+		return err
+	}
 	login, err := readLoginConfig(os.Getenv)
 	if err != nil {
 		return err
@@ -209,12 +213,20 @@ func run(logger *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 	}
-	// 진행 중인 작업이 결과를 기록할 수 있게 에이전트가 쓰는 API는 그동안 열어 둔다.
-	logger.Info("shutting down; waiting for the work in progress", "limit", runner.Grace)
-	workers.Wait()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	apiServer.Stopping()
+	logger.Info("shutting down; still answering requests", "drain", drain, "work_limit", runner.Grace)
+	return closeAfter(srv, drain, workers.Wait)
+}
+
+// closeAfter는 drain이 지나고 wait도 끝날 때까지 요청을 계속 받은 뒤, 새 연결을 닫고 이미 받은 요청을 끝낸다.
+// 그동안 로드 밸런서가 이 서버를 빼고, 진행 중인 작업은 에이전트의 결과를 받는다.
+func closeAfter(srv *http.Server, drain time.Duration, wait func()) error {
+	drained := time.After(drain)
+	wait()
+	<-drained
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	return srv.Shutdown(ctx)
 }
 
 func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error) {
@@ -241,6 +253,16 @@ func awsBuilder(ctx context.Context, log *slog.Logger) (*awsbuild.Builder, error
 	}
 }
 
+const (
+	// defaultDrain은 종료 신호 뒤 새 요청을 계속 받는 시간이다. 로드 밸런서가 /readyz의 503을 보고 이 서버를 빼는 시간보다 길다.
+	defaultDrain = 30 * time.Second
+	// closeTimeout은 새 연결을 닫은 뒤 이미 받은 요청을 기다리는 한도다. 제한 시간을 다 쓴 요청이 응답을 보낼 시간을 더한다.
+	// 종료 유예와 합쳐 VM의 강제 종료 한도(180초)보다 짧아야 한다.
+	closeTimeout = api.RequestTimeout + 5*time.Second
+	// idleTimeout은 쉬는 연결을 닫기까지의 시간이다. GCP 로드 밸런서(600초)가 먼저 닫아야, 서버가 닫는 순간에 보낸 요청이 실패하지 않는다.
+	idleTimeout = 620 * time.Second
+)
+
 // readTimeout은 헤더와 본문을 합친 시간이다. 웹훅은 서명 검사 전에 본문을 최대 25 MiB까지 읽는다.
 const (
 	readHeaderTimeout = 10 * time.Second
@@ -255,6 +277,7 @@ func newHTTPServer(listenAddr string, handler http.Handler, errorLog *log.Logger
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      time.Minute,
+		IdleTimeout:       idleTimeout,
 		ErrorLog:          errorLog,
 	}
 }

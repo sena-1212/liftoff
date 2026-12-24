@@ -88,4 +88,5 @@
 - `make e2e RUN='Interrupted|Shutdown|SwitchWithoutResult|LateCommands|GrantExpires|ProxyRestart'`: `ok`. 바뀐 코드를 지나는 롤백·배포·프록시 점검 e2e도 통과했다.
 - `make lint`: `0 issues.`
 - 일부러 망가뜨린 3건은 각각 `TestRunnerFailsWhenRelaunchedContainerIsUnhealthy`, `TestRunnerSettlesDeadSwitchCall`, `TestRunnerGivesUpRelaunching`이 실패해 잡았다.
+- 운영(2026-12-24, 서버와 에이전트 `6f88801`): 시험 앱의 컨테이너 실행 명령이 나간 직후 서버를 강제 종료했다. 약 16초 뒤 같은 배포가 전환부터 이어져 성공했고, 다시 시도로 세지 않았다. 그동안 1초마다 부른 앱은 99번 모두 200이었다. 서버가 한 대라 API는 약 10초 끊겼다.
 - 이전 서버는 `6019c6b`의 조회문으로만 확인했다. 앱 VM 재부팅은 가짜 에이전트 시험으로만 확인했다.

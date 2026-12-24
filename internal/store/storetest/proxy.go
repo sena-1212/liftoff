@@ -1,17 +1,20 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
-// Proxy는 Store와 DB 사이의 TCP 프록시다. 이 Store의 연결만 끊거나 멈추게 한다.
+// Proxy는 Store와 DB 사이의 TCP 프록시다. 이 프록시를 거친 연결만 끊거나 멈추게 한다.
 type Proxy struct {
 	upstream string
 
@@ -20,6 +23,9 @@ type Proxy struct {
 	resume   <-chan struct{}
 	conns    map[net.Conn]struct{}
 	rejected chan struct{}
+	// loseIn은 응답을 버릴 커밋까지 남은 커밋 수다. 0이면 버리지 않는다.
+	loseIn int
+	lost   chan struct{}
 }
 
 type proxyState int
@@ -33,6 +39,19 @@ const (
 // OpenProxied는 dsn의 DB에 프록시를 거쳐 연결한 Store를 연다. 스키마는 New가 만든 것을 쓴다.
 func OpenProxied(t *testing.T, dsn string) (*store.Store, *Proxy) {
 	t.Helper()
+	proxied, p := NewProxy(t, dsn)
+	s, err := store.Open(context.Background(), proxied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 멈춘 연결이 남아 있으면 풀을 닫는 데 오래 걸리므로 먼저 끊는다.
+	t.Cleanup(func() { p.Cut(); s.Close() })
+	return s, p
+}
+
+// NewProxy는 dsn의 DB 앞에 프록시를 두고, 그 프록시를 거치는 연결 문자열을 돌려준다.
+func NewProxy(t *testing.T, dsn string) (string, *Proxy) {
+	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -45,13 +64,7 @@ func OpenProxied(t *testing.T, dsn string) (*store.Store, *Proxy) {
 	p := &Proxy{upstream: u.Host, conns: map[net.Conn]struct{}{}}
 	go p.serve(ln)
 	u.Host = ln.Addr().String()
-	s, err := store.Open(context.Background(), u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 멈춘 연결이 남아 있으면 풀을 닫는 데 오래 걸리므로 먼저 끊는다.
-	t.Cleanup(func() { p.Cut(); s.Close() })
-	return s, p
+	return u.String(), p
 }
 
 // Cut은 열린 연결을 끊고 새 연결도 받자마자 끊는다.
@@ -72,6 +85,28 @@ func (p *Proxy) PauseUntil(resume <-chan struct{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.resume = resume
+}
+
+// LoseCommit은 지금부터 n번째 커밋이 DB에 반영된 뒤 그 응답만 버리고 연결을 끊는다. 응답을 버리면 돌려준 채널이 닫힌다.
+func (p *Proxy) LoseCommit(n int) <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loseIn, p.lost = n, make(chan struct{})
+	return p.lost
+}
+
+// commitMessage는 pgx가 트랜잭션을 커밋할 때 보내는 메시지다.
+var commitMessage = []byte("Q\x00\x00\x00\x0bcommit\x00")
+
+// losesReply는 보낸 것이 응답을 버릴 커밋인지 본다.
+func (p *Proxy) losesReply(sent []byte) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.loseIn == 0 || !bytes.Contains(sent, commitMessage) {
+		return false
+	}
+	p.loseIn--
+	return p.loseIn == 0
 }
 
 // Restore는 새 연결을 다시 전달한다. 멈췄던 연결은 내용을 잃었으므로 끊는다.
@@ -114,12 +149,15 @@ func (p *Proxy) handle(down net.Conn) {
 		return
 	}
 	done := make(chan struct{}, 2)
-	for _, pair := range [][2]net.Conn{{up, down}, {down, up}} {
-		go func() {
-			_, _ = io.Copy(stallWriter{p, pair[0]}, pair[1])
-			done <- struct{}{}
-		}()
-	}
+	var dropReply atomic.Bool
+	go func() {
+		_, _ = io.Copy(commitWatcher{stallWriter{p, up}, &dropReply}, down)
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(replyWriter{stallWriter{p, down}, &dropReply}, up)
+		done <- struct{}{}
+	}()
 	<-done // 한쪽이 끝나면 둘 다 닫는다
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -142,6 +180,35 @@ func (p *Proxy) add(conns ...net.Conn) bool {
 		p.conns[c] = struct{}{}
 	}
 	return true
+}
+
+// commitWatcher는 DB로 보내는 것 가운데 응답을 버릴 커밋을 찾는다.
+type commitWatcher struct {
+	stallWriter
+	dropReply *atomic.Bool
+}
+
+func (w commitWatcher) Write(b []byte) (int, error) {
+	if w.p.losesReply(b) {
+		w.dropReply.Store(true)
+	}
+	return w.stallWriter.Write(b)
+}
+
+// replyWriter는 버릴 응답이 오면 전달하지 않고 연결을 끝낸다. DB는 커밋한 뒤에 응답하므로 그 커밋은 반영돼 있다.
+type replyWriter struct {
+	stallWriter
+	dropReply *atomic.Bool
+}
+
+func (w replyWriter) Write(b []byte) (int, error) {
+	if w.dropReply.Load() {
+		w.p.mu.Lock()
+		defer w.p.mu.Unlock()
+		close(w.p.lost)
+		return 0, errors.New("the reply to the commit is lost")
+	}
+	return w.stallWriter.Write(b)
 }
 
 // stallWriter는 Stall 동안에는 받은 것을 버리고, PauseUntil 동안에는 전송을 기다린다.
