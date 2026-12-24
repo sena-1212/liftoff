@@ -125,6 +125,8 @@ func TestRunRejectsBadLimits(t *testing.T) {
 		{"LIFTOFF_IMAGE_RETAIN", "-1", "LIFTOFF_IMAGE_RETAIN must be an integer of at least 0"},
 		{"LIFTOFF_IMAGE_PRUNE_INTERVAL", "1h30", "LIFTOFF_IMAGE_PRUNE_INTERVAL must be a duration of at least 1s"},
 		{"LIFTOFF_IMAGE_PRUNE_INTERVAL", "500ms", "LIFTOFF_IMAGE_PRUNE_INTERVAL must be a duration of at least 1s"},
+		{"LIFTOFF_SHUTDOWN_DRAIN", "-1s", "LIFTOFF_SHUTDOWN_DRAIN must be a duration of at least 0s"},
+		{"LIFTOFF_SHUTDOWN_DRAIN", "soon", "LIFTOFF_SHUTDOWN_DRAIN must be a duration of at least 0s"},
 	} {
 		t.Run(c.key+"="+c.value, func(t *testing.T) {
 			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)

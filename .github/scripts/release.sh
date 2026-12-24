@@ -206,9 +206,38 @@ server_set_value() {
     --payload-data="$digest" >/dev/null
 }
 
+# 서버 컨테이너가 떠 있고 healthz가 200인지 VM 안에서 본다. 컨테이너는 호스트 포트를 열지 않는다. 확인하지 못해도 비정상이므로, SSH가 잠깐
+# 끊긴 것을 비정상으로 보지 않게 retry로 부른다. readyz가 없는 이전 버전으로도 되돌리므로 healthz를 본다.
+server_healthy() { # <VM 줄>
+  # shellcheck disable=SC2016 # VM의 셸이 푼다.
+  server_ssh "$1" 'ip=$(sudo docker container inspect --format "{{if .State.Running}}{{with index .NetworkSettings.Networks \"liftoff\"}}{{.IPAddress}}{{end}}{{end}}" liftoff-server) &&
+    [ -n "$ip" ] && curl -fsS -o /dev/null --max-time 5 --retry 2 --retry-connrefused "http://$ip:8080/healthz"' </dev/null
+}
+
+# 비정상인 서버부터 한 대씩 바꾼다. 두 대 이상이면 정상인 서버는 다른 정상 서버가 있을 때만 바꾼다.
 server_restart() {
-  local vm
+  local vm other healthy=() unhealthy=() spare
+  if [ ${#server_vms[@]} -gt 1 ]; then
+    for vm in "${server_vms[@]}"; do
+      if retry server_healthy "$vm"; then healthy+=("$vm"); else unhealthy+=("$vm"); fi
+    done
+    log "정상 ${#healthy[@]}대, 비정상 ${#unhealthy[@]}대"
+    server_vms=("${unhealthy[@]}" "${healthy[@]}")
+  fi
   for vm in "${server_vms[@]}"; do
+    if [ ${#server_vms[@]} -gt 1 ] && retry server_healthy "$vm"; then
+      spare=
+      for other in "${server_vms[@]}"; do
+        if [ "$other" != "$vm" ] && retry server_healthy "$other"; then
+          spare=$other
+          break
+        fi
+      done
+      if [ -z "$spare" ]; then
+        echo "::error::${vm%% *} 말고 정상인 서버가 없어 재시작하지 않는다."
+        return 1
+      fi
+    fi
     log "재시작: ${vm%% *}"
     server_ssh "$vm" "sudo /etc/liftoff/restart-server.sh $digest"
   done

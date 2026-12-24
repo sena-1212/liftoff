@@ -41,8 +41,8 @@ var (
 )
 
 // 서버 하나가 여는 최대 연결 수의 기본값. pgxpool의 기본값(4)이면 임대 갱신이 밀릴 수 있다.
-// 가장 작은 Cloud SQL(최대 25)에서 서버 두 대와 마이그레이션이 함께 쓸 수 있는 값이다.
-const defaultMaxConns = 8
+// 가장 작은 Cloud SQL(최대 25, 예약 3)에서 서버 세 대와 관리용 접속이 함께 쓸 수 있는 값이다.
+const defaultMaxConns = 6
 
 // 쉬던 연결을 확인하는 제한 시간. pgxpool의 기본값은 제한이 없다.
 const defaultPingTimeout = 2 * time.Second

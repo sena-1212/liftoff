@@ -46,6 +46,8 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 			}
 			level := slog.LevelInfo
 			switch {
+			case r.URL.Path == "/readyz" && rec.status == http.StatusServiceUnavailable: // 정상적인 종료다
+				level = slog.LevelDebug
 			case rec.status >= http.StatusInternalServerError:
 				level = slog.LevelError
 			case rec.status < http.StatusBadRequest && routine(r.URL.Path):
@@ -59,7 +61,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 
 // routine은 정상일 때 Info로 남기기에는 너무 잦은 경로인지 본다.
 func routine(path string) bool {
-	return path == "/healthz" || path == "/agent/v1/poll"
+	return path == "/healthz" || path == "/readyz" || path == "/agent/v1/poll"
 }
 
 type statusRecorder struct {

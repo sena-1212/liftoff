@@ -95,6 +95,10 @@ func TestRequestLogLevel(t *testing.T) {
 		{"/agent/v1/poll", http.StatusOK, "DEBUG"},
 		{"/agent/v1/poll", http.StatusUnauthorized, "INFO"},
 		{"/healthz", http.StatusServiceUnavailable, "ERROR"},
+		// 종료 중인 서버의 503은 정상이다.
+		{"/readyz", http.StatusOK, "DEBUG"},
+		{"/readyz", http.StatusServiceUnavailable, "DEBUG"},
+		{"/readyz", http.StatusInternalServerError, "ERROR"},
 	} {
 		lines, _ := logged(t, httptest.NewRequest("GET", c.path, nil), respond(c.status))
 		request, _ := lines[0]["request"].(map[string]any)
