@@ -27,6 +27,7 @@ type stateReports struct {
 
 	mu       sync.Mutex
 	since    time.Time
+	applied  time.Time // 서버가 마지막으로 받아들인 보고의 since
 	seq      int64
 	detached map[string]bool // 프록시가 네트워크에서 떨어진 앱
 	hidden   map[string]bool // 보고에서 빼는 컨테이너
@@ -88,7 +89,10 @@ func (s *stateReports) send() error {
 			report.Apps = append(report.Apps, state)
 		}
 	})
-	_, err := s.f.agent.q.Report(context.Background(), s.f.agent.machine, report)
+	ok, err := s.f.agent.q.Report(context.Background(), s.f.agent.machine, report)
+	if ok {
+		s.applied = report.Since
+	}
 	return err
 }
 
@@ -123,6 +127,29 @@ func (f *runnerFixture) quiet() {
 		}
 		return open == 0 && f.turnsOpen() == 0
 	})
+}
+
+// settled는 하던 일이 모두 끝난 뒤에 읽은 보고를 서버가 받아들이고도 점검할 앱이 없을 때까지 기다린다.
+func (s *stateReports) settled() {
+	s.f.t.Helper()
+	seen := func() (since, applied time.Time) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.since, s.applied
+	}
+	turns := func() (n int) {
+		for _, app := range s.apps {
+			n += s.f.turnsStarted(app.ID)
+		}
+		return n
+	}
+	for before := -1; before != turns(); {
+		s.f.quiet()
+		before = turns()
+		ended, _ := seen()
+		s.f.eventually("a later report is accepted", func() bool { _, applied := seen(); return applied.After(ended) })
+		s.f.quiet()
+	}
 }
 
 func (f *runnerFixture) mismatched(app store.App) bool {
@@ -258,8 +285,7 @@ func TestRevivedPausedAppIsRemovedAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.waitState(app, store.AppDown)
-			f.quiet()
-			time.Sleep(time.Second)
+			s.settled()
 			before := f.turnsStarted(app.ID)
 			time.Sleep(3 * reportsGap)
 			if n := f.turnsStarted(app.ID); n != before {
@@ -345,7 +371,7 @@ func TestPeriodicChecksReplaceMissingReports(t *testing.T) {
 	s.apps = []store.App{app}
 	serving := f.serving(app)
 	stop := s.start()
-	f.quiet()
+	s.settled()
 	before := f.turnsStarted(app.ID)
 	time.Sleep(4 * reportsGap)
 	if n := f.turnsStarted(app.ID); n != before {
@@ -366,8 +392,7 @@ func TestPeriodicChecksReplaceMissingReports(t *testing.T) {
 	f.eventually("the checks go on", func() bool { return f.turnsStarted(app.ID) > checked+1 })
 
 	s.start()
-	f.quiet()
-	time.Sleep(reportsGap)
+	s.settled()
 	checked = f.turnsStarted(app.ID)
 	time.Sleep(4 * reportsGap)
 	if n := f.turnsStarted(app.ID); n != checked {

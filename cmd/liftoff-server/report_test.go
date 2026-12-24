@@ -108,15 +108,26 @@ func TestTwoIdleServersWithReportingAgent(t *testing.T) {
 		}
 		return seq, wanted, commands
 	}
-	for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if seq, _, _ := reported(); seq > 0 {
+	// 처음 온 에이전트 때문에 한 일이 끝나고 상태가 적힌 뒤의 보고까지 기다린다.
+	settled := int64(0)
+	for end := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		var open int
+		if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM apps
+			WHERE check_wanted OR turn_holder IS NOT NULL OR container_state IS DISTINCT FROM 'running'`).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		seq, _, _ := reported()
+		if open > 0 {
+			settled = 0
+		} else if settled == 0 {
+			settled = seq
+		} else if seq > settled {
 			break
 		}
 		if time.Now().After(end) {
-			t.Fatal("the agent does not report")
+			t.Fatalf("%d apps are still being checked after %d reports", open, seq)
 		}
 	}
-	time.Sleep(3 * time.Second) // 처음 온 에이전트 때문에 한 일이 끝난다
 	total := func() (n int64) {
 		for _, db := range databases {
 			n += db.Transactions()
