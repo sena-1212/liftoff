@@ -213,7 +213,8 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 		}
 		var switchSent bool
 		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM commands WHERE deployment_id = $1 AND kind = 'switch')`,
+			SELECT EXISTS (SELECT 1 FROM commands c JOIN deployments d ON d.id = c.deployment_id
+			               WHERE d.id = $1 AND c.kind = 'switch' AND c.generation = d.generation)`,
 			activeID).Scan(&switchSent); err != nil {
 			return 0, err
 		}
@@ -417,7 +418,8 @@ func (q *Queue) stopDeployments(ctx context.Context, tx pgx.Tx, appID int64, rea
 		UPDATE deployments d
 		SET status = 'canceled', finished_at = coalesce($3::timestamptz, now()), failure_reason = $2, reason_code = $4
 		WHERE d.app_id = $1 AND d.status = 'running'
-		  AND NOT EXISTS (SELECT 1 FROM commands c WHERE c.deployment_id = d.id AND c.kind = 'switch' AND c.granted_at IS NOT NULL)`,
+		  AND NOT EXISTS (SELECT 1 FROM commands c WHERE c.deployment_id = d.id AND c.kind = 'switch'
+		                    AND c.generation = d.generation AND c.granted_at IS NOT NULL)`,
 		appID, reason, q.st.Now(), code)
 	if err != nil {
 		return err
@@ -571,10 +573,11 @@ const sqlStartOpen = `EXISTS (
 	WHERE c.deployment_id = d.id AND c.kind = 'start' AND c.status = 'started'
 	  AND c.agent_instance_id IS NOT DISTINCT FROM m.agent_instance_id)`
 
-// sqlStartKnown은 기록 d의 컨테이너 실행 결과가 확실한지다. 결과를 모르면 Docker가 컨테이너를 나중에 만들 수 있다.
+// sqlStartKnown은 기록 d의 컨테이너를 마지막으로 띄운 결과가 확실한지다. 결과를 모르면 Docker가 컨테이너를 나중에 만들 수 있다.
 const sqlStartKnown = `NOT EXISTS (
 	SELECT 1 FROM commands c
 	WHERE c.deployment_id = d.id AND c.kind = 'start' AND c.granted_at IS NOT NULL
+	  AND c.generation > COALESCE(d.launch_generation, 0)
 	  AND NOT (c.status = 'finished' AND COALESCE(c.outcome, '') IN ('ok', 'failed')))`
 
 // StartSettled는 sqlStartOpen의 반대다.

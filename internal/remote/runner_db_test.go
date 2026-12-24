@@ -82,10 +82,12 @@ type fakeAgent struct {
 	buildTiming func() *deploy.BuildTiming
 	// startFailure가 있으면 컨테이너 시작을 그 실패로 답한다(실제 에이전트처럼 코드만 결과에 담는다).
 	startFailure *deploy.Failure
-	// proxyRejects가 있으면 프록시가 전환을 그 문구로 거절했다고 답한다. 준비 확인 실패가 아닌 프록시 오류다.
+	// proxyRejects가 있으면 프록시가 전환을 그 문구로 거절했다고 답한다. 설정 충돌처럼 다시 해도 같은 오류다.
 	proxyRejects string
 	// loseBuild가 참이면 다음에 끝나는 빌드 하나의 결과를 unknown으로 알린다.
 	loseBuild bool
+	// host가 있으면 실제 머신처럼 컨테이너와 프록시 호출을 기억한다(fakeHost).
+	host *fakeHost
 }
 
 func (a *fakeAgent) instance() string {
@@ -259,9 +261,19 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 	a.seen = append(a.seen, cmd)
 	beforeGrant := a.beforeGrant
 	drainTimeout := a.drainTimeout
+	host, instance := a.host, a.instance()
 	a.mu.Unlock()
 	if beforeGrant != nil {
 		beforeGrant(cmd)
+	}
+	if host != nil {
+		defer func() {
+			a.mu.Lock()
+			delete(a.running, cmd.ID)
+			a.mu.Unlock()
+		}()
+		host.handle(ctx, t, a, cmd, instance)
+		return
 	}
 	defer func() {
 		a.mu.Lock()
@@ -384,7 +396,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		if rejected := a.proxyRejects; rejected != "" && cmd.Kind == queue.CommandSwitch {
 			target := a.targets[req.AppName]
 			a.mu.Unlock()
-			result = protocol.SwitchResult{Call: deploy.CallRejected, Reason: rejected, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
+			result = protocol.SwitchResult{Call: deploy.CallRejected, Reason: rejected, Code: deploy.Liftoff, ProxyInstance: fakeProxy, CallProxy: fakeProxy,
 				TargetKnown: true, Target: target}
 			break
 		}

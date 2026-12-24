@@ -169,25 +169,29 @@ func TestObserveClassifiesResult(t *testing.T) {
 		rc, output string
 		want       deploy.CallState
 		wantReason string
+		wantCode   deploy.ReasonCode // 비어 있으면 거절이어도 다시 하면 될 수 있다
 	}{
-		{"success", "0", "", deploy.CallSucceeded, ""},
+		{"success", "0", "", deploy.CallSucceeded, "", ""},
 		{"health check failed", "1", "Error: target failed to become healthy within configured timeout (3s)",
-			deploy.CallRejected, "target failed to become healthy within configured timeout (3s)"},
+			deploy.CallRejected, "target failed to become healthy within configured timeout (3s)", deploy.HealthFailed},
 		{"socket unreachable", "1", "Error: dial unix /nonexistent.sock: connect: no such file or directory",
-			deploy.CallRejected, "dial unix /nonexistent.sock: connect: no such file or directory"},
+			deploy.CallRejected, "dial unix /nonexistent.sock: connect: no such file or directory", ""},
 		// CLI만 죽으면 셸이 137과 "Killed"를 남긴다. 프록시 안의 전환은 계속되므로 거절이 아니다.
-		{"cli killed", "137", "Killed", deploy.CallLost, ""},
-		{"cli terminated", "143", "Terminated", deploy.CallLost, ""},
-		{"connection cut mid-call", "1", "Error: unexpected EOF", deploy.CallLost, ""},
-		{"other proxy error", "1", "Error: host settings conflict with another service", deploy.CallLost, ""},
-		{"exit 1 without output", "1", "", deploy.CallLost, ""},
-		{"empty result", "", "", deploy.CallLost, ""},
+		{"cli killed", "137", "Killed", deploy.CallLost, "", ""},
+		{"cli terminated", "143", "Terminated", deploy.CallLost, "", ""},
+		{"connection cut mid-call", "1", "Error: unexpected EOF", deploy.CallLost, "", ""},
+		// 프록시는 대상을 바꾸기 전에 설정 충돌을 거절하므로 확정된 실패다.
+		{"settings conflict", "1", "Error: host settings conflict with another service",
+			deploy.CallRejected, "host settings conflict with another service", deploy.Liftoff},
+		{"other proxy error", "1", "Error: service not found", deploy.CallLost, "", ""},
+		{"exit 1 without output", "1", "", deploy.CallLost, "", ""},
+		{"empty result", "", "", deploy.CallLost, "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := proxyDriver(t, "error", []string{tt.rc + "\n---\n" + tt.output}, "{}")
 			obs, err := d.Observe(t.Context(), "call", "switch", "app")
-			if err != nil || obs.Call != tt.want || obs.Reason != tt.wantReason {
-				t.Fatalf("result %q %q: call = %q, reason = %q, %v; want %q, %q", tt.rc, tt.output, obs.Call, obs.Reason, err, tt.want, tt.wantReason)
+			if err != nil || obs.Call != tt.want || obs.Reason != tt.wantReason || obs.Code != tt.wantCode {
+				t.Fatalf("result %q %q: call = %q, reason = %q, code = %q, %v; want %q, %q, %q", tt.rc, tt.output, obs.Call, obs.Reason, obs.Code, err, tt.want, tt.wantReason, tt.wantCode)
 			}
 		})
 	}

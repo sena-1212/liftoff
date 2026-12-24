@@ -128,6 +128,37 @@ func TestJudgeSwitchDrained(t *testing.T) {
 	}
 }
 
+// 전환되지 않은 까닭이 중단인 것(Lost)과 거절인 것을 나눈다. 중단만 다시 할 수 있다.
+func TestJudgeSwitchLost(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	started := SwitchGrant{Containers: []string{"new"}, Added: []string{"new"}, ProxyInstance: "p1", StartBy: now.Add(-time.Second), Deadline: now.Add(time.Minute)}
+	expired := started
+	expired.Deadline = now.Add(-time.Second)
+	for _, tt := range []struct {
+		name  string
+		grant SwitchGrant
+		obs   SwitchObservation
+		want  bool
+	}{
+		{"health check failed", started, SwitchObservation{Call: CallRejected, Code: HealthFailed, ProxyInstance: "p1", CallProxy: "p1"}, false},
+		{"settings conflict", started, SwitchObservation{Call: CallRejected, Code: Liftoff, ProxyInstance: "p1", CallProxy: "p1"}, false},
+		{"request did not reach the proxy", started, SwitchObservation{Call: CallRejected, ProxyInstance: "p1", CallProxy: "p1"}, true},
+		{"another target was installed later", started, SwitchObservation{Call: CallSucceeded, ProxyInstance: "p1", CallProxy: "p1"}, false},
+		{"proxy restarted and forgot the switch", started, SwitchObservation{Call: CallSucceeded, ProxyInstance: "p2", CallProxy: "p1"}, true},
+		{"never started", started, SwitchObservation{Call: CallNotStarted, ProxyInstance: "p1"}, true},
+		{"proxy restarted during the switch", started, SwitchObservation{Call: CallLost, ProxyInstance: "p2", CallProxy: "p1"}, true},
+		{"result lost past the deadline", expired, SwitchObservation{Call: CallLost, ProxyInstance: "p1", CallProxy: "p1"}, true},
+		{"call record gone past the deadline", expired, SwitchObservation{Call: CallMissing, ProxyInstance: "p1"}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.obs.TargetKnown, tt.obs.Targets = true, []string{"old"}
+			if got := JudgeSwitch(tt.grant, tt.obs, now); got.Verdict != SwitchFailed || got.Lost != tt.want {
+				t.Fatalf("JudgeSwitch() = %+v, want failed with lost %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // 전환은 프록시의 대상이 설치하려는 목록과 같을 때만 성공이다. 순서는 상관없고, 일부만 같거나 목록이 비면 성공이 아니다.
 func TestJudgeSwitchComparesAllTargets(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)

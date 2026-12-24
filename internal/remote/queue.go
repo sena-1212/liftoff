@@ -55,7 +55,8 @@ type RunnerQueue interface {
 
 	Unsettled(context.Context, queue.Turn) (queue.Unsettled, error)
 	SettleCommand(context.Context, queue.Turn, string, json.RawMessage) (bool, error)
-	AbortAttempted(context.Context, queue.Turn, string) (bool, error)
+	AbortAttempted(ctx context.Context, turn queue.Turn, deploymentID int64, container string) (bool, error)
+	Continue(ctx context.Context, turn queue.Turn, deploymentID int64, from deploy.Stage, lost bool) (bool, error)
 	FinishVerifying(context.Context, queue.Turn, int64, deploy.Result, time.Duration) error
 	RecordProxyCheck(context.Context, queue.Turn, bool) error
 	RecordContainerState(ctx context.Context, turn queue.Turn, container, state string) error

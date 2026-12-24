@@ -329,8 +329,14 @@ type AbortResult struct {
 	Switched bool `json:"switched"`
 }
 
-// StartResult는 같은 이미지로 다시 실행할 수 없는 실패를 알린다.
+// Interruption은 실패한 start, switch의 결과에 넣는다. 중단 때문에 하지 못했으면 참이다. 옛 에이전트는 알리지 않는다.
+type Interruption struct {
+	Interrupted bool `json:"interrupted,omitempty"`
+}
+
+// StartResult는 실패한 start의 결과다. ImageMissing이면 같은 이미지로 다시 실행할 수 없다.
 type StartResult struct {
+	Interruption
 	Code         deploy.ReasonCode `json:"code,omitempty"`
 	ImageMissing bool              `json:"image_missing,omitempty"`
 }

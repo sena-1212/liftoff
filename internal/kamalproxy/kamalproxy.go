@@ -197,8 +197,13 @@ func (d *Driver) Observe(ctx context.Context, callID, handle, appName string) (d
 	var obs deploy.SwitchObservation
 	var err error
 	obs.Call, obs.Reason, err = d.call(ctx, callID, handle)
-	if obs.Call == deploy.CallRejected && strings.HasPrefix("Error: "+obs.Reason, errUnhealthy) {
-		obs.Code = deploy.HealthFailed
+	if obs.Call == deploy.CallRejected {
+		switch reason := "Error: " + obs.Reason; {
+		case strings.HasPrefix(reason, errUnhealthy):
+			obs.Code = deploy.HealthFailed
+		case strings.HasPrefix(reason, errConflict):
+			obs.Code = deploy.Liftoff
+		}
 	}
 	if err != nil {
 		return obs, err
@@ -262,16 +267,17 @@ func (d *Driver) readResult(ctx context.Context, callID string) (state deploy.Ca
 // 호출이 대상을 바꾸지 않았다고 확정할 수 있는 오류 문구.
 const (
 	errUnhealthy   = "Error: target failed to become healthy"
+	errConflict    = "Error: host settings conflict with another service"
 	errUnreachable = "Error: dial unix" // 요청을 보내기 전에 실패했다
 )
 
-// classifyResult는 종료 코드와 출력으로 호출의 상태를 정한다. 성공, 헬스체크 실패, 소켓 연결 실패만 확정한다.
+// classifyResult는 종료 코드와 출력으로 호출의 상태를 정한다. 성공, 헬스체크 실패, 설정 충돌, 소켓 연결 실패만 확정한다.
 // 나머지는 CallLost다. CLI만 죽으면(137 등) 프록시 안의 전환은 계속된다.
 func classifyResult(rc, output string) (deploy.CallState, string) {
 	switch {
 	case rc == "0":
 		return deploy.CallSucceeded, ""
-	case rc == "1" && (strings.HasPrefix(output, errUnhealthy) || strings.HasPrefix(output, errUnreachable)):
+	case rc == "1" && (strings.HasPrefix(output, errUnhealthy) || strings.HasPrefix(output, errConflict) || strings.HasPrefix(output, errUnreachable)):
 		return deploy.CallRejected, strings.TrimSpace(strings.TrimPrefix(output, "Error:"))
 	default:
 		return deploy.CallLost, ""

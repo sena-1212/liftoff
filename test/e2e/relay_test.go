@@ -44,9 +44,10 @@ type relayed struct {
 	Deployment int64
 	// Granted는 허락 요청에 서버가 한 답이다. 아직 답이 없으면 nil이다.
 	Granted *bool
-	// Outcome과 Result는 에이전트가 보낸 결과다. ResultStatus는 그 요청에 서버가 답한 상태 코드다(답이 없으면 0).
+	// Outcome, Reason, Result는 에이전트가 보낸 결과다. ResultStatus는 그 요청에 서버가 답한 상태 코드다(답이 없으면 0).
 	// Accepted는 서버가 성공으로 답하면서 그 결과를 받아들였다고 했는지다.
 	Outcome      string
+	Reason       string
 	Result       json.RawMessage
 	ResultStatus int
 	Accepted     bool
@@ -208,12 +209,13 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if action == "result" {
 		var sent struct {
 			Outcome string          `json:"outcome"`
+			Reason  string          `json:"reason"`
 			Result  json.RawMessage `json:"result"`
 		}
 		json.Unmarshal(body, &sent)
 		r.mu.Lock()
 		if c := r.byID[commandID]; c != nil && c.Outcome == "" {
-			c.Outcome, c.Result = sent.Outcome, sent.Result
+			c.Outcome, c.Reason, c.Result = sent.Outcome, sent.Reason, sent.Result
 		}
 		r.mu.Unlock()
 	}

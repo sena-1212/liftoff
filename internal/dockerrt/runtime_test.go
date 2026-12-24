@@ -61,6 +61,48 @@ func TestStartNetworkFailureIsDefinite(t *testing.T) {
 	}
 }
 
+// 앞 시도가 남긴 컨테이너와 이름이 겹치거나 준비가 취소되면 중단으로, Docker가 거절한 것은 그대로 실패로 알린다.
+func TestStartTellsInterruptionFromFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		create   int    // 컨테이너 생성의 응답 상태
+		message  string // 그 오류 문구
+		canceled bool   // 네트워크를 준비하는 중에 에이전트가 멈춘다
+		want     bool
+	}{
+		{name: "name in use", create: http.StatusConflict, message: `Conflict. The container name \"/blog-1\" is already in use by container \"abc\"`, want: true},
+		{name: "rejected by Docker", create: http.StatusBadRequest, message: "invalid memory limit"},
+		{name: "stopped while preparing the network", canceled: true, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cli := dockerAPI(t, func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case "GET /networks":
+					if tt.canceled {
+						cancel()
+						<-req.Context().Done()
+						return
+					}
+					json.NewEncoder(w).Encode([]network.Summary{{ID: "blog-net", Labels: map[string]string{LabelAppID: "42", LabelApp: "blog"}}})
+				case "POST /containers/create":
+					http.Error(w, `{"message":"`+tt.message+`"}`, tt.create)
+				default:
+					t.Errorf("unexpected Docker call %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			r := NewRuntime(cli, "proxy", Limits{}, slog.New(slog.DiscardHandler))
+			err := r.Start(ctx, deploy.ContainerSpec{AppID: 42, AppName: "blog", Image: "sha256:test", Name: "blog-1"})
+			var failure *deploy.Failure
+			if !errors.As(err, &failure) || failure.Interrupted != tt.want {
+				t.Fatalf("Start() = %+v, want deploy.Failure with interrupted %v", err, tt.want)
+			}
+		})
+	}
+}
+
 // fakeContainer는 가짜 Docker의 blog-1 컨테이너다. 만들면 멈춰 있고(created) 시작해야 실행 상태(running)가 된다.
 type fakeContainer struct {
 	created  container.CreateRequest

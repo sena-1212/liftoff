@@ -267,13 +267,18 @@ func (a *Agent) perform(ctx context.Context, cmd protocol.CommandMessage) (resul
 	case protocol.KindStart:
 		skipped, err = a.start(ctx, cmd)
 		var failure *deploy.Failure
-		if errors.As(err, &failure) && (failure.Permanent || failure.Code != "") {
-			result = protocol.StartResult{ImageMissing: failure.Permanent, Code: failure.Code}
+		if errors.As(err, &failure) && (failure.Permanent || failure.Code != "" || failure.Interrupted) {
+			result = protocol.StartResult{ImageMissing: failure.Permanent, Code: failure.Code,
+				Interruption: protocol.Interruption{Interrupted: failure.Interrupted}}
 		}
 	case protocol.KindRemove:
 		skipped, err = a.remove(ctx, cmd)
 	case protocol.KindSwitch, protocol.KindRegister:
 		result, skipped, err = a.switchTraffic(ctx, cmd)
+		var failure *deploy.Failure
+		if errors.As(err, &failure) && failure.Interrupted {
+			result = protocol.Interruption{Interrupted: true}
+		}
 	case protocol.KindObserve:
 		result, err = a.observe(ctx, cmd)
 	case protocol.KindSweep:
@@ -385,6 +390,7 @@ func (a *Agent) pullImage(ctx context.Context, ref string) error {
 	if err != nil {
 		failure := deploy.Failf("pull image %s: %v", ref, err)
 		failure.Permanent = errors.Is(err, ErrImageMissing)
+		failure.Interrupted = errors.Is(ctx.Err(), context.Canceled)
 		return failure
 	}
 	return nil
@@ -704,23 +710,23 @@ func (a *Agent) switchTraffic(ctx context.Context, cmd protocol.CommandMessage) 
 	if a.ProxyNetworks != nil {
 		for _, container := range req.Containers {
 			if err := a.ensureProxyAttached(ctx, container); err != nil {
-				return nil, false, deploy.Failf("switch could not attach proxy to app network: %v", err)
+				return nil, false, interrupted("switch could not attach proxy to app network: %v", err)
 			}
 		}
 	}
-	// 여기서 실패하면 전환 호출은 시작되지 않았으므로 확실한 실패다.
+	// 여기서 실패하면 전환 호출은 시작되지 않았다. 프록시나 컨테이너가 재시작하는 중일 수 있어 중단으로 알린다.
 	prepareCtx, cancelPrepare := context.WithTimeout(ctx, callTimeout)
 	defer cancelPrepare()
 	handle, err := a.Proxy.PrepareSwitch(prepareCtx, cmd.ID, req)
 	if err != nil {
-		return nil, false, deploy.Failf("switch could not be prepared: %v", err)
+		return nil, false, interrupted("switch could not be prepared: %v", err)
 	}
 	// 허락을 구하기 직전에 읽는다. 그 뒤 프록시가 재시작하면 서버가 호출이 사라진 것으로 볼 수 있다.
 	instanceCtx, cancelInstance := context.WithTimeout(ctx, callTimeout)
 	defer cancelInstance()
 	instance, err := a.Proxy.Instance(instanceCtx)
 	if err != nil {
-		return nil, false, deploy.Failf("proxy is not available: %v", err)
+		return nil, false, interrupted("proxy is not available: %v", err)
 	}
 	// 서버가 정한 헬스체크 대기가 없으면 프록시 설정을 쓰고, 실제로 쓰는 값을 알린다.
 	deployTimeout, drainTimeout := a.Proxy.Timeouts()
@@ -786,7 +792,7 @@ func (a *Agent) ensureProxyAttached(ctx context.Context, container string) error
 }
 
 // grant는 실행을 시작해도 되는지 서버에 묻는다. 허락받지 못했으면 (false, nil)이다.
-// 묻지 못했거나 grantWindow가 지났으면 확실한 실패다. holdAt은 시험 지점이다.
+// 묻지 못했거나 grantWindow가 지났으면 중단으로 하지 못한 실패다. holdAt은 시험 지점이다.
 func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.RawMessage, holdAt string) (bool, error) {
 	asked := time.Now()
 	req := protocol.GrantRequest{InstanceID: a.InstanceID, Handle: handle, Info: info}
@@ -806,11 +812,11 @@ func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.R
 		resp, err = ask()
 		// 앞선 허락이 서버에 남아 있을 수 있어, 실행하지 않았다고 알려 닫는다.
 		if err == nil && !resp.Granted {
-			return false, deploy.Failf("not started: permission denied after a lost response")
+			return false, interrupted("not started: permission denied after a lost response")
 		}
 	}
 	if err != nil {
-		return false, deploy.Failf("not started: could not ask the server for permission: %v", err)
+		return false, interrupted("not started: could not ask the server for permission: %v", err)
 	}
 	if !resp.Granted {
 		return false, nil
@@ -819,9 +825,16 @@ func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.R
 		a.hold(ctx, holdAt)
 	}
 	if elapsedSince(asked) > grantWindow {
-		return false, deploy.Failf("not started: more than %s passed since permission was requested", grantWindow)
+		return false, interrupted("not started: more than %s passed since permission was requested", grantWindow)
 	}
 	return true, nil
+}
+
+// interrupted는 중단 때문에 시작하지 못한 실패다.
+func interrupted(format string, args ...any) *deploy.Failure {
+	failure := deploy.Failf(format, args...)
+	failure.Interrupted = true
+	return failure
 }
 
 // elapsedSince는 단조 시계와 벽시계 가운데 더 많이 흐른 쪽으로 잰다. 절전 중에는 단조 시계가 멈출 수 있다.

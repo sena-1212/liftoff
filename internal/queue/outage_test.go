@@ -318,7 +318,7 @@ func TestDBCallsReturnWhenTheConnectionStalls(t *testing.T) {
 		{"StartSettled", func() error { _, err := f.q.StartSettled(ctx, job.DeploymentID); return err }},
 		{"CanceledBy", func() error { _, err := f.q.CanceledBy(ctx, job); return err }},
 		{"PruneCheckCommands", func() error { return f.q.PruneCheckCommands(ctx, turn, time.Hour) }},
-		{"AbortAttempted", func() error { _, err := f.q.AbortAttempted(ctx, turn, "c"); return err }},
+		{"AbortAttempted", func() error { _, err := f.q.AbortAttempted(ctx, turn, 0, "c"); return err }},
 		{"Unsettled", func() error { _, err := f.q.Unsettled(ctx, turn); return err }},
 		{"SettleCommand", func() error { _, err := f.q.SettleCommand(ctx, turn, id, nil); return err }},
 		{"FinishVerifying", func() error {

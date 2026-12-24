@@ -7,12 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
 )
 
 // 앱의 컨테이너가 하나일 때 서버가 보내는 명령의 종류, 순서, 대상 컨테이너는 이름 하나만 다루던 때와 같다.
-// 기대값은 커밋 3f38473에서 이 시험을 돌려 얻은 것과 같다. 때에 따라 끼어드는 이미지 정리(prune)는 뺀다.
+// 기대값은 커밋 3f38473에서 이 시험을 돌려 얻은 것과 같고, 전환 결과를 잃은 뒤는 spec/resume-deploy-2-switch.md를 따른다. 때에 따라 끼어드는 이미지 정리(prune)는 뺀다.
 func TestRunnerCommandsForOneContainer(t *testing.T) {
 	f := startTimedRunner(t, func(r *Runner) { r.CheckInterval = time.Hour })
 	app := f.app("blog")
@@ -81,9 +82,15 @@ func TestRunnerCommandsForOneContainer(t *testing.T) {
 	f.checkNow(app)
 	expect("a check without a proxy target", "observe "+b, "register "+b)
 
+	// 전환 결과를 잃으면 판정 기한까지 새 컨테이너를 멈추지 않고 기다렸다가, 지우고 같은 이름으로 다시 띄운다.
 	f.agent.set(func(fa *fakeAgent) { fa.loseSwitch = true })
-	c := deployed("failed")
-	// 확정한 뒤 바로 점검하고, 그 점검이 확정한 배포의 컨테이너를 정리한다.
-	expect("an unconfirmed switch", "observe "+b, "build -", "start "+c, "switch "+c,
-		"observe -", "abort "+c, "remove "+c, "observe "+b, `sweep ["`+c+`"]`)
+	id := f.push(app)
+	c := name(id)
+	f.eventually("the switch is lost", func() bool { return f.status(id) == "verifying" })
+	expect("an unconfirmed switch before its deadline", "observe "+b, "build -", "start "+c, "switch "+c, "observe -")
+	f.agent.set(func(fa *fakeAgent) { fa.loseSwitch = false })
+	f.clock.Advance(deploy.GrantTimeout + deploy.SwitchMargin)
+	f.eventually("the deployment succeeds", func() bool { return f.status(id) == "succeeded" })
+	expect("an unconfirmed switch after its deadline", "observe -", "abort "+c, "observe "+b, "remove "+c,
+		"remove "+c, "start "+c, "switch "+c, "remove "+b)
 }

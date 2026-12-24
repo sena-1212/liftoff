@@ -10,7 +10,7 @@ import (
 )
 
 // 기준 23: 작업 중인 서버에 종료 신호를 보내면 그 서버는 새 작업을 가져가지 않는다. 한도 안에 끝나면 그 작업의
-// 실제 결과(성공 또는 실패)를 기록한 뒤 종료하고, 한도를 넘기면 확인 중으로 두고 종료한다(그 뒤는 18·19와 같다).
+// 실제 결과(성공 또는 실패)를 기록한 뒤 종료하고, 한도를 넘기면 확인 중으로 두고 종료해 다른 서버가 이어서 끝낸다.
 // 확인 중인 작업만 있는 서버는 기다리지 않고 종료한다.
 func TestShutdownFinishesOrHandsOver(t *testing.T) {
 	s := newSystem(t, systemOptions{grace: heldLimit.String(), checkInterval: "60s", deployTimeout: "10s"})
@@ -101,7 +101,8 @@ func TestShutdownFinishesOrHandsOver(t *testing.T) {
 	restart("3s")
 	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath})
 	s.hold("switch")
-	stuck := s.push(repo, repo.commit("sixth"))
+	v6 := repo.commit("sixth")
+	stuck := s.push(repo, v6)
 	switchHeld(stuck)
 	srv.proc.signal(syscall.SIGTERM)
 	srv.proc.waitExit(t, deployWait)
@@ -123,12 +124,12 @@ func TestShutdownFinishesOrHandsOver(t *testing.T) {
 		t.Fatalf("the verifying deployment is %s after the server exited, want still verifying", got)
 	}
 
-	// 다시 켠 서버가 확정한다: 전환되지 않았으므로 실패다.
+	// 다시 켠 서버가 이어서 끝낸다.
 	restart(heldLimit.String())
 	s.releaseAll()
-	s.waitStatus(app, stuck, "failed", deployWait)
-	wantAnswer(t, app, v4, later)
-	wantContainers(t, app, later)
+	s.waitStatus(app, stuck, "succeeded", deployWait)
+	wantAnswer(t, app, v6, stuck)
+	wantContainers(t, app, stuck)
 	if status, _ := s.api(http.MethodGet, "/apps/"+app, nil); status != http.StatusOK {
 		t.Fatalf("get app answered %d", status)
 	}
