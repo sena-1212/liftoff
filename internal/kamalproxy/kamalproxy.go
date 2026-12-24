@@ -32,6 +32,9 @@ const (
 `
 	instanceScript = proxyRunFunc + `proxy_run`
 
+	// 첫 줄에 프록시 값, 나머지에 서비스 목록을 낸다.
+	snapshotScript = proxyRunFunc + `proxy_run && kamal-proxy list --json`
+
 	// 전환 명령을 실행하고 프록시 값, 종료 코드, 출력을 파일로 남긴다. 하루가 지난 파일은 지운다.
 	// 프록시 값은 CLI를 부르기 전에 남겨, 요청을 보낸 프록시를 가리키게 한다.
 	// 인자: $1 = 호출 ID, 나머지 = kamal-proxy deploy의 인자. 값을 스크립트에 끼워 넣지 않는다.
@@ -88,11 +91,36 @@ func (d *Driver) List(ctx context.Context) (map[string]Service, error) {
 	if code != 0 {
 		return nil, fmt.Errorf("kamal-proxy list exited with %d: %s", code, out)
 	}
+	return parseServices(out)
+}
+
+func parseServices(out string) (map[string]Service, error) {
 	services := map[string]Service{}
 	if err := json.Unmarshal([]byte(out), &services); err != nil {
 		return nil, fmt.Errorf("kamal-proxy list output is not the expected JSON: %w", err)
 	}
 	return services, nil
+}
+
+// AllTargets는 프록시 인스턴스와, 앱마다 현재 대상 컨테이너 이름을 한 번의 실행으로 읽는다.
+func (d *Driver) AllTargets(ctx context.Context) (instance string, targets map[string][]string, err error) {
+	out, code, err := d.run(ctx, "sh", "-c", snapshotScript)
+	if err != nil {
+		return "", nil, err
+	}
+	instance, list, _ := strings.Cut(out, "\n")
+	if code != 0 || instance == "" {
+		return "", nil, fmt.Errorf("proxy container %s: cannot read its targets (exit %d): %s", d.container, code, out)
+	}
+	services, err := parseServices(list)
+	if err != nil {
+		return "", nil, err
+	}
+	targets = make(map[string][]string, len(services))
+	for app, service := range services {
+		targets[app] = service.containers()
+	}
+	return instance, targets, nil
 }
 
 // Targets는 앱의 현재 대상 컨테이너 이름이다. 프록시에 그 앱이 없으면 비어 있다.
@@ -101,12 +129,17 @@ func (d *Driver) Targets(ctx context.Context, appName string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	var containers []string
-	for _, target := range services[appName].Targets {
-		container, _, _ := strings.Cut(target, ":")
-		containers = append(containers, container)
+	return services[appName].containers(), nil
+}
+
+// containers는 대상(이름:포트)의 컨테이너 이름이다.
+func (s Service) containers() []string {
+	var names []string
+	for _, target := range s.Targets {
+		name, _, _ := strings.Cut(target, ":")
+		names = append(names, name)
 	}
-	return containers, nil
+	return names
 }
 
 // Remove는 앱의 서비스를 프록시에서 지운다. 이미 없으면 성공이다.

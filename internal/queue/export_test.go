@@ -13,3 +13,17 @@ func (q *Queue) SetCallTimeouts(call, leaseCall time.Duration) {
 func (q *Queue) OpenStart(ctx context.Context, deploymentID int64) (string, error) {
 	return q.openStart(ctx, deploymentID)
 }
+
+// SearchPlans는 할 일을 찾는 조회문을 실행하고 그 계획을 JSON으로 돌려준다.
+func (q *Queue) SearchPlans(ctx context.Context, filter ClaimFilter) ([][]byte, error) {
+	args := []any{q.CommandSilence.Seconds(), q.PruneInterval.Seconds(), q.st.Now(), filter.Maintenance, filter.Work}
+	var plans [][]byte
+	for sql, args := range map[string][]any{q.sqlClaim(): args, q.sqlNextDue(): append(args, 1.0), sqlHousekeeping: {q.st.Now()}} {
+		var plan []byte
+		if err := q.pool.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sql, args...).Scan(&plan); err != nil {
+			return nil, err
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
+}

@@ -118,6 +118,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("POST /webhooks/github-app", s.handleAppWebhook)
 	mux.HandleFunc("POST /agent/v1/poll", s.handleAgentPoll)
+	mux.HandleFunc("POST /agent/v1/state", s.handleAgentReport)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/grant", s.handleAgentGrant)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/logs", s.handleAgentBuildLog)

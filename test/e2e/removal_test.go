@@ -101,6 +101,7 @@ func removalSystem(t *testing.T, repo *gitRepo, head *atomic.Value) (s *system, 
 	s.agentURL, s.token = s.relay.url, s.machineToken("default")
 	s.agent = s.startAgent("agent", s.agentURL, s.token)
 	runner := remote.Runner{Queue: q, Log: log, Gate: appaccess.Worker{Store: st, App: server.GitHubApp, Log: log}, Interval: 100 * time.Millisecond, RestartEnabled: true, CheckInterval: time.Second, ImageRetain: remote.DefaultImageRetain}
+	q.CheckInterval, q.RestartEnabled = runner.CheckInterval, runner.RestartEnabled
 	work, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

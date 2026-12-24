@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,8 @@ type fakeHost struct {
 	refuse func(cmd queue.Command) string
 	// old면 중단 때문이라고 따로 알리지 않는 이전 에이전트다. 문구만 보낸다.
 	old bool
+	// removeFails가 참이면 배포가 이전 컨테이너를 지우지 못한다.
+	removeFails bool
 	// startError가 있으면 컨테이너 실행을 그 실패로 답한다.
 	startError *deploy.Failure
 	// call이 있으면 돌고 있는 전환 호출을 끝내기 직전에 부른다. 돌려준 값대로 끝난다. 빈 값이면 정상이다.
@@ -70,6 +73,14 @@ func (a *fakeAgent) left() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Sorted(maps.Keys(a.containers))
+}
+
+// containersOf는 머신에 있는 그 앱의 컨테이너 이름이다. mu를 잠그고 부른다.
+func (a *fakeAgent) containersOf(app string) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(a.containers)), func(name string) bool {
+		id, ok := strings.CutPrefix(name, "liftoff-"+app+"-")
+		return !ok || strings.Contains(id, "-")
+	})
 }
 
 // remove는 컨테이너를 지운다. 트래픽을 받는 컨테이너를 지우면 앱이 응답하지 않게 된 것이다. mu를 잠그고 부른다.
@@ -218,6 +229,11 @@ func (h *fakeHost) handle(ctx context.Context, t *testing.T, a *fakeAgent, cmd q
 	case queue.CommandRemove:
 		var req protocol.RemovePayload
 		json.Unmarshal(cmd.Payload, &req)
+		if h.removeFails {
+			a.mu.Unlock()
+			fail("docker refused", struct{}{})
+			return
+		}
 		a.remove(app, req.Container)
 		a.mu.Unlock()
 		ok(struct{}{})
@@ -229,14 +245,25 @@ func (h *fakeHost) handle(ctx context.Context, t *testing.T, a *fakeAgent, cmd q
 		}
 		a.mu.Unlock()
 		ok(protocol.SweepResult{Removed: req.Remove, Absent: []string{}})
+	case queue.CommandRestart:
+		var req protocol.RestartPayload
+		json.Unmarshal(cmd.Payload, &req)
+		a.containers[req.Container] = protocol.ContainerRunning
+		a.mu.Unlock()
+		ok(protocol.RestartResult{Started: true, State: protocol.ContainerRunning})
 	case queue.CommandRetire:
 		var req protocol.RetirePayload
 		json.Unmarshal(cmd.Payload, &req)
 		if !req.DryRun {
 			delete(a.targets, req.AppName)
-			clear(a.containers) // 이 시험의 머신에는 앱이 하나다
+			for _, name := range a.containersOf(req.AppName) {
+				delete(a.containers, name)
+			}
 		}
-		res := protocol.RetireResult{Containers: slices.Sorted(maps.Keys(a.containers))}
+		res := protocol.RetireResult{Containers: a.containersOf(req.AppName)}
+		if target := a.targets[req.AppName]; target != "" {
+			res.Targets = []string{target}
+		}
 		a.mu.Unlock()
 		ok(res)
 	default:

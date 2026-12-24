@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
+	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/webhook"
 )
@@ -23,7 +24,7 @@ const (
 	defaultPort       = 80
 	// 앱 이름은 컨테이너 이름(liftoff-<이름>-<기록 ID>)에도 쓴다. DNS 라벨 한도 63자를 넘으면 프록시가 찾지 못한다.
 	MaxAppNameLen  = 32
-	maxRequestBody = 1 << 20
+	maxRequestBody = protocol.MaxRequestBody
 	// repo_key와 branch의 합이 PostgreSQL B-tree 항목의 한도(약 2700바이트)에 들어야 한다.
 	maxRepoURLLen = 2048
 	// git은 ref를 파일로 저장한다(NAME_MAX 255바이트).
@@ -69,15 +70,16 @@ type appResponse struct {
 	DeployTimeoutSeconds int       `json:"deploy_timeout_seconds"`
 	StopTimeoutSeconds   int       `json:"stop_timeout_seconds"`
 	CreatedAt            time.Time `json:"created_at"`
-	// Container는 점검이 마지막으로 본 컨테이너다. 본 적이 없으면 없다.
+	// Container는 점검이나 보고가 마지막으로 본 컨테이너다. 본 적이 없으면 없다.
 	Container *containerResponse `json:"container,omitempty"`
 }
 
 type containerResponse struct {
-	// Name은 상태를 본 컨테이너다. 다음 점검 전까지는 이전 버전일 수 있다.
+	// Name은 상태를 본 컨테이너다. 배포 직후에는 이전 버전일 수 있다.
 	Name string `json:"name"`
 	// State는 running, stopped, missing, paused, restarting, dead, removing 가운데 하나다.
-	State     string    `json:"state"`
+	State string `json:"state"`
+	// CheckedAt은 이 상태를 점검이나 에이전트의 보고로 마지막으로 확인한 시각이다.
 	CheckedAt time.Time `json:"checked_at"`
 	// RestartAttemptedAt은 다시 시작을 마지막으로 허락한 시각이다.
 	RestartAttemptedAt *time.Time `json:"restart_attempted_at,omitempty"`

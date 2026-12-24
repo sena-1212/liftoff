@@ -27,7 +27,7 @@ type App struct {
 	DeployTimeoutSeconds int
 	StopTimeoutSeconds   int
 	CreatedAt            time.Time
-	// Container는 점검이 마지막으로 본 컨테이너의 상태다. 본 적이 없으면 nil이다.
+	// Container는 점검이나 보고가 마지막으로 본 컨테이너의 상태다. 본 적이 없으면 nil이다.
 	Container *ContainerCheck
 }
 
@@ -62,7 +62,14 @@ type AppUpdate struct {
 const appColumns = `id, name, repo_url, repo_key, branch, health_path, port,
 	serving_deployment_id, proxy_mismatch, auto_deploy_paused,
 	COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0), created_at,
-	container_name, container_state, container_checked_at, container_restart_at`
+	container_name, container_state, ` + sqlContainerCheckedAt + `, container_restart_at`
+
+// sqlContainerCheckedAt은 적힌 컨테이너 상태를 마지막으로 확인한 시각이다. 서비스 중인 컨테이너이고 점검할 것도 잡힌 차례도 없으면,
+// 머신의 마지막 보고도 그 상태를 확인한 것이다.
+const sqlContainerCheckedAt = `CASE WHEN turn_holder IS NULL AND NOT check_wanted
+		AND container_name = (SELECT d.container FROM deployments d WHERE d.id = apps.serving_deployment_id)
+	THEN greatest(container_checked_at, (SELECT m.reported_at FROM machines m WHERE m.id = apps.machine_id))
+	ELSE container_checked_at END`
 
 func scanApp(row pgx.Row) (App, error) {
 	var (

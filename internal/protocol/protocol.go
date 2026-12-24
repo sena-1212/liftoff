@@ -29,6 +29,42 @@ type PollResponse struct {
 	// 자리가 없어도 실행 중인 명령을 중지할 수 있게 매 폴링마다 알린다.
 	Cancel   []string         `json:"cancel,omitempty"`
 	Commands []CommandMessage `json:"commands"`
+	// 이 폴링을 받은 DB 시각. 에이전트가 다음 상태 보고에 싣는다. 이전 서버는 알리지 않는다.
+	DBTime time.Time `json:"db_time,omitzero"`
+}
+
+// MaxRequestBody는 서버가 받는 요청 본문의 상한이다.
+const MaxRequestBody = 1 << 20
+
+// StateReport는 머신에 있는 Liftoff 앱 전체의 상태다. 특정 실행 환경에만 있는 값은 넣지 않는다.
+type StateReport struct {
+	InstanceID string `json:"instance_id"`
+	// 상태를 읽기 전에 1부터 매긴 번호.
+	Seq int64 `json:"seq"`
+	// 읽기 전에 마지막으로 받은 PollResponse.DBTime. 없으면 서버가 쓰지 않는다.
+	Since time.Time `json:"since,omitzero"`
+	// 보고하는 간격.
+	Interval      time.Duration `json:"interval"`
+	ProxyInstance string        `json:"proxy_instance"`
+	Apps          []AppState    `json:"apps"`
+}
+
+// AppState는 머신에 컨테이너나 프록시의 대상이 있는 앱 하나다.
+type AppState struct {
+	// 프록시에만 남은 앱이면 0이다.
+	ID         int64            `json:"id,omitempty"`
+	Name       string           `json:"name"`
+	Containers []ContainerState `json:"containers,omitempty"`
+	// 프록시가 지금 보내는 컨테이너.
+	Targets []string `json:"targets,omitempty"`
+	// 프록시가 이 앱의 네트워크에 붙어 있지 않다.
+	ProxyDetached bool `json:"proxy_detached,omitempty"`
+}
+
+// ContainerState는 컨테이너 하나의 상태다. State는 Container* 값 가운데 하나다.
+type ContainerState struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
 }
 
 // CommandMessage는 명령 하나다.

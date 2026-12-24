@@ -165,7 +165,7 @@ func (r *Runner) offline(ctx context.Context, log *slog.Logger, turn queue.Turn,
 		}
 		return
 	}
-	r.release(log, turn, r.CheckInterval, 0, "")
+	r.releaseChecked(log, turn, r.CheckInterval, false)
 }
 
 func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor) (bool, error) {

@@ -657,3 +657,58 @@ func TestMigrateCommandsIndexes(t *testing.T) {
 		t.Fatalf("indexes after migrating down = %v, want %v", got, before)
 	}
 }
+
+// 0030은 앱이 있는 DB에 더하기만 한다. 이전 버전이 앱을 만들고 지우는 문장은 그대로 되고, 되돌리면 열이 모두 전과 같다.
+func TestMigrateStateReport(t *testing.T) {
+	st, _ := storetest.NewEmpty(t)
+	ctx := t.Context()
+	columns := func() []string {
+		t.Helper()
+		rows, _ := st.Pool().Query(ctx, `SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '')
+			FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY 1`)
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	insert := func(name string) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id)
+			VALUES ($1, '/r', '/r', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default'))`, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.MigrateTo(ctx, 29); err != nil {
+		t.Fatal(err)
+	}
+	insert("before")
+	before := columns()
+	if err := st.MigrateTo(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
+	after := columns()
+	for _, column := range before {
+		if !slices.Contains(after, column) {
+			t.Errorf("0030 changed %s", column)
+		}
+	}
+	insert("after")
+	var wanted, reporting int
+	if err := st.Pool().QueryRow(ctx, `SELECT (SELECT count(*) FROM apps WHERE check_wanted), (SELECT count(*) FROM machines WHERE reports_until IS NOT NULL)`).Scan(&wanted, &reporting); err != nil || wanted+reporting != 0 {
+		t.Fatalf("%d apps to check and %d reporting machines after the upgrade, %v; want none", wanted, reporting, err)
+	}
+
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 29); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	if got := columns(); !slices.Equal(got, before) {
+		t.Fatalf("columns after migrating down = %v, want %v", got, before)
+	}
+}

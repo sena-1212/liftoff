@@ -601,6 +601,7 @@ func setupRunner(t *testing.T, timed bool, configure func(*Runner)) *runnerFixtu
 		CheckInterval: 300 * time.Millisecond, Grace: 2 * time.Second}
 	// 에이전트와 Runner가 함께 쓰는 Queue의 값도 바꿀 수 있으므로 둘을 띄우기 전에 고친다.
 	configure(r)
+	q.CheckInterval, q.RestartEnabled = r.CheckInterval, r.RestartEnabled
 	listenDone := make(chan struct{})
 	go func() { defer close(listenDone); st.Listen(ctx, r.Log) }()
 	agentDone := make(chan struct{})

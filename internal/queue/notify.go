@@ -47,6 +47,29 @@ const (
 	lockedRetry = 500 * time.Millisecond
 )
 
+// sqlNextDue는 잡을 수 있는 일이 남았는지와 다음 예정 시각까지의 초를 읽는 조회문이다. $6은 찾기를 시작한 뒤 지난 시간(초)이다.
+func (q *Queue) sqlNextDue() string {
+	return `
+		WITH clock AS (SELECT coalesce($3::timestamptz, now()) AS now)
+		SELECT EXISTS (SELECT 1` + sqlTurnFrom + q.turnCandidate() + `)
+		       OR $5 AND EXISTS (SELECT 1` + sqlResumeFrom + q.resumeCandidate() + `)
+		       OR EXISTS (SELECT 1 FROM apps a WHERE ` + sqlExpired + `),
+		       (SELECT extract(epoch FROM min(t.at) - (SELECT now FROM clock))::float8 FROM (
+			SELECT turn_expires_at AS at FROM apps WHERE turn_holder IS NOT NULL
+			UNION ALL SELECT retry_after FROM apps WHERE turn_holder IS NULL AND delete_finished_at IS NULL
+			UNION ALL SELECT greatest(a.next_check_at, CASE WHEN NOT a.check_wanted THEN m.reports_until END)
+				FROM apps a JOIN machines m ON m.id = a.machine_id
+				WHERE $4 AND a.turn_holder IS NULL AND a.delete_finished_at IS NULL
+			UNION ALL SELECT restore_after FROM deployments WHERE status = 'queued'
+			UNION ALL SELECT retry_at FROM deployments WHERE status IN ('running', 'verifying')
+			UNION ALL SELECT external_build_until FROM deployments WHERE build_started_at IS NOT NULL AND build_finished_at IS NULL
+			UNION ALL SELECT c.reported_at + make_interval(secs => $1) FROM deployments d JOIN commands c ON c.deployment_id = d.id
+				WHERE d.build_started_at IS NOT NULL AND d.build_finished_at IS NULL AND d.status <> 'running'
+				  AND c.kind = 'build' AND c.status = 'started'
+			UNION ALL SELECT agent_seen_at + make_interval(secs => $1) FROM machines
+		       ) t WHERE t.at > (SELECT now FROM clock) - make_interval(secs => $6))`
+}
+
 // NextDue는 started에 시작한 찾기가 빈손으로 끝난 뒤, 다시 찾아야 할 때까지 남은 시간이다. 정해진 때가 없으면 most다.
 // 찾기의 조회문이 지금 시각과 비교하는 값 가운데 started 뒤의 가장 이른 것을 고른다. 그 전에 지난 것은 다른 까닭으로 막힌 일이라 세지 않는다.
 // 지금 잡을 수 있는 일이 남아 있으면 찾는 동안 잠겨 있었던 것이므로 lockedRetry 안에 다시 찾게 한다.
@@ -63,23 +86,7 @@ func (q *Queue) NextDue(ctx context.Context, started time.Time, filter ClaimFilt
 		locked bool
 		due    *float64
 	)
-	err = conn.QueryRow(ctx, `
-		WITH clock AS (SELECT coalesce($3::timestamptz, now()) AS now)
-		SELECT EXISTS (SELECT 1`+sqlTurnFrom+q.turnCandidate()+`)
-		       OR $5 AND EXISTS (SELECT 1`+sqlResumeFrom+q.resumeCandidate()+`)
-		       OR EXISTS (SELECT 1 FROM apps a WHERE `+sqlExpired+`),
-		       (SELECT extract(epoch FROM min(t.at) - (SELECT now FROM clock))::float8 FROM (
-			SELECT turn_expires_at AS at FROM apps WHERE turn_holder IS NOT NULL
-			UNION ALL SELECT retry_after FROM apps WHERE turn_holder IS NULL AND delete_finished_at IS NULL
-			UNION ALL SELECT next_check_at FROM apps WHERE $4 AND turn_holder IS NULL AND delete_finished_at IS NULL
-			UNION ALL SELECT restore_after FROM deployments WHERE status = 'queued'
-			UNION ALL SELECT retry_at FROM deployments WHERE status IN ('running', 'verifying')
-			UNION ALL SELECT external_build_until FROM deployments WHERE build_started_at IS NOT NULL AND build_finished_at IS NULL
-			UNION ALL SELECT c.reported_at + make_interval(secs => $1) FROM deployments d JOIN commands c ON c.deployment_id = d.id
-				WHERE d.build_started_at IS NOT NULL AND d.build_finished_at IS NULL AND d.status <> 'running'
-				  AND c.kind = 'build' AND c.status = 'started'
-			UNION ALL SELECT agent_seen_at + make_interval(secs => $1) FROM machines
-		       ) t WHERE t.at > (SELECT now FROM clock) - make_interval(secs => $6))`,
+	err = conn.QueryRow(ctx, q.sqlNextDue(),
 		q.CommandSilence.Seconds(), q.PruneInterval.Seconds(), q.st.Now(), filter.Maintenance, filter.Work,
 		(time.Since(started)+dueMargin).Seconds()).Scan(&locked, &due)
 	if err != nil {

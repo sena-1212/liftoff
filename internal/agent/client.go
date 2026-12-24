@@ -52,6 +52,23 @@ func (s *HTTPServer) Poll(ctx context.Context, req protocol.PollRequest) (protoc
 	return resp, err
 }
 
+// Report는 상태 보고를 보낸다. 서버가 받는 크기를 넘으면 보내지 않고 ErrReportTooLarge다.
+func (s *HTTPServer) Report(ctx context.Context, report protocol.StateReport) error {
+	body, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	if len(body) > protocol.MaxRequestBody {
+		return fmt.Errorf("%w: %d bytes", ErrReportTooLarge, len(body))
+	}
+	err = s.post(ctx, "/agent/v1/state", json.RawMessage(body), nil)
+	var response *responseError
+	if errors.As(err, &response) && response.status == http.StatusNotFound {
+		return nil // 이전 서버에는 이 API가 없다. 그 서버는 앱마다 점검한다.
+	}
+	return err
+}
+
 func (s *HTTPServer) Grant(ctx context.Context, commandID string, req protocol.GrantRequest) (protocol.GrantResponse, error) {
 	var resp protocol.GrantResponse
 	err := s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/grant", req, &resp)
