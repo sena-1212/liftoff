@@ -37,14 +37,11 @@ const (
 	faultConnectionCut  = "connection cut"
 )
 
-// 기준 18: 배포와 롤백의 전환 명령 전과 뒤에서 그 작업을 맡은 서버를 강제로 멈추거나, 에이전트를 재시작하거나,
-// 둘의 연결을 끊어도 앱이 계속 응답한다. 그 작업은 다시 실행되지 않고, 확정될 때까지 확인 중으로 보이며,
-// 그 앱의 컨테이너가 지워지지 않고, 다음 작업이 시작되지 않는다.
-// 기준 19: 확정되면 실제로 전환됐으면 성공으로 아니면 실패로 한 번 기록되고, 서비스 중 표시가 실제 응답과 일치하며,
-// 한 작업에 전환이 둘 이상 없고, 서비스 중이 아닌 그 작업의 컨테이너는 남지 않는다.
-// 기준 10: 확인 중일 때의 롤백 요청은 거절되고 아무것도 바꾸지 않는다.
-// 기준 21: 전환 직후 이력 반영 전에 에이전트를 재시작해도 새 버전이 계속 응답한다.
-func TestInterruptedWorkIsSettledNotRerun(t *testing.T) {
+// 배포와 롤백의 전환 명령 전과 뒤에서 그 작업을 맡은 서버를 강제로 멈추거나, 에이전트를 재시작하거나, 둘의 연결을 끊어도
+// 앱이 계속 응답하고, 사용자가 다시 누르지 않아도 같은 배포가 성공한다. 실제로 전환됐는지 확인할 때까지는 확인 중으로 보이고,
+// 그동안 그 앱의 컨테이너가 바뀌지 않으며, 새 명령을 보내지 않고, 다음 작업을 시작하지 않고, 롤백 요청을 거절한다.
+// 이미 전환됐으면 다시 전환하지 않는다. 끝나면 서비스 중 표시가 실제 응답과 일치하고, 서비스 중이 아닌 컨테이너는 남지 않는다.
+func TestInterruptedWorkIsContinued(t *testing.T) {
 	// 시험마다 서버 두 대와 에이전트를 띄우므로 동시에 도는 수를 묶는다.
 	slots := make(chan struct{}, 4)
 	for _, point := range interruptions {
@@ -141,14 +138,15 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 			return got.SHA == newSHA && got.Deployment == strconv.FormatInt(builtBy, 10)
 		})
 	}
-	if got := s.record(app, id).Status; got != "running" {
-		t.Fatalf("deployment is %s at the interruption point, want running", got)
+	before := s.record(app, id)
+	if before.Status != "running" {
+		t.Fatalf("deployment is %s at the interruption point, want running", before.Status)
 	}
 	containersBefore := containers(t, app)
 	slices.Sort(containersBefore)
 	commandsBefore := s.commandTotal(id)
 
-	// 장애 직전부터 확정 뒤까지 앱 주소를 계속 요청해, 장애와 복구 사이에 잠깐이라도 응답이 끊기거나 다른 버전이
+	// 장애 직전부터 배포가 끝난 뒤까지 앱 주소를 계속 요청해, 장애와 복구 사이에 잠깐이라도 응답이 끊기거나 다른 버전이
 	// 응답하지 않았는지 본다.
 	smp := startSampler(t, host, 100*time.Millisecond)
 	faultAt := time.Now()
@@ -211,66 +209,68 @@ func runInterruption(t *testing.T, point interruption, fault string, first bool)
 		t.Fatalf("containers changed while verifying: %v, were %v", got, containersBefore)
 	}
 	if got := s.commandTotal(id); got != commandsBefore {
-		t.Fatalf("commands of the interrupted deployment went from %d to %d; it must not run again", commandsBefore, got)
+		t.Fatalf("commands of the interrupted deployment went from %d to %d; nothing may run before the traffic is checked", commandsBefore, got)
 	}
 	wantServing()
 
-	// 붙잡은 것을 풀고 연결을 되돌리면 확정된다: 전환됐으면 성공, 아니면 실패.
+	// 붙잡은 것을 풀고 연결을 되돌리면 같은 배포가 끝까지 진행된다. 연결이 끊긴 동안 에이전트가 허락을 물으면
+	// 시작하지 못했다고 보고하므로, 연결을 먼저 되돌린다.
 	releasedAt := time.Now()
-	s.releaseAll()
 	if fault == faultConnectionCut {
 		s.relay.reconnect()
 	}
-	want := "failed"
-	if point.switched {
-		want = "succeeded"
+	s.releaseAll()
+	rec := s.waitStatus(app, id, "succeeded", 90*time.Second)
+	succeededAt := time.Now()
+	if rec.CommitSHA != before.CommitSHA || rec.StartedAt == nil || !rec.StartedAt.Equal(*before.StartedAt) {
+		t.Fatalf("continued record = %+v, want the commit and the start time of %+v", rec, before)
 	}
-	rec := s.waitStatus(app, id, want, 90*time.Second)
-	settledAt := time.Now()
-	smp.waitSamples(t, settledAt, 1, "")
-	servingSHA := v2
-	if point.switched {
-		servingSHA = newSHA
+	// 컨테이너가 떠 있었으므로 다시 띄우지 않고, 트래픽은 한 번만 넘긴다. 앞 차례의 전환 명령은 허락받지 못한다.
+	builds := 1
+	if point.rollback {
+		builds = 0
 	}
-	wantSteadyAnswers(t, smp.finish(), faultAt, releasedAt, settledAt, first, servingSHA, last)
-	if rec.Serving != point.switched {
-		t.Fatalf("serving flag of the settled deployment is %t, want %t", rec.Serving, point.switched)
-	}
-	if !point.switched && (rec.Failure == nil || rec.Failure.Stage == "" || rec.Failure.Reason == "") {
-		t.Fatalf("settled failure = %+v, want a stage and a reason", rec.Failure)
-	}
-	for _, kind := range []string{"build", "start", "switch"} {
-		if n := s.commandCount(id, kind); n > 1 {
-			t.Fatalf("%d %s commands for one deployment", n, kind)
+	switches := 0
+	for _, c := range s.sent(id, "switch") {
+		if c.granted() {
+			switches++
 		}
+	}
+	if b, n := s.commandCount(id, "build"), s.commandCount(id, "start"); b != builds || n != 1 || switches != 1 {
+		t.Fatalf("%d builds, %d starts and %d granted switches, want %d, 1 and 1", b, n, switches, builds)
 	}
 	if point.rollback && !s.paused(app) {
 		t.Fatal("auto deploy resumed by itself after an interrupted rollback")
 	}
 
-	// 확정 뒤: 대기하던 마지막 push가 있으면 실행되고, 서비스 중이 아닌 컨테이너는 남지 않는다.
-	finishedAt := rec.FinishedAt
-	switch {
-	case point.rollback:
-		wantServing()
-		if point.switched {
-			wantContainers(t, app, id)
-		} else {
-			wantContainers(t, app, b)
-		}
-	default:
+	// 그 뒤: 대기하던 마지막 push가 있으면 실행되고, 서비스 중이 아닌 컨테이너는 남지 않는다.
+	versions := []string{v2, newSHA}
+	if first {
+		versions[0] = ""
+	}
+	if point.switched {
+		versions = versions[1:]
+	}
+	if point.rollback {
+		wantNew()
+		wantContainers(t, app, id)
+		smp.waitSamples(t, succeededAt, 1, newSHA)
+	} else {
 		s.waitStatus(app, lastID, "succeeded", deployWait)
 		wantAnswer(t, app, last, lastID)
 		wantContainers(t, app, lastID)
 		if got := s.record(app, supersededID).Status; got != "skipped" {
 			t.Fatalf("superseded push is %s, want skipped", got)
 		}
+		versions = append(versions, last)
+		smp.waitSamples(t, succeededAt, 1, last)
 	}
+	wantSteadyAnswers(t, smp.finish(), faultAt, releasedAt, versions)
 	// 결과는 한 번만 기록된다.
 	time.Sleep(2 * time.Second)
 	again := s.record(app, id)
-	if again.Status != want || again.FinishedAt == nil || finishedAt == nil || !again.FinishedAt.Equal(*finishedAt) {
-		t.Fatalf("settled record changed afterwards: %+v", again)
+	if again.Status != "succeeded" || again.FinishedAt == nil || rec.FinishedAt == nil || !again.FinishedAt.Equal(*rec.FinishedAt) {
+		t.Fatalf("finished record changed afterwards: %+v", again)
 	}
 	serving := 0
 	for _, r := range s.history(app) {
@@ -357,29 +357,27 @@ func TestInterruptedBuildIsResumed(t *testing.T) {
 	}
 }
 
-// wantSteadyAnswers는 장애부터 확정까지의 표본이 모두 서비스 중이던 버전의 응답인지 본다(첫 배포면 모두 404).
-// 확정 뒤에는 대기하던 마지막 push(last)가 이어서 배포될 수 있으므로 그 응답도 받아들인다.
-func wantSteadyAnswers(t *testing.T, samples []sample, faultAt, releasedAt, settledAt time.Time, first bool, servingSHA, last string) {
+// wantSteadyAnswers는 모든 요청에 versions의 버전이 순서대로만 답하고 앞 버전으로 되돌아가지 않았는지 본다. 빈 버전은 404다.
+// releasedAt 전에는 첫 버전만 답해야 한다.
+func wantSteadyAnswers(t *testing.T, samples []sample, faultAt, releasedAt time.Time, versions []string) {
 	t.Helper()
-	duringFault := 0
+	duringFault, current := 0, 0
 	for _, x := range samples {
-		if x.at.After(faultAt) && x.at.Before(releasedAt) {
+		if x.at.After(faultAt) && x.gotAt.Before(releasedAt) {
 			duringFault++
 		}
-		afterSettle := x.at.After(settledAt)
-		switch {
-		case afterSettle && x.err == nil && x.status == http.StatusOK && x.sha == last:
-		case first && x.err == nil && x.status == http.StatusNotFound:
-		case !first && x.err == nil && x.status == http.StatusOK && x.sha == servingSHA:
-		default:
-			want := "200 from " + servingSHA
-			if first {
-				want = "404"
+		next := slices.IndexFunc(versions, func(sha string) bool {
+			if sha == "" {
+				return x.err == nil && x.status == http.StatusNotFound
 			}
-			t.Fatalf("request at %s (fault at %s, settled at %s): status %d, sha %q, error %v; want %s",
-				x.at.Format(time.StampMilli), faultAt.Format(time.StampMilli), settledAt.Format(time.StampMilli),
-				x.status, x.sha, x.err, want)
+			return x.err == nil && x.status == http.StatusOK && x.sha == sha
+		})
+		if next < current || next > 0 && x.gotAt.Before(releasedAt) {
+			t.Fatalf("request at %s (fault at %s, released at %s): status %d, sha %q, error %v; want the versions %q in order from number %d",
+				x.at.Format(time.StampMilli), faultAt.Format(time.StampMilli), releasedAt.Format(time.StampMilli),
+				x.status, x.sha, x.err, versions, current)
 		}
+		current = next
 	}
 	if duringFault == 0 {
 		t.Fatal("no request reached the app between the fault and its recovery")
@@ -393,44 +391,137 @@ func sameSet(a, b []string) bool {
 	return slices.Equal(a, b)
 }
 
-// 기준 19: 새 버전의 전환 명령 프로세스만 죽여 결과 파일이 남지 않으면 호출이 끝났다는 근거가 없다. 기한을 기다리지 않고
-// 새 컨테이너를 일시 정지해 더는 전환될 수 없게 한 뒤, 프록시의 대상이 그대로면 지우고 실패로 기록한다.
-// 정지 뒤에 헬스체크가 통과해도 전환되지 않는다는 것은 agent의 abort 단위 시험이 본다.
-func TestSwitchWithoutResultIsSettledByStoppingTheNewContainer(t *testing.T) {
-	// 전환 호출은 시험이 죽일 때까지 끝나지 않아야 하므로 헬스체크 대기를 길게 둔다. 판정 기한(허락 + 10초 +
-	// 이 값 + 2초 + 여유 10초)도 그만큼 길어서, deployWait 안에 실패로 정해지면 기한을 기다리지 않은 것이다.
-	s := newSystem(t, systemOptions{deployTimeout: heldLimit.String(), drainTimeout: "2s", checkInterval: "2s"})
-	repo := newRepo(t)
-	v1 := repo.commitApp(sampleConfig{})
-	app := s.registerApp(repo, appPort, appHealthPath)
-	a := s.deployed(app, repo, v1)
-
-	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath, HealthFail: true})
-	v2 := repo.commit("switch call is lost")
-	id := s.push(repo, v2)
+// lostSwitch는 새 버전의 전환 호출이 헬스체크를 기다리는 동안, 결과 파일을 쓰는 셸과 CLI를 죽여 끝났다는 근거를 없앤다.
+// 프록시 안의 전환은 계속된다. 새 버전은 시험이 ready-now를 부를 때까지 건강해지지 않는다. grantedBy는 전환을 허락한 뒤의 시각이다.
+func lostSwitch(t *testing.T, s *system, repo *gitRepo, app string) (sha string, id int64, grantedBy time.Time) {
+	t.Helper()
+	sha = repo.commitApp(sampleConfig{HealthHeld: true})
+	id = s.push(repo, sha)
 	var commandID string
 	eventually(t, deployWait, "the switch call to start", func() bool {
 		switches := s.sent(id, "switch")
 		if len(switches) != 1 || !switches[0].granted() {
 			return false
 		}
-		commandID = switches[0].ID
+		commandID, grantedBy = switches[0].ID, time.Now()
 		return true
 	})
 	sampleControl(t, deploy.ContainerName(app, id), appPort, "checked")
 	docker(t, "exec", proxyContainer, "sh", "-c", killDeployScript, "sh", commandID, app)
+	return sha, id, grantedBy
+}
 
-	rec := s.waitStatus(app, id, "failed", deployWait)
-	if rec.Failure == nil || rec.Failure.Stage != "switch" {
-		t.Fatalf("failure = %+v, want stage switch", rec.Failure)
+// waitRelaunched는 그 배포의 컨테이너가 다시 뜰 때까지 기다린다.
+func waitRelaunched(t *testing.T, s *system, id int64) {
+	t.Helper()
+	eventually(t, deployWait, "the container to be started again", func() bool {
+		starts := s.sent(id, "start")
+		return len(starts) == 2 && starts[1].Outcome == "ok"
+	})
+}
+
+// 전환 명령만 죽으면 프록시 안의 전환이 뒤늦게 트래픽을 넘길 수 있다. 판정 기한까지 새 컨테이너를 멈추지 않고 확인 중으로 둔다.
+// 그사이 전환되면 그대로 성공하고, 전환되지 않으면 기한 뒤에 컨테이너를 다시 띄워 성공한다.
+func TestSwitchWithoutResultIsContinued(t *testing.T) {
+	const deployTimeout, drainTimeout = 15 * time.Second, 2 * time.Second
+	setup := func(t *testing.T) (*system, *gitRepo, string, string, int64) {
+		t.Parallel()
+		s := newSystem(t, systemOptions{deployTimeout: deployTimeout.String(), drainTimeout: drainTimeout.String(), checkInterval: "2s"})
+		repo := newRepo(t)
+		v1 := repo.commitApp(sampleConfig{})
+		app := s.registerApp(repo, appPort, appHealthPath)
+		return s, repo, app, v1, s.deployed(app, repo, v1)
 	}
-	wantContainers(t, app, a)
-	wantAnswer(t, app, v1, a)
+	t.Run("the proxy finishes the switch", func(t *testing.T) {
+		s, repo, app, _, _ := setup(t)
+		v2, id, _ := lostSwitch(t, s, repo, app)
+		sampleControl(t, deploy.ContainerName(app, id), appPort, "ready-now")
+		s.waitStatus(app, id, "succeeded", deployWait)
+		wantAnswer(t, app, v2, id)
+		if starts, switches := s.commandCount(id, "start"), s.commandCount(id, "switch"); starts != 1 || switches != 1 {
+			t.Fatalf("%d starts and %d switches, want 1 and 1", starts, switches)
+		}
+		wantContainers(t, app, id)
+	})
+	t.Run("the proxy gives up", func(t *testing.T) {
+		s, repo, app, v1, a := setup(t)
+		v2, id, grantedBy := lostSwitch(t, s, repo, app)
+		// 허락한 시각을 조회 간격만큼 늦게 알 수 있어 1초를 뺀다.
+		deadline := deploy.SwitchDeadline(grantedBy, deployTimeout, drainTimeout).Add(-time.Second)
+		for s.commandCount(id, "start") == 1 {
+			now := time.Now()
+			if got := s.record(app, id).Status; now.Before(deadline) && got != "verifying" && got != "running" {
+				t.Fatalf("the deployment is %s before the switch deadline", got)
+			}
+			if now.After(deadline.Add(deployWait)) {
+				t.Fatal("the container was not started again after the switch deadline")
+			}
+			wantAnswer(t, app, v1, a)
+			time.Sleep(200 * time.Millisecond)
+		}
+		if now := time.Now(); now.Before(deadline) {
+			t.Fatalf("the container was started again %s before the switch deadline", deadline.Sub(now))
+		}
+		waitRelaunched(t, s, id)
+		wantAnswer(t, app, v1, a)
+		sampleControl(t, deploy.ContainerName(app, id), appPort, "ready-now")
+		s.waitStatus(app, id, "succeeded", deployWait)
+		wantAnswer(t, app, v2, id)
+		wantContainers(t, app, id)
 
-	// 다음 작업은 바로 실행된다.
-	writeSampleApp(t, repo.dir, sampleConfig{Port: appPort, HealthPath: appHealthPath})
-	v3 := repo.commit("healthy again")
-	c := s.deployed(app, repo, v3)
-	wantAnswer(t, app, v3, c)
-	wantContainers(t, app, c)
+		// 다음 작업은 바로 실행된다.
+		v3 := repo.commitApp(sampleConfig{})
+		c := s.deployed(app, repo, v3)
+		wantAnswer(t, app, v3, c)
+		wantContainers(t, app, c)
+	})
+}
+
+// 전환을 준비하거나 전환하는 중에 프록시가 재시작되면 그 전환은 일어날 수 없다. 판정 기한을 기다리지 않고 컨테이너를 다시 띄워
+// 성공하고, 서비스 중이던 버전도 프록시가 뜨는 대로 다시 응답한다.
+func TestProxyRestartDuringSwitchIsContinued(t *testing.T) {
+	for _, preparing := range []bool{true, false} {
+		name := "switching"
+		if preparing {
+			name = "preparing"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// 판정 기한이 heldLimit보다 길어서, deployWait 안에 다시 띄우면 기한을 기다리지 않은 것이다.
+			s := newSystem(t, systemOptions{deployTimeout: heldLimit.String(), drainTimeout: "2s", checkInterval: "2s", proxy: newOwnProxy(t)})
+			repo := newRepo(t)
+			v1 := repo.commitApp(sampleConfig{})
+			app := s.registerApp(repo, appPort, appHealthPath)
+			a := s.deployed(app, repo, v1)
+
+			if preparing {
+				s.hold("switch")
+			}
+			v2 := repo.commitApp(sampleConfig{HealthHeld: true})
+			id := s.push(repo, v2)
+			eventually(t, deployWait, "the switch command to reach the agent", func() bool {
+				switches := s.sent(id, "switch")
+				return len(switches) == 1 && switches[0].granted() == !preparing
+			})
+			if preparing {
+				docker(t, "stop", s.proxyName())
+				s.releaseAll()
+				eventually(t, deployWait, "the agent to report that it could not prepare the switch", func() bool {
+					return s.sent(id, "switch")[0].Outcome == "failed"
+				})
+				s.startStoppedProxy()
+			} else {
+				sampleControl(t, deploy.ContainerName(app, id), appPort, "checked")
+				s.restartProxy()
+			}
+			s.eventuallyAnswers(app, v1, a)
+
+			waitRelaunched(t, s, id)
+			s.wantAnswer(app, v1, a)
+			sampleControl(t, deploy.ContainerName(app, id), appPort, "ready-now")
+			s.waitStatus(app, id, "succeeded", deployWait)
+			s.wantAnswer(app, v2, id)
+			wantContainers(t, app, id)
+		})
+	}
 }

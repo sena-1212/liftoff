@@ -336,11 +336,12 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		exec.deliverWithin = r.deliverWithin
 	}
 	if turn.Purpose == queue.PurposeSettle {
-		settled, after := r.settle(quick, log, turn, exec)
+		result, after := r.settle(quick, log, turn, exec)
 		switch {
+		case result == settleKept:
 		case exec.Undelivered():
 			r.releaseUndelivered(quick, log, turn)
-		case settled:
+		case result == settled:
 			// 바로 점검해 남은 컨테이너를 정리한다. 이전 대상이 드레인 중일 수 있으면 그만큼 미룬다.
 			r.release(log, turn, after, 0, "")
 		default:
@@ -479,7 +480,7 @@ func (r *Runner) release(log *slog.Logger, turn queue.Turn, nextCheck, retryAfte
 	}
 }
 
-// run은 배포 기록 하나를 실행한다. resume이 있으면 그 빌드부터 이어간다. 결과가 정해졌으면 true다.
+// run은 배포 기록 하나를 실행한다. resume이 있으면 중단된 곳부터 이어간다. 결과가 정해졌으면 true다.
 // 종료 신호(stop)는 빌드를 기다리는 것만 끝낸다. 컨테이너 실행과 전환은 ctx가 끝날 때까지 한다.
 func (r *Runner) run(stop, ctx context.Context, job queue.Job, resume *queue.Resume) bool {
 	log := r.Log.With("deployment", job.DeploymentID, "app", job.AppName, "generation", job.Generation)
@@ -487,7 +488,12 @@ func (r *Runner) run(stop, ctx context.Context, job queue.Job, resume *queue.Res
 
 	exec := For(r.Queue, job)
 	build := r.newBuild(stop, exec, job, resume)
-	res := deploy.Flow{Builder: build, Runtime: exec, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
+	var res deploy.Result
+	if runtime, err := r.resumeRuntime(ctx, job, exec, resume); err != nil {
+		res = deploy.Result{Outcome: deploy.Unknown, Stage: resume.From, Err: err}
+	} else {
+		res = deploy.Flow{Builder: build, Runtime: runtime, Proxy: exec}.Run(ctx, job.DeployJob(r.AppDomain), exec)
+	}
 	if res.Outcome == deploy.Unknown && res.Stage == deploy.StageBuild && job.Image == "" {
 		var ended bool
 		if res, ended = r.leaveBuild(ctx, log, build, exec, job, res.Err); !ended {
@@ -829,15 +835,24 @@ func (r *Runner) pruneImages(ctx context.Context, log *slog.Logger, turn queue.T
 	return true
 }
 
-// settle은 중단된 작업을 다시 실행하지 않고, 프록시를 조회해 결과를 성공이나 실패로 확정한다. 정할 수 없으면 false다.
+// settleResult는 확정 차례의 결과다.
+type settleResult int
+
+const (
+	unsettled  settleResult = iota // 아직 정할 수 없다. 차례를 놓고 다시 본다
+	settled                        // 확정했다
+	settleKept                     // 배포를 이어가게 되돌렸거나, 되돌렸는지 모른다. 차례를 놓지 않고 만료에 맡긴다
+)
+
+// settle은 중단된 작업의 결과를 프록시를 조회해 확정한다. 전환되지 않은 배포를 이어갈지 실패로 끝낼지도 여기서만 정한다.
 // after는 확정했으면 다음 점검을, 못 했으면 다시 손보기를 미룰 시간이다. 0이면 정하지 않는다.
-func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) (settled bool, after time.Duration) {
+func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor) (_ settleResult, after time.Duration) {
 	pending, err := r.Queue.Unsettled(ctx, turn)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Error("could not read what needs settling", "error", err)
 		}
-		return false, 0
+		return unsettled, 0
 	}
 
 	// 0. 결과가 오지 않은 restart를 확정한다. 기한 전에는 Docker가 늦게 시작할 수 있어 기다린다.
@@ -847,12 +862,20 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	}
 	if wait > 0 {
 		log.Info("settle: waiting before settling a container restart whose result did not arrive", "deadline_in", wait)
-		return false, min(wait, r.restartRecheck)
+		return unsettled, min(wait, r.restartRecheck)
 	}
 	for _, open := range pending.OpenRestarts {
 		if !r.settleRestart(ctx, log, turn, exec, open.Command) {
-			return false, 0
+			return unsettled, 0
 		}
+	}
+
+	removal, err := r.Queue.Removal(ctx, turn)
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, queue.ErrLost) {
+			log.Error("settle: could not read whether the app is taken down", "error", err)
+		}
+		return unsettled, 0
 	}
 
 	// observed는 호출을 조회해 판정한다. 정할 수 없으면 ok가 false다.
@@ -884,7 +907,8 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			log.Error("settle: cannot judge the proxy call", "command", call.ID, "error", err)
 			return result{}, false
 		}
-		if call.Kind == queue.CommandSwitch {
+		// 기한 전에는 프록시 안에서 전환이 끝날 수 있어 새 컨테이너를 멈추지 않고 기다린다.
+		if call.Kind == queue.CommandSwitch && (judgement.Verdict != deploy.SwitchUndetermined || removal.Wanted()) {
 			grant, _, err := grantOf(call)
 			if err != nil {
 				log.Error("settle: cannot read the grant of the switch", "command", call.ID, "error", err)
@@ -907,13 +931,13 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	for _, call := range pending.OpenCalls {
 		res, ok := observed(call)
 		if !ok {
-			return false, 0
+			return unsettled, 0
 		}
 		if _, err := r.Queue.SettleCommand(ctx, turn, call.ID, res.raw.Result); err != nil {
 			if ctx.Err() == nil {
 				log.Error("settle: could not record the settled proxy call", "command", call.ID, "error", err)
 			}
-			return false, 0
+			return unsettled, 0
 		}
 		log.Info("settled a proxy call", "command", call.ID, "kind", call.Kind, "verdict", res.judgement.Verdict)
 		results[call.ID] = res
@@ -922,18 +946,19 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 	// 2. 확인 중인 기록의 결과를 정한다.
 	dep := pending.Deployment
 	if dep == nil {
-		return true, 0
+		return settled, 0
 	}
 
 	log = log.With("deployment", dep.ID)
 	// 배포마다 컨테이너가 하나라, 일부만 교체하고 중단된 배포는 생기지 않는다.
 	outcome := deploy.Result{Image: dep.Image, Containers: dep.Containers}
+	var next *continuation
 	var drainGrace time.Duration // 이전 컨테이너를 지우기 전에 기다릴 시간. 드레인이 끝났으면 0이다
 	if sw := pending.Switch; sw != nil && sw.GrantedAt != nil {
 		res, ok := results[sw.ID]
 		if !ok {
 			if res, ok = observed(*sw); !ok {
-				return false, 0
+				return unsettled, 0
 			}
 		}
 		if res.judgement.Verdict == deploy.SwitchSucceeded {
@@ -944,39 +969,70 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 				drainGrace = info.DrainTimeout + deploy.SwitchMargin
 			}
 		} else {
+			failed := res.judgement
+			// 에이전트가 이미 확정된 실패를 알렸으면, 지금 호출의 정보가 사라졌어도 그 이유를 쓴다.
+			if original, err := Judge(*sw); err == nil && original.Verdict == deploy.SwitchFailed && !original.Lost {
+				failed = original
+			}
+			if failed.Code == deploy.HealthFailed {
+				// Liftoff가 멈춘 컨테이너의 헬스체크 실패는 앱의 문제가 아니다.
+				aborted, err := r.Queue.AbortAttempted(ctx, turn, dep.ID, dep.Containers[0])
+				if err != nil {
+					if ctx.Err() == nil {
+						log.Error("settle: could not read earlier abort commands", "error", err)
+					}
+					return unsettled, 0
+				}
+				failed.Lost = failed.Lost || aborted
+			}
 			outcome.Outcome = deploy.Failed
 			outcome.Stage = deploy.StageSwitch
-			outcome.Reason = res.judgement.Reason
-			outcome.Code, outcome.Detail = res.judgement.Code, res.judgement.Detail
-			if outcome.Code == "" {
-				if original, err := Judge(*sw); err == nil && original.Verdict == deploy.SwitchFailed {
-					outcome.Code, outcome.Detail = original.Code, original.Detail
-				}
+			outcome.Reason = failed.Reason
+			outcome.Code, outcome.Detail = failed.Code, failed.Detail
+			outcome.KeepContainer = failed.KeepContainer
+			if failed.Lost {
+				next = &continuation{from: deploy.StageStart, lost: true}
 			}
-			outcome.KeepContainer = res.judgement.KeepContainer
 		}
 	} else {
 		// 전환을 허락받은 적이 없고 앞으로도 허락받지 못한다. 그래도 프록시의 실제 대상으로 정한다.
-		obs, _, err := exec.Observe(ctx, "", "")
+		obs, _, err := exec.ObserveContainer(ctx, dep.Containers[0])
 		if err != nil || !obs.TargetKnown {
 			if ctx.Err() == nil {
 				log.Warn("settle: could not read the proxy target", "error", err)
 			}
-			return false, 0
+			return unsettled, 0
 		}
-		if deploy.SameContainers(dep.Containers, obs.Targets) {
+		if deploy.SameContainers(dep.Containers, obs.Observation().Targets) {
 			outcome.Outcome = deploy.Succeeded
 		} else {
 			outcome.Outcome = deploy.Failed
 			outcome.Stage = stageAfter(dep.CompletedStage)
 			outcome.Reason = "interrupted before traffic was switched (" + dep.Reason + ")"
 		}
+		if outcome.Outcome == deploy.Failed && !removal.Wanted() {
+			var failure *deploy.Failure
+			if next, failure = unswitched(pending, obs.Container); failure != nil {
+				outcome.Reason, outcome.Code, outcome.Permanent = failure.Reason, failure.Code, failure.Permanent
+			} else if next == nil {
+				log.Info("settle: waiting for the start of the container to finish or its state to be read")
+				return unsettled, 0
+			}
+		}
+	}
+	switch {
+	case removal.Wanted() || next == nil:
+	case next.lost && dep.Retries >= queue.MaxRetries:
+		outcome.Reason = "the deployment was interrupted too many times: " + outcome.Reason
+		outcome.Code, outcome.Detail = deploy.Liftoff, nil
+	default:
+		return r.continueDeployment(ctx, log, turn, exec, dep, *next), 0
 	}
 	if err := r.Queue.FinishVerifying(ctx, turn, dep.ID, outcome, drainGrace); err != nil {
 		if ctx.Err() == nil {
 			log.Error("settle: could not record the outcome", "error", err)
 		}
-		return false, 0
+		return unsettled, 0
 	}
 	log.Info("deployment settled", "outcome", outcome.Outcome, "stage", outcome.Stage, "reason", outcome.Reason,
 		"keep_container", outcome.KeepContainer)
@@ -990,21 +1046,18 @@ func (r *Runner) settle(ctx context.Context, log *slog.Logger, turn queue.Turn, 
 			}
 			if drainGrace > 0 {
 				log.Info("the previous container is left to drain; the next check removes it", "container", prev, "after", drainGrace)
-				return true, drainGrace
+				return settled, drainGrace
 			}
 			if err := exec.Remove(ctx, prev, deploy.WithStopTimeout(turn.ServingStopTimeout)); err != nil && ctx.Err() == nil {
 				log.Warn("could not remove the previous container", "container", prev, "error", err)
 			}
 		}
 	case !outcome.KeepContainer:
-		r.waitStartSettled(ctx, dep.ID)
-		for _, name := range dep.Containers {
-			if err := exec.Remove(ctx, name, deploy.WithStopTimeout(dep.StopTimeout)); err != nil && ctx.Err() == nil {
-				log.Warn("could not remove the container of the failed deployment", "container", name, "error", err)
-			}
+		if err := r.removeContainers(ctx, exec, dep.ID, dep.Containers, dep.StopTimeout); err != nil && ctx.Err() == nil {
+			log.Warn("could not remove the container of the failed deployment", "error", err)
 		}
 	}
-	return true, 0
+	return settled, 0
 }
 
 // settleRestart는 확정 기한이 지난 restart를 끝난 것으로 적고 컨테이너 상태를 결과로 남긴다. 확정했으면 true다.
@@ -1062,7 +1115,7 @@ func (r *Runner) confirmSwitch(ctx context.Context, log *slog.Logger, turn queue
 	case observed.Unconfirmed:
 	case observed.Verdict == deploy.SwitchSucceeded:
 		for _, name := range added {
-			attempted, err := r.Queue.AbortAttempted(ctx, turn, name)
+			attempted, err := r.Queue.AbortAttempted(ctx, turn, grant.DeploymentID, name)
 			if err != nil {
 				if ctx.Err() == nil {
 					log.Error("settle: could not read earlier abort commands", "command", callID, "error", err)
@@ -1104,7 +1157,7 @@ func (r *Runner) confirmSwitch(ctx context.Context, log *slog.Logger, turn queue
 	if observed.Verdict == deploy.SwitchFailed {
 		reason = observed.Reason
 	}
-	return deploy.Judgement{Verdict: deploy.SwitchFailed, Reason: reason}, true
+	return deploy.Judgement{Verdict: deploy.SwitchFailed, Reason: reason, Lost: true}, true
 }
 
 // stageAfter는 끝낸 단계의 다음 단계다. 중단된 단계를 적을 때 쓴다.

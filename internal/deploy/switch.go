@@ -15,7 +15,7 @@ const (
 	CallRunning CallState = "running"
 	// 프록시가 성공을 돌려줬다.
 	CallSucceeded CallState = "succeeded"
-	// 프록시가 오류를 돌려줬거나 닿지 못했다. 이 호출은 대상을 바꾸지 않는다.
+	// 프록시가 오류를 돌려줬거나(사유 코드가 있다) 닿지 못했다. 이 호출은 대상을 바꾸지 않는다.
 	CallRejected CallState = "rejected"
 	// 호출한 쪽이 결과를 남기지 못하고 끝났다. 프록시 안에서는 진행 중일 수 있다.
 	CallLost CallState = "lost"
@@ -39,6 +39,7 @@ type SwitchObservation struct {
 
 // SwitchGrant는 실행 시작을 허락한 전환이다.
 type SwitchGrant struct {
+	DeploymentID int64
 	// 이 전환이 설치하려는 프록시 대상 전체.
 	Containers []string
 	// 그 가운데 새로 넣는 컨테이너. 작업마다 고유하다.
@@ -84,6 +85,8 @@ type Judgement struct {
 	Drained bool
 	// 호출이 끝났다는 근거가 없어 늦게 전환될 수 있다. 새 컨테이너를 일시 정지하고 대상을 다시 읽으면 정할 수 있다.
 	Unconfirmed bool
+	// 실패일 때, 요청이 거절된 것이 아니라 중단으로 사라졌다. 다시 하면 될 수 있다.
+	Lost bool
 }
 
 // SameContainers는 프록시의 대상이 containers와 같은지 순서와 상관없이 본다. containers가 비어 있으면 false다.
@@ -111,10 +114,10 @@ func JudgeSwitch(grant SwitchGrant, obs SwitchObservation, now time.Time) Judgem
 	}
 	switch {
 	case obs.Call == CallRejected:
-		return Judgement{Verdict: SwitchFailed, Reason: obs.Reason, Code: obs.Code}
+		return Judgement{Verdict: SwitchFailed, Reason: obs.Reason, Code: obs.Code, Lost: obs.Code == ""}
 	case obs.Call == CallSucceeded:
-		// 전환한 뒤에 다른 것이 설치됐다.
-		return Judgement{Verdict: SwitchFailed, Reason: "proxy target is not the new container after the switch returned"}
+		// 전환한 뒤에 다른 것이 설치됐거나, 프록시가 재시작하며 상태를 잃었다.
+		return Judgement{Verdict: SwitchFailed, Reason: "proxy target is not the new container after the switch returned", Lost: restarted}
 	case obs.Call == CallRunning:
 		// 프록시가 재시작하면 그 안의 호출도 끝나므로, 돌고 있는 호출은 지금의 프록시에 있다.
 		return Judgement{Verdict: SwitchUndetermined, Reason: "switch call is still running"}
@@ -124,10 +127,10 @@ func JudgeSwitch(grant SwitchGrant, obs SwitchObservation, now time.Time) Judgem
 	case obs.Call == CallNotStarted:
 		// 요청이 간 적이 없어 기한을 기다리지 않는다.
 		// 새 컨테이너를 지우면 호출이 늦게 시작돼도 헬스체크를 통과하지 못한다.
-		return Judgement{Verdict: SwitchFailed, Reason: "switch call was never started", Unconfirmed: true}
+		return Judgement{Verdict: SwitchFailed, Reason: "switch call was never started", Unconfirmed: true, Lost: true}
 	case restarted:
 		// 프록시가 재시작되면 진행 중이던 전환은 사라진다.
-		return Judgement{Verdict: SwitchFailed, Reason: "proxy restarted before the switch completed"}
+		return Judgement{Verdict: SwitchFailed, Reason: "proxy restarted before the switch completed", Lost: true}
 	case !expired:
 		return Judgement{Verdict: SwitchUndetermined, Reason: "switch result is not known yet", Unconfirmed: true}
 	default:
@@ -136,6 +139,7 @@ func JudgeSwitch(grant SwitchGrant, obs SwitchObservation, now time.Time) Judgem
 			Reason:        "switch did not complete before its deadline",
 			KeepContainer: true,
 			Unconfirmed:   true,
+			Lost:          true,
 		}
 	}
 }

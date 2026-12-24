@@ -151,9 +151,10 @@ func (b *externalBuilder) stops() []string {
 // killedQueue를 쓰는 서버는 종료 신호를 받아도 배포를 넘기지 못한다. 강제로 꺼진 것처럼 임대가 만료돼야 이어받을 수 있다.
 type killedQueue struct{ *queue.Queue }
 
-func (killedQueue) HandOffBuild(context.Context, queue.Job) error {
-	return errors.New("the server is dead")
-}
+var errKilled = errors.New("the server is dead")
+
+func (killedQueue) HandOffBuild(context.Context, queue.Job) error          { return errKilled }
+func (killedQueue) MarkVerifying(context.Context, queue.Job, string) error { return errKilled }
 
 func killable(r *Runner) { r.Queue = killedQueue{fixtureQueue(r)} }
 
@@ -495,7 +496,7 @@ func TestRunnerGivesUpAfterRepeatedInterruptions(t *testing.T) {
 	f.eventually("the first build starts", func() bool { return b.count() > 0 })
 	next := f.push(app)
 	// 첫 번째 새 빌드는 바로 시작하므로 두 번째부터 시계를 민다. 진행 중인 차례가 있을 때 밀면 임대가 만료된다.
-	for n := 2; n <= queue.MaxBuildRetries; n++ {
+	for n := 2; n <= queue.MaxRetries; n++ {
 		f.eventually(fmt.Sprintf("build %d is lost", n), func() bool { return b.count() == n && f.idle(app) })
 		f.clock.Advance(80 * time.Second)
 	}
@@ -503,8 +504,8 @@ func TestRunnerGivesUpAfterRepeatedInterruptions(t *testing.T) {
 	if d := f.deployment(id); d.FailureStage == nil || *d.FailureStage != "build" || d.ReasonCode != deploy.Liftoff {
 		t.Fatalf("deployment = %+v, want a build failure on the Liftoff side", d)
 	}
-	last := fmt.Sprintf("build-%d", 2+queue.MaxBuildRetries)
-	f.eventually("the next deployment builds", func() bool { return b.count() == 2+queue.MaxBuildRetries && b.waiting(last) == 1 })
+	last := fmt.Sprintf("build-%d", 2+queue.MaxRetries)
+	f.eventually("the next deployment builds", func() bool { return b.count() == 2+queue.MaxRetries && b.waiting(last) == 1 })
 	b.end(last, registryImage(next), nil)
 	f.eventually("the next deployment succeeds", func() bool { return f.status(next) == "succeeded" })
 }

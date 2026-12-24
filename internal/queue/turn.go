@@ -24,7 +24,9 @@ const (
 	sqlHasActive    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status IN ('running', 'verifying'))`
 	// 빌드 중인 배포. 중단되면 확정하지 않고 이어받는다(claimResume).
 	sqlHasRunningBuild = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'running' AND ` + store.SQLResumable + `)`
-	sqlHasBuild        = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND ` + store.SQLResumable + `)`
+	// 빌드 뒤에 중단돼 이어갈 배포. 만료된 차례로 남겨 두고 claimResume이 잡는다.
+	sqlHasContinuable = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND ` + store.SQLContinuable + `)`
+	sqlHasBuild       = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND ` + store.SQLResumable + `)`
 	// 일시 중지했거나 삭제를 요청한 앱.
 	sqlRemoved = `NOT ` + store.SQLAppDeployable
 	// 허락받고 결과가 없는 프록시 호출. retire는 에이전트가 실행 중이면 끝날 때까지 기다린다.
@@ -68,7 +70,7 @@ type Purpose string
 const (
 	// 중단된 작업의 결과를 확정한다. 다른 일보다 먼저다.
 	PurposeSettle Purpose = "settle"
-	// 빌드 중에 멈춘 배포를 이어받는다. 배포 자리를 쓴다.
+	// 중단된 배포를 이어받는다. 배포 자리를 쓴다.
 	PurposeResume Purpose = "resume"
 	// 일시 중지했거나 삭제하는 앱의 경로와 컨테이너를 지운다.
 	PurposeOffline Purpose = "offline"
@@ -410,13 +412,16 @@ type Verifying struct {
 	// DeployTimeout과 StopTimeout은 시작할 때 고정한 값이다. 0이면 정하지 않았다.
 	DeployTimeout time.Duration
 	StopTimeout   time.Duration
+	Retries       int // 중단 때문에 다시 시도한 횟수
 }
 
 // Unsettled는 한 앱에서 확정해야 할 것이다.
 type Unsettled struct {
 	Deployment *Verifying
-	// Switch는 그 기록의 전환 명령이다. 만든 적이 없으면 nil이다.
-	Switch *Command
+	// Start와 Switch는 컨테이너를 마지막으로 다시 띄우기로 한 뒤의 실행·전환 명령이다. 에이전트가 받은 적이 없으면 nil이다.
+	Start, Switch *Command
+	// Starting은 허락받은 에이전트가 Start를 아직 하고 있는지다.
+	Starting bool
 	// OpenCalls는 결과가 없는 프록시 호출이다.
 	OpenCalls    []Command
 	OpenRestarts []OpenRestart
@@ -429,14 +434,15 @@ type OpenRestart struct {
 	Wait time.Duration
 }
 
-// AbortAttempted는 그 컨테이너에 abort를 보낸 적이 있는지다. 있으면 일시 정지된 채일 수 있다.
-func (q *Queue) AbortAttempted(ctx context.Context, turn Turn, container string) (bool, error) {
+// AbortAttempted는 그 배포가 마지막으로 띄운 컨테이너에 abort를 보낸 적이 있는지다. 있으면 일시 정지된 채일 수 있다.
+func (q *Queue) AbortAttempted(ctx context.Context, turn Turn, deploymentID int64, container string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	var attempted bool
 	err := q.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'abort' AND payload->>'container' = $2)`,
-		turn.AppID, container).Scan(&attempted)
+		SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'abort' AND payload->>'container' = $2
+		               AND generation > coalesce((SELECT launch_generation FROM deployments WHERE id = $3), 0))`,
+		turn.AppID, container, deploymentID).Scan(&attempted)
 	return attempted, err
 }
 
@@ -475,12 +481,13 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 	}
 
 	var v Verifying
+	var launched int64
 	var deploySeconds, stopSeconds int
 	err = q.pool.QueryRow(ctx, `
 		SELECT id, kind, COALESCE(completed_stage, ''), COALESCE(waiting_reason, ''), COALESCE(image, ''),
-		       COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0)
+		       COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0), COALESCE(retries, 0), COALESCE(launch_generation, 0)
 		FROM deployments WHERE app_id = $1 AND status = 'verifying'`, turn.AppID).Scan(
-		&v.ID, &v.Kind, &v.CompletedStage, &v.Reason, &v.Image, &deploySeconds, &stopSeconds)
+		&v.ID, &v.Kind, &v.CompletedStage, &v.Reason, &v.Image, &deploySeconds, &stopSeconds, &v.Retries, &launched)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, nil
 	}
@@ -491,18 +498,22 @@ func (q *Queue) Unsettled(ctx context.Context, turn Turn) (Unsettled, error) {
 	v.DeployTimeout = time.Duration(deploySeconds) * time.Second
 	v.StopTimeout = time.Duration(stopSeconds) * time.Second
 	u.Deployment = &v
-	cmd, err := scanCommand(q.pool.QueryRow(ctx, `
-		SELECT `+commandColumns+` FROM commands
-		WHERE deployment_id = $1 AND kind = 'switch'
-		ORDER BY created_at DESC, id DESC LIMIT 1`, v.ID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return u, nil
+	latest := func(kind CommandKind) (*Command, bool, error) {
+		var active bool
+		cmd, err := scanCommand(q.pool.QueryRow(ctx, `
+			SELECT `+commandColumns+`, status = 'started' AND NOT `+sqlCommandLost+` FROM commands
+			WHERE deployment_id = $1 AND kind = $3 AND status <> 'void' AND generation > $5
+			ORDER BY created_at DESC, id DESC LIMIT 1`, v.ID, q.CommandSilence.Seconds(), string(kind), q.st.Now(), launched), &active)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, nil
+		}
+		return &cmd, active, err
 	}
-	if err != nil {
+	if u.Start, u.Starting, err = latest(CommandStart); err != nil {
 		return u, err
 	}
-	u.Switch = &cmd
-	return u, nil
+	u.Switch, _, err = latest(CommandSwitch)
+	return u, err
 }
 
 // SettleCommand는 조회로 확인했거나 기한이 지난 명령을 끝난 것으로 적는다. 이 호출이 적었으면 true다.

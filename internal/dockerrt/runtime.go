@@ -3,6 +3,7 @@ package dockerrt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -57,7 +58,9 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	appID := strconv.FormatInt(spec.AppID, 10)
 	networkID, err := r.appNetwork(ctx, appID, spec.AppName)
 	if err != nil {
-		return deploy.Failf("prepare app network for %s: %v", spec.AppName, err)
+		failure := deploy.Failf("prepare app network for %s: %v", spec.AppName, err)
+		failure.Interrupted = errors.Is(ctx.Err(), context.Canceled)
+		return failure
 	}
 	// 옛 서버는 포트를 보내지 않는다. 이때는 이미지의 기본값을 쓴다.
 	var env []string
@@ -98,6 +101,12 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 		}
 		if strings.Contains(err.Error(), "no command specified") {
 			return deploy.Failf("no start command specified").WithCode(deploy.StartFailed)
+		}
+		if errdefs.IsConflict(err) {
+			// 앞 시도가 남긴 컨테이너와 이름이 겹친다. 지우고 다시 띄우면 된다.
+			failure := deploy.Failf("create container %s: %v", spec.Name, err)
+			failure.Interrupted = true
+			return failure
 		}
 		return definite(err, "create container %s", spec.Name)
 	}
@@ -424,6 +433,7 @@ func pruneExpired(ctx context.Context) bool {
 
 // Remove는 컨테이너를 멈추고 지운다. 이미 없으면 성공이다.
 // 일시 정지된 컨테이너는 바로 지운다. 멈추려고 하면 정지가 풀려 헬스체크에 응답할 수 있다.
+// 그사이 같은 이름으로 새로 띄운 컨테이너를 지우지 않게, 처음 조회한 ID로 멈추고 지운다.
 func (r *Runtime) Remove(ctx context.Context, name string, opts ...deploy.RemoveOption) error {
 	info, err := r.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if errdefs.IsNotFound(err) {
@@ -432,17 +442,18 @@ func (r *Runtime) Remove(ctx context.Context, name string, opts ...deploy.Remove
 	if err != nil {
 		return fmt.Errorf("inspect container %s: %w", name, err)
 	}
+	id := info.Container.ID
 	if info.Container.State == nil || !info.Container.State.Paused {
 		stop := deploy.ResolveRemoveOptions(opts).StopTimeout
 		if stop <= 0 {
 			stop = deploy.DefaultStopTimeout
 		}
 		timeout := int((stop + time.Second - 1) / time.Second) // 초 단위로 올린다. 0초는 바로 강제 종료다
-		if _, err := r.cli.ContainerStop(ctx, name, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !errdefs.IsNotFound(err) {
+		if _, err := r.cli.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !errdefs.IsNotFound(err) {
 			return fmt.Errorf("stop container %s: %w", name, err)
 		}
 	}
-	if _, err := r.cli.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+	if _, err := r.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 		return fmt.Errorf("remove container %s: %w", name, err)
 	}
 	return nil

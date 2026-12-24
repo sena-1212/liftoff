@@ -42,6 +42,7 @@ type Failure struct {
 	Reason    string
 	// true면 실패했더라도 새 컨테이너를 지우면 안 된다(JudgeSwitch 참고).
 	KeepContainer bool
+	Interrupted   bool // 종료나 연결 끊김 같은 중단 때문에 하지 못했다. 다시 하면 될 수 있다.
 }
 
 func (f *Failure) Error() string { return f.Reason }

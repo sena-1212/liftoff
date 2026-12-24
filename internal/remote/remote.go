@@ -103,15 +103,27 @@ func (e *Executor) waitBuild(ctx context.Context, id string) (deploy.BuildResult
 	return result, nil
 }
 
-// Start는 에이전트에게 컨테이너를 띄우게 한다.
+// Start는 에이전트에게 컨테이너를 띄우게 한다. 중단 때문에 못 띄웠으면 deploy.Failure가 아닌 오류다.
 func (e *Executor) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	cmd, err := e.run(ctx, queue.CommandStart, spec)
 	var failure *deploy.Failure
+	if !errors.As(err, &failure) {
+		return err
+	}
+	if interrupted(cmd) {
+		return fmt.Errorf("start command %s was interrupted: %s", cmd.ID, failure.Reason)
+	}
+	return startFailure(cmd)
+}
+
+// startFailure는 실패로 끝난 실행 명령의 이유다.
+func startFailure(cmd queue.Command) *deploy.Failure {
+	failure := deploy.Failf("%s", cmd.Reason)
 	var result protocol.StartResult
-	if errors.As(err, &failure) && json.Unmarshal(cmd.Result, &result) == nil {
+	if json.Unmarshal(cmd.Result, &result) == nil {
 		failure.Permanent, failure.Code = result.ImageMissing, result.Code
 	}
-	return err
+	return failure
 }
 
 // Remove는 에이전트에게 컨테이너를 지우게 한다. 종료 대기는 그 컨테이너를 만든 배포의 값을 넘긴다.
@@ -134,6 +146,9 @@ func (e *Executor) Switch(ctx context.Context, req deploy.SwitchRequest) error {
 			// 허락한 뒤의 실패 보고는 그대로 믿지 않는다. 전환이 시작됐을 수 있다.
 			return fmt.Errorf("switch command %s failed after it was granted: %s", cmd.ID, failure.Reason)
 		}
+		if failure != nil && interrupted(cmd) {
+			return fmt.Errorf("switch command %s was interrupted: %s", cmd.ID, failure.Reason)
+		}
 		return err
 	}
 	judgement, err := Judge(cmd)
@@ -146,6 +161,8 @@ func (e *Executor) Switch(ctx context.Context, req deploy.SwitchRequest) error {
 	case judgement.Verdict == deploy.SwitchSucceeded:
 		// 이전 대상이 드레인 중일 수 있다. 성공으로 답하면 흐름이 이전 컨테이너를 바로 지운다.
 		return fmt.Errorf("switch command %s: traffic is switched but the previous target may still be draining", cmd.ID)
+	case judgement.Lost:
+		return fmt.Errorf("switch command %s was lost: %s", cmd.ID, judgement.Reason)
 	case judgement.Verdict == deploy.SwitchFailed:
 		return &deploy.Failure{Reason: judgement.Reason, Code: judgement.Code, Detail: judgement.Detail, KeepContainer: judgement.KeepContainer}
 	default:
@@ -195,6 +212,7 @@ func grantOf(cmd queue.Command) (deploy.SwitchGrant, protocol.SwitchGrantInfo, e
 	}
 	req := payload.Request()
 	return deploy.SwitchGrant{
+		DeploymentID:  req.DeploymentID,
 		Containers:    req.Containers,
 		Added:         req.Added,
 		ProxyInstance: info.ProxyInstance,

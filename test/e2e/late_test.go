@@ -70,24 +70,23 @@ func TestLateCommandsAreRefused(t *testing.T) {
 			}
 			wantNow()
 
-			// 확정이 끝나면 전환되지 않은 작업은 실패로 기록된다.
+			// 확인이 끝나면 넘겨받은 서버가 새 명령으로 그 배포를 끝낸다.
 			s.releaseAll()
-			if kind != "remove" {
-				s.waitStatus(app, id, "failed", deployWait)
-				wantAnswer(t, app, v1, a)
-				wantContainers(t, app, a)
-			}
+			s.waitStatus(app, id, "succeeded", deployWait)
+			wantAnswer(t, app, v2, id)
+			wantContainers(t, app, id)
 		})
 	}
 }
 
-// 기준 20: 실행 시작을 허락받은 직후 에이전트가 멈췄다가 허락 제한 시간 뒤에 다시 돌면 그 명령을 실행하지 않는다.
+// 실행 시작을 허락받은 직후 에이전트가 멈췄다가 허락 제한 시간 뒤에 다시 돌면 그 명령을 실행하지 않는다.
+// 중단 때문에 시작하지 못한 것이므로 다시 시도해 성공한다.
 func TestGrantExpiresWhileAgentIsStopped(t *testing.T) {
 	s := newSystem(t, systemOptions{checkInterval: "60s"})
 	repo := newRepo(t)
 	v1 := repo.commitApp(sampleConfig{})
 	app := s.registerApp(repo, appPort, appHealthPath)
-	a := s.deployed(app, repo, v1)
+	s.deployed(app, repo, v1)
 
 	// 배포 뒤의 이미지 정리도 같은 지점을 지나므로, 정리가 끝난 뒤에 붙잡는다.
 	eventually(t, deployWait, "the image prune of the first deployment", func() bool {
@@ -108,13 +107,14 @@ func TestGrantExpiresWhileAgentIsStopped(t *testing.T) {
 	time.Sleep(6 * time.Second) // 에이전트의 허락 제한 시간(5초)보다 길다
 	s.agent.signal(syscall.SIGCONT)
 
-	rec := s.waitStatus(app, id, "failed", deployWait)
-	if rec.Failure == nil || rec.Failure.Stage != "start" || !strings.Contains(rec.Failure.Reason, "not started") {
-		t.Fatalf("failure = %+v, want stage start saying the command was not started", rec.Failure)
+	s.waitStatus(app, id, "succeeded", deployWait)
+	starts := s.sent(id, "start")
+	if len(starts) != 2 || starts[0].Outcome != "failed" || !strings.Contains(starts[0].Reason, "not started") || starts[1].Outcome != "ok" {
+		t.Fatalf("start commands = %+v, want the first one not started and the second one ok", starts)
 	}
-	wantContainers(t, app, a)
-	wantAnswer(t, app, v1, a)
-	if n := s.commandCount(id, "switch"); n != 0 {
-		t.Fatalf("%d switch commands were created", n)
+	if n := s.commandCount(id, "switch"); n != 1 {
+		t.Fatalf("%d switch commands were created, want 1", n)
 	}
+	wantAnswer(t, app, v2, id)
+	wantContainers(t, app, id)
 }

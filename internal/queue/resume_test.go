@@ -372,7 +372,7 @@ func TestBuildIDAfterSlotReleased(t *testing.T) {
 			app := f.userApp("blog", owner)
 			job := f.externalJob("")
 			if name == "gave up" {
-				if _, err := f.st.Pool().Exec(ctx, `UPDATE deployments SET retries = $2 WHERE id = $1`, job.DeploymentID, queue.MaxBuildRetries); err != nil {
+				if _, err := f.st.Pool().Exec(ctx, `UPDATE deployments SET retries = $2 WHERE id = $1`, job.DeploymentID, queue.MaxRetries); err != nil {
 					t.Fatal(err)
 				}
 				f.expire()

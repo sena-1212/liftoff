@@ -96,6 +96,8 @@ const (
 	// SQLResumable은 중단되면 이어받을 배포 d인지다. 앱 a의 차례를 누가 쥐고 있는지는 보지 않는다.
 	// verifying은 이 기능이 없던 서버가 빌드 중에 멈추며 남긴 것이다.
 	SQLResumable = `(d.status IN ('running', 'verifying') AND d.completed_stage IS NULL AND ` + SQLNeedsBuild + ` AND ` + SQLAppDeployable + `)`
+	// SQLContinuable은 빌드 뒤에 중단돼 진행 중으로 되돌린 배포 d인지다. 다음 시도나 배포 자리를 기다린다.
+	SQLContinuable = `(d.status = 'running' AND d.retry_at IS NOT NULL AND NOT ` + SQLResumable + ` AND ` + SQLAppDeployable + `)`
 	// SQLBuildAttempt는 배포 d의 지금 빌드 시도를 구별하는 세대다. 버린 시도면 NULL이다.
 	SQLBuildAttempt = `CASE WHEN d.retry_at IS NULL THEN coalesce(d.build_generation, d.generation) END`
 )

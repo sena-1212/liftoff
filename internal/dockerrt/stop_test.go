@@ -12,7 +12,7 @@ import (
 )
 
 // 컨테이너를 멈출 때 기다리는 시간은 요청이 정한 값이고, 정하지 않았으면 Docker의 기본값(10초)이다.
-// 일시 정지된 컨테이너는 멈추지 않고 바로 지운다.
+// 일시 정지된 컨테이너는 멈추지 않고 바로 지운다. 처음 조회한 ID로 멈추고 지워, 그사이 같은 이름으로 새로 띄운 컨테이너는 건드리지 않는다.
 func TestRemoveUsesTheRequestedStopTimeout(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -33,10 +33,10 @@ func TestRemoveUsesTheRequestedStopTimeout(t *testing.T) {
 				switch req.Method + " " + req.URL.Path {
 				case "GET /containers/blog-1/json":
 					fmt.Fprintf(w, `{"Id":"x","State":{"Paused":%t}}`, tt.paused)
-				case "POST /containers/blog-1/stop":
+				case "POST /containers/x/stop":
 					stopped = "t=" + req.URL.Query().Get("t")
 					w.WriteHeader(http.StatusNoContent)
-				case "DELETE /containers/blog-1":
+				case "DELETE /containers/x":
 					removed = true
 					w.WriteHeader(http.StatusNoContent)
 				default:

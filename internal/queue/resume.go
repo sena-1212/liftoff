@@ -9,24 +9,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/store"
 )
 
 // 중단된 배포는 Temporal 같은 작업 도구 없이, 만료된 차례와 배포 기록에 남은 빌드 ID·명령으로 이어간다.
 // 그런 도구를 따로 이중화해 운영하지 않기 위해서다(docs/design.md).
 
-// MaxBuildRetries는 중단 때문에 한 배포를 새로 빌드하는 횟수의 상한이다.
-const MaxBuildRetries = 5
+// MaxRetries는 중단 때문에 한 배포를 새로 빌드하거나 다시 띄우는 횟수의 상한이다. 둘을 합쳐 센다.
+const MaxRetries = 5
 
 // 마감을 모르는 에이전트 빌드를 이어받는 한도.
 const agentBuildWithin = time.Hour
 
-// Resume은 이어받은 배포와 이어갈 일이다. BuildID, CommandID, Lost가 모두 비면 새로 빌드한다.
+// Resume은 이어받은 배포와 이어갈 일이다. From, BuildID, CommandID, Lost가 모두 비면 새로 빌드한다.
 type Resume struct {
 	Job       Job
-	BuildID   string // 이어서 기다릴 외부 빌드
-	CommandID string // 이어서 기다리거나 결과를 읽을 에이전트의 빌드 명령
-	Lost      bool   // 빌드를 시작했는지 모르거나 결과가 오지 않는다
+	From      deploy.Stage // 빌드가 끝난 배포면 이어갈 단계(실행 또는 전환)
+	BuildID   string       // 이어서 기다릴 외부 빌드
+	CommandID string       // 이어서 기다리거나 결과를 읽을 에이전트의 빌드 명령
+	Lost      bool         // 빌드를 시작했는지 모르거나 결과가 오지 않는다
 }
 
 // resumeReady는 앱 a의 배포 d를 지금 이어갈 수 있는지 묻는 조건이다. m은 앱의 머신이고 $3은 시험 시각이다.
@@ -41,6 +43,15 @@ func (q *Queue) resumeReady() string {
       AND (` + strconv.FormatBool(q.externalBuilds) + ` OR coalesce(m.free_builds,1)>0))))`
 }
 
+// continueReady는 앱 a의 되돌린 배포 d를 지금 이어갈 수 있는지 묻는 조건이다. 빌드하지 않으므로 빌드 자리는 보지 않는다.
+func (q *Queue) continueReady() string {
+	connected := min(AgentTimeout, q.CommandSilence)
+	return `(` + store.SQLContinuable + `
+ AND (a.turn_holder IS NULL OR a.turn_expires_at < coalesce($3::timestamptz,now()))
+ AND m.agent_seen_at > coalesce($3::timestamptz,now()) - interval '` + strconv.FormatInt(connected.Milliseconds(), 10) + ` milliseconds'
+ AND d.retry_at <= coalesce($3::timestamptz,now()) AND coalesce(m.free_commands,1)>0)`
+}
+
 // waitingRetries는 앱 a의 주인이 새로 빌드하려고 자리를 기다리는 배포 수다. 기록 d는 빼고, filter로 더 거른다.
 func (q *Queue) waitingRetries(filter string) string {
 	return `(SELECT count(*) FROM (SELECT a.owner_id, d.id, d.started_at
@@ -49,9 +60,9 @@ func (q *Queue) waitingRetries(filter string) string {
   WHERE w.owner_id=a.owner_id AND w.id<>d.id ` + filter + `)`
 }
 
-// resumeCandidate는 resumeReady에 동시 빌드 자리를 더한 조건이다. 먼저 시작한 배포가 자리를 먼저 쓴다.
+// resumeCandidate는 지금 이어받을 배포의 조건이다. 새로 빌드할 배포는 동시 빌드 자리도 보고, 먼저 시작한 배포가 자리를 먼저 쓴다.
 func (q *Queue) resumeCandidate() string {
-	return `(` + q.resumeReady() + ` AND (d.retry_at IS NULL OR a.owner_id IS NULL OR d.origin IS NULL OR d.origin='token'
+	return `(` + q.continueReady() + ` OR ` + q.resumeReady() + ` AND (d.retry_at IS NULL OR a.owner_id IS NULL OR d.origin IS NULL OR d.origin='token'
  OR ` + sqlBuilding + ` + ` + q.waitingRetries(`AND (w.started_at,w.id)<(d.started_at,d.id)`) + `
     < (SELECT coalesce(u.build_concurrency,` + strconv.Itoa(q.Limits.BuildConcurrency) + `) FROM users u WHERE u.id=a.owner_id)))`
 }
@@ -66,7 +77,7 @@ func (q *Queue) resumeWaiting(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return waiting, err
 }
 
-// claimResume은 빌드 중에 멈춘 배포 가운데 먼저 시작한 것의 차례를 잡고 이어갈 일을 정한다. 없으면 nil이다.
+// claimResume은 중단된 배포 가운데 먼저 시작한 것의 차례를 잡고 이어갈 일을 정한다. 없으면 nil이다.
 func (q *Queue) claimResume(ctx context.Context) (*Turn, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
@@ -106,17 +117,30 @@ func (q *Queue) claimResume(ctx context.Context) (*Turn, error) {
 	job := &resume.Job
 	job.DeploymentID, job.Containers = id, containersOf(turn.AppName, id)
 	var (
-		retry                      bool
+		retry, built               bool
+		completed                  deploy.Stage
 		deploySeconds, stopSeconds int
 	)
-	if err := tx.QueryRow(ctx, `SELECT d.retry_at IS NOT NULL, coalesce(`+store.SQLBuildAttempt+`,$2), coalesce(d.external_build_id,''),
+	if err := tx.QueryRow(ctx, `SELECT d.retry_at IS NOT NULL, `+store.SQLContinuable+`, coalesce(d.completed_stage,''),
+ CASE WHEN `+store.SQLContinuable+` THEN coalesce(d.image,'') ELSE '' END,
+ coalesce(CASE WHEN `+store.SQLContinuable+` THEN d.build_generation ELSE `+store.SQLBuildAttempt+` END,$2), coalesce(d.external_build_id,''),
  d.commit_sha, d.kind, a.repo_url, a.branch, coalesce(d.deploy_timeout_seconds,0), coalesce(d.stop_timeout_seconds,0)
- FROM deployments d JOIN apps a ON a.id=d.app_id WHERE d.id=$1`, id, turn.Generation).Scan(&retry, &job.BuildGeneration, &resume.BuildID,
+ FROM deployments d JOIN apps a ON a.id=d.app_id WHERE d.id=$1`, id, turn.Generation).Scan(&retry, &built, &completed, &job.Image, &job.BuildGeneration, &resume.BuildID,
 		&job.CommitSHA, &job.Kind, &job.RepoURL, &job.Branch, &deploySeconds, &stopSeconds); err != nil {
 		return nil, err
 	}
 	job.DeployTimeout = time.Duration(deploySeconds) * time.Second
 	job.StopTimeout = time.Duration(stopSeconds) * time.Second
+	if built {
+		resume.From = deploy.StageStart
+		if completed == deploy.StageStart {
+			resume.From = deploy.StageSwitch
+		}
+		if _, err := tx.Exec(ctx, `UPDATE deployments SET generation=$2, retry_at=NULL WHERE id=$1`, id, turn.Generation); err != nil {
+			return nil, err
+		}
+		return &turn, tx.Commit(ctx)
+	}
 	if retry {
 		if err := q.startRetry(ctx, tx, *job); err != nil {
 			return nil, err
@@ -187,8 +211,8 @@ func (q *Queue) BuildOverdue(ctx context.Context, job Job) (bool, error) {
 	return overdue, err
 }
 
-// buildRetryDelay는 n번째 새 빌드를 시작하기까지의 간격이다. 첫 번째는 바로 한다.
-func buildRetryDelay(n int) time.Duration {
+// retryDelay는 n번째 다시 시도를 시작하기까지의 간격이다. 첫 번째는 바로 한다.
+func retryDelay(n int) time.Duration {
 	if n <= 1 {
 		return 0
 	}
@@ -196,7 +220,7 @@ func buildRetryDelay(n int) time.Duration {
 }
 
 // RetryBuild는 결과를 받을 수 없는 빌드를 버리고 새로 빌드할 때를 정한 뒤 차례를 넘긴다. 버린 빌드의 시간은 세지 않는다.
-// 이미 MaxBuildRetries번 했으면 버리기만 하고 false다. 그때는 차례를 쥔 채이므로 부른 쪽이 실패로 끝낸다.
+// 이미 MaxRetries번 했으면 버리기만 하고 false다. 그때는 차례를 쥔 채이므로 부른 쪽이 실패로 끝낸다.
 // buildID는 잃었다고 본 외부 빌드다. 그사이 다른 ID가 기록됐으면 버리지 않고 넘겨 그 빌드를 이어받게 한다.
 func (q *Queue) RetryBuild(ctx context.Context, job Job, buildID string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
@@ -226,13 +250,13 @@ func (q *Queue) RetryBuild(ctx context.Context, job Job, buildID string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	again := retries < MaxBuildRetries
+	again := retries < MaxRetries
 	if recorded == "" || recorded == buildID {
 		if _, err := tx.Exec(ctx, `UPDATE deployments SET external_build_id=NULL, external_build_until=NULL,
  build_finished_at=coalesce(build_finished_at,$2::timestamptz,now()), build_charge='waived', build_minutes=NULL, build_charged_at=NULL,
  retries=CASE WHEN $3 THEN $4::integer ELSE retries END,
  retry_at=CASE WHEN $3 THEN coalesce($2::timestamptz,now())+make_interval(secs=>$5) END WHERE id=$1`,
-			job.DeploymentID, q.st.Now(), again, retries+1, buildRetryDelay(retries+1).Seconds()); err != nil {
+			job.DeploymentID, q.st.Now(), again, retries+1, retryDelay(retries+1).Seconds()); err != nil {
 			return false, err
 		}
 		if !again {
@@ -240,6 +264,51 @@ func (q *Queue) RetryBuild(ctx context.Context, job Job, buildID string) (bool, 
 		}
 	}
 	if _, err := tx.Exec(ctx, expireTurn, job.AppID, job.Generation, q.owner, q.st.Now()); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+// Continue는 전환되지 않은 확인 중인 배포를 진행 중으로 되돌리고, from부터 이어가게 차례를 만료시킨다.
+// lost면 다시 시도로 세고 컨테이너를 새로 띄운다. 그사이 일시 중지·삭제한 앱이면 바꾸지 않고 false다.
+func (q *Queue) Continue(ctx context.Context, turn Turn, id int64, from deploy.Stage, lost bool) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	completed := deploy.StageBuild
+	if from == deploy.StageSwitch {
+		completed = deploy.StageStart
+	}
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if err := q.lockTurn(ctx, tx, turn); err != nil {
+		return false, err
+	}
+	var retries int
+	err = tx.QueryRow(ctx, `SELECT coalesce(d.retries,0) FROM deployments d JOIN apps a ON a.id=d.app_id
+ WHERE d.id=$1 AND a.id=$2 AND d.status='verifying' AND `+store.SQLAppDeployable, id, turn.AppID).Scan(&retries)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var delay time.Duration
+	if lost {
+		retries++
+		delay = retryDelay(retries)
+	}
+	// 빌드 세대를 고정해, 끝난 빌드가 에이전트의 빌드 자리를 다시 쓰는 것으로 세지 않게 한다.
+	if _, err := tx.Exec(ctx, `UPDATE deployments SET status='running', reason_code=NULL, waiting_reason=NULL, completed_stage=$3,
+ build_generation=coalesce(build_generation,generation), generation=$2, retries=nullif($4::integer,0),
+ retry_at=coalesce($5::timestamptz,now())+make_interval(secs=>$6),
+ launch_generation=CASE WHEN $7 THEN $2::bigint ELSE launch_generation END WHERE id=$1`,
+		id, turn.Generation, string(completed), retries, q.st.Now(), delay.Seconds(), lost); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, expireTurn, turn.AppID, turn.Generation, q.owner, q.st.Now()); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)

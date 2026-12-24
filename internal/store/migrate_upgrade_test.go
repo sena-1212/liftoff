@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
 
+	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
@@ -545,6 +546,65 @@ func TestMigrateResumeBuild(t *testing.T) {
 	}
 	var kept bool
 	if err := st.Pool().QueryRow(ctx, `SELECT count(*) = 1 FROM deployments WHERE external_build_id = 'build-1'`).Scan(&kept); err != nil || !kept {
+		t.Fatalf("the deployment is gone after migrating down (%v)", err)
+	}
+}
+
+// 이전 버전이 컨테이너를 띄운 뒤 확인 중으로 남긴 배포를 0028을 적용한 서버가 이어가고, 되돌리면 배포 기록은 남는다.
+func TestMigrateResumeSwitch(t *testing.T) {
+	_, dsn := storetest.NewEmpty(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.MigrateTo(ctx, 27); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `
+		WITH app AS (INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id, generation)
+		             VALUES ('blog', '/repos/blog', '/repos/blog', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default'), 3)
+		             RETURNING id)
+		INSERT INTO deployments (app_id, commit_sha, kind, status, generation, build_generation, started_at, image, completed_stage)
+		SELECT id, 'a', 'redeploy', 'verifying', 3, 3, now(), 'image-1', 'start' FROM app`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE machines SET agent_instance_id = 'agent', agent_seen_at = now() + interval '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(st, "new-server")
+	turn, err := q.ClaimTurn(ctx, queue.ClaimFilter{Maintenance: true})
+	if err != nil || turn == nil || turn.Purpose != queue.PurposeSettle {
+		t.Fatalf("claim after the upgrade = %+v, %v; want a settle turn", turn, err)
+	}
+	u, err := q.Unsettled(ctx, *turn)
+	if err != nil || u.Deployment == nil {
+		t.Fatalf("unsettled = %+v, %v; want the verifying deployment", u, err)
+	}
+	if ok, err := q.Continue(ctx, *turn, u.Deployment.ID, deploy.StageStart, true); err != nil || !ok {
+		t.Fatalf("continue = %v, %v", ok, err)
+	}
+	turn, err = q.ClaimTurn(ctx, queue.ClaimFilter{Work: true})
+	if err != nil || turn == nil || turn.Resume == nil || turn.Resume.From != deploy.StageStart || turn.Resume.Job.Image != "image-1" {
+		t.Fatalf("claim after continuing = %+v, %v; want the deployment resumed with its image", turn, err)
+	}
+
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 27); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	var kept bool
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) = 1 FROM deployments WHERE image = 'image-1'`).Scan(&kept); err != nil || !kept {
 		t.Fatalf("the deployment is gone after migrating down (%v)", err)
 	}
 }

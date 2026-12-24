@@ -190,7 +190,7 @@ func (q *Queue) Renew(ctx context.Context, job Job) error {
 }
 
 // TakeOverExpired는 임대가 만료된 작업 차례 하나를 넘겨받고, 진행 중이던 기록을 확인 중으로 바꾼다. 넘겨받았으면 true다.
-// 빌드 중에 멈춘 배포는 ClaimTurn이 이어받으므로 건드리지 않는다.
+// 빌드 중에 멈춘 배포와 진행 중으로 되돌린 배포는 ClaimTurn이 이어받으므로 건드리지 않는다.
 func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -203,7 +203,7 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	err = tx.QueryRow(ctx, `
 		SELECT a.id FROM apps a
 		WHERE a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce($1::timestamptz, now())
-		  AND NOT `+sqlHasRunningBuild+`
+		  AND NOT `+sqlHasRunningBuild+` AND NOT `+sqlHasContinuable+`
 		ORDER BY a.turn_expires_at
 		LIMIT 1
 		FOR NO KEY UPDATE SKIP LOCKED`, q.st.Now()).Scan(&appID)
@@ -216,7 +216,8 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	// 고른 뒤 잠그기 전에 갱신됐거나 놓였을 수 있어 다시 확인한다.
 	var expired bool
 	if err := tx.QueryRow(ctx, `
-		SELECT a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce($2::timestamptz, now()) AND NOT `+sqlHasRunningBuild+`
+		SELECT a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce($2::timestamptz, now())
+		       AND NOT `+sqlHasRunningBuild+` AND NOT `+sqlHasContinuable+`
 		FROM apps a WHERE a.id = $1`,
 		appID, q.st.Now()).Scan(&expired); err != nil {
 		return false, err

@@ -114,7 +114,7 @@ func TestAbortAttempted(t *testing.T) {
 	}
 	attempted := func(container string) bool {
 		t.Helper()
-		got, err := f.q.AbortAttempted(ctx, *turn, container)
+		got, err := f.q.AbortAttempted(ctx, *turn, 0, container)
 		if err != nil {
 			t.Fatal(err)
 		}
