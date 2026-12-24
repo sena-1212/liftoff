@@ -5,6 +5,12 @@
 #   vm/<이름>/health    ok면 healthz가 200이다
 #   vm/<이름>/broken    있으면 어떤 버전으로 재시작해도 정상이 되지 않는다
 #   vm/<이름>/flaps     있으면 재시작은 성공하지만 그 뒤 다시 비정상이 된다
+#   vm/<이름>/group     VM을 만든 그룹("<존>/<그룹 이름>"). 없으면 그룹 밖의 VM이다
+#   vm/<이름>/lb-slow   재시작한 뒤 로드 밸런서가 이 횟수만큼 비정상으로 답한 다음 정상으로 본다
+#   vm/<이름>/lb-out    있으면 재시작할 때까지 로드 밸런서가 비정상으로 본다
+#   lb                  로드 밸런서에 연결된 그룹(줄마다 하나). 없으면 로드 밸런서가 없다
+#   lb-unreadable       있으면 로드 밸런서의 상태를 읽을 수 없다
+#   lb-lost-after       이 VM을 재시작한 뒤부터 로드 밸런서의 상태를 읽을 수 없다
 #   bad-digest          이 다이제스트로 재시작하면 정상이 되지 않는다
 #   tag/<태그>, value   레지스트리의 태그와 저장소 값
 #   log                 한 일의 순서
@@ -14,6 +20,9 @@ log() { echo "$*" >>"$state/log"; }
 
 restart() { # <VM> <다이제스트>
   log "restart $1"
+  if [ "$(cat "$state/lb-lost-after" 2>/dev/null)" = "$1" ]; then touch "$state/lb-unreadable"; fi
+  rm -f "$state/vm/$1/lb-out"
+  if [ -e "$state/vm/$1/lb-slow" ]; then cp "$state/vm/$1/lb-slow" "$state/vm/$1/lb-left"; fi
   echo "$2" >"$state/vm/$1/version"
   if [ -e "$state/vm/$1/broken" ] || [ "$2" = "$(cat "$state/bad-digest" 2>/dev/null)" ]; then
     echo bad >"$state/vm/$1/health"
@@ -23,9 +32,51 @@ restart() { # <VM> <다이제스트>
   [ ! -e "$state/vm/$1/flaps" ] || echo bad >"$state/vm/$1/health"
 }
 
+list_vms() {
+  local name zone group
+  while read -r name zone; do
+    group=$(cat "$state/vm/$name/group" 2>/dev/null || true)
+    jq -n --arg name "$name" --arg zone "$zone" --arg group "$group" '
+      {name: $name, zone: "https://compute.example/projects/p/zones/\($zone)", metadata: {items: (
+        [{key: "user-data", value: "#cloud-config"}] +
+        if $group == "" then [] else [{key: "created-by", value: ($group | split("/") | "projects/1/zones/\(.[0])/instanceGroupManagers/\(.[1])")}] end)}}'
+  done <"$state/vms" | jq -s .
+}
+
+lb_state() { # <VM>
+  local left
+  left=$(cat "$state/vm/$1/lb-left" 2>/dev/null || echo 0)
+  if [ "$left" -gt 0 ]; then
+    echo $((left - 1)) >"$state/vm/$1/lb-left"
+    echo UNHEALTHY
+  elif [ "$(cat "$state/vm/$1/health")" = ok ] && [ ! -e "$state/vm/$1/lb-out" ]; then
+    echo HEALTHY
+  else
+    echo UNHEALTHY
+  fi
+}
+
+# 켜진 VM이 없는 그룹에는 healthStatus가 없다.
+lb_health() {
+  local group name zone status
+  [ ! -e "$state/lb-unreadable" ] || { echo "permission denied" >&2 && return 1; }
+  while read -r group; do
+    while read -r name zone; do
+      [ "$(cat "$state/vm/$name/group" 2>/dev/null)" = "$group" ] || continue
+      status=$(lb_state "$name")
+      log "lb $name $status"
+      jq -n --arg name "$name" --arg zone "$zone" --arg status "$status" \
+        '{instance: "https://compute.example/projects/p/zones/\($zone)/instances/\($name)", healthState: $status}'
+    done <"$state/vms" | jq -s --arg group "$group" '{backend: ($group | split("/") | "https://compute.example/projects/p/zones/\(.[0])/instanceGroups/\(.[1])"),
+      status: (if length == 0 then {} else {healthStatus: .} end)}'
+  done <"$state/lb" | jq -s .
+}
+
 fake_gcloud() {
   case "$*" in
-    "compute instances list "*) cat "$state/vms" ;;
+    "compute instances list "*) list_vms ;;
+    "compute backend-services list "*) [ ! -e "$state/lb" ] || echo liftoff-server ;;
+    "compute backend-services get-health liftoff-server "*) lb_health ;;
     "compute ssh "*)
       local vm=$3 command=${!#}
       case $command in

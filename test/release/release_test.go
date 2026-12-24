@@ -70,6 +70,20 @@ func newCloud(t *testing.T, health ...string) *cloud {
 	return c
 }
 
+// balance는 로드 밸런서에 그룹마다 하나씩 연결하고, 같은 순서의 VM을 그 그룹에 넣는다. 켜진 VM이 없는 그룹은 비어 있다.
+func (c *cloud) balance(groups int, vms ...string) {
+	c.t.Helper()
+	lb := ""
+	for i := range groups {
+		zone := "zone-" + string(rune('a'+i))
+		lb += zone + "/server\n"
+		if i < len(vms) {
+			c.write("vm/"+vms[i]+"/group", zone+"/server")
+		}
+	}
+	c.write("lb", lb)
+}
+
 func (c *cloud) write(name, content string) {
 	c.t.Helper()
 	path := filepath.Join(c.dir, name)
@@ -199,4 +213,91 @@ func TestSingleOrNoServer(t *testing.T) {
 	c := newCloud(t)
 	c.wantRestarts(c.release(newCommit, true))
 	c.want(map[string]string{"value": newDigest, "tag/production": newDigest, "tag/previous": oldDigest})
+}
+
+// 2단위 기준 8: 바꾼 서버를 로드 밸런서가 정상으로 본 뒤에만 다음 서버를 바꾼다.
+func TestNextServerWaitsForLoadBalancer(t *testing.T) {
+	c := newCloud(t, "ok", "ok")
+	c.balance(2, "a", "b")
+	c.write("vm/a/lb-slow", "3")
+	steps := c.release(newCommit, true)
+	c.wantRestarts(steps, "a", "b")
+	between := steps[slices.Index(steps, "restart a"):slices.Index(steps, "restart b")]
+	if !slices.Contains(between, "lb a UNHEALTHY") || !slices.Contains(between, "lb a HEALTHY") {
+		t.Fatalf("server b was replaced before the load balancer saw server a healthy: %v", steps)
+	}
+	c.want(map[string]string{"vm/a/version": newDigest, "vm/b/version": newDigest, "tag/production": newDigest})
+}
+
+// 2단위 기준 8: 로드 밸런서가 비정상으로 보는 서버는 VM 안에서 정상이어도 먼저 바꾼다.
+func TestServerOutOfLoadBalancerIsReplacedFirst(t *testing.T) {
+	c := newCloud(t, "ok", "ok")
+	c.balance(2, "a", "b")
+	c.write("vm/b/lb-out", "")
+	c.wantRestarts(c.release(newCommit, true), "b", "a")
+}
+
+// 2단위 기준 8: 바꾼 서버가 로드 밸런서에서 정상이 되지 않거나 상태를 읽지 못하면 다음 서버를 재시작하지 않는다.
+func TestReleaseStopsWithoutLoadBalancerHealth(t *testing.T) {
+	for name, state := range map[string][2]string{
+		"never healthy":           {"vm/a/lb-slow", "1000"},
+		"unreadable on the way":   {"lb-lost-after", "a"},
+		"unreadable at the start": {"lb-unreadable", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCloud(t, "ok", "ok")
+			c.balance(2, "a", "b")
+			c.write(state[0], state[1])
+			steps := c.release(newCommit, false)
+			if state[0] == "lb-unreadable" { // 아무것도 바꾸기 전에 실패한다
+				c.wantRestarts(steps)
+				c.want(map[string]string{"value": oldDigest})
+			} else {
+				c.wantRestarts(steps, "a")
+			}
+			c.want(map[string]string{"vm/b/version": oldDigest, "vm/b/health": "ok", "tag/production": oldDigest})
+		})
+	}
+}
+
+// 2단위 기준 8: 마지막 서버가 로드 밸런서에서 정상이 되지 않아도 출시는 실패다.
+func TestReleaseFailsWhenLastServerStaysOutOfLoadBalancer(t *testing.T) {
+	c := newCloud(t, "ok", "ok")
+	c.balance(2, "a", "b")
+	c.write("vm/b/lb-slow", "1000")
+	c.wantRestarts(c.release(newCommit, false), "a", "b")
+	c.want(map[string]string{"tag/production": oldDigest})
+}
+
+// 2단위 기준 8: 로드 밸런서에 다른 정상 서버가 없으면 정상 서버를 재시작하지 않는다. 옛 VM이 정상이어도 대신하지 못한다.
+func TestLastHealthyServerInLoadBalancerIsNotRestarted(t *testing.T) {
+	for name, health := range map[string][]string{
+		"the other VM is off":                       {"ok"},
+		"only the VM outside is healthy besides it": {"ok", "ok"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCloud(t, health...)
+			c.balance(2, "a")
+			c.wantRestarts(c.release(newCommit, false))
+			c.want(map[string]string{"vm/a/version": oldDigest, "vm/a/health": "ok", "tag/production": oldDigest})
+		})
+	}
+}
+
+// 2단위 기준 8: 연결된 그룹이 하나면 그 한 대를 재시작한다. 로드 밸런서에 들지 않은 옛 VM도 함께 출시하고, 로드 밸런서 쪽이 실패하면 그대로 둔다.
+func TestServersOutsideLoadBalancerAreReleasedToo(t *testing.T) {
+	c := newCloud(t, "ok", "ok")
+	c.balance(1, "b")
+	c.wantRestarts(c.release(newCommit, true), "b", "a")
+
+	c = newCloud(t, "ok", "ok", "ok")
+	c.balance(2, "b", "c")
+	c.wantRestarts(c.release(newCommit, true), "b", "c", "a")
+	c.want(map[string]string{"vm/a/version": newDigest, "vm/b/version": newDigest, "vm/c/version": newDigest})
+
+	c = newCloud(t, "ok", "ok", "ok")
+	c.balance(2, "b", "c")
+	c.write("bad-digest", newDigest)
+	c.wantRestarts(c.release(newCommit, false), "b")
+	c.want(map[string]string{"vm/a/version": oldDigest, "vm/c/version": oldDigest})
 }
