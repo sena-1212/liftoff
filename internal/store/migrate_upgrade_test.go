@@ -659,7 +659,7 @@ func TestMigrateCommandsIndexes(t *testing.T) {
 	}
 }
 
-// 0030과 0031은 앱이 있는 DB에 더하기만 하고, 하나씩 표 하나만 바꾼다. 이전 버전이 앱을 만들고 지우는 문장은 그대로 되고, 되돌리면 열이 모두 전과 같다.
+// 0030~0032는 앱이 있는 DB에 더하기만 하고, 하나씩 표 하나만 바꾼다. 이전 버전이 앱을 만들고 지우는 문장은 그대로 되고, 되돌리면 열이 모두 전과 같다.
 func TestMigrateStateReport(t *testing.T) {
 	st, _ := storetest.NewEmpty(t)
 	ctx := t.Context()
@@ -685,6 +685,17 @@ func TestMigrateStateReport(t *testing.T) {
 	}
 	insert("before")
 	original := columns()
+	indexed := func() (valid bool) {
+		t.Helper()
+		if err := st.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_index WHERE indrelid = 'apps'::regclass AND indisvalid
+			AND pg_get_indexdef(indexrelid) LIKE '%(machine_id)')`).Scan(&valid); err != nil {
+			t.Fatal(err)
+		}
+		return valid
+	}
+	if indexed() {
+		t.Fatal("apps already has an index on machine_id")
+	}
 	steps := []struct {
 		version int64
 		app     string
@@ -692,6 +703,7 @@ func TestMigrateStateReport(t *testing.T) {
 	}{
 		{30, "between", []string{"machines.report_instance_id", "machines.report_seq", "machines.report_window", "machines.reported_at", "machines.reports_until"}},
 		{31, "after", []string{"apps.check_wanted"}},
+		{32, "indexed", nil},
 	}
 	before := original
 	for _, step := range steps {
@@ -718,6 +730,9 @@ func TestMigrateStateReport(t *testing.T) {
 		insert(step.app)
 		before = after
 	}
+	if !indexed() {
+		t.Error("0032 did not add a valid index on machine_id")
+	}
 	var wanted, reporting int
 	if err := st.Pool().QueryRow(ctx, `SELECT (SELECT count(*) FROM apps WHERE check_wanted), (SELECT count(*) FROM machines WHERE reports_until IS NOT NULL)`).Scan(&wanted, &reporting); err != nil || wanted+reporting != 0 {
 		t.Fatalf("%d apps to check and %d reporting machines after the upgrade, %v; want none", wanted, reporting, err)
@@ -732,7 +747,7 @@ func TestMigrateStateReport(t *testing.T) {
 	if _, err := provider.DownTo(ctx, 29); err != nil {
 		t.Fatalf("migrate down: %v", err)
 	}
-	if got := columns(); !slices.Equal(got, original) {
-		t.Fatalf("columns after migrating down = %v, want %v", got, original)
+	if got := columns(); !slices.Equal(got, original) || indexed() {
+		t.Fatalf("columns after migrating down = %v, index on machine_id %t; want %v and no index", got, indexed(), original)
 	}
 }
