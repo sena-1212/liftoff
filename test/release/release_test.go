@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -280,6 +281,32 @@ func TestLastHealthyServerInLoadBalancerIsNotRestarted(t *testing.T) {
 			c.balance(2, "a")
 			c.wantRestarts(c.release(newCommit, false))
 			c.want(map[string]string{"vm/a/version": oldDigest, "vm/a/health": "ok", "tag/production": oldDigest})
+		})
+	}
+}
+
+// 2단위 기준 8: 출시 도중 어느 때부터 로드 밸런서의 상태를 읽지 못해도 하나 남은 정상 서버는 재시작하지 않는다.
+func TestLastHealthyServerIsKeptWhenLoadBalancerBecomesUnreadable(t *testing.T) {
+	for call := 1; call <= 6; call++ {
+		t.Run(strconv.Itoa(call), func(t *testing.T) {
+			c := newCloud(t, "ok")
+			c.balance(2, "a")
+			c.write("lb-lost-from", strconv.Itoa(call))
+			c.wantRestarts(c.release(newCommit, false))
+			c.want(map[string]string{"vm/a/version": oldDigest, "vm/a/health": "ok", "tag/production": oldDigest})
+		})
+	}
+}
+
+// 로드 밸런서의 상태를 한 번 일부만 읽어도 다시 읽어 출시를 마친다.
+func TestPartialLoadBalancerHealthIsReadAgain(t *testing.T) {
+	for call := 1; call <= 6; call++ {
+		t.Run(strconv.Itoa(call), func(t *testing.T) {
+			c := newCloud(t, "ok", "ok")
+			c.balance(2, "a", "b")
+			c.write("lb-partial-at", strconv.Itoa(call))
+			c.wantRestarts(c.release(newCommit, true), "a", "b")
+			c.want(map[string]string{"vm/a/version": newDigest, "vm/b/version": newDigest, "tag/production": newDigest})
 		})
 	}
 }

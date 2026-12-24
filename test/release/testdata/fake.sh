@@ -10,6 +10,8 @@
 #   vm/<이름>/lb-out    있으면 재시작할 때까지 로드 밸런서가 비정상으로 본다
 #   lb                  로드 밸런서에 연결된 그룹(줄마다 하나). 없으면 로드 밸런서가 없다
 #   lb-unreadable       있으면 로드 밸런서의 상태를 읽을 수 없다
+#   lb-lost-from        이 번째 조회부터 로드 밸런서의 상태를 읽을 수 없다
+#   lb-partial-at       이 번째 조회는 첫 그룹만 출력하고 실패한다
 #   lb-lost-after       이 VM을 재시작한 뒤부터 로드 밸런서의 상태를 읽을 수 없다
 #   bad-digest          이 다이제스트로 재시작하면 정상이 되지 않는다
 #   tag/<태그>, value   레지스트리의 태그와 저장소 값
@@ -58,8 +60,15 @@ lb_state() { # <VM>
 
 # 켜진 VM이 없는 그룹에는 healthStatus가 없다.
 lb_health() {
-  local group name zone status
-  [ ! -e "$state/lb-unreadable" ] || { echo "permission denied" >&2 && return 1; }
+  local group name zone status calls groups
+  calls=$(($(cat "$state/lb-calls" 2>/dev/null || echo 0) + 1))
+  echo "$calls" >"$state/lb-calls"
+  if [ -e "$state/lb-unreadable" ] || [ "$calls" -ge "$(cat "$state/lb-lost-from" 2>/dev/null || echo 1000000)" ]; then
+    echo "permission denied" >&2
+    return 1
+  fi
+  groups=$(cat "$state/lb")
+  if [ "$calls" = "$(cat "$state/lb-partial-at" 2>/dev/null)" ]; then groups=${groups%%$'\n'*}; fi
   while read -r group; do
     while read -r name zone; do
       [ "$(cat "$state/vm/$name/group" 2>/dev/null)" = "$group" ] || continue
@@ -69,7 +78,8 @@ lb_health() {
         '{instance: "https://compute.example/projects/p/zones/\($zone)/instances/\($name)", healthState: $status}'
     done <"$state/vms" | jq -s --arg group "$group" '{backend: ($group | split("/") | "https://compute.example/projects/p/zones/\(.[0])/instanceGroups/\(.[1])"),
       status: (if length == 0 then {} else {healthStatus: .} end)}'
-  done <"$state/lb" | jq -s .
+  done <<<"$groups" | jq -s .
+  [ "$calls" != "$(cat "$state/lb-partial-at" 2>/dev/null)" ]
 }
 
 fake_gcloud() {

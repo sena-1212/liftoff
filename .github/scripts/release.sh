@@ -41,14 +41,14 @@ work=$(mktemp -d)
 
 log() { echo "== $*"; }
 
-# 일시 오류를 세 번까지 다시 시도한다.
+# 일시 오류를 세 번까지 다시 시도하고, 모두 실패하면 마지막 종료 코드를 돌려준다.
 retry() {
-  local n
+  local n status
   for n in 1 2 3; do
-    "$@" && return 0
+    "$@" && return 0 || status=$?
     [ "$n" -eq 3 ] || sleep $((n * 3))
   done
-  return 1
+  return "$status"
 }
 
 # <새 목록(줄 단위)> <기존 목록(줄 단위)>에 없는 줄만 낸다.
@@ -175,8 +175,11 @@ server_project=
 server_vms=() # "<이름> <존> <그룹>". 그룹은 로드 밸런서에 연결된 "<존>/<그룹 이름>"이고, 로드 밸런서에 들지 않은 VM은 "-"다.
 server_groups= # 로드 밸런서에 연결된 그룹("<존>/<그룹 이름>")의 JSON 배열. 로드 밸런서가 없으면 빈 값이다.
 
+# gcloud는 일부 그룹만 읽고 실패해도 읽은 만큼 출력한다. 다시 시도한 결과와 섞이지 않게 모두 읽었을 때만 낸다.
 server_lb_health() {
-  gcloud compute backend-services get-health "$SERVER_BACKEND" --project "$server_project" --global --format=json
+  local out
+  out=$(gcloud compute backend-services get-health "$SERVER_BACKEND" --project "$server_project" --global --format=json) || return 1
+  printf '%s\n' "$out"
 }
 
 server_find_vms() {
@@ -223,17 +226,17 @@ server_set_value() {
     --payload-data="$digest" >/dev/null
 }
 
-# 로드 밸런서가 이 VM을 정상으로 보는지 본다. 상태를 읽지 못하거나 목록에 없으면 비정상이다.
+# 로드 밸런서가 이 VM을 정상으로 보는지 본다. 비정상이거나 목록에 없으면 1, 상태를 읽지 못하면 2다.
 server_lb_healthy() { # <VM 줄>
   local name zone health
   read -r name zone _ <<<"$1"
-  health=$(server_lb_health) || return 1
+  health=$(server_lb_health) || return 2
   jq -e --arg vm "/zones/$zone/instances/$name" \
-    '[.[].status.healthStatus[]? | select(.instance | endswith($vm)) | .healthState] | length > 0 and all(. == "HEALTHY")' <<<"$health" >/dev/null
+    '[.[].status.healthStatus[]? | select(.instance | endswith($vm)) | .healthState] | length > 0 and all(. == "HEALTHY")' <<<"$health" >/dev/null || return 1
 }
 
 # 서버 컨테이너가 떠 있고 healthz가 200인지 VM 안에서 보고, 로드 밸런서에 든 VM이면 로드 밸런서의 상태도 본다. 컨테이너는 Docker 네트워크
-# 주소로 부른다. 확인하지 못해도 비정상이므로, SSH가 잠깐 끊긴 것을 비정상으로 보지 않게 retry로 부른다.
+# 주소로 부른다. 확인하지 못해도 비정상이므로, SSH가 잠깐 끊긴 것을 비정상으로 보지 않게 retry로 부른다. 로드 밸런서의 상태를 읽지 못하면 2다.
 server_healthy() { # <VM 줄>
   # shellcheck disable=SC2016 # VM의 셸이 푼다.
   server_ssh "$1" 'ip=$(sudo docker container inspect --format "{{if .State.Running}}{{with index .NetworkSettings.Networks \"liftoff\"}}{{.IPAddress}}{{end}}{{end}}" liftoff-server) &&
@@ -254,7 +257,7 @@ server_wait_lb() { # <VM 줄>
 
 # 비정상인 서버부터 한 대씩 바꾼다. 있어야 할 서버가 두 대 이상이면 정상인 서버는 다른 정상 서버가 있을 때만 바꾼다.
 server_replace() { # <있어야 할 서버 수> <VM 줄>...
-  local count=$1 vm other healthy=() unhealthy=() spare
+  local count=$1 vm other healthy=() unhealthy=() spare status
   shift
   local vms=("$@")
   if [ "$count" -gt 1 ]; then
@@ -265,7 +268,16 @@ server_replace() { # <있어야 할 서버 수> <VM 줄>...
     vms=("${unhealthy[@]}" "${healthy[@]}")
   fi
   for vm in "${vms[@]}"; do
-    if [ "$count" -gt 1 ] && retry server_healthy "$vm"; then
+    status=1
+    if [ "$count" -gt 1 ]; then
+      status=0
+      retry server_healthy "$vm" || status=$?
+    fi
+    if [ "$status" -eq 2 ]; then
+      echo "::error::로드 밸런서의 상태를 읽지 못해 ${vm%% *}을 재시작하지 않는다."
+      return 1
+    fi
+    if [ "$status" -eq 0 ]; then
       spare=
       for other in "${vms[@]}"; do
         if [ "$other" != "$vm" ] && retry server_healthy "$other"; then
