@@ -6,11 +6,8 @@ ALTER TABLE machines
     ADD COLUMN reported_at        timestamptz,       -- 그 보고를 받은 시각
     ADD COLUMN report_window      double precision,  -- 다음 보고가 없어도 최근에 보고한 것으로 보는 시간(초)
     ADD COLUMN reports_until      timestamptz;       -- 최근에 보고한 것으로 보는 때의 끝
--- 다음 점검 때 볼 앱.
-ALTER TABLE apps ADD COLUMN check_wanted boolean NOT NULL DEFAULT false;
 
 -- +goose Down
-ALTER TABLE apps DROP COLUMN check_wanted;
 ALTER TABLE machines
     DROP COLUMN reports_until,
     DROP COLUMN report_window,

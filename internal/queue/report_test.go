@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -764,7 +765,8 @@ func TestReportSkipsLockedApp(t *testing.T) {
 	}
 }
 
-// 기준 11: 보고와 다른 일이 서버 두 대에서 겹쳐도 교착이 없다. 머신 행을 잡아 두고 둘을 차례로 줄 세워 순서를 정한다.
+// 기준 11: 보고와 다른 일이 서버 두 대에서 겹쳐도 교착이 없고, 둘 다 제 결과를 남긴다. 머신 행을 잡아 두고 둘을 차례로 줄 세워
+// 순서를 정한다.
 func TestReportsDoNotDeadlock(t *testing.T) {
 	type racing struct {
 		f        *fixture
@@ -774,53 +776,140 @@ func TestReportsDoNotDeadlock(t *testing.T) {
 		admin    store.User
 		previous int64
 		other    *queue.Queue
+		before   store.ContainerCheck // 겹치기 전에 적혀 있던 상태
 	}
-	report := func(s racing) func() error {
-		s.r.poll()
-		next := s.r.next(seen(s.app, s.dep, "stopped"))
-		return func() error {
-			_, err := s.f.q.Report(s.f.t.Context(), s.f.machine(), next)
-			return err
+	marked := func(s racing) bool {
+		s.f.t.Helper()
+		return s.f.query(`SELECT check_wanted FROM apps WHERE id = $1`, s.app.ID)
+	}
+	wantState := func(s racing, state string) {
+		s.f.t.Helper()
+		if got := s.f.container(s.app); got.Name != s.before.Name || got.State != state {
+			s.f.t.Errorf("recorded %+v, want %s %s", got, s.before.Name, state)
 		}
 	}
-	for name, prepare := range map[string]func(s racing) func() error{ // 머신 행을 쓰지 않는 일은 이름 뒤에 *를 붙인다
-		"another report": func(s racing) func() error {
-			next := s.r.next(seen(s.app, s.dep, "paused"))
-			return func() error {
-				_, err := s.other.Report(s.f.t.Context(), s.f.machine(), next)
-				return err
-			}
+	for name, prepare := range map[string]func(s racing) (race func() error, check func(reportFirst, accepted bool)){ // 머신 행을 쓰지 않는 일은 이름 뒤에 *를 붙인다
+		// 번호가 큰 보고가 먼저 들어가면 작은 쪽은 버린다(요구 5). 작은 쪽이 앱을 잠근 동안 온 큰 쪽은 그 앱을 건너뛰고(요구 6),
+		// 다음 보고가 맞춘다.
+		"another report": func(s racing) (func() error, func(bool, bool)) {
+			later := s.r.next(seen(s.app, s.dep, "paused"))
+			var laterAccepted bool
+			return func() (err error) {
+					laterAccepted, err = s.other.Report(s.f.t.Context(), s.f.machine(), later)
+					return err
+				}, func(reportFirst, accepted bool) {
+					if accepted != reportFirst || !laterAccepted {
+						s.f.t.Errorf("accepted = %t and %t for the later number, want %t and true", accepted, laterAccepted, reportFirst)
+					}
+					if !s.f.query(`SELECT report_seq = $1 FROM machines WHERE id = $2`, later.Seq, s.f.machine()) {
+						s.f.t.Error("the machine does not keep the larger number")
+					}
+					if !reportFirst {
+						wantState(s, "paused")
+						s.f.wantCheck(s.app, "")
+						return
+					}
+					wantState(s, "stopped")
+					s.f.wantCheck(s.app, queue.PurposeCheck)
+					s.r.report(time.Second, seen(s.app, s.dep, "paused"))
+					wantState(s, "paused")
+				}
 		},
-		"a poll": func(s racing) func() error {
+		"a poll": func(s racing) (func() error, func(bool, bool)) {
 			return func() error {
-				_, err := s.other.Poll(s.f.t.Context(), s.f.machine(), "agent-1", nil, &queue.Capacity{Commands: 4, Builds: 1})
-				return err
-			}
+					_, err := s.other.Poll(s.f.t.Context(), s.f.machine(), "agent-1", nil, &queue.Capacity{Commands: 4, Builds: 1})
+					return err
+				}, func(_, accepted bool) {
+					if !accepted {
+						s.f.t.Error("the report of the polling agent was not used")
+					}
+					if !s.f.query(`SELECT agent_seen_at = $1 AND free_commands = 4 FROM machines WHERE id = $2`, *s.f.clock.Now(), s.f.machine()) {
+						s.f.t.Error("the poll was not recorded")
+					}
+					wantState(s, "stopped")
+					s.f.wantCheck(s.app, queue.PurposeCheck)
+				}
 		},
-		"a deployment": func(s racing) func() error {
-			s.f.pushUser(s.app)
+		// 보고가 먼저여도 다른 서버가 이미 차례를 쥐고 있어 그 앱에는 낡은 보고다(요구 5).
+		"a deployment": func(s racing) (func() error, func(bool, bool)) {
+			id := s.f.pushUser(s.app)[0].ID
 			turn, err := s.other.ClaimTurn(s.f.t.Context(), workOnly)
 			if err != nil || turn == nil {
 				s.f.t.Fatal(turn, err)
 			}
-			return func() error {
-				job, err := s.other.StartNext(s.f.t.Context(), *turn)
-				if err == nil && job == nil {
-					return fmt.Errorf("the deployment did not start")
+			var job *queue.Job
+			return func() (err error) {
+					job, err = s.other.StartNext(s.f.t.Context(), *turn)
+					return err
+				}, func(_, accepted bool) {
+					if !accepted {
+						s.f.t.Error("the report was not used for the machine")
+					}
+					if job == nil || job.DeploymentID != id {
+						s.f.t.Fatalf("started %+v, want deployment %d", job, id)
+					}
+					if !s.f.query(`SELECT turn_holder = 'server-2' AND generation = $2 FROM apps WHERE id = $1`, s.app.ID, turn.Generation) {
+						s.f.t.Error("the deployment lost its turn")
+					}
+					if err := s.other.Renew(s.f.t.Context(), *job); err != nil {
+						s.f.t.Errorf("renewing the turn of the deployment: %v", err)
+					}
+					if got := s.f.status(id); got != store.StatusRunning {
+						s.f.t.Errorf("the deployment is %s, want running", got)
+					}
+					if got := s.f.container(s.app); got != s.before || marked(s) {
+						s.f.t.Errorf("recorded %+v, to check %t; want %+v and no mark", got, marked(s), s.before)
+					}
 				}
-				return err
-			}
 		},
-		"a takedown*": func(s racing) func() error {
+		// 보고가 먼저면 아직 서비스 중인 앱의 상태다. 접수된 뒤에는 서비스 중인 앱이 아니라 적지도 표시하지도 않는다(요구 2).
+		"a takedown*": func(s racing) (func() error, func(bool, bool)) {
+			version := s.f.removal(s.app).Version
 			return func() error {
-				return s.other.TakeDown(s.f.t.Context(), s.app.ID, "abuse", s.admin.ID, s.f.removal(s.app).Version)
-			}
+					return s.other.TakeDown(s.f.t.Context(), s.app.ID, "abuse", s.admin.ID, version)
+				}, func(reportFirst, accepted bool) {
+					if !accepted {
+						s.f.t.Error("the report was not used for the machine")
+					}
+					if got := s.f.removal(s.app); !got.Down || got.Offline || got.Version != version+1 || got.RestoreID != s.dep {
+						s.f.t.Errorf("removal = %+v, want an accepted takedown of deployment %d", got, s.dep)
+					}
+					if reportFirst {
+						wantState(s, "stopped")
+					} else {
+						wantState(s, "running")
+					}
+					if marked(s) != reportFirst {
+						s.f.t.Errorf("marked to check = %t, want %t", marked(s), reportFirst)
+					}
+					s.f.wantCheck(s.app, queue.PurposeOffline)
+				}
 		},
-		"a rollback*": func(s racing) func() error {
-			return func() error {
-				_, err := s.other.RequestRollback(s.f.t.Context(), s.app.ID, s.previous)
-				return err
-			}
+		// 대기 중인 롤백은 앱을 아직 바꾸지 않아, 어느 순서든 보고는 서비스 중인 버전의 지금 상태다.
+		"a rollback*": func(s racing) (func() error, func(bool, bool)) {
+			var id int64
+			return func() (err error) {
+					id, err = s.other.RequestRollback(s.f.t.Context(), s.app.ID, s.previous)
+					return err
+				}, func(_, accepted bool) {
+					if !accepted {
+						s.f.t.Error("the report was not used for the machine")
+					}
+					if got := s.f.deployment(s.app, id); got.Kind != store.KindRollback || got.Status != store.StatusQueued {
+						s.f.t.Errorf("the rollback is %s %s, want queued", got.Kind, got.Status)
+					}
+					if got := s.f.serving(s.app); got != s.dep {
+						s.f.t.Errorf("deployment %d is serving, want %d", got, s.dep)
+					}
+					wantState(s, "stopped")
+					if !marked(s) {
+						s.f.t.Error("the stopped app is not marked to check")
+					}
+					s.f.runRollback(id, deploy.Succeeded)
+					if got := s.f.serving(s.app); got != id {
+						s.f.t.Errorf("deployment %d is serving after the rollback, want %d", got, id)
+					}
+				}
 		},
 	} {
 		for _, reportFirst := range []bool{true, false} {
@@ -834,8 +923,16 @@ func TestReportsDoNotDeadlock(t *testing.T) {
 				s := racing{f: f, r: f.reporter(), app: app, dep: dep, admin: admin, previous: previous, other: queue.New(f.st, "server-2")}
 				s.other.RestartEnabled = true
 				s.r.report(0, running(app, dep))
+				s.before = f.container(app)
 				s.f.clock.Advance(time.Second)
-				first, second := report(s), prepare(s)
+				s.r.poll()
+				stopped := s.r.next(seen(app, dep, "stopped"))
+				var accepted bool
+				first := func() (err error) {
+					accepted, err = f.q.Report(t.Context(), f.machine(), stopped)
+					return err
+				}
+				second, check := prepare(s)
 				if !reportFirst {
 					first, second = second, first
 				}
@@ -869,15 +966,80 @@ func TestReportsDoNotDeadlock(t *testing.T) {
 					select {
 					case err := <-done:
 						if err != nil {
-							t.Errorf("one of the two failed: %v", err)
+							t.Fatalf("one of the two failed: %v", err)
 						}
 					case <-ctx.Done():
 						t.Fatal("the two did not finish")
 					}
 				}
+				check(reportFirst, accepted)
 			})
 		}
 	}
+}
+
+// 요구 6: 쉬는 서버는 뒷정리할 것이 있을 때만 뒷정리를 부른다. 만료된 차례나 끊긴 빌드 하나만 있어도 알아보고, 정리하면 할 것이 없다.
+func TestHousekeepingDue(t *testing.T) {
+	due := func(f *fixture, what string, want bool) {
+		f.t.Helper()
+		if got, err := f.q.HousekeepingDue(f.t.Context()); err != nil || got != want {
+			f.t.Errorf("%s: due = %t, %v; want %t", what, got, err, want)
+		}
+	}
+	t.Run("nothing to do", func(t *testing.T) {
+		f := newTimedFixture(t)
+		due(f, "no apps", false)
+		f.serve(f.app("blog"))
+		due(f, "a serving app", false)
+	})
+	t.Run("an expired turn", func(t *testing.T) {
+		f := newTimedFixture(t)
+		f.serve(f.app("blog"))
+		f.connectAgent()
+		if turn := f.turn(); turn == nil {
+			t.Fatal("no turn to lose")
+		}
+		due(f, "a held turn", false)
+		f.expire()
+		due(f, "an expired turn", true)
+		if took, err := f.q.TakeOverExpired(t.Context()); err != nil || !took {
+			t.Fatalf("TakeOverExpired = %t, %v", took, err)
+		}
+		due(f, "after taking it over", false)
+	})
+	t.Run("an interrupted build", func(t *testing.T) {
+		f := newTimedFixture(t)
+		admin, owner := f.people()
+		f.q.SetExternalBuilds(true)
+		app := f.userApp("blog", owner)
+		job := f.claim()
+		if err := f.q.ReserveBuild(t.Context(), *job, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		due(f, "a running build", false)
+		f.takeDown(app, admin) // 배포는 취소되지만 외부 빌드는 끝난 것을 모른다
+		if err := f.q.Release(t.Context(), *job); err != nil && !errors.Is(err, queue.ErrLost) {
+			t.Fatal(err)
+		}
+		f.clock.Advance(time.Minute)
+		if took, err := f.q.TakeOverExpired(t.Context()); err != nil || took {
+			t.Fatalf("TakeOverExpired = %t, %v; want only the build left", took, err)
+		}
+		open := func() bool {
+			return f.query(`SELECT build_started_at IS NOT NULL AND build_finished_at IS NULL FROM deployments WHERE id = $1`, job.DeploymentID)
+		}
+		if !open() {
+			t.Fatal("the interrupted build is not open")
+		}
+		due(f, "an interrupted build", true)
+		if err := f.q.UpdateWaitingReasons(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if open() {
+			t.Error("the interrupted build is still open after the cleanup")
+		}
+		due(f, "after the cleanup", false)
+	})
 }
 
 // serveUser는 사용자 앱에 새 버전을 배포해 서비스 중으로 만든다.
