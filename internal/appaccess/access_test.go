@@ -706,7 +706,7 @@ func TestRunStartsChecksPromptly(t *testing.T) {
 	}
 	t.Run("signal", func(t *testing.T) {
 		run(t, true, time.Minute)
-		done(t, request(t), 500*time.Millisecond)
+		done(t, request(t), 5*time.Second)
 	})
 	for name, set := range map[string]string{
 		"retry": `UPDATE apps SET access_check_requested_at = now(), access_check_after = clock_timestamp() + interval '1 second' RETURNING access_check_after`,
@@ -718,11 +718,11 @@ func TestRunStartsChecksPromptly(t *testing.T) {
 				t.Fatal(err)
 			}
 			run(t, true, time.Minute)
-			done(t, due, 500*time.Millisecond)
+			done(t, due, 5*time.Second)
 		})
 	}
 	t.Run("without signals", func(t *testing.T) {
 		run(t, false, time.Second)
-		done(t, request(t), 1500*time.Millisecond)
+		done(t, request(t), 6*time.Second)
 	})
 }

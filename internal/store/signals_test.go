@@ -82,7 +82,7 @@ func TestAcceptedWorkWakesOtherServers(t *testing.T) {
 		if err := tc.accept(); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		awaitSignal(t, woken, 500*time.Millisecond, tc.name)
+		awaitSignal(t, woken, 5*time.Second, tc.name)
 		unsubscribe()
 	}
 }
@@ -147,7 +147,7 @@ func TestListenRecovers(t *testing.T) {
 			woken, unsubscribe := st.Subscribe(store.SignalWork)
 			defer unsubscribe()
 
-			lost, within := time.Now(), time.Second
+			lost, within := time.Now(), 5*time.Second
 			if stalled {
 				db.Stall()
 				within += check + limit

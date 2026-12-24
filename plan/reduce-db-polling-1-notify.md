@@ -11,17 +11,20 @@
 - 이어받을 배포와 새 차례를 한 트랜잭션에서 찾는다 — 빈손이면 잠근 것이 없고, 쉬는 서버의 트랜잭션이 1분에 4번 준다 — 틀렸을 때 비용: 없음(고른 배포를 이어갈 수 없으면 새로 시작한다).
 - 쉬는 서버의 트랜잭션은 spec에 적은 `pg_stat_database`가 아니라 서버의 연결만 지나는 시험용 프록시에서 센다 — 통계에는 PostgreSQL의 자동 정리도 섞여, 다른 시험과 함께 돌리면 서버가 약 30번 하는 동안 86번으로 나왔다 — 틀렸을 때 비용: 없음(상한 40은 그대로다).
 - 차례를 놓는 것과 그 알림을 한 묶음의 두 문장으로 보낸다 — 한 문장이면 앱의 잠금을 기다리는 동안 접수된 배포를 보지 못해, 다른 서버가 최대 15초 늦게 시작한다(리뷰에서 찾음) — 틀렸을 때 비용: 없음(왕복과 커밋 수는 그대로다).
+- 시험의 실패 기준은 0.5초가 아니라 5초다(사용자 승인) — 공개된 다른 서비스의 시험도 3~30초로 넉넉히 두고 속도는 따로 잰다. 알림이 없으면 1분 뒤에야 일을 찾게 해 두어 빠진 알림은 그대로 잡는다 — 틀렸을 때 비용: 0.5초보다 조금 느려지는 변화는 시험이 잡지 못한다.
 - 서버당 DB 연결은 6개를 유지한다(사용자가 8개를 검토한 뒤 정함) — VM을 교체하는 동안 서버가 세 대가 되어 8개면 24개로 상한 22를 넘는다 — 틀렸을 때 비용: 연결을 기다리는 일이 보이면 `pool_max_conns`로 늘린다.
 
 ### 확인한 결과
 - 기준 1·14: `TestIdleServerRarelyUsesDatabase`가 1분에 31번(바꾸기 전 약 714번), 요청이 몰릴 때 연결 6개. 혼자 돌린 때의 `pg_stat_database`로는 33번. 배포 16개는 `TestTwoServersFinishAllDeploymentsWithSmallPool`이 풀 5개로 통과.
 - 기준 2~12, 15, 16: `make test`(패키지별로 나눠 실행, `-race`) 실패 0. 새 시험은 `internal/{store,queue,remote,appaccess}`와 `cmd/liftoff-server`의 `signals_test.go`·`notify_test.go`·`notify_db_test.go`·`access_test.go`에 있다.
+- 0.5초 한도의 실측: 일이 풀리거나 접수되거나 예정 시각이 된 뒤 시작할 때까지 115번을 재어 중앙값 0.025초, 95% 0.104초, 최대 0.151초(로컬, `-race`, 시험 4개 동시 실행).
 - 기준 13(`dfaf9a2` 서버와 새 서버를 함께 띄워 손으로 확인): 웹훅과 에이전트의 요청을 받는 서버를 바꿔 가며 배포 8번이 모두 성공했다. 새 서버가 전환 중인 배포와 대기 배포를 남기고 정상 종료, 강제 종료했을 때 이전 버전만으로 둘 다 성공했다. 결과를 이전 버전이 받으면 알림이 없어 배포가 1~3초 길어진다. 출시하는 동안만이다.
 - 기준 17: 배포 5번의 중앙값이 바꾸기 전 2.99초, 뒤 2.89초.
 - 기준 18: `internal/agent`, `cmd/liftoff-agent`, `internal/protocol`, `internal/store/migrations`의 차이가 없다.
 - `make e2e`(spec의 RUN): 시험 27개 통과. `make lint`: `0 issues.`
 - `make e2e-faults`: `SEED=11` 고장 9번 1m34s, `SEED=22` 고장 9번 1m35s, `SEED=33` 고장 9번 1m49s. 모두 통과했다.
 - 일부러 망가뜨린 3건: 예정 시각을 보지 않으면 `TestScheduledWorkStartsOnTime`과 `TestSleepingServerChecksOnSchedule`이, 종료 신호와 함께 LISTEN을 닫으면 `TestStoppingServerStillHearsResults`가, 다시 연결된 뒤 깨우지 않으면 `TestWorkDuringLostListenerIsFound`가 잡았다.
+- 한도를 5초로 늘린 뒤 다시 망가뜨린 3건: 예정 시각 무시와 명령 결과 알림 제거는 그대로 잡았다. 돌아온 에이전트의 알림을 빼는 것은 놓쳤다. 서버가 쉬기 전에 막힘을 풀어 마지막 찾기가 일을 잡았기 때문이고, `TestWaitingDeploymentStartsWhenUnblocked`가 쉬기를 기다린 뒤 풀게 고쳐 잡았다.
 - 리뷰 뒤: `ReleaseTurn`의 알림을 없애면 `TestWaitingDeploymentStartsWhenUnblocked`의 "same app on a stopping server"가 잡았다.
 - 앱 2천 개·배포 20만 건에서 다음 예정 시각 조회는 7~12ms로, 차례 찾기(12~17ms)보다 짧다. 색인을 더하지 않았다.
 - 운영 확인(배포, 트랜잭션 수, 연결 수, LISTEN 연결 30분)은 출시 뒤에 한다.

@@ -161,14 +161,10 @@ func TestStoppingServerStillHearsResults(t *testing.T) {
 	id := created[0].ID
 	_, stop, exited := runServer(t, map[string]string{"LIFTOFF_DATABASE_URL": dsn})
 
-	// answer는 결과를 적고, 서버가 읽어 done이 될 때까지의 시간을 본다.
+	// answer는 서버가 아직 알림을 받는지 보고, 결과를 적은 뒤 서버가 읽어 done이 되기를 기다린다.
+	// 서버의 예비 조회(1초)로도 읽으므로 알림으로 읽는 것은 큐의 시험이 본다.
 	answer := func(cmd queue.Command, what, done string) {
 		t.Helper()
-		// 기다리는 쪽을 한 번 깨워 1초 예비 조회를 처음부터 다시 세게 한다. 그 조회로는 0.5초 안에 읽을 수 없다.
-		if _, err := st.Pool().Exec(ctx, `SELECT pg_notify('liftoff', $1)`, "command:"+cmd.ID); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(200 * time.Millisecond)
 		var listening int
 		if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'liftoff-listen'`).Scan(&listening); err != nil || listening != 1 {
 			t.Fatalf("%s: %d listening connections, %v, want 1", what, listening, err)
@@ -179,8 +175,8 @@ func TestStoppingServerStillHearsResults(t *testing.T) {
 			if err := st.Pool().QueryRow(ctx, done, id).Scan(&ok); err != nil {
 				t.Fatal(err)
 			}
-			if !ok && time.Since(answered) > 500*time.Millisecond {
-				t.Fatalf("%s: the result was not used within 0.5s", what)
+			if !ok && time.Since(answered) > 5*time.Second {
+				t.Fatalf("%s: the result was not used within 5s", what)
 			}
 		}
 	}

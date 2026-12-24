@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	// promptly는 알림이나 예정 시각으로 시작하는 일의 한도다(reduce-db-polling-1-notify 완료 기준).
-	promptly = 500 * time.Millisecond
+	// promptly는 알림이나 예정 시각으로 시작했다고 보는 한도다. 목표(reduce-db-polling-1-notify 완료 기준의 0.5초)를 재는 값이 아니라,
+	// 느린 컴퓨터에서도 asleep의 예비 조회로 시작한 것과 구별되는 넉넉한 값이다.
+	promptly = 5 * time.Second
 	// asleep은 시험보다 긴 예비 조회다. 이 간격의 조회로는 promptly 안에 시작할 수 없다.
 	asleep = time.Minute
 )
@@ -63,10 +64,17 @@ func startSleepyRunner(t *testing.T, configure func(*Runner)) (f *runnerFixture,
 // rests는 가장 최근에 띄운 서버가 할 일을 마치고 atLeast 넘게 쉬기 시작할 때까지 기다린다.
 func (f *runnerFixture) rests(log *searchLog, atLeast time.Duration) {
 	f.t.Helper()
+	f.waits(log, atLeast, 0)
+}
+
+// waits는 서버가 더 찾지 않고 atLeast 넘게 쉬기 시작할 때까지 기다린다. 도는 차례는 open개까지 남아 있어도 된다.
+// 쉬기 전에 막힘을 풀면 신호가 없어도 마지막 찾기가 일을 잡을 수 있다.
+func (f *runnerFixture) waits(log *searchLog, atLeast time.Duration, open int) {
+	f.t.Helper()
 	before, since := -1, time.Now()
 	f.eventually("the server rests", func() bool {
 		n, wait := log.last()
-		if n != before || wait < atLeast || f.turnsOpen() > 0 {
+		if n != before || wait < atLeast || f.turnsOpen() > open {
 			before, since = n, time.Now()
 		}
 		return time.Since(since) > 3*searchRest
@@ -99,13 +107,10 @@ func (f *runnerFixture) turnsStarted(appID int64) int {
 func (f *runnerFixture) within(what string, since time.Time, cond func() bool) {
 	f.t.Helper()
 	for !cond() {
-		if time.Since(since) > 10*time.Second {
-			f.t.Fatalf("%s: did not happen", what)
+		if time.Since(since) > promptly {
+			f.t.Fatalf("%s: did not happen within %s", what, promptly)
 		}
 		time.Sleep(5 * time.Millisecond)
-	}
-	if took := time.Since(since); took > promptly {
-		f.t.Errorf("%s: took %s, want at most %s", what, took, promptly)
 	}
 }
 
@@ -205,11 +210,11 @@ func TestWaitingDeploymentStartsWhenUnblocked(t *testing.T) {
 	}
 	t.Run("server slot", func(t *testing.T) {
 		t.Parallel()
-		f, _ := startSleepyRunner(t, func(r *Runner) { r.MaxDeployments = 1 })
+		f, log := startSleepyRunner(t, func(r *Runner) { r.MaxDeployments = 1 })
 		_, first := held(f, "a")
 		next := f.app("b")
 		f.push(next)
-		time.Sleep(promptly)
+		f.waits(log, asleep/4, 1)
 		if f.turnsStarted(next.ID) > 0 {
 			t.Fatal("started without a slot")
 		}
@@ -219,9 +224,10 @@ func TestWaitingDeploymentStartsWhenUnblocked(t *testing.T) {
 	})
 	t.Run("same app", func(t *testing.T) {
 		t.Parallel()
-		f, _ := startSleepyRunner(t, func(*Runner) {})
+		f, log := startSleepyRunner(t, func(*Runner) {})
 		app, _ := held(f, "a")
 		second := f.push(app)
+		f.waits(log, asleep/4, 1)
 		release(f, "a")
 		f.eventually("the first turn ends", func() bool { return f.turnsEnded(app) == 1 })
 		f.within("the next deployment", time.Now(), func() bool { return f.status(second) != "queued" })
@@ -280,7 +286,7 @@ func TestWaitingDeploymentStartsWhenUnblocked(t *testing.T) {
 	}
 	t.Run("user build slot", func(t *testing.T) {
 		t.Parallel()
-		f, _ := startSleepyRunner(t, func(*Runner) {})
+		f, log := startSleepyRunner(t, func(*Runner) {})
 		f.agent.set(func(a *fakeAgent) { a.hold["blog"] = make(chan struct{}) })
 		_, owner, first := f.ownerApp()
 		f.eventually("the first build runs", func() bool { return f.agent.building(first) })
@@ -296,6 +302,7 @@ func TestWaitingDeploymentStartsWhenUnblocked(t *testing.T) {
 			return code, at != nil
 		}
 		f.eventually("waiting for a build slot", func() bool { code, _ := reason(); return code == "wait_build_slot" })
+		f.waits(log, asleep/4, 1)
 		release(f, "blog")
 		f.eventually("the first build ends", func() bool {
 			var ended bool
@@ -306,14 +313,15 @@ func TestWaitingDeploymentStartsWhenUnblocked(t *testing.T) {
 	})
 	t.Run("agent returns", func(t *testing.T) {
 		t.Parallel()
-		f, _ := startSleepyRunner(t, func(r *Runner) { fixtureQueue(r).CommandSilence = 2 * time.Second })
+		f, log := startSleepyRunner(t, func(*Runner) {})
 		app := f.app("a")
 		if err := f.agent.starveNow(t.Context(), starveUnknown); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(2500 * time.Millisecond) // 끊김 판정이 지난다. 아래에서 시작하지 않은 것으로 확인한다
+		f.exec(`UPDATE machines SET agent_seen_at = now() - make_interval(secs => $1)`, 2*asleep.Seconds())
 		id := f.push(app)
 		f.eventually("waiting for the agent", func() bool { return f.deployment(id).WaitingReason != nil })
+		f.rests(log, asleep/4)
 		if f.turnsStarted(app.ID) > 0 {
 			t.Fatal("started without an agent")
 		}
@@ -342,7 +350,8 @@ func TestSleepingServerTakesOver(t *testing.T) {
 	})
 	t.Run("crashed", func(t *testing.T) {
 		t.Parallel()
-		const lease = 2 * time.Second
+		// 예비 조회가 임대보다 길 수 없어, 예정 시각을 보지 않으면 임대만큼 늦는다. 그것이 드러나게 promptly보다 길게 잡는다.
+		const lease = promptly + 3*time.Second
 		f, log := startSleepyRunner(t, func(r *Runner) { fixtureQueue(r).Lease = lease })
 		app := f.app("blog")
 		f.rests(log, 0)

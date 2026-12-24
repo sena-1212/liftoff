@@ -262,8 +262,8 @@ func TestResultFromAnotherServerIsReadPromptly(t *testing.T) {
 				if got.cmd.Outcome != outcome || (outcome == queue.OutcomeUnknown) != errors.Is(got.err, queue.ErrAgentLost) {
 					t.Fatalf("read %+v", got)
 				}
-			case <-time.After(500 * time.Millisecond):
-				t.Fatal("the result was not read within 0.5s")
+			case <-time.After(5 * time.Second): // 예비 조회(CommandPoll)보다 훨씬 짧다
+				t.Fatal("the result was not read before the next periodic read")
 			}
 		})
 	}
