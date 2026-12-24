@@ -19,7 +19,10 @@ import (
 )
 
 const (
-	pollInterval          = 500 * time.Millisecond
+	// 줄 명령이 없다는 답을 바로 받아도 폴링 사이에 두는 간격.
+	pollInterval = 500 * time.Millisecond
+	// 붙잡는 시간을 제한 시간(defaultPollTimeout)과 합쳐도 서버의 유실 판정(20초) 전에 다시 보고할 수 있어야 한다.
+	defaultPollWait       = 5 * time.Second
 	DefaultMaxCommands    = 8
 	DefaultMaxBuilds      = 2
 	DefaultCommandSilence = 20 * time.Second
@@ -145,8 +148,11 @@ type Agent struct {
 	Tracker CommandTracker
 	// 서버의 명령 침묵 한도. 결과를 보낸 뒤에도 이만큼 ID를 기억한다.
 	CommandSilence time.Duration
+	// 명령이 없을 때 서버가 폴링을 붙잡아도 되는 시간. 서버는 침묵 한도에 맞춰 더 짧게 잡을 수 있다.
+	PollWait time.Duration
 
 	commands, builds chan struct{}
+	slots            slotWatch
 	// 받아서 아직 끝내지 않은 명령. 삭제하는 앱의 retire가 그 앱의 다른 명령을 멈출 때 쓴다.
 	work appWork
 	// 빌드 로그 전송의 수명(Run의 ctx)과 고루틴. 명령이 취소돼도 남은 로그는 보낸다.
@@ -169,6 +175,9 @@ func (a *Agent) initCommands() {
 	if a.CommandSilence == 0 {
 		a.CommandSilence = DefaultCommandSilence
 	}
+	if a.PollWait == 0 {
+		a.PollWait = defaultPollWait
+	}
 }
 
 // Run은 ctx가 끝날 때까지 명령을 가져와 실행한다.
@@ -178,12 +187,17 @@ func (a *Agent) Run(ctx context.Context) {
 	defer a.logs.Wait()
 	var wg sync.WaitGroup
 	for ctx.Err() == nil {
-		resp, err := a.Server.Poll(ctx, a.pollRequest(cap(a.commands), cap(a.builds)))
+		sent := time.Now()
+		req := a.pollRequest(cap(a.commands), cap(a.builds))
+		pollCtx, stop := a.untilSlotFreed(ctx, *req.Capacity)
+		resp, err := a.Server.Poll(pollCtx, req)
 		if err != nil {
-			if ctx.Err() == nil {
+			// 자리가 나서 끊은 것이면 새 자리로 바로 다시 묻는다.
+			if pollCtx.Err() == nil {
 				a.Log.Warn("poll failed", "error", err)
+				sleep(ctx, 2*pollInterval)
 			}
-			sleep(ctx, 2*pollInterval)
+			stop()
 			continue
 		}
 		for _, id := range resp.Cancel {
@@ -198,10 +212,39 @@ func (a *Agent) Run(ctx context.Context) {
 			}
 		}
 		if len(resp.Commands) == 0 {
-			sleep(ctx, pollInterval)
+			sleep(pollCtx, pollInterval-time.Since(sent))
 		}
+		stop()
 	}
 	wg.Wait()
+}
+
+// slotWatch는 마지막 폴링에 알린 자리와 그 폴링을 끊는 함수다.
+type slotWatch struct {
+	mu        sync.Mutex
+	reported  protocol.Capacity
+	interrupt context.CancelFunc
+}
+
+// untilSlotFreed는 알린 자리(reported)가 0이던 종류에 자리가 나면 끝나는 ctx를 돌려준다.
+func (a *Agent) untilSlotFreed(ctx context.Context, reported protocol.Capacity) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	a.slots.mu.Lock()
+	a.slots.reported, a.slots.interrupt = reported, cancel
+	a.slots.mu.Unlock()
+	a.slotFreed() // 자리를 센 뒤 여기까지 오는 사이에 났을 수 있다.
+	return ctx, cancel
+}
+
+// slotFreed는 명령이 자리를 비울 때마다 부른다. 서버가 자리가 없는 줄 알고 기다리는 폴링을 끊는다.
+func (a *Agent) slotFreed() {
+	_, commands, builds := a.Tracker.Active()
+	a.slots.mu.Lock()
+	defer a.slots.mu.Unlock()
+	if a.slots.interrupt != nil &&
+		(a.slots.reported.Commands == 0 && commands < cap(a.commands) || a.slots.reported.Builds == 0 && builds < cap(a.builds)) {
+		a.slots.interrupt()
+	}
 }
 
 func (a *Agent) pollRequest(maxCommands, maxBuilds int) protocol.PollRequest {
@@ -216,6 +259,7 @@ func (a *Agent) pollRequest(maxCommands, maxBuilds int) protocol.PollRequest {
 			Commands: max(0, maxCommands-commands),
 			Builds:   max(0, maxBuilds-builds),
 		},
+		Wait: a.PollWait,
 	}
 }
 
@@ -234,10 +278,12 @@ func (a *Agent) runCommand(lifetime, ctx context.Context, cmd protocol.CommandMe
 	a.work.end(cmd.ID)
 	if skipped {
 		a.Tracker.Forget(cmd.ID)
+		a.slotFreed()
 		log.Info("command not started; nothing was done")
 		return
 	}
 	a.Tracker.Reporting(cmd.ID)
+	a.slotFreed()
 	a.report(lifetime, log, cmd.ID, result, err)
 	a.Tracker.Remember(cmd.ID, a.CommandSilence)
 }

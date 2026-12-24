@@ -14,6 +14,8 @@ type PollRequest struct {
 	Running    []string `json:"running"`     // 지금 실행 중인 명령 ID
 	// 비어 있으면(옛 에이전트) 서버가 한도를 모른다.
 	Capacity *Capacity `json:"capacity,omitempty"`
+	// 줄 명령이나 취소가 없을 때 서버가 답을 미뤄도 되는 시간. 0이면(옛 에이전트) 바로 답한다.
+	Wait time.Duration `json:"wait,omitempty"`
 }
 
 // Capacity는 에이전트의 남은 자리다.

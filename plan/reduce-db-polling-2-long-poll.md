@@ -1,0 +1,32 @@
+상위: `spec/reduce-db-polling-2-long-poll.md`
+
+# reduce-db-polling-2-long-poll
+
+## 결정·메모
+- 연결 풀이 쓰기 전에 살아 있는지 확인하는 기준을 1초(pgx 기본값)에서 6초 넘게 쉰 연결로 바꾼다 — 폴링 간격이 5초가 되면서 폴링마다 확인이 하나씩 붙었고, PostgreSQL은 이것도 트랜잭션으로 세어 1분에 36번으로 기준 1(30번)을 넘었다 — 틀렸을 때 비용: DB가 응답 없이 사라지면 1~6초 쉰 연결은 2초 만에 버리지 못하고 그 요청이 자기 제한 시간까지 기다린다. DB 단절 시험은 그대로 통과한다. 되돌리려면 `internal/store/store.go`의 한 줄을 지운다.
+- 토큰 확인을 폴링 트랜잭션에 합치지 않는다 — 트랜잭션이 더 줄지만 인증하기 전에 요청 본문을 읽게 된다 — 틀렸을 때 비용: 폴링마다 트랜잭션 하나.
+- 기다리는 반복은 큐가 아니라 API 핸들러에 둔다 — 취소 조회가 실패해도 이미 넘긴 명령은 돌려줘야 하고, 종료 신호도 API가 안다 — 틀렸을 때 비용: 없음.
+- 알림 연결이 끊기면 붙잡은 요청만 채널로 깨운다 — 할 일 찾기까지 깨우면 다시 연결된 뒤 깨우는 것을 보는 시험이 약해진다 — 틀렸을 때 비용: 없음.
+- 깨어났는데 넘길 명령이 없으면 자리를 다시 적지 않는다(요구 3) — 틀렸을 때 비용: 배포가 에이전트의 빌드 자리를 예약한 뒤 빌드 명령을 넘기기 전에 끝나면, 그 자리를 기다리던 배포가 다음 폴링까지 최대 5초 늦다. 빌드를 밖에서 하는 운영에는 해당하지 않는다.
+- 자리가 나면 답을 받은 뒤 쉬는 0.5초도 끊는다. 실패 뒤의 1초는 끊지 않는다 — 기준 4를 지키면서, 답하지 못하는 서버에 몰리지 않게 한다 — 틀렸을 때 비용: 없음.
+- 자리가 나서 끊은 요청을 서버는 실패로 기록하지 않는다 — 정상 동작이라 오류 로그가 쌓이면 진짜 오류가 묻힌다 — 틀렸을 때 비용: 없음.
+- 기존 에이전트 시험 두 개(`TestDeniedBuildReleasesSlots…`, `TestAgentDeduplicates…`)는 답을 보내기 전에 앞서 온 폴링을 비우게 했다 — 요구 4로 자리가 날 때 폴링이 하나 더 와서 답과 폴링의 짝이 밀렸다. 기대값은 그대로다. 원래 시험은 새 구현에서 100번 중 100번 깨지고, 고친 시험은 이전 구현과 새 구현에서 모두 100번 통과한다 — 틀렸을 때 비용: 없음.
+
+### 확인한 결과
+- 기준 1: `TestIdleServerRarelyUsesDatabase` 1분에 34번, 쉬는 에이전트를 붙이면 56번(에이전트 몫 22번). 연결 확인 기준을 바꾸기 전에는 36번이라 실패했다. 서버가 두 대면 같은 서버에 6초 넘게 만에 온 폴링에는 확인이 붙어 더 늘 수 있고, 그 값은 재지 않았다.
+- 기준 2·3(5번 반복, `-race`): 명령을 만든 뒤 답까지 같은 서버 최대 0.036초, 다른 서버 0.018초, 도착하는 순간에 만든 명령 0.022초, 취소 0.024초(`TestHeldPollReceivesNewCommand`, `TestCommandCreatedWhilePollArrives`, `TestHeldPollReceivesCancel`).
+- 기준 4: `TestFreedSlotAsksAgain`(가짜 시간으로 바로), 자리를 기다리던 배포의 빌드는 최대 0.098초 뒤 시작(`TestDeploymentWaitingForAgentSlotStartsWhenFreed`).
+- 기준 5: 답을 잃은 명령을 약 2.0초 뒤 다시 넘긴다(`TestHeldPollRedeliversLostCommand`).
+- 기준 6~8: `TestOldPollTakesNothing`, `TestStalledPollAfterHeldPollKeepsAgent`(16.0초 동안 보고가 없어도 끊김으로 보지 않음), `TestDeploymentSurvivesAgentRestartWhilePollIsHeld`(빌드·실행·전환·조회) 통과.
+- 기준 9: 종료 신호 뒤 붙잡던 요청에 0.002초 안에 답했다(`TestStoppingServerAnswersHeldPolls` 10번).
+- 기준 10: 끊긴 것을 아는 동안 약 0.5초, 모르는 동안 약 5.0초에 받는다(`TestAgentReceivesCommandsWithoutSignals`).
+- 기준 11: 100대의 마지막 명령까지 최대 0.217초, 다른 요청 최대 0.032초, DB 연결 6개(`TestServerDeliversToHundredHeldPolls` 10번).
+- 기준 12: `TestPollPace`, `TestPollRateWhileCanceledBuildStops` 통과.
+- 기준 13(버전마다 빌드해 함께 띄움): 에이전트 `6f88801`+새 서버, 새 에이전트+서버 `cee944e`에서 `TestDeployDirectPushAndMerge` 통과. 서버 `cee944e`와 새 서버를 섞고 새 에이전트와 이전 에이전트로 각각 `TestTwoServersShareAgentRequests` 통과. 배포 중에 두 서버를 한 대씩 `cee944e`→새 버전, 새 버전→`cee944e`로 바꾸는 `TestRollingRestartKeepsServing` 통과(새 에이전트).
+- 기준 14: 번갈아 5번씩, 배포 10개의 중앙값이 1단위 2.89초, 새 버전 2.04초.
+- 기준 15: `internal/store/migrations`에 바뀐 것이 없다. `docs/design.md`의 "할 일을 찾는 방법"과 `docs/operations.md`의 "명령 침묵 한도"를 고쳤다.
+- `make e2e`(spec의 RUN): 시험 27개 통과, 건너뜀 0. `make e2e-faults`: `SEED=101` 고장 9번, `SEED=202` 9번, `SEED=303` 11번 모두 통과.
+- `make test` 실패 0, `make lint` `0 issues.`, `bash scripts/check.sh` 통과.
+- 일부러 망가뜨린 3건: 알림으로 깨우지 않으면 `TestHeldPollReceivesNewCommand`·`TestHeldPollReceivesCancel`이, 옛 요청을 가리는 비교를 빼면 `TestOldPollTakesNothing`이, 자리가 났을 때 다시 묻지 않으면 `TestFreedSlotAsksAgain`이 잡았다.
+- 이전 버전과 맞춰 보는 중에 시험용 컨테이너가 시작되지 못한 일이 두 번 있었다(PostgreSQL 포트 연결 60초 초과, testcontainers 정리 컨테이너 확인 실패). 서버를 띄우기 전이었고 다시 돌려 통과했다. PostgreSQL 컨테이너만 40번 띄워서는 재현되지 않아 원인을 확인하지 못했다.
+- 운영 확인(에이전트의 연결이 끊긴 것이 Cloudflare와 로드 밸런서를 지나 바로 전해지는지 포함)은 3단위까지 구현한 뒤 한다.

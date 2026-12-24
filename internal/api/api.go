@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -58,7 +58,9 @@ type Server struct {
 	webTimeout     time.Duration
 	githubTimeout  time.Duration
 	refreshTimeout time.Duration
-	stopping       atomic.Bool
+	// stopping은 종료를 시작하면 닫힌다.
+	stopping chan struct{}
+	stopOnce sync.Once
 	// refreshWaitStarted는 다른 요청의 토큰 갱신을 기다리기 시작할 때 불린다. 시험에서만 넣는다.
 	refreshWaitStarted func()
 }
@@ -80,19 +82,21 @@ func New(st *store.Store, q interface {
 		Limits:            store.DefaultLimits(),
 		githubTimeout:     githubReadTimeout,
 		refreshTimeout:    tokenRefreshTimeout,
+		stopping:          make(chan struct{}),
 	}
 }
 
-// Stopping은 종료를 시작했음을 알린다. 그 뒤 /readyz는 503이고 다른 요청은 평소처럼 처리한다.
-func (s *Server) Stopping() { s.stopping.Store(true) }
+// Stopping은 종료를 시작했음을 알린다. 그 뒤 /readyz는 503이고, 폴링은 붙잡지 않고 바로 답한다. 다른 요청은 평소처럼 처리한다.
+func (s *Server) Stopping() { s.stopOnce.Do(func() { close(s.stopping) }) }
 
 // handleReady는 새 요청을 받을 수 있는지 답한다. DB가 흔들릴 때 모든 서버가 함께 빠지지 않게 DB는 보지 않는다.
 func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
-	if s.stopping.Load() {
+	select {
+	case <-s.stopping:
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "stopping"})
-		return
+	default:
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // Handler는 API의 경로를 묶은 핸들러다.

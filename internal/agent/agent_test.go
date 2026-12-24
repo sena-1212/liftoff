@@ -411,8 +411,7 @@ func TestAgentDeduplicatesWhileReportingAndAfterSuccess(t *testing.T) {
 		next := command(t, "next", protocol.KindBuild, deploy.BuildRequest{CommitSHA: "two"})
 		// 직후의 요청은 실행과 동시에 만들어질 수 있다. 진행 신호를 받은 뒤 후속 폴링을 따로 검사한다.
 		deliver := func(cmds ...protocol.CommandMessage) protocol.PollRequest {
-			server.replies <- protocol.PollResponse{Commands: cmds}
-			return <-server.polls
+			return server.next(protocol.PollResponse{Commands: cmds})
 		}
 		checkPoll := func(ids ...string) {
 			t.Helper()

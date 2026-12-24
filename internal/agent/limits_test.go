@@ -32,6 +32,16 @@ func (s *pollRecorder) Poll(ctx context.Context, req protocol.PollRequest) (prot
 	}
 }
 
+// next는 앞서 온 폴링을 버리고 resp로 답한 뒤, 그다음에 온 폴링을 돌려준다. 자리가 나면 답을 받기 전에도 다시 물어서 폴링이 더 있을 수 있다.
+func (s *pollRecorder) next(resp protocol.PollResponse) protocol.PollRequest {
+	synctest.Wait()
+	for len(s.polls) > 0 {
+		<-s.polls
+	}
+	s.replies <- resp
+	return <-s.polls
+}
+
 func TestDeniedBuildReleasesSlotsWithoutBuildingOrReporting(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -48,14 +58,11 @@ func TestDeniedBuildReleasesSlotsWithoutBuildingOrReporting(t *testing.T) {
 		go a.Run(ctx)
 		<-server.polls
 		for _, id := range []string{"denied", "next"} {
-			server.replies <- protocol.PollResponse{Commands: []protocol.CommandMessage{
+			server.next(protocol.PollResponse{Commands: []protocol.CommandMessage{
 				command(t, id, protocol.KindBuild, deploy.BuildRequest{}),
-			}}
-			<-server.polls // 명령을 처리하는 동안 만들어졌을 수 있는 폴링이다
-			synctest.Wait()
+			}})
 			// 처리가 끝난 뒤에 보낸 다음 폴링이 알리는 자리를 본다.
-			server.replies <- protocol.PollResponse{}
-			if req := <-server.polls; req.Capacity == nil || *req.Capacity != (protocol.Capacity{Commands: 1, Builds: 1}) || len(req.Running) != 0 {
+			if req := server.next(protocol.PollResponse{}); req.Capacity == nil || *req.Capacity != (protocol.Capacity{Commands: 1, Builds: 1}) || len(req.Running) != 0 {
 				t.Fatalf("command %s still holds slots: capacity = %+v, running = %v", id, req.Capacity, req.Running)
 			}
 		}
