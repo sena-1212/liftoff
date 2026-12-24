@@ -246,12 +246,16 @@ server_healthy() { # <VM 줄>
 
 # 재시작한 서버를 로드 밸런서가 다시 정상으로 볼 때까지 2분 기다린다.
 server_wait_lb() { # <VM 줄>
-  local n
+  local n status
   for ((n = 0; n < 24; n++)); do
-    if server_lb_healthy "$1"; then return 0; fi
+    server_lb_healthy "$1" && return 0 || status=$?
     sleep 5
   done
-  echo "::error::${1%% *}이 로드 밸런서에서 정상이 되지 않았다."
+  if [ "$status" -eq 2 ]; then
+    echo "::error::${1%% *}을 재시작한 뒤 로드 밸런서의 상태를 읽지 못했다."
+  else
+    echo "::error::${1%% *}이 로드 밸런서에서 정상이 되지 않았다."
+  fi
   return 1
 }
 
