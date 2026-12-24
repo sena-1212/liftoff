@@ -19,3 +19,4 @@
 - 배포 하나의 커밋 8개 각각에서 응답만 잃게 해도 배포가 성공했다(`TestTwoServersContinueAfterLostCommitReply`).
 - 일부러 망가뜨린 3건: 이전 `release.sh`는 `test/release` 시험 3개가, `LIFTOFF_SHUTDOWN_DRAIN=0`은 `TestRollingRestartKeepsServing`이, 대기와 유예를 더해 기다리는 것은 `TestCloseWaitsForDrainAndWorkTogether`가 잡았다.
 - 출시 스크립트는 가짜 `gcloud`로만 확인했다. 실제 로드 밸런서가 서버를 빼는 시간은 2단위에서 본다.
+- 운영(2026-12-24, 서버 `dfaf9a2`): 출시 중 API는 약 4초 끊겼고(전에는 약 10초) 앱은 0.5초마다 부른 123번이 모두 200이었다. `/readyz`는 200, 서버의 DB 연결은 4개, 경고·오류 로그는 없다.
