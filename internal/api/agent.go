@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
@@ -15,7 +16,11 @@ import (
 // AgentCommands는 에이전트가 쓰는 명령 API다.
 type AgentCommands interface {
 	CanceledBuilds(context.Context, int64, string, []string) ([]string, error)
-	Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *protocol.Capacity) ([]queue.Command, error)
+	OpenPoll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *protocol.Capacity) ([]queue.Command, *queue.HeldPoll, error)
+	TakeHeld(ctx context.Context, p *queue.HeldPoll) (commands []queue.Command, current bool, err error)
+	MaxHold() time.Duration
+	Subscribe(store.Signal) (<-chan struct{}, func())
+	ListenLost() <-chan struct{}
 	Grant(ctx context.Context, machineID int64, commandID, instanceID, handle string, info json.RawMessage) (bool, error)
 	FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error)
 }
@@ -50,6 +55,7 @@ func decodeAgentRequest(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(store.PollContext(r.Context()))
 	machine, ok := s.machineID(w, r)
 	if !ok {
 		return
@@ -62,22 +68,65 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "instance_id is required")
 		return
 	}
-	commands, err := s.commands.Poll(r.Context(), machine, req.InstanceID, req.Running, req.Capacity)
+	commands, canceled, err := s.poll(r.Context(), machine, req)
+	if errors.Is(r.Context().Err(), context.Canceled) {
+		return // 에이전트가 요청을 끊어 답을 받을 쪽이 없다. 넘긴 명령은 다시 넘어간다.
+	}
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	resp := protocol.PollResponse{Commands: make([]protocol.CommandMessage, 0, len(commands))}
-	if len(req.Running) > 0 {
-		// 받은 명령은 이미 delivered라 실패해도 돌려준다. 취소는 다음 폴링에서 다시 알린다.
-		if resp.Cancel, err = s.commands.CanceledBuilds(r.Context(), machine, req.InstanceID, req.Running); err != nil {
-			s.log.WarnContext(r.Context(), "canceled builds lookup failed", "machine", machine, "error", err)
-		}
-	}
+	resp := protocol.PollResponse{Cancel: canceled, Commands: make([]protocol.CommandMessage, 0, len(commands))}
 	for _, c := range commands {
 		resp.Commands = append(resp.Commands, protocol.CommandMessage{ID: c.ID, Kind: string(c.Kind), Payload: c.Payload})
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// poll은 새로 넘길 명령과 취소된 빌드의 ID를 돌려준다. 둘 다 없으면 생길 때까지 req.Wait와 MaxHold 가운데 짧은 쪽만큼 기다린다.
+// 종료를 시작했거나, 알림을 받지 못하거나, 같은 머신의 더 새로운 폴링이 오면 기다리지 않는다.
+func (s *Server) poll(ctx context.Context, machine int64, req protocol.PollRequest) (commands []queue.Command, canceled []string, err error) {
+	hold := time.After(max(0, min(req.Wait, s.commands.MaxHold())))
+	lost := s.commands.ListenLost()
+	// 읽는 사이에 온 알림도 남도록 먼저 구독한다.
+	woken, unsubscribe := s.commands.Subscribe(store.SignalMachine(machine))
+	defer unsubscribe()
+	commands, held, err := s.commands.OpenPoll(ctx, machine, req.InstanceID, req.Running, req.Capacity)
+	for {
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(req.Running) > 0 {
+			if canceled, err = s.commands.CanceledBuilds(ctx, machine, req.InstanceID, req.Running); err != nil {
+				// 받은 명령은 이미 delivered라 실패해도 돌려준다. 취소가 늦지 않게 붙잡지 않고, 다음 폴링에서 다시 본다.
+				s.log.WarnContext(ctx, "canceled builds lookup failed", "machine", machine, "error", err)
+				return commands, nil, nil
+			}
+		}
+		if len(commands)+len(canceled) > 0 {
+			return commands, canceled, nil
+		}
+		var redeliver <-chan time.Time
+		if held.RedeliverIn > 0 {
+			redeliver = time.After(held.RedeliverIn)
+		}
+		select {
+		case <-hold:
+			return nil, nil, nil
+		case <-s.stopping:
+			return nil, nil, nil
+		case <-lost:
+			return nil, nil, nil
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-woken:
+		case <-redeliver:
+		}
+		var current bool
+		if commands, current, err = s.commands.TakeHeld(ctx, held); err == nil && !current {
+			return nil, nil, nil
+		}
+	}
 }
 
 func (s *Server) handleAgentGrant(w http.ResponseWriter, r *http.Request) {

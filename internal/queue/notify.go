@@ -37,6 +37,9 @@ func notifyRemoval(ctx context.Context, tx pgx.Tx, appID int64) error {
 // Subscribe는 신호를 받는 채널과 그만 받는 함수를 돌려준다(store.Store.Subscribe).
 func (q *Queue) Subscribe(sig store.Signal) (<-chan struct{}, func()) { return q.st.Subscribe(sig) }
 
+// ListenLost는 신호를 받는 연결이 끊기면 닫히는 채널이다(store.Store.ListenLost).
+func (q *Queue) ListenLost() <-chan struct{} { return q.st.ListenLost() }
+
 const (
 	// dueMargin은 찾기를 시작한 DB 시각을 어림하는 오차다.
 	dueMargin = 100 * time.Millisecond

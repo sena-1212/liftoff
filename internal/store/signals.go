@@ -59,6 +59,32 @@ type subscription struct{ ch chan struct{} }
 type signals struct {
 	mu   sync.Mutex
 	subs map[Signal]map[*subscription]struct{}
+	lost chan struct{} // 신호를 받는 동안 열려 있다. 받지 않으면 nil이다
+}
+
+// closed는 늘 닫혀 있는 채널이다.
+var closed = func() chan struct{} { c := make(chan struct{}); close(c); return c }()
+
+func (s *signals) untilLost() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lost == nil {
+		return closed
+	}
+	return s.lost
+}
+
+func (s *signals) connected() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lost = make(chan struct{})
+}
+
+func (s *signals) disconnected() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.lost)
+	s.lost = nil
 }
 
 func (s *signals) subscribe(sig Signal) (<-chan struct{}, func()) {
@@ -118,6 +144,9 @@ func (s *signals) wakeAll() {
 // Listen이 연결돼 있지 않으면 오지 않으므로, 부른 쪽은 늘 시간을 정해 DB를 다시 읽는다.
 func (s *Store) Subscribe(sig Signal) (<-chan struct{}, func()) { return s.signals.subscribe(sig) }
 
+// ListenLost는 Listen의 연결이 끊기면 닫히는 채널을 돌려준다. 연결돼 있지 않으면 이미 닫혀 있다.
+func (s *Store) ListenLost() <-chan struct{} { return s.signals.untilLost() }
+
 // Listen은 ctx가 끝날 때까지 풀과 따로 연 연결 하나로 신호를 받는다. 끊기면 다시 연결하고 기다리던 쪽을 모두 깨운다.
 func (s *Store) Listen(ctx context.Context, log *slog.Logger) {
 	delay := listenRetryMin
@@ -153,7 +182,9 @@ func (s *Store) listenOnce(ctx context.Context, onConnect func()) (connected boo
 	if err != nil {
 		return false, err
 	}
+	s.signals.connected()
 	defer func() {
+		s.signals.disconnected()
 		// 응답 없는 연결을 닫느라 다시 연결하는 것이 늦어지지 않게 한다.
 		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()

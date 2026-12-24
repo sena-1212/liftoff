@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/agent"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
@@ -14,10 +16,10 @@ import (
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
-// reduce-db-polling-1-notify 기준 1·14: 요청이 몰려도 서버의 DB 연결은 6개를 넘지 않고, 앱과 에이전트가 없으면 1분에 트랜잭션을 40번
-// 넘게 하지 않는다. DB의 통계에는 PostgreSQL이 스스로 하는 정리도 들어 있어, 서버의 연결만 지나는 프록시에서 센다.
+// reduce-db-polling-1-notify 기준 1·14와 reduce-db-polling-2-long-poll 기준 1: 요청이 몰려도 서버의 DB 연결은 6개를 넘지 않고, 앱과 에이전트가 없으면 1분에 트랜잭션을 40번
+// 넘게 하지 않는다. 쉬는 에이전트 한 대는 1분에 30번까지만 더한다. DB의 통계에는 PostgreSQL이 스스로 하는 정리도 들어 있어, 서버의 연결만 지나는 프록시에서 센다.
 func TestIdleServerRarelyUsesDatabase(t *testing.T) {
-	_, dsn := storetest.New(t)
+	st, dsn := storetest.New(t)
 	dsn, db := storetest.NewProxy(t, dsn)
 	addr, stop, exited := runServer(t, map[string]string{"LIFTOFF_DATABASE_URL": dsn})
 
@@ -59,12 +61,33 @@ func TestIdleServerRarelyUsesDatabase(t *testing.T) {
 	}
 
 	time.Sleep(2 * time.Second) // 요청과 시작할 때 한 일이 끝난다
-	before := db.Transactions()
-	time.Sleep(time.Minute)
-	got := db.Transactions() - before
-	t.Logf("%d transactions in a minute", got)
-	if got == 0 || got > 40 {
-		t.Errorf("%d transactions in a minute, want between 1 and 40", got)
+	perMinute := func() int64 {
+		before := db.Transactions()
+		time.Sleep(time.Minute)
+		return db.Transactions() - before
+	}
+	idle := perMinute()
+	t.Logf("%d transactions in a minute", idle)
+	if idle == 0 || idle > 40 {
+		t.Errorf("%d transactions in a minute, want between 1 and 40", idle)
+	}
+
+	token, err := st.IssueMachineToken(t.Context(), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	polling := make(chan struct{})
+	go func() {
+		defer close(polling)
+		(&agent.Agent{Server: agent.NewHTTPServer("http://"+addr, token), InstanceID: "agent-1", Log: discardLogger()}).Run(ctx)
+	}()
+	defer func() { cancel(); <-polling }()
+	time.Sleep(2 * time.Second) // 처음 온 에이전트 때문에 한 일이 끝난다
+	with := perMinute()
+	t.Logf("%d transactions in a minute with an idle agent", with)
+	if with <= idle || with-idle > 30 {
+		t.Errorf("an idle agent added %d transactions in a minute, want between 1 and 30", with-idle)
 	}
 	stop()
 	waitExited(t, exited, 10*time.Second)
@@ -147,8 +170,8 @@ func TestStoppingServerStillHearsResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent := &answering{t: t, q: queue.New(st, "server-2"), machine: machine, seen: map[string]bool{}}
-	if _, err := agent.q.Poll(ctx, machine, "agent-1", nil, &queue.Capacity{Commands: 4, Builds: 1}); err != nil {
+	fake := &answering{t: t, q: queue.New(st, "server-2"), machine: machine, seen: map[string]bool{}}
+	if _, err := fake.q.Poll(ctx, machine, "agent-1", nil, &queue.Capacity{Commands: 4, Builds: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.CreateApp(ctx, store.NewApp{Name: "blog", RepoURL: "/r", RepoKey: "/r", Branch: "main", HealthPath: "/up", Port: 80}); err != nil {
@@ -169,7 +192,7 @@ func TestStoppingServerStillHearsResults(t *testing.T) {
 		if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'liftoff-listen'`).Scan(&listening); err != nil || listening != 1 {
 			t.Fatalf("%s: %d listening connections, %v, want 1", what, listening, err)
 		}
-		agent.finish(cmd)
+		fake.finish(cmd)
 		answered := time.Now()
 		for ok := false; !ok; time.Sleep(5 * time.Millisecond) {
 			if err := st.Pool().QueryRow(ctx, done, id).Scan(&ok); err != nil {
@@ -180,10 +203,10 @@ func TestStoppingServerStillHearsResults(t *testing.T) {
 			}
 		}
 	}
-	start := agent.next(queue.CommandStart)
+	start := fake.next(queue.CommandStart)
 	stop()
 	time.Sleep(300 * time.Millisecond)
 	answer(start, "start", `SELECT EXISTS (SELECT FROM commands WHERE deployment_id = $1 AND kind = 'switch')`)
-	answer(agent.next(queue.CommandSwitch), "switch", `SELECT status = 'succeeded' FROM deployments WHERE id = $1`)
+	answer(fake.next(queue.CommandSwitch), "switch", `SELECT status = 'succeeded' FROM deployments WHERE id = $1`)
 	waitExited(t, exited, 15*time.Second)
 }

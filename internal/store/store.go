@@ -47,6 +47,24 @@ const defaultMaxConns = 5
 // 쉬던 연결을 확인하는 제한 시간. pgxpool의 기본값은 제한이 없다.
 const defaultPingTimeout = 2 * time.Second
 
+// 이보다 오래 쉰 연결은 끊겼을 수 있어 쓰기 전에 확인한다. 폴링은 실패해도 에이전트가 곧 다시 묻고 5초마다 오므로 더 오래 쉰 것만 확인한다.
+const (
+	pingAfterIdle     = time.Second
+	pollPingAfterIdle = 6 * time.Second
+)
+
+type pollKey struct{}
+
+// PollContext는 폴링의 조회에 쓰는 ctx를 돌려준다. 쉰 연결을 덜 확인해 트랜잭션을 줄인다.
+func PollContext(ctx context.Context) context.Context { return context.WithValue(ctx, pollKey{}, true) }
+
+func shouldPing(ctx context.Context, p pgxpool.ShouldPingParams) bool {
+	if ctx.Value(pollKey{}) != nil {
+		return p.IdleDuration > pollPingAfterIdle
+	}
+	return p.IdleDuration > pingAfterIdle
+}
+
 // poolConfig는 연결 문자열로 풀 설정을 만들고, 정하지 않은 값에 기본값을 넣는다.
 // pgxpool.ParseConfig는 해석한 키를 지우므로 pgx.ParseConfig로 정했는지 확인한다.
 func poolConfig(databaseURL string) (*pgxpool.Config, error) {
@@ -64,6 +82,7 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	if _, ok := parsed.RuntimeParams["pool_ping_timeout"]; !ok {
 		cfg.PingTimeout = defaultPingTimeout
 	}
+	cfg.ShouldPing = shouldPing
 	if _, ok := parsed.RuntimeParams["jit"]; !ok {
 		// 짧은 조회만 하므로 컴파일이 실행보다 오래 걸린다.
 		cfg.ConnConfig.RuntimeParams["jit"] = "off"

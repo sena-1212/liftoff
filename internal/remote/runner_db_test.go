@@ -86,6 +86,8 @@ type fakeAgent struct {
 	proxyRejects string
 	// loseBuild가 참이면 다음에 끝나는 빌드 하나의 결과를 unknown으로 알린다.
 	loseBuild bool
+	// poll이 있으면 큐를 직접 부르는 대신 이것으로 묻는다(붙잡히는 폴링).
+	poll func(ctx context.Context, instance string, running []string, capacity *queue.Capacity) ([]queue.Command, error)
 	// host가 있으면 실제 머신처럼 컨테이너와 프록시 호출을 기억한다(fakeHost).
 	host *fakeHost
 }
@@ -224,7 +226,7 @@ func (a *fakeAgent) pollOnce(ctx context.Context) ([]queue.Command, error) {
 	for id := range a.running {
 		ids = append(ids, id)
 	}
-	capacity, starve := a.capacity, a.starve
+	capacity, starve, poll := a.capacity, a.starve, a.poll
 	a.mu.Unlock()
 	switch starve {
 	case starveUnknown:
@@ -232,7 +234,12 @@ func (a *fakeAgent) pollOnce(ctx context.Context) ([]queue.Command, error) {
 	case starveZero:
 		capacity = &queue.Capacity{}
 	}
-	cmds, err := a.q.Poll(ctx, a.machine, a.instance(), ids, capacity)
+	if poll == nil {
+		poll = func(ctx context.Context, instance string, running []string, capacity *queue.Capacity) ([]queue.Command, error) {
+			return a.q.Poll(ctx, a.machine, instance, running, capacity)
+		}
+	}
+	cmds, err := poll(ctx, a.instance(), ids, capacity)
 	a.mu.Lock()
 	drop := a.dropResponse
 	a.mu.Unlock()

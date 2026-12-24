@@ -748,17 +748,29 @@ func (q *Queue) HasFreeCommands(ctx context.Context, machineID int64) (bool, err
 	return available, err
 }
 
-// Poll은 에이전트의 보고를 적고, 대기 중인 명령을 자리만큼 오래된 순으로 넘긴다. 유실된 명령을 먼저 다시 넘긴다.
-// capacity가 nil이면(옛 에이전트) MaxPollCommands개까지 넘긴다. 자리가 0이어도 보고는 적는다.
+// HeldPoll은 보고를 적은 폴링이다. 기다리다 명령을 가져갈 때(TakeHeld) 쓴다.
+type HeldPoll struct {
+	machineID  int64
+	instanceID string
+	capacity   *Capacity
+	seenAt     time.Time // 이 폴링이 적은 agent_seen_at
+	// RedeliverIn은 수신 확인이 없는 명령을 다시 넘길 때까지 남은 시간이다. 없으면 0이다.
+	RedeliverIn time.Duration
+}
+
+// Poll은 기다리지 않는 폴링이다. OpenPoll의 명령만 돌려준다.
 func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *Capacity) ([]Command, error) {
-	limit, builds := MaxPollCommands, MaxPollCommands
-	if capacity != nil {
-		limit = min(max(capacity.Commands, 0), MaxPollCommands)
-		builds = min(max(capacity.Builds, 0), limit)
-	}
+	commands, _, err := q.OpenPoll(ctx, machineID, instanceID, running, capacity)
+	return commands, err
+}
+
+// OpenPoll은 에이전트의 보고를 적고, 대기 중인 명령을 자리만큼 오래된 순으로 넘긴다. 유실된 명령을 먼저 다시 넘긴다.
+// capacity가 nil이면(옛 에이전트) MaxPollCommands개까지 넘긴다. 자리가 0이어도 보고는 적는다.
+func (q *Queue) OpenPoll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *Capacity) ([]Command, *HeldPoll, error) {
+	p := &HeldPoll{machineID: machineID, instanceID: instanceID, capacity: capacity}
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
 	// 끊겼던 에이전트가 돌아왔거나, 인스턴스가 바뀌었거나, 없던 자리가 생기면 기다리던 일을 할 수 있다.
@@ -767,11 +779,12 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 		UPDATE machines m SET agent_instance_id = $2, agent_seen_at = coalesce($3::timestamptz, now())
 		FROM (SELECT * FROM machines WHERE id = $1 FOR NO KEY UPDATE) old
 		WHERE m.id = old.id
-		RETURNING coalesce(old.agent_instance_id <> $2 OR old.agent_seen_at <= m.agent_seen_at - make_interval(secs => $4), true),
+		RETURNING m.agent_seen_at,
+		          coalesce(old.agent_instance_id <> $2 OR old.agent_seen_at <= m.agent_seen_at - make_interval(secs => $4), true),
 		          coalesce(old.free_commands = 0, false), coalesce(old.free_builds = 0, false)`,
-		machineID, instanceID, q.st.Now(), q.CommandSilence.Seconds()).Scan(&returned, &noCommands, &noBuilds)
+		machineID, instanceID, q.st.Now(), q.CommandSilence.Seconds()).Scan(&p.seenAt, &returned, &noCommands, &noBuilds)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(running) > 0 {
 		if _, err := tx.Exec(ctx, `
@@ -779,48 +792,97 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			WHERE id = ANY($1::uuid[]) AND machine_id = $2 AND agent_instance_id = $3
 			  AND status IN ('delivered', 'started')`,
 			running, machineID, instanceID, q.st.Now()); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	// recordFree는 넘긴 뒤의 남은 자리를 적는다. 자리를 알리지 않는 옛 에이전트면 NULL이다.
+	commands, err := q.deliver(ctx, tx, p)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := q.recordFree(ctx, tx, p, commands, returned, noCommands, noBuilds); err != nil {
+		return nil, nil, err
+	}
+	return commands, p, tx.Commit(ctx)
+}
+
+// TakeHeld는 기다리던 폴링에 새로 생긴 명령을 넘긴다. 보고는 다시 적지 않고, 넘겨서 줄어든 자리만 적는다.
+// 그 뒤에 같은 머신의 다른 폴링이 왔으면 아무것도 바꾸지 않고 current가 false다.
+func (q *Queue) TakeHeld(ctx context.Context, p *HeldPoll) (commands []Command, current bool, err error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback(ctx)
+	var noCommands, noBuilds bool
+	err = tx.QueryRow(ctx, `
+		SELECT coalesce(free_commands = 0, false), coalesce(free_builds = 0, false) FROM machines
+		WHERE id = $1 AND agent_instance_id = $2 AND agent_seen_at = $3 FOR NO KEY UPDATE`,
+		p.machineID, p.instanceID, p.seenAt).Scan(&noCommands, &noBuilds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if commands, err = q.deliver(ctx, tx, p); err != nil || len(commands) == 0 {
+		return nil, true, err
+	}
+	if err := q.recordFree(ctx, tx, p, commands, false, noCommands, noBuilds); err != nil {
+		return nil, false, err
+	}
+	return commands, true, tx.Commit(ctx)
+}
+
+// recordFree는 commands를 넘긴 뒤의 남은 자리를 적는다. 자리를 알리지 않는 옛 에이전트면 NULL이다.
+// 에이전트가 돌아왔거나(returned) 없던 자리가 생겼으면 할 일을 알린다.
+func (q *Queue) recordFree(ctx context.Context, tx pgx.Tx, p *HeldPoll, commands []Command, returned, noCommands, noBuilds bool) error {
+	var free, freeBuilds *int
+	if p.capacity != nil {
+		// integer 열의 범위를 넘기지 않는다.
+		n := min(max(max(p.capacity.Commands, 0)-len(commands), 0), math.MaxInt32)
+		b := min(max(max(p.capacity.Builds, 0)-countBuilds(commands), 0), math.MaxInt32)
+		free = &n
+		freeBuilds = &b
+	}
 	// StartNext가 예약했지만 아직 빌드 명령을 넘기지 않은 배포도 빼야 자리보다 많은 빌드가 시작되지 않는다.
-	recordFree := func(delivered int, deliveredBuilds int) error {
-		var free, freeBuilds *int
-		if capacity != nil {
-			// integer 열의 범위를 넘기지 않는다.
-			n := min(max(max(capacity.Commands, 0)-delivered, 0), math.MaxInt32)
-			b := min(max(max(capacity.Builds, 0)-deliveredBuilds, 0), math.MaxInt32)
-			free = &n
-			freeBuilds = &b
-		}
-		var commandsLeft, buildsLeft bool
-		err := tx.QueryRow(ctx, `
-			UPDATE machines SET free_commands = $2,
-			    free_builds = CASE WHEN $3::integer IS NULL THEN NULL ELSE GREATEST($3::integer - (
-			        SELECT count(*) FROM deployments d JOIN apps a ON a.id = d.app_id
-			        WHERE a.machine_id = $1 AND d.status = 'running'
-			          AND d.agent_build AND d.retry_at IS NULL AND `+store.SQLNeedsBuild+`
-			          AND NOT EXISTS (SELECT 1 FROM commands c
-			                          WHERE c.deployment_id = d.id AND c.kind = 'build' AND c.status <> 'pending'
-			                            AND c.generation = `+store.SQLBuildAttempt+`)
-			    ), 0) END
-			WHERE id = $1
-			RETURNING free_commands IS DISTINCT FROM 0, free_builds IS DISTINCT FROM 0`, machineID, free, freeBuilds).Scan(&commandsLeft, &buildsLeft)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err == nil && (returned || noCommands && commandsLeft || noBuilds && buildsLeft) {
-			err = store.Notify(ctx, tx, store.SignalWork)
-		}
-		return err
+	var commandsLeft, buildsLeft bool
+	err := tx.QueryRow(ctx, `
+		UPDATE machines SET free_commands = $2,
+		    free_builds = CASE WHEN $3::integer IS NULL THEN NULL ELSE GREATEST($3::integer - (
+		        SELECT count(*) FROM deployments d JOIN apps a ON a.id = d.app_id
+		        WHERE a.machine_id = $1 AND d.status = 'running'
+		          AND d.agent_build AND d.retry_at IS NULL AND `+store.SQLNeedsBuild+`
+		          AND NOT EXISTS (SELECT 1 FROM commands c
+		                          WHERE c.deployment_id = d.id AND c.kind = 'build' AND c.status <> 'pending'
+		                            AND c.generation = `+store.SQLBuildAttempt+`)
+		    ), 0) END
+		WHERE id = $1
+		RETURNING free_commands IS DISTINCT FROM 0, free_builds IS DISTINCT FROM 0`, p.machineID, free, freeBuilds).Scan(&commandsLeft, &buildsLeft)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
+	if err == nil && (returned || noCommands && commandsLeft || noBuilds && buildsLeft) {
+		err = store.Notify(ctx, tx, store.SignalWork)
+	}
+	return err
+}
+
+// deliver는 p의 자리만큼 유실된 명령과 대기 중인 명령을 넘기고 p.RedeliverIn을 적는다. 머신을 잠근 뒤 부른다.
+func (q *Queue) deliver(ctx context.Context, tx pgx.Tx, p *HeldPoll) ([]Command, error) {
+	limit, builds := MaxPollCommands, MaxPollCommands
+	if p.capacity != nil {
+		limit = min(max(p.capacity.Commands, 0), MaxPollCommands)
+		builds = min(max(p.capacity.Builds, 0), limit)
+	}
+	p.RedeliverIn = 0
 	if limit == 0 {
-		if err := recordFree(0, 0); err != nil {
-			return nil, err
-		}
-		return []Command{}, tx.Commit(ctx)
+		return []Command{}, nil
 	}
-	commands, err := q.lostCommands(ctx, tx, machineID, instanceID, limit, builds)
+	var err error
+	if p.RedeliverIn, err = q.nextRedelivery(ctx, tx, p.machineID, p.instanceID, builds > 0); err != nil {
+		return nil, err
+	}
+	commands, err := q.lostCommands(ctx, tx, p.machineID, p.instanceID, limit, builds)
 	if err != nil {
 		return nil, err
 	}
@@ -852,22 +914,12 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			RETURNING *
 		)
 		SELECT `+commandColumns+` FROM delivered ORDER BY delivered.created_at, delivered.id`,
-		machineID, instanceID, limit, builds, q.st.Now(), q.ackLease().Seconds())
+		p.machineID, p.instanceID, limit, builds, q.st.Now(), q.ackLease().Seconds())
 	if err != nil {
 		return nil, err
 	}
 	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Command, error) { return scanCommand(row) })
-	if err != nil {
-		return nil, err
-	}
-	commands = append(commands, pending...)
-	if err := recordFree(len(commands), countBuilds(commands)); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return commands, nil
+	return append(commands, pending...), err
 }
 
 func countBuilds(commands []Command) int {
