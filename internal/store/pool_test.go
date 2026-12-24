@@ -88,6 +88,38 @@ func TestPoolPingTimeout(t *testing.T) {
 	}
 }
 
+// 쉬는 사이 DB가 끊은 연결은 새 연결로 바꿔 요청이 실패하지 않는다. 폴링도 오래 쉰 연결이면 같다.
+func TestClosedIdleConnectionIsReplaced(t *testing.T) {
+	for name, c := range map[string]struct {
+		ctx  func(context.Context) context.Context
+		idle time.Duration
+	}{
+		"request": {func(ctx context.Context) context.Context { return ctx }, 1500 * time.Millisecond},
+		"poll":    {store.PollContext, 6500 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			admin, dsn := storetest.New(t)
+			st, err := store.Open(t.Context(), dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			var pid int
+			if err := st.Pool().QueryRow(t.Context(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := admin.Pool().Exec(t.Context(), `SELECT pg_terminate_backend($1)`, pid); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(c.idle)
+			if _, err := st.Pool().Exec(c.ctx(t.Context()), `SELECT 1`); err != nil {
+				t.Errorf("after %s idle: %v", c.idle, err)
+			}
+		})
+	}
+}
+
 // 연결 문자열이 jit을 정하지 않으면 끄고, 정하면 그 값을 쓴다.
 func TestPoolJIT(t *testing.T) {
 	_, dsn := storetest.NewEmpty(t)

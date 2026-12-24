@@ -55,6 +55,7 @@ func decodeAgentRequest(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(store.PollContext(r.Context()))
 	machine, ok := s.machineID(w, r)
 	if !ok {
 		return
@@ -96,9 +97,10 @@ func (s *Server) poll(ctx context.Context, machine int64, req protocol.PollReque
 			return nil, nil, err
 		}
 		if len(req.Running) > 0 {
-			// 받은 명령은 이미 delivered라 실패해도 돌려준다. 취소는 다음 폴링에서 다시 알린다.
 			if canceled, err = s.commands.CanceledBuilds(ctx, machine, req.InstanceID, req.Running); err != nil {
+				// 받은 명령은 이미 delivered라 실패해도 돌려준다. 취소가 늦지 않게 붙잡지 않고, 다음 폴링에서 다시 본다.
 				s.log.WarnContext(ctx, "canceled builds lookup failed", "machine", machine, "error", err)
+				return commands, nil, nil
 			}
 		}
 		if len(commands)+len(canceled) > 0 {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -449,6 +450,73 @@ func TestPollHoldTime(t *testing.T) {
 		if len(got.Commands)+len(got.Cancel) != 0 {
 			t.Errorf("%s: answered %+v, want nothing", name, got.PollResponse)
 		}
+	}
+}
+
+// 요구 1: 줄 것이 없는 신호에 여러 번 깨어도 처음 정한 시간에 답한다.
+func TestWakeUpsDoNotExtendHold(t *testing.T) {
+	f := newPollFixture(t)
+	const wait = 2 * time.Second
+	sent := time.Now()
+	answered := f.send(t.Context(), f.a, protocol.PollRequest{InstanceID: "agent-1", Capacity: slots(8, 2), Wait: wait})
+	ctx, stop := context.WithCancel(t.Context())
+	signaled := make(chan struct{})
+	go func() {
+		defer close(signaled)
+		for ctx.Err() == nil {
+			if err := store.Notify(ctx, f.b.st.Pool(), store.SignalMachine(f.machine)); err != nil && ctx.Err() == nil {
+				t.Error(err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(wait / 10):
+			}
+		}
+	}()
+	defer func() { stop(); <-signaled }()
+	if got := f.answer("poll", sent.Add(wait), answered); len(got.Commands)+len(got.Cancel) != 0 {
+		t.Errorf("answered %+v, want nothing", got.PollResponse)
+	}
+}
+
+// failingCancels는 fail이 참인 동안 취소된 빌드를 읽지 못하는 큐다.
+type failingCancels struct {
+	*queue.Queue
+	fail atomic.Bool
+}
+
+func (q *failingCancels) CanceledBuilds(ctx context.Context, machine int64, instance string, running []string) ([]string, error) {
+	if q.fail.Load() {
+		return nil, errors.New("the database did not answer")
+	}
+	return q.Queue.CanceledBuilds(ctx, machine, instance, running)
+}
+
+// 기준 3: 취소를 읽지 못했으면 붙잡지 않고 답해, 다음 요청이 바로 취소를 받게 한다.
+func TestPollIsNotHeldWhenCancelsAreUnread(t *testing.T) {
+	f := newPollFixture(t)
+	id := f.startBuild()
+	if got, err := f.a.q.Poll(t.Context(), f.machine, "agent-1", nil, slots(8, 2)); err != nil || len(got) != 1 {
+		t.Fatalf("delivered %+v, %v, want the build", got, err)
+	}
+	if ok, err := f.a.q.Grant(t.Context(), f.machine, id, "agent-1", "", nil); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	q := &failingCancels{Queue: f.a.q}
+	srv := httptest.NewServer(api.New(f.a.st, q, []byte("hook"), "operator", slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close() })
+	server := &pollServer{url: srv.URL}
+	body := protocol.PollRequest{InstanceID: "agent-1", Running: []string{id}, Capacity: slots(7, 1), Wait: longHold}
+	answered := f.hold(server, body)
+	q.fail.Store(true)
+	canceled := time.Now()
+	if err := f.b.q.Delete(t.Context(), f.app.ID, f.owner); err != nil {
+		t.Fatal(err)
+	}
+	f.answer("poll that could not read the cancel", canceled, answered)
+	q.fail.Store(false)
+	if got := f.answer("next poll", canceled, f.send(t.Context(), server, body)); !slices.Equal(got.Cancel, []string{id}) {
+		t.Fatalf("answered %+v, want the cancel of %s", got.PollResponse, id)
 	}
 }
 
