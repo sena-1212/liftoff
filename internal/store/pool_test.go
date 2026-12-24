@@ -10,7 +10,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/store/storetest"
 )
 
-// Open이 연 풀은 연결 문자열이 정하지 않은 값에 기본값(연결 8개, ping 제한 2초)을 쓰고, 정한 값은 그대로 쓴다.
+// Open이 연 풀은 연결 문자열이 정하지 않은 값에 기본값(연결 6개, ping 제한 2초)을 쓰고, 정한 값은 그대로 쓴다.
 func TestOpenAppliesPoolSettings(t *testing.T) {
 	_, dsn := storetest.New(t)
 	for _, c := range []struct {

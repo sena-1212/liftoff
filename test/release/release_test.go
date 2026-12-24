@@ -57,6 +57,12 @@ func newCloud(t *testing.T, health ...string) *cloud {
 		c.write("vm/"+name+"/version", oldDigest)
 	}
 	c.write("vms", vms)
+	// 자식 프로세스만 읽는 파일이라, 여기서 읽어야 Go가 바뀐 것을 알고 캐시된 결과를 쓰지 않는다.
+	for _, script := range []string{"../../.github/scripts/release.sh", "testdata/fake.sh"} {
+		if _, err := os.ReadFile(script); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c.write("value", oldDigest)
 	c.write("tag/"+oldCommit, oldDigest)
 	c.write("tag/"+newCommit, newDigest)
