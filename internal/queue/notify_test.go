@@ -336,3 +336,63 @@ func TestNextDue(t *testing.T) {
 		})
 	}
 }
+
+// 요구 1: 차례를 놓는 동안 접수된 배포도 알린다. 접수의 알림 때는 차례가 아직 있어 다른 서버가 잡지 못했다.
+func TestReleaseSignalsWorkAcceptedMeanwhile(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	app := f.app("blog")
+	f.push(app)
+	job := f.claim()
+	if err := f.q.Finish(ctx, *job, deploy.Result{Outcome: deploy.Succeeded}); err != nil {
+		t.Fatal(err)
+	}
+	accepting, err := f.st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accepting.Rollback(context.Background())
+	if _, err := accepting.Exec(ctx, `SELECT 1 FROM apps WHERE id = $1 FOR NO KEY UPDATE`, app.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := accepting.Exec(ctx, `INSERT INTO deployments (app_id, commit_sha, kind, status) VALUES ($1, 'next', 'auto', 'queued')`, app.ID); err != nil {
+		t.Fatal(err)
+	}
+	r := f.record()
+	released := make(chan error, 1)
+	go func() {
+		released <- f.q.ReleaseTurn(ctx, queue.Turn{AppID: app.ID, Generation: job.Generation}, time.Hour, 0, "")
+	}()
+	for waiting, end := false, time.Now().Add(10*time.Second); !waiting; time.Sleep(5 * time.Millisecond) {
+		if err := f.st.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(end) {
+			t.Fatal("the release did not wait for the app")
+		}
+	}
+	if err := errors.Join(accepting.Commit(ctx), <-released); err != nil {
+		t.Fatal(err)
+	}
+	r.want("the release", store.SignalWork)
+}
+
+// 요구 1: 잃은 빌드를 버리면 그 머신에 멈추라고 알린다. 더 다시 하지 않아도 빈 빌드 자리를 기다리던 배포를 깨운다.
+func TestDiscardedBuildSignals(t *testing.T) {
+	for name, retries := range map[string]int{"retried": 0, "given up": queue.MaxRetries} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.push(f.app("blog"))
+			job := f.claim()
+			f.create(*job, queue.CommandBuild)
+			if _, err := f.st.Pool().Exec(t.Context(), `UPDATE deployments SET retries = $2 WHERE id = $1`, job.DeploymentID, retries); err != nil {
+				t.Fatal(err)
+			}
+			r := f.record()
+			if again, err := f.q.RetryBuild(t.Context(), *job, ""); err != nil || again != (retries == 0) {
+				t.Fatal(again, err)
+			}
+			r.want("the discarded build", store.SignalWork, store.SignalMachine(job.MachineID))
+		})
+	}
+}

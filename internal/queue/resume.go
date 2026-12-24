@@ -252,6 +252,10 @@ func (q *Queue) RetryBuild(ctx context.Context, job Job, buildID string) (bool, 
 			job.DeploymentID, q.st.Now(), again, retries+1, retryDelay(retries+1).Seconds()); err != nil {
 			return false, err
 		}
+		// 버린 빌드를 하던 에이전트는 멈추고, 그 자리를 기다리던 배포는 시작할 수 있다.
+		if err := store.Notify(ctx, tx, store.SignalWork, store.SignalMachine(job.MachineID)); err != nil {
+			return false, err
+		}
 		if !again {
 			return false, tx.Commit(ctx)
 		}

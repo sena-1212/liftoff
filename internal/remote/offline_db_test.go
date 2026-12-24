@@ -170,8 +170,9 @@ func TestRunnerDeleteWaitsForBuildAndRegistry(t *testing.T) {
 			return err == nil && attempts == n
 		})
 		f.waitReleased(app)
-		if b.stops.Load() == 0 {
-			t.Fatal("the build was not asked to stop")
+		// 정리할 때마다 요청한다. 멈출 빌드를 따로 찾는 쪽도 요청하므로 더 많을 수 있다.
+		if stops := b.stops.Load(); int(stops) < n {
+			t.Fatalf("the build was asked to stop %d times after %d cleanups", stops, n)
 		}
 		if len(f.agent.answeredOf(queue.CommandRetire, app.Name, queue.OutcomeOK)) == 0 || images.calls.Load() != 0 {
 			t.Fatal("must retire before the build stops and keep its repository until then")

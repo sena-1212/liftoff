@@ -226,6 +226,38 @@ func TestWaitingDeploymentStartsWhenUnblocked(t *testing.T) {
 		f.eventually("the first turn ends", func() bool { return f.turnsEnded(app) == 1 })
 		f.within("the next deployment", time.Now(), func() bool { return f.status(second) != "queued" })
 	})
+	t.Run("same app on a stopping server", func(t *testing.T) {
+		t.Parallel()
+		f, _ := startSleepyRunner(t, func(r *Runner) { r.Grace = time.Minute })
+		started, finish := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		f.agent.set(func(a *fakeAgent) {
+			a.afterGrant = func(cmd queue.Command) {
+				if cmd.Kind == queue.CommandStart {
+					once.Do(func() { close(started); <-finish })
+				}
+			}
+		})
+		release := sync.OnceFunc(func() { close(finish) })
+		defer release()
+		app := f.app("a")
+		first := f.push(app)
+		select {
+		case <-started:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the first deployment did not start its container")
+		}
+		shutdown := f.stop
+		other, _ := f.anotherServer("server-2", func(*Runner) {})
+		stopped := make(chan struct{})
+		go func() { defer close(stopped); shutdown() }()
+		second := f.push(app)
+		f.rests(other, asleep/4)
+		release()
+		f.eventually("the first deployment ends", func() bool { return f.status(first) == "succeeded" })
+		<-stopped
+		f.within("the next deployment on the other server", time.Now(), func() bool { return f.status(second) != "queued" })
+	})
 	for name, full := range map[string]queue.Capacity{"agent commands": {}, "agent builds": {Commands: 4}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

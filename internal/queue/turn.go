@@ -379,21 +379,26 @@ func (q *Queue) lockTurn(ctx context.Context, tx pgx.Tx, turn Turn) error {
 func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfter time.Duration, waitReason string) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
-	_, err := q.pool.Exec(ctx, `
-		WITH a AS (UPDATE apps
+	// 묶음은 한 트랜잭션이고 문장마다 새로 읽는다. 앞 문장이 앱의 잠금을 기다리는 동안 접수된 배포도 뒤 문장은 본다.
+	var batch pgx.Batch
+	batch.Queue(`
+		UPDATE apps
 		SET turn_holder = NULL, turn_expires_at = NULL,
 		    next_check_at = CASE WHEN $4::float8 >= 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $4) ELSE next_check_at END,
 		    retry_after = CASE WHEN $5::float8 > 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $5) ELSE NULL END,
 		    removal_attempts = CASE WHEN $8 AND $5::float8 <= 0 THEN 0 ELSE removal_attempts END,
 		    wait_reason = NULLIF($6, '')
-		WHERE id = $1 AND generation = $2 AND turn_holder = $3 RETURNING *)
-		SELECT `+store.NotifySQL(`'`+string(store.SignalWork)+`'`)+` FROM a
-		WHERE a.retry_after IS NOT NULL OR a.next_check_at IS NULL OR a.next_check_at <= coalesce($7::timestamptz, now())
-		   OR EXISTS (SELECT FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued')
-		   OR `+sqlRemoved+` AND (a.offline_at IS NULL OR a.deleted_at IS NOT NULL)`,
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
 		turn.AppID, turn.Generation, q.owner, nextCheck.Seconds(), retryAfter.Seconds(), waitReason, q.st.Now(),
 		turn.Purpose == PurposeOffline)
-	return err
+	batch.Queue(`
+		SELECT `+store.NotifySQL(`'`+string(store.SignalWork)+`'`)+` FROM apps a
+		WHERE a.id = $1 AND a.generation = $2 AND a.turn_holder IS NULL
+		  AND (a.retry_after IS NOT NULL OR a.next_check_at IS NULL OR a.next_check_at <= coalesce($3::timestamptz, now())
+		   OR EXISTS (SELECT FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued')
+		   OR `+sqlRemoved+` AND (a.offline_at IS NULL OR a.deleted_at IS NOT NULL))`,
+		turn.AppID, turn.Generation, q.st.Now())
+	return q.pool.SendBatch(ctx, &batch).Close()
 }
 
 // DeferRemoval은 정리를 마치지 못한 차례를 놓고 다시 시도할 때를 정한다. 간격은 first에서 두 배씩 most까지 는다.
