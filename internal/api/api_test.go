@@ -526,7 +526,7 @@ func TestHistoryShowsServingFailureAndTimes(t *testing.T) {
 	if status, body := postJSON(t, srv.URL+"/apps/blog/rollbacks", `{"deployment_id":1}`); status != http.StatusAccepted {
 		t.Fatalf("rollback: %d %v", status, body)
 	}
-	clock.Advance(queue.AgentTimeout)
+	clock.Advance(q.CommandSilence)
 	if err := q.UpdateWaitingReasons(t.Context()); err != nil {
 		t.Fatal(err)
 	}

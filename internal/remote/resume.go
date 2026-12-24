@@ -195,7 +195,7 @@ func (r *Runner) continueDeployment(ctx context.Context, log *slog.Logger, turn 
 
 // removeContainers는 허락한 실행이 끝나기를 기다린 뒤 배포의 컨테이너를 지운다. 이미 없으면 성공이다.
 func (r *Runner) removeContainers(ctx context.Context, exec *Executor, deploymentID int64, containers []string, stop time.Duration) error {
-	r.waitStartSettled(ctx, deploymentID)
+	r.Queue.WaitStartSettled(ctx, deploymentID, canceledStartWait)
 	var errs []error
 	for _, name := range containers {
 		if err := exec.Remove(ctx, name, deploy.WithStopTimeout(stop)); err != nil {

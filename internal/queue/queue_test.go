@@ -581,7 +581,7 @@ func TestAgentOfflineKeepsDeploymentQueued(t *testing.T) {
 	ctx := context.Background()
 	blog := f.app("blog")
 	dep := f.push(blog)
-	f.clock.Advance(queue.AgentTimeout)
+	f.clock.Advance(f.q.CommandSilence)
 	if job := f.claim(); job != nil {
 		t.Fatalf("claimed %+v although the agent is not connected", job)
 	}

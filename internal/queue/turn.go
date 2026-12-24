@@ -206,6 +206,20 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	return &job, nil
 }
 
+const sqlTurnFrom = ` FROM apps a JOIN machines m ON m.id = a.machine_id WHERE `
+
+// turnCandidate는 지금 차례를 잡을 앱 a의 조건이다. ClaimTurn의 switch와 같아야 한다.
+// $1은 침묵 한도(초), $2는 정리 주기(초), $3은 시험 시각, $4는 점검 자리, $5는 배포 자리다.
+func (q *Queue) turnCandidate() string {
+	return `(a.turn_holder IS NULL AND a.delete_finished_at IS NULL
+		  AND m.agent_seen_at > coalesce($3::timestamptz, now()) - make_interval(secs => $1)
+		  AND (m.free_commands IS NULL OR m.free_commands > 0)
+		  AND NOT ` + sqlHasRunning + ` AND NOT ` + sqlHasBuild + `
+		  AND (a.retry_after IS NULL OR a.retry_after <= coalesce($3::timestamptz, now()))
+		  AND ($4 OR NOT ` + sqlUnsettled + `)
+		  AND (($4 AND (` + sqlUnsettled + ` OR ` + sqlOfflineDue + ` OR ` + sqlCheckDue + ` OR ` + sqlPruneDue + `)) OR ($5 AND ` + q.readyWork() + `)))`
+}
+
 // ClaimTurn은 할 일이 있는 앱 하나의 차례를 잡는다. 없으면 nil이다. 이어받기, 확정, 일시 중지·삭제, 배포, 점검·정리 순서로 고른다.
 // 에이전트가 연결되지 않았거나 자리가 없는 머신의 앱은 서버의 자리만 쥐므로 고르지 않는다.
 func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error) {
@@ -214,35 +228,37 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	}
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
-	if filter.Work {
-		if turn, err := q.claimResume(ctx); err != nil || turn != nil {
-			return turn, err
-		}
-	}
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
+	if filter.Work {
+		turn, clean, err := q.claimResume(ctx, tx)
+		if err != nil || turn != nil {
+			return turn, err
+		}
+		if !clean {
+			// 고른 배포를 그사이 이어갈 수 없게 됐다. 잠근 앱을 놓고 다른 일을 찾는다.
+			if err := tx.Rollback(ctx); err != nil {
+				return nil, err
+			}
+			again, err := q.pool.Begin(ctx)
+			if err != nil {
+				return nil, err
+			}
+			tx = again
+		}
+	}
 
 	readyWork := q.readyWork()
-	// 후보 조건은 아래 switch와 같아야 한다. $3은 시험 시각, $4는 점검 자리, $5는 배포 자리다.
 	var appID int64
 	err = tx.QueryRow(ctx, `
-		SELECT a.id
-		FROM apps a
-		JOIN machines m ON m.id = a.machine_id
-		WHERE a.turn_holder IS NULL AND a.delete_finished_at IS NULL
-		  AND m.agent_seen_at > coalesce($3::timestamptz, now()) - make_interval(secs => $1)
-		  AND (m.free_commands IS NULL OR m.free_commands > 0)
-		  AND NOT `+sqlHasRunning+` AND NOT `+sqlHasBuild+`
-		  AND (a.retry_after IS NULL OR a.retry_after <= coalesce($3::timestamptz, now()))
-		  AND ($4 OR NOT `+sqlUnsettled+`)
-		  AND (($4 AND (`+sqlUnsettled+` OR `+sqlOfflineDue+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($5 AND `+readyWork+`))
+		SELECT a.id`+sqlTurnFrom+q.turnCandidate()+`
 		ORDER BY `+sqlUnsettled+` DESC, `+sqlOfflineDue+` DESC, ($5 AND `+readyWork+`) DESC, a.next_check_at NULLS FIRST, a.id
 		LIMIT 1
 		FOR NO KEY UPDATE OF a SKIP LOCKED`,
-		AgentTimeout.Seconds(), q.PruneInterval.Seconds(), q.st.Now(), filter.Maintenance, filter.Work).Scan(&appID)
+		q.CommandSilence.Seconds(), q.PruneInterval.Seconds(), q.st.Now(), filter.Maintenance, filter.Work).Scan(&appID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -358,11 +374,14 @@ func (q *Queue) lockTurn(ctx context.Context, tx pgx.Tx, turn Turn) error {
 }
 
 // ReleaseTurn은 차례를 놓는다. nextCheck 뒤에 점검하고(음수면 그대로), retryAfter 동안 다시 잡지 않으며, waitReason을 대기 사유로 적는다.
+// 다른 서버가 곧 할 일이 남을 때만 알린다. 이 서버는 자리를 돌려받으며 깬다.
 // PostgreSQL이 정수로 추론하면 초 미만이 잘리므로 초는 float8로 받는다.
 func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfter time.Duration, waitReason string) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
-	_, err := q.pool.Exec(ctx, `
+	// 묶음은 한 트랜잭션이고 문장마다 새로 읽는다. 앞 문장이 앱의 잠금을 기다리는 동안 접수된 배포도 뒤 문장은 본다.
+	var batch pgx.Batch
+	batch.Queue(`
 		UPDATE apps
 		SET turn_holder = NULL, turn_expires_at = NULL,
 		    next_check_at = CASE WHEN $4::float8 >= 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $4) ELSE next_check_at END,
@@ -372,7 +391,14 @@ func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfte
 		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
 		turn.AppID, turn.Generation, q.owner, nextCheck.Seconds(), retryAfter.Seconds(), waitReason, q.st.Now(),
 		turn.Purpose == PurposeOffline)
-	return err
+	batch.Queue(`
+		SELECT `+store.NotifySQL(`'`+string(store.SignalWork)+`'`)+` FROM apps a
+		WHERE a.id = $1 AND a.generation = $2 AND a.turn_holder IS NULL
+		  AND (a.retry_after IS NOT NULL OR a.next_check_at IS NULL OR a.next_check_at <= coalesce($3::timestamptz, now())
+		   OR EXISTS (SELECT FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued')
+		   OR `+sqlRemoved+` AND (a.offline_at IS NULL OR a.deleted_at IS NOT NULL))`,
+		turn.AppID, turn.Generation, q.st.Now())
+	return q.pool.SendBatch(ctx, &batch).Close()
 }
 
 // DeferRemoval은 정리를 마치지 못한 차례를 놓고 다시 시도할 때를 정한다. 간격은 first에서 두 배씩 most까지 는다.
@@ -380,13 +406,13 @@ func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfte
 func (q *Queue) DeferRemoval(ctx context.Context, turn Turn, first, most time.Duration, waitReason string) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
-	_, err := q.pool.Exec(ctx, `
+	_, err := q.pool.Exec(ctx, notifyChanged(`
 		UPDATE apps
 		SET turn_holder = NULL, turn_expires_at = NULL,
 		    retry_after = coalesce($5::timestamptz, now())
 		                  + make_interval(secs => LEAST($4::float8 * power(2, LEAST(removal_attempts, 30)), $6::float8)),
 		    removal_attempts = removal_attempts + 1, wait_reason = NULLIF($7, '')
-		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3`),
 		turn.AppID, turn.Generation, q.owner, first.Seconds(), q.st.Now(), most.Seconds(), waitReason)
 	return err
 }
@@ -608,6 +634,9 @@ func (q *Queue) FinishVerifying(ctx context.Context, turn Turn, deploymentID int
 		if err := q.retryRestore(ctx, tx, turn.AppID, deploymentID, res.Permanent); err != nil {
 			return err
 		}
+	}
+	if err := notifyBuilds(ctx, tx, turn.AppID); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -1011,6 +1040,9 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
  retry_after=CASE WHEN $2::float8>0 THEN coalesce($4::timestamptz, now())+make_interval(secs=>$2) END,wait_reason=NULLIF($3,'')
  WHERE id=$1`, turn.AppID, delay.Seconds(), waiting, q.st.Now())
 	if err != nil {
+		return err
+	}
+	if err := store.Notify(ctx, tx, store.SignalWork); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

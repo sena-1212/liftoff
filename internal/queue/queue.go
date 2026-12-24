@@ -32,9 +32,7 @@ const restartSettleAfter = GrantTimeout + RestartSettleMargin
 const (
 	// DefaultLease 안에 갱신하지 않은 작업 차례는 다른 서버가 넘겨받는다.
 	DefaultLease = 15 * time.Second
-	// AgentTimeout 동안 폴링이 없으면 에이전트가 연결되지 않은 것으로 본다.
-	AgentTimeout = 5 * time.Second
-	// DefaultCommandSilence 동안 실행 중이라는 알림이 없으면 명령의 결과를 알 수 없다고 본다.
+	// DefaultCommandSilence 동안 폴링이 없으면 에이전트가 연결되지 않은 것으로, 실행 중이라는 보고가 없으면 명령의 결과를 알 수 없다고 본다.
 	DefaultCommandSilence = 20 * time.Second
 	// DefaultRestartRetry는 멈춘 컨테이너를 다시 시작하는 최소 간격이다. Docker 재시작 정책의 최대 대기와 같다.
 	DefaultRestartRetry = time.Minute
@@ -46,6 +44,8 @@ const (
 	logLockTimeout, logStatementTimeout = "1s", "2s"
 	// 한 번 멈춰도 임대 안에서 다시 할 수 있게 callTimeout보다 짧다.
 	leaseCallTimeout = 5 * time.Second
+	// defaultCommandPoll은 알림이 없어도 기다리는 명령을 다시 읽는 간격이다.
+	defaultCommandPoll = time.Second
 )
 
 // ErrLost는 이 실행이 그 기록을 더는 맡고 있지 않다는 뜻이다.
@@ -62,7 +62,9 @@ type Queue struct {
 	owner          string
 	Lease          time.Duration
 	CommandSilence time.Duration
-	PruneInterval  time.Duration
+	// CommandPoll은 결과의 알림이 없어도 기다리는 명령을 다시 읽는 간격이다.
+	CommandPoll   time.Duration
+	PruneInterval time.Duration
 	// RestartRetry는 앱마다 restart를 허락하는 최소 간격이다.
 	RestartRetry time.Duration
 	// externalBuilds가 참이면 머신의 빌드 자리를 보지도 예약하지도 않는다.
@@ -78,7 +80,7 @@ type Queue struct {
 func New(st *store.Store, owner string) *Queue {
 	return &Queue{Limits: store.DefaultLimits(), pool: st.Pool(), st: st, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
 		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry, Log: slog.Default(),
-		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout}
+		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout, CommandPoll: defaultCommandPoll}
 }
 
 func (q *Queue) LeaseDuration() time.Duration { return q.Lease }
@@ -156,9 +158,9 @@ func containersIn(column *string) []string {
 
 // Release는 작업 차례를 놓는다. 다른 서버가 넘겨받았으면 아무것도 하지 않는다.
 func (q *Queue) Release(ctx context.Context, job Job) error {
-	_, err := q.pool.Exec(ctx, `
+	_, err := q.pool.Exec(ctx, notifyChanged(`
 		UPDATE apps SET turn_holder = NULL, turn_expires_at = NULL, retry_after = NULL
-		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
+		WHERE id = $1 AND generation = $2 AND turn_holder = $3`),
 		job.AppID, job.Generation, q.owner)
 	return err
 }
@@ -189,6 +191,10 @@ func (q *Queue) Renew(ctx context.Context, job Job) error {
 	return tx.Commit(ctx)
 }
 
+// sqlExpired는 TakeOverExpired가 넘겨받을 앱 a의 조건이다. $3은 시험 시각이다.
+const sqlExpired = `(a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce($3::timestamptz, now())
+	 AND NOT ` + sqlHasRunningBuild + ` AND NOT ` + sqlHasContinuable + `)`
+
 // TakeOverExpired는 임대가 만료된 작업 차례 하나를 넘겨받고, 진행 중이던 기록을 확인 중으로 바꾼다. 넘겨받았으면 true다.
 // 빌드 중에 멈춘 배포와 진행 중으로 되돌린 배포는 ClaimTurn이 이어받으므로 건드리지 않는다.
 func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
@@ -202,8 +208,7 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	var appID int64
 	err = tx.QueryRow(ctx, `
 		SELECT a.id FROM apps a
-		WHERE a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce($1::timestamptz, now())
-		  AND NOT `+sqlHasRunningBuild+` AND NOT `+sqlHasContinuable+`
+		WHERE `+strings.ReplaceAll(sqlExpired, "$3", "$1")+`
 		ORDER BY a.turn_expires_at
 		LIMIT 1
 		FOR NO KEY UPDATE SKIP LOCKED`, q.st.Now()).Scan(&appID)
@@ -216,8 +221,7 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 	// 고른 뒤 잠그기 전에 갱신됐거나 놓였을 수 있어 다시 확인한다.
 	var expired bool
 	if err := tx.QueryRow(ctx, `
-		SELECT a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce($2::timestamptz, now())
-		       AND NOT `+sqlHasRunningBuild+` AND NOT `+sqlHasContinuable+`
+		SELECT coalesce(`+strings.ReplaceAll(sqlExpired, "$3", "$2")+`, false)
 		FROM apps a WHERE a.id = $1`,
 		appID, q.st.Now()).Scan(&expired); err != nil {
 		return false, err
@@ -264,7 +268,7 @@ func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
 		) w
 		WHERE d.id = w.id AND d.status = 'queued'
 		  AND d.waiting_reason IS DISTINCT FROM COALESCE(w.agent_reason, w.wait_reason)`,
-		AgentTimeout.Seconds(), q.st.Now())
+		q.CommandSilence.Seconds(), q.st.Now())
 	return err
 }
 
@@ -277,14 +281,16 @@ func lockApp(ctx context.Context, tx pgx.Tx, appID int64) (generation int64, err
 func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage, res deploy.Result) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
+	// 빌드가 끝나면 사용자의 동시 빌드 자리가 비었을 수 있어 알린다.
 	tag, err := q.pool.Exec(ctx, `
-		UPDATE deployments
+		WITH done AS (UPDATE deployments
 		SET completed_stage = $3, build_charge=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_charge,'waived') END,build_finished_at=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_finished_at,$7::timestamptz,now()) END,
 		    image = COALESCE(NULLIF($4, ''), image),
 		    container = COALESCE(NULLIF($5, ''), container),
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6),
 		    external_build_id = NULL, external_build_until = NULL
-		WHERE id = $1 AND status = 'running' AND generation = $2`,
+		WHERE id = $1 AND status = 'running' AND generation = $2 RETURNING 1)
+		SELECT CASE WHEN $3 = 'build' THEN `+store.NotifySQL(`'`+string(store.SignalWork)+`'`)+` END FROM done`,
 		job.DeploymentID, job.Generation, string(stage), res.Image, containerColumn(res.Containers), res.CommitSHA, q.st.Now())
 	if err != nil {
 		return err
@@ -361,6 +367,9 @@ func (q *Queue) Finish(ctx context.Context, job Job, res deploy.Result) error {
 			return err
 		}
 	}
+	if err := notifyBuilds(ctx, tx, job.AppID); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -433,8 +442,10 @@ func (q *Queue) MarkVerifying(ctx context.Context, job Job, reason string) error
 
 // bumpGeneration은 세대를 올리고 차례를 비우며 이전 세대의 명령을 무효로 한다. 앱 행을 잠근 뒤 부른다.
 func (q *Queue) bumpGeneration(ctx context.Context, tx pgx.Tx, appID int64) error {
-	if _, err := tx.Exec(ctx, `
-		UPDATE apps SET generation = generation + 1, turn_holder = NULL, turn_expires_at = NULL WHERE id = $1`, appID); err != nil {
+	var machineID int64
+	if err := tx.QueryRow(ctx, `
+		UPDATE apps SET generation = generation + 1, turn_holder = NULL, turn_expires_at = NULL WHERE id = $1
+		RETURNING machine_id`, appID).Scan(&machineID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `
@@ -444,7 +455,13 @@ func (q *Queue) bumpGeneration(ctx context.Context, tx pgx.Tx, appID int64) erro
 	if err != nil {
 		return err
 	}
-	return q.releaseInterrupted(ctx, tx, appID)
+	if err := q.releaseInterrupted(ctx, tx, appID); err != nil {
+		return err
+	}
+	if err := notifyBuilds(ctx, tx, appID); err != nil {
+		return err
+	}
+	return store.Notify(ctx, tx, store.SignalWork, store.SignalMachine(machineID))
 }
 
 type CommandKind string
@@ -565,6 +582,9 @@ func (q *Queue) CreateCommand(ctx context.Context, job Job, kind CommandKind, pa
 	if kind == CommandBuild && job.DeploymentID != 0 {
 		q.startBuildLog(ctx, tx, job)
 	}
+	if err := store.Notify(ctx, tx, store.SignalMachine(job.MachineID)); err != nil {
+		return "", err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
@@ -635,10 +655,10 @@ func (q *Queue) WaitCommand(ctx context.Context, id string) (Command, error) {
 var ErrNotDelivered = errors.New("queue: the agent did not take the command in time")
 
 // WaitCommandWithin은 WaitCommand와 같지만, deliverWithin 안에 전달되지 않은 명령을 무효로 바꾸고 ErrNotDelivered를 돌려준다.
-// DB 조회가 실패해도 다시 조회하고, Lease 넘게 이어질 때만 오류를 돌려준다.
+// 결과의 알림을 받으면 바로, 없어도 CommandPoll마다 읽는다. DB 조회가 실패해도 다시 조회하고, Lease 넘게 이어질 때만 오류를 돌려준다.
 func (q *Queue) WaitCommandWithin(ctx context.Context, id string, deliverWithin time.Duration) (Command, error) {
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
+	finished, unsubscribe := q.st.Subscribe(store.SignalCommand(id))
+	defer unsubscribe()
 	var (
 		failingSince time.Time // 연속으로 실패한 조회 가운데 첫 조회를 시작한 때
 		voidUnknown  bool      // 무효로 바꾸는 요청이 실패한 적이 있다. 응답만 잃고 바뀌었을 수 있다
@@ -682,7 +702,8 @@ func (q *Queue) WaitCommandWithin(ctx context.Context, id string, deliverWithin 
 		select {
 		case <-ctx.Done():
 			return Command{}, ctx.Err()
-		case <-ticker.C:
+		case <-finished:
+		case <-time.After(q.CommandPoll):
 		}
 	}
 }
@@ -740,9 +761,16 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `
-		UPDATE machines SET agent_instance_id = $2, agent_seen_at = coalesce($3::timestamptz, now()) WHERE id = $1`,
-		machineID, instanceID, q.st.Now()); err != nil {
+	// 끊겼던 에이전트가 돌아왔거나, 인스턴스가 바뀌었거나, 없던 자리가 생기면 기다리던 일을 할 수 있다.
+	var returned, noCommands, noBuilds bool
+	err = tx.QueryRow(ctx, `
+		UPDATE machines m SET agent_instance_id = $2, agent_seen_at = coalesce($3::timestamptz, now())
+		FROM (SELECT * FROM machines WHERE id = $1 FOR NO KEY UPDATE) old
+		WHERE m.id = old.id
+		RETURNING coalesce(old.agent_instance_id <> $2 OR old.agent_seen_at <= m.agent_seen_at - make_interval(secs => $4), true),
+		          coalesce(old.free_commands = 0, false), coalesce(old.free_builds = 0, false)`,
+		machineID, instanceID, q.st.Now(), q.CommandSilence.Seconds()).Scan(&returned, &noCommands, &noBuilds)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	if len(running) > 0 {
@@ -765,7 +793,8 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			free = &n
 			freeBuilds = &b
 		}
-		_, err := tx.Exec(ctx, `
+		var commandsLeft, buildsLeft bool
+		err := tx.QueryRow(ctx, `
 			UPDATE machines SET free_commands = $2,
 			    free_builds = CASE WHEN $3::integer IS NULL THEN NULL ELSE GREATEST($3::integer - (
 			        SELECT count(*) FROM deployments d JOIN apps a ON a.id = d.app_id
@@ -775,7 +804,14 @@ func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, ru
 			                          WHERE c.deployment_id = d.id AND c.kind = 'build' AND c.status <> 'pending'
 			                            AND c.generation = `+store.SQLBuildAttempt+`)
 			    ), 0) END
-			WHERE id = $1`, machineID, free, freeBuilds)
+			WHERE id = $1
+			RETURNING free_commands IS DISTINCT FROM 0, free_builds IS DISTINCT FROM 0`, machineID, free, freeBuilds).Scan(&commandsLeft, &buildsLeft)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err == nil && (returned || noCommands && commandsLeft || noBuilds && buildsLeft) {
+			err = store.Notify(ctx, tx, store.SignalWork)
+		}
 		return err
 	}
 	if limit == 0 {
@@ -936,9 +972,12 @@ func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, i
 	if outcome == OutcomeUnknown {
 		// 프록시 호출이나 재시작이 계속될 수 있으므로 끝난 것으로 적지 않는다.
 		tag, err := q.pool.Exec(ctx, `
-			UPDATE commands SET outcome = 'unknown', reason = NULLIF($4, '')
-			WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3
-			  AND status = 'started' AND (kind IN ('switch', 'register', 'restart') OR (kind='retire' AND handle IS NOT NULL))`,
+			WITH unknown AS (
+				UPDATE commands SET outcome = 'unknown', reason = NULLIF($4, '')
+				WHERE id = $1 AND machine_id = $2 AND agent_instance_id = $3
+				  AND status = 'started' AND (kind IN ('switch', 'register', 'restart') OR (kind='retire' AND handle IS NOT NULL))
+				RETURNING id
+			) SELECT `+store.NotifySQL(`'command:' || id`)+` FROM unknown`,
 			commandID, machineID, instanceID, reason)
 		if err != nil {
 			return false, err
@@ -975,6 +1014,9 @@ func (q *Queue) FinishCommand(ctx context.Context, machineID int64, commandID, i
 			if err := q.completeBuild(ctx, tx, *dep, attempt, built.Timing); err != nil {
 				return false, err
 			}
+		}
+		if err := store.Notify(ctx, tx, store.SignalCommand(commandID)); err != nil {
+			return false, err
 		}
 		return true, tx.Commit(ctx)
 	}

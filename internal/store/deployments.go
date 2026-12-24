@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -164,6 +165,11 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 			return nil, err
 		}
 		created = append(created, d)
+	}
+	if slices.ContainsFunc(created, func(d Deployment) bool { return d.Status == StatusQueued }) {
+		if err := Notify(ctx, tx, SignalWork); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

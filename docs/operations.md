@@ -226,14 +226,14 @@ smee --url '<채널 주소>' --path /webhooks/github-app --port 8080
 에이전트를 처음 연결하기 전에 모든 서버 인스턴스에 같은 `LIFTOFF_APP_DOMAIN` 값을 설정한다. 운영 중 값을 바꾸거나 되돌릴 때는 모든 서버 인스턴스에 같은 값을 적용하고 이전 값으로 실행 중인 서버가 모두 내려간 뒤 앱마다 다시 배포한다. 각 앱의 토큰 API `GET /apps/{name}` 응답에서 `host`가 변경한 설정과 일치하고, 그 주소가 재배포한 커밋 SHA로 응답하면 전환이 완료된 것이다.
 
 ### DB 연결 수
-서버 인스턴스 하나의 DB 연결 풀 상한은 기본 6이다. 바꾸려면 `LIFTOFF_DATABASE_URL`에 `pool_max_conns`를 붙인다(예: `...?sslmode=require&pool_max_conns=16`). 연결 예산은 다음을 맞춘다.
-- 서버 수 × 풀 상한 + 동시에 시작하는 서버 수(서버마다 시작할 때 마이그레이션 연결을 하나 더 연다. 다른 서버의 마이그레이션 잠금을 기다리는 동안에도 쥔다) + 관리용 접속 + 같은 DB 인스턴스에 붙는 그 밖의 접속(다른 데이터베이스 포함. `pg_stat_activity`에서 `datname`이 있는 행으로 확인한다)
+서버 인스턴스 하나는 DB 연결을 기본 6개까지 쓴다. 풀 5개와, 알림을 받는 LISTEN 연결 1개다. LISTEN 연결은 `pg_stat_activity`에서 `application_name`이 `liftoff-listen`인 행이고, 끊겨 있는 동안에는 새 일을 최대 15초 늦게 시작한다. 풀 상한을 바꾸려면 `LIFTOFF_DATABASE_URL`에 `pool_max_conns`를 붙인다(예: `...?sslmode=require&pool_max_conns=16`). 연결 예산은 다음을 맞춘다.
+- 서버 수 × (풀 상한 + 1) + 동시에 시작하는 서버 수(서버마다 시작할 때 마이그레이션 연결을 하나 더 연다. 다른 서버의 마이그레이션 잠금을 기다리는 동안에도 쥔다) + 관리용 접속 + 같은 DB 인스턴스에 붙는 그 밖의 접속(다른 데이터베이스 포함. `pg_stat_activity`에서 `datname`이 있는 행으로 확인한다)
 - 이 합이 `max_connections`에서 `superuser_reserved_connections`(기본 3)와 `reserved_connections`(PostgreSQL 16부터, 기본 0)를 뺀 값보다 작아야 한다.
 
 Cloud SQL의 `max_connections` 기본값은 등급의 메모리로 정해지고(`db-f1-micro`는 25), 플래그로 바꿀 수 있다. 실제 값은 `SHOW max_connections;`, `SHOW superuser_reserved_connections;`, `SHOW reserved_connections;`(16부터)로 확인한다.
 
 ### 명령 침묵 한도
-서버에서 `LIFTOFF_COMMAND_SILENCE`를 바꾸면 에이전트에도 같은 값을 설정한다. 에이전트는 결과 전송에 성공하거나 포기한 명령의 ID를 이 기간 동안 무시한다.
+서버에서 `LIFTOFF_COMMAND_SILENCE`를 바꾸면 에이전트에도 같은 값을 설정한다. 에이전트는 결과 전송에 성공하거나 포기한 명령의 ID를 이 기간 동안 무시한다. 서버는 이 시간(기본 20초) 동안 폴링이 없는 에이전트를 끊긴 것으로 보고 새 일을 시작하지 않는다.
 
 ### 동시 실행 수
 서버 상한은 인스턴스별이다. 머신 하나에서 동시에 실행되는 명령 수의 전체 상한은 서버 수와 상관없이 에이전트의 `LIFTOFF_MAX_COMMANDS`가 지킨다.

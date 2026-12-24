@@ -220,10 +220,9 @@ func TestResumeAgentBuild(t *testing.T) {
 	}
 }
 
-// 침묵 한도가 연결 끊김 판정보다 짧아도, 방금 끊긴 에이전트의 빌드를 버리지 않고 다시 연결되기를 기다린다.
+// 방금 끊긴 에이전트의 빌드를 버리지 않고 다시 연결되기를 기다린다.
 func TestResumeWaitsForJustDisconnectedAgent(t *testing.T) {
 	f := newTimedFixture(t)
-	f.q.CommandSilence = queue.AgentTimeout - time.Second
 	f.push(f.app("blog"))
 	job := f.claim()
 	id := f.create(*job, queue.CommandBuild)[0]

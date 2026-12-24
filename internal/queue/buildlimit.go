@@ -23,7 +23,7 @@ const sqlAhead = `(` + sqlBuilding + ` + waiting_retries +
   WHERE x.owner_id=a.owner_id AND b.id<d.id AND b.status='queued' AND b.origin <> 'token'
     AND b.kind NOT IN ('restore','rollback') AND x.deleted_at IS NULL AND x.taken_down_at IS NULL
     AND (x.retry_after IS NULL OR x.retry_after<=coalesce($3::timestamptz,now()))
-    AND m2.agent_seen_at > coalesce($3::timestamptz,now()) - interval 'agent_timeout seconds'
+    AND m2.agent_seen_at > coalesce($3::timestamptz,now()) - interval 'agent_timeout milliseconds'
     AND coalesce(m2.free_commands,1)>0 AND (external_builder OR coalesce(m2.free_builds,1)>0)
     AND NOT EXISTS (SELECT FROM deployments p WHERE p.app_id=x.id AND
       (p.status IN ('running','verifying') OR (p.status='queued' AND p.id<b.id AND
@@ -32,7 +32,7 @@ const sqlAhead = `(` + sqlBuilding + ` + waiting_retries +
 )`
 
 func (q *Queue) ahead() string {
-	return strings.NewReplacer("waiting_retries", q.waitingRetries(""), "external_builder", strconv.FormatBool(q.externalBuilds), "agent_timeout", strconv.Itoa(int(AgentTimeout.Seconds()))).Replace(sqlAhead)
+	return strings.NewReplacer("waiting_retries", q.waitingRetries(""), "external_builder", strconv.FormatBool(q.externalBuilds), "agent_timeout", strconv.FormatInt(q.CommandSilence.Milliseconds(), 10)).Replace(sqlAhead)
 }
 
 // 후보만 거른다. 최종 판정은 주인 잠금 안에서 다시 한다.
@@ -64,20 +64,23 @@ func (q *Queue) allowBuild(ctx context.Context, tx pgx.Tx, turn Turn, id int64) 
 func (q *Queue) releaseInterrupted(ctx context.Context, db interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, appID int64) error {
-	_, err := db.Exec(ctx, `UPDATE deployments d SET build_charge=coalesce(build_charge,'waived'),build_finished_at=coalesce($2::timestamptz,now())
+	_, err := db.Exec(ctx, notifyChanged(`UPDATE deployments d SET build_charge=coalesce(build_charge,'waived'),build_finished_at=coalesce($2::timestamptz,now())
  WHERE ($1::bigint=0 OR d.app_id=$1) AND d.build_started_at IS NOT NULL AND d.build_finished_at IS NULL AND d.status<>'running'
  AND NOT EXISTS (SELECT FROM apps a WHERE a.id=d.app_id AND `+store.SQLResumable+`)
  AND (d.external_build_until<=coalesce($2::timestamptz,now()) OR (d.external_build_until IS NULL AND d.external_build_id IS NULL))
  AND NOT EXISTS (SELECT FROM commands c JOIN machines m ON m.id=c.machine_id WHERE c.deployment_id=d.id AND c.kind='build'
-   AND c.status='started' AND c.agent_instance_id=m.agent_instance_id AND c.reported_at>=coalesce($2::timestamptz,now())-make_interval(secs=>$3))`, appID, q.st.Now(), q.CommandSilence.Seconds())
+   AND c.status='started' AND c.agent_instance_id=m.agent_instance_id AND c.reported_at>=coalesce($2::timestamptz,now())-make_interval(secs=>$3))`), appID, q.st.Now(), q.CommandSilence.Seconds())
 	return err
 }
 
+// 배포가 끝나거나 취소돼 멈춰야 할 외부 빌드.
+const sqlInterruptedBuilds = ` FROM deployments d JOIN apps a ON a.id=d.app_id
+ WHERE d.status<>'running' AND NOT ` + store.SQLResumable + ` AND d.build_started_at IS NOT NULL
+ AND d.build_finished_at IS NULL AND d.external_build_id IS NOT NULL`
+
 // InterruptedBuilds는 배포가 취소됐거나 실패해 멈춰야 할 외부 빌드의 ID다.
 func (q *Queue) InterruptedBuilds(ctx context.Context) (map[int64]string, error) {
-	rows, err := q.pool.Query(ctx, `SELECT d.id,d.external_build_id FROM deployments d JOIN apps a ON a.id=d.app_id
- WHERE d.status<>'running' AND NOT `+store.SQLResumable+` AND d.build_started_at IS NOT NULL
- AND d.build_finished_at IS NULL AND d.external_build_id IS NOT NULL`)
+	rows, err := q.pool.Query(ctx, `SELECT d.id,d.external_build_id`+sqlInterruptedBuilds)
 	if err != nil {
 		return nil, err
 	}

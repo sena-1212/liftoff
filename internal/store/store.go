@@ -41,8 +41,8 @@ var (
 )
 
 // 서버 하나가 여는 최대 연결 수의 기본값. pgxpool의 기본값(4)이면 임대 갱신이 밀릴 수 있다.
-// 가장 작은 Cloud SQL(최대 25, 예약 3)에서 서버 세 대와 관리용 접속이 함께 쓸 수 있는 값이다.
-const defaultMaxConns = 6
+// Listen의 연결까지 서버마다 6개로, 가장 작은 Cloud SQL(최대 25, 예약 3)에서 서버 세 대와 관리용 접속이 함께 쓸 수 있는 값이다.
+const defaultMaxConns = 5
 
 // 쉬던 연결을 확인하는 제한 시간. pgxpool의 기본값은 제한이 없다.
 const defaultPingTimeout = 2 * time.Second
@@ -81,6 +81,10 @@ type Store struct {
 	Clock Clock
 	pool  *pgxpool.Pool
 	conn  *pgx.ConnConfig
+
+	signals signals
+	// Listen이 조용한 연결을 확인하는 주기와, 연결과 확인의 제한 시간. 시험이 줄인다.
+	listenCheck, listenTimeout time.Duration
 }
 
 // Now는 SQL의 시각 인자다.
@@ -106,7 +110,7 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("store: ping: %w", err)
 	}
-	return &Store{pool: pool, conn: conn}, nil
+	return &Store{pool: pool, conn: conn, listenCheck: defaultListenCheck, listenTimeout: defaultListenTimeout}, nil
 }
 
 // setUnsetTimeouts는 params 중 현재 값이 0인 것만 세션 값으로 건다.

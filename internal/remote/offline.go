@@ -11,7 +11,11 @@ import (
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/protocol"
 	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
 )
+
+// interruptedBuildsInterval은 알림을 놓쳐도 멈출 외부 빌드를 찾는 간격이다.
+const interruptedBuildsInterval = time.Minute
 
 // trackedBuild는 서버의 빌더로 빌드하며 외부 빌드의 ID와 실행 시간을 큐에 적는다.
 type trackedBuild struct {
@@ -240,30 +244,40 @@ func remainError(r protocol.RetireResult) error {
 		r.Targets, r.Containers, r.Images, r.Networks)
 }
 
-// cleanInterrupted는 중단된 외부 빌드를 회수한다. 에이전트가 오프라인이어도 동작한다.
+// cleanInterrupted는 중단된 외부 빌드를 회수한다. 알림을 받으면 바로, 없어도 interruptedBuildsInterval마다 찾는다. 에이전트가 오프라인이어도 동작한다.
 func (r *Runner) cleanInterrupted(ctx context.Context) {
-	ticker := time.NewTicker(retryDelay)
-	defer ticker.Stop()
-	for {
+	found, unsubscribe := r.Queue.Subscribe(store.SignalBuilds)
+	defer unsubscribe()
+	for ctx.Err() == nil {
+		wait := r.buildsInterval
+		if r.stopInterrupted(ctx) {
+			wait = retryDelay
+		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			ids, err := r.Queue.InterruptedBuilds(ctx)
-			if err != nil {
-				if ctx.Err() == nil {
-					r.Log.Error("read interrupted builds", "error", err)
-				}
-				continue
-			}
-			for dep, id := range ids {
-				if ctx.Err() != nil {
-					return
-				}
-				if err := r.stopExternal(ctx, map[int64]string{dep: id}, false); err != nil {
-					r.Log.Debug("external build cleanup pending", "deployment", dep, "error", err)
-				}
-			}
+		case <-found:
+		case <-time.After(wait):
 		}
 	}
+}
+
+// stopInterrupted는 멈춰야 할 외부 빌드에 모두 중지를 요청한다. 남았거나 읽지 못했으면 true다.
+func (r *Runner) stopInterrupted(ctx context.Context) (remain bool) {
+	ids, err := r.Queue.InterruptedBuilds(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.Log.Error("read interrupted builds", "error", err)
+		}
+		return true
+	}
+	for dep, id := range ids {
+		if ctx.Err() != nil {
+			return true
+		}
+		if err := r.stopExternal(ctx, map[int64]string{dep: id}, false); err != nil {
+			r.Log.Debug("external build cleanup pending", "deployment", dep, "error", err)
+			remain = true
+		}
+	}
+	return remain
 }

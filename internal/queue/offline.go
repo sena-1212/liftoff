@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,16 +55,31 @@ func (q *Queue) ReserveBuild(ctx context.Context, job Job, within time.Duration)
 func (q *Queue) RecordBuild(ctx context.Context, job Job, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
-	tag, err := q.pool.Exec(ctx, `UPDATE deployments d SET external_build_id=NULLIF($2,''),
- external_build_until=CASE WHEN $2<>'' THEN external_build_until END WHERE d.id=$1 AND d.build_finished_at IS NULL AND `+store.SQLBuildAttempt+`=$3`,
-		job.DeploymentID, id, job.BuildGeneration)
+	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
+	defer tx.Rollback(ctx)
+	var appID int64
+	err = tx.QueryRow(ctx, `UPDATE deployments d SET external_build_id=NULLIF($2,''),
+ external_build_until=CASE WHEN $2<>'' THEN external_build_until END WHERE d.id=$1 AND d.build_finished_at IS NULL AND `+store.SQLBuildAttempt+`=$3
+ RETURNING d.app_id`,
+		job.DeploymentID, id, job.BuildGeneration).Scan(&appID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrLost
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		err = store.Notify(ctx, tx, store.SignalWork) // 취소된 배포면 예약하던 빌드 자리가 빈다.
+	} else {
+		err = notifyBuilds(ctx, tx, appID)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ExternalBuilds는 외부 빌드의 ID를 돌려준다. 아직 ID를 모르는 빌드가 있으면 starting이다.
@@ -175,5 +191,8 @@ func (q *Queue) completeBuild(ctx context.Context, tx pgx.Tx, id, attempt int64,
  build_charged_at=CASE WHEN build_charge IS NULL THEN $3 ELSE build_charged_at END,
  build_charge=coalesce(build_charge,CASE WHEN $3 IS NULL THEN 'waived' ELSE 'charged' END)
  WHERE id=$1 AND build_finished_at IS NULL AND ($5::bigint=0 OR `+store.SQLBuildAttempt+`=$5)`, id, q.st.Now(), finished, minutes, attempt)
-	return err
+	if err != nil {
+		return err
+	}
+	return store.Notify(ctx, tx, store.SignalWork) // 동시 빌드 자리가 비었다.
 }

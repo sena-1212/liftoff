@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,10 +143,11 @@ func TestTwoServersContinueAfterLostCommitReply(t *testing.T) {
 // 남은 서버는 API와 에이전트의 요청까지 같은 풀로 처리하면서도 자기 작업 차례를 잃지 않는다.
 func TestTwoServersFinishAllDeploymentsWithSmallPool(t *testing.T) {
 	const each, lease = 8, 3 * time.Second
-	f := startRunner(t, func(r *Runner) { fixtureQueue(r).Lease = lease })
+	var surviving *Runner
+	f := startRunner(t, func(r *Runner) { surviving = r; fixtureQueue(r).Lease = lease })
 	f.realHost()
-	if got := f.st.Pool().Config().MaxConns; got != 6 {
-		t.Fatalf("pool size = %d, want the default of 6", got)
+	if got := f.st.Pool().Config().MaxConns; got != 5 {
+		t.Fatalf("pool size = %d, want the default of 5", got)
 	}
 	gate := make(chan struct{})
 	f.agent.set(func(a *fakeAgent) {
@@ -182,8 +184,13 @@ func TestTwoServersFinishAllDeploymentsWithSmallPool(t *testing.T) {
 	dying.Lease = lease
 	stop, done := f.startServer(&Runner{Queue: killedQueue{dying}, Log: slog.New(slog.DiscardHandler),
 		Interval: 5 * time.Millisecond, CheckInterval: time.Hour, Grace: time.Millisecond})
+	// 남을 서버가 새 차례를 잡지 못하게 해, 뒤의 배포는 모두 죽을 서버가 잡게 한다.
+	surviving.claimMu.Lock()
+	claimAgain := sync.OnceFunc(surviving.claimMu.Unlock)
+	defer claimAgain()
 	push(each)
 	f.eventually("all 16 deployments run together", allStarting)
+	claimAgain()
 
 	type turn struct {
 		owner      string
@@ -210,8 +217,8 @@ func TestTwoServersFinishAllDeploymentsWithSmallPool(t *testing.T) {
 			orphans = append(orphans, id)
 		}
 	}
-	if len(orphans) == 0 || len(orphans) == len(ids) {
-		t.Fatalf("the server that dies runs %d of %d deployments, want some on each server", len(orphans), len(ids))
+	if len(orphans) != each {
+		t.Fatalf("the server that dies runs %d of %d deployments, want %d", len(orphans), len(ids), each)
 	}
 	time.Sleep(2 * lease) // 죽은 서버의 임대가 끝나고, 남은 서버는 여러 번 갱신한다
 	for id, now := range turns() {

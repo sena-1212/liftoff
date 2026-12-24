@@ -140,6 +140,12 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
+	// 종료 신호 뒤에도 진행 중인 배포가 결과의 알림을 기다리므로, 작업이 모두 끝난 뒤에 닫는다.
+	listenCtx, stopListening := context.WithCancel(context.WithoutCancel(ctx))
+	var listening sync.WaitGroup
+	listening.Go(func() { st.Listen(listenCtx, logger.With("component", "store")) })
+	defer func() { stopListening(); listening.Wait() }()
+
 	// 앱의 작업 차례를 누가 잡았는지 구별하도록 서버 프로세스마다 다른 ID를 쓴다.
 	serverID := os.Getenv("LIFTOFF_SERVER_ID")
 	if serverID == "" {

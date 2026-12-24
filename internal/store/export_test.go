@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 // MigrateTo는 version까지만 마이그레이션한다. 이전 스키마의 데이터를 만드는 시험이 쓴다.
@@ -10,6 +11,11 @@ func (s *Store) MigrateTo(ctx context.Context, version int64) error { return s.m
 
 // MigrationDB는 마이그레이션이 쓰는 것과 같은 설정의 연결을 연다. 닫는 것은 부른 쪽이 한다.
 func (s *Store) MigrationDB() *sql.DB { return s.migrationDB() }
+
+// SetListenTimes는 조용한 LISTEN 연결을 확인하는 주기와, 연결과 확인의 제한 시간을 줄인다.
+func (s *Store) SetListenTimes(check, limit time.Duration) {
+	s.listenCheck, s.listenTimeout = check, limit
+}
 
 // PoolConfig는 Open이 쓰는 풀 설정을 DB 연결 없이 만든다.
 var PoolConfig = poolConfig
