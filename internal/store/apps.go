@@ -327,6 +327,9 @@ func (s *Store) CreateUserAppWithLimits(ctx context.Context, a UserApp, sha, mes
 	}
 	a.Last = &d
 	a.State, a.CountsTowardLimit = AppActive, true
+	if err := Notify(ctx, tx, SignalWork); err != nil {
+		return UserApp{}, err
+	}
 	return a, tx.Commit(ctx)
 }
 
@@ -391,9 +394,10 @@ type AccessCheck struct {
 
 // RequestAccessCheck는 설치나 저장소에 맞는 앱에 접근 확인을 요청한다.
 func (s *Store) RequestAccessCheck(ctx context.Context, installation int64, repos []int64) error {
-	_, err := s.pool.Exec(ctx, `UPDATE apps SET access_check_requested_at=coalesce($3::timestamptz, clock_timestamp()),
+	_, err := s.pool.Exec(ctx, `WITH requested AS (UPDATE apps SET access_check_requested_at=coalesce($3::timestamptz, clock_timestamp()),
  access_check_after=NULL,access_check_attempts=0
- WHERE owner_id IS NOT NULL AND deleted_at IS NULL AND (github_installation_id=$1 OR github_repo_id=ANY($2::bigint[]))`, installation, repos, s.Now())
+ WHERE owner_id IS NOT NULL AND deleted_at IS NULL AND (github_installation_id=$1 OR github_repo_id=ANY($2::bigint[])) RETURNING id)
+ SELECT `+NotifySQL(`'`+string(SignalAccess)+`'`)+` FROM requested LIMIT 1`, installation, repos, s.Now())
 	return err
 }
 
@@ -410,6 +414,18 @@ func (s *Store) ClaimAccessCheck(ctx context.Context) (AccessCheck, error) {
 		return c, ErrNotFound
 	}
 	return c, err
+}
+
+// NextAccessCheck는 요청된 접근 확인 가운데 가장 먼저 할 수 있는 것까지 남은 시간이다. 지났으면 0이고, 요청이 없으면 false다.
+func (s *Store) NextAccessCheck(ctx context.Context) (time.Duration, bool, error) {
+	var seconds *float64
+	err := s.pool.QueryRow(ctx, `SELECT extract(epoch FROM min(greatest(access_check_requested_at,access_check_after,access_check_lease_until))
+ -coalesce($1::timestamptz, clock_timestamp()))::float8
+ FROM apps WHERE access_check_requested_at IS NOT NULL AND deleted_at IS NULL`, s.Now()).Scan(&seconds)
+	if err != nil || seconds == nil {
+		return 0, false, err
+	}
+	return max(0, time.Duration(*seconds*float64(time.Second))), true, nil
 }
 
 func (s *Store) RetryAccessCheck(ctx context.Context, c AccessCheck, delay time.Duration) error {

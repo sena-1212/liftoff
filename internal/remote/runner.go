@@ -38,6 +38,13 @@ const (
 	// 대기 중인 기록에 보이는 대기 사유.
 	undeliveredReason = "the agent did not take a maintenance command in time; it may be at its command limit"
 
+	// 알림을 놓쳐도 새 일을 찾는 예비 조회의 간격.
+	defaultInterval = 15 * time.Second
+	// 빈손으로 끝난 찾기 사이의 최소 간격. 알림이 몰려도 이보다 자주 찾지 않는다.
+	searchRest = 100 * time.Millisecond
+	// 찾기가 실패한 뒤 다시 하기까지의 간격.
+	searchRetry = 500 * time.Millisecond
+
 	DefaultCheckInterval  = 30 * time.Second
 	DefaultGrace          = 2 * time.Minute
 	DefaultMaxDeployments = 16
@@ -58,7 +65,7 @@ type Runner struct {
 	Log          *slog.Logger
 	// 전환과 재등록에 쓰는 앱 도메인. 비어 있으면 localhost다.
 	AppDomain string
-	// 할 일이 없을 때 다시 찾기까지 기다리는 시간.
+	// 알림도 예정된 일도 없을 때 다시 찾는 간격(예비 조회). 0이거나 임대 시간보다 길면 줄인다.
 	Interval time.Duration
 	// 할 일이 없는 앱의 프록시를 점검하는 주기.
 	CheckInterval time.Duration
@@ -81,10 +88,13 @@ type Runner struct {
 	maintenance slots
 	// 차례를 찾는 동안 임시로 잡은 자리를 배포 뒤 정리가 사용 중으로 보지 않게 한다.
 	claimMu sync.Mutex
-	// 아래 세 값은 시험이 줄인다. 0이면 위 상수를 쓴다.
+	// 이 서버의 자리가 비면 다시 찾게 한다.
+	freed chan struct{}
+	// 아래 네 값은 시험이 바꾼다. 0이면 위 상수를 쓴다.
 	deliverWithin     time.Duration
 	restartRecheck    time.Duration
 	pruneImagesWithin time.Duration
+	buildsInterval    time.Duration
 	// 시험이 차례의 처리를 기다릴 때 쓴다. 돌려준 함수는 차례를 놓은 뒤에 부른다. 운영에서는 nil이다.
 	turnStarted func(queue.Turn) (done func())
 }
@@ -122,16 +132,17 @@ func (s slots) release() {
 }
 
 // claim은 자리를 먼저 차지한 뒤 작업 차례 하나를 잡는다. 잡으면 그 목적의 자리를 쥔 채 돌려준다.
-// 잡지 못하면 자리를 모두 돌려주고 nil이다.
-func (r *Runner) claim(ctx context.Context) *queue.Turn {
+// 잡지 못하면 자리를 모두 돌려주고 nil이다. filter는 찾을 때 비어 있던 자리다.
+func (r *Runner) claim(ctx context.Context) (_ *queue.Turn, filter queue.ClaimFilter, err error) {
 	r.claimMu.Lock()
 	defer r.claimMu.Unlock()
 	work := r.deploys.tryAcquire()
 	maintenance := r.maintenance.tryAcquire()
+	filter = queue.ClaimFilter{Work: work, Maintenance: maintenance}
 	if !work && !maintenance {
-		return nil
+		return nil, filter, nil
 	}
-	turn, err := r.Queue.ClaimTurn(ctx, queue.ClaimFilter{Work: work, Maintenance: maintenance})
+	turn, err := r.Queue.ClaimTurn(ctx, filter)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.Log.Error("claim failed", "error", err)
@@ -146,7 +157,16 @@ func (r *Runner) claim(ctx context.Context) *queue.Turn {
 	if maintenance && !keepMaintenance {
 		r.maintenance.release()
 	}
-	return turn
+	return turn, filter, err
+}
+
+// free는 일을 마친 자리를 돌려주고, 그 자리를 기다리던 일을 다시 찾게 한다.
+func (r *Runner) free(s slots) {
+	s.release()
+	select {
+	case r.freed <- struct{}{}:
+	default:
+	}
 }
 
 // holdsDeploySlot은 유지보수 자리가 아니라 배포 자리를 쓰는 차례인지다.
@@ -160,14 +180,16 @@ func (r *Runner) tryMaintenance() bool {
 	return r.maintenance.tryAcquire()
 }
 
-// housekeeping은 만료된 작업 차례를 넘겨받고 대기 사유를 고친다.
-func (r *Runner) housekeeping(ctx context.Context) {
+// housekeeping은 만료된 작업 차례를 넘겨받고 대기 사유를 고친다. 하나라도 실패하면 오류다.
+func (r *Runner) housekeeping(ctx context.Context) error {
+	var failed error
 	for {
 		took, err := r.Queue.TakeOverExpired(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				r.Log.Error("takeover failed", "error", err)
 			}
+			failed = err
 			break
 		}
 		if !took {
@@ -175,9 +197,32 @@ func (r *Runner) housekeeping(ctx context.Context) {
 		}
 		r.Log.Warn("took over an expired app turn; a deployment it was running is now verifying")
 	}
-	if err := r.Queue.UpdateWaitingReasons(ctx); err != nil && ctx.Err() == nil {
-		r.Log.Error("updating waiting reasons failed", "error", err)
+	if err := r.Queue.UpdateWaitingReasons(ctx); err != nil {
+		if ctx.Err() == nil {
+			r.Log.Error("updating waiting reasons failed", "error", err)
+		}
+		failed = err
 	}
+	return failed
+}
+
+// search는 차례 하나를 찾는다. 찾지 못했으면 다시 찾을 때까지의 시간을 돌려준다.
+func (r *Runner) search(ctx context.Context, most time.Duration) (*queue.Turn, time.Duration, error) {
+	started := time.Now()
+	// 자리가 모두 차도 만료된 차례의 인계와 대기 사유 갱신은 계속한다.
+	failed := r.housekeeping(ctx)
+	turn, filter, err := r.claim(ctx)
+	if turn != nil {
+		return turn, 0, nil
+	}
+	if err = cmp.Or(failed, err); err != nil {
+		return nil, 0, err
+	}
+	wait, err := r.Queue.NextDue(ctx, started, filter, most)
+	if err != nil && ctx.Err() == nil {
+		r.Log.Error("reading the next due time failed", "error", err)
+	}
+	return nil, wait, err
 }
 
 // keepLease는 작업 차례의 임대를 주기적으로 갱신한다. 임대를 잃으면 cancel로 하던 일을 멈춘다.
@@ -218,8 +263,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.Queue.SetExternalBuilds(r.Builder != nil)
 	interval := r.Interval
 	if interval <= 0 {
-		interval = 500 * time.Millisecond
+		interval = defaultInterval
 	}
+	// 쉬는 동안 다른 서버가 잡은 차례도 만료되기 전에 한 번은 본다.
+	interval = min(interval, lease)
 	if r.CheckInterval <= 0 {
 		r.CheckInterval = DefaultCheckInterval
 	}
@@ -241,11 +288,17 @@ func (r *Runner) Run(ctx context.Context) error {
 	if r.pruneImagesWithin <= 0 {
 		r.pruneImagesWithin = imagesPruneWithin
 	}
+	if r.buildsInterval <= 0 {
+		r.buildsInterval = interruptedBuildsInterval
+	}
 	if r.RestartRetry <= 0 {
 		r.RestartRetry = queue.DefaultRestartRetry
 	}
 	r.deploys = newSlots(r.MaxDeployments)
 	r.maintenance = newSlots(r.MaxMaintenance)
+	r.freed = make(chan struct{}, 1)
+	found, unsubscribe := r.Queue.Subscribe(store.SignalWork)
+	defer unsubscribe()
 	// 종료 신호 뒤에도 한도까지 이어 가는 배포와 롤백의 ctx.
 	work, stopWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopWork()
@@ -255,13 +308,22 @@ func (r *Runner) Run(ctx context.Context) error {
 		wg.Go(func() { r.cleanInterrupted(ctx) })
 	}
 	for ctx.Err() == nil {
-		// 자리가 모두 차도 만료된 차례의 인계와 대기 사유 갱신은 계속한다.
-		r.housekeeping(ctx)
-		turn := r.claim(ctx)
+		// 이미 온 신호는 이번 찾기가 본다.
+		drain(found)
+		drain(r.freed)
+		turn, wait, err := r.search(ctx, interval)
+		if err != nil {
+			sleepCtx(ctx, searchRetry)
+			continue
+		}
 		if turn == nil {
+			// 쉬는 동안 온 신호는 채널에 남아 바로 깨운다.
+			sleepCtx(ctx, searchRest)
 			select {
 			case <-ctx.Done():
-			case <-time.After(interval):
+			case <-found:
+			case <-r.freed:
+			case <-time.After(wait - searchRest):
 			}
 			continue
 		}
@@ -294,10 +356,10 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 	holdsMaintenance := !holdsDeploy
 	defer func() {
 		if holdsDeploy {
-			r.deploys.release()
+			r.free(r.deploys)
 		}
 		if holdsMaintenance {
-			r.maintenance.release()
+			r.free(r.maintenance)
 		}
 	}()
 	log := r.Log.With("app", turn.AppName, "generation", turn.Generation)
@@ -315,7 +377,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		if !r.run(stop, leased, job, resume) {
 			return
 		}
-		r.deploys.release()
+		r.free(r.deploys)
 		holdsDeploy = false
 		// 대기가 이어져도 정리할 수 있게 차례를 놓기 전에 한다.
 		if quick.Err() == nil && r.tryMaintenance() {
@@ -406,7 +468,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		case job != nil:
 			// 배포를 시작하므로 점검용 유지보수 자리는 돌려준다.
 			if holdsMaintenance {
-				r.maintenance.release()
+				r.free(r.maintenance)
 				holdsMaintenance = false
 			}
 			finish(*job, nil)
@@ -414,7 +476,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		}
 	}
 	if holdsDeploy {
-		r.deploys.release()
+		r.free(r.deploys)
 		holdsDeploy = false
 	}
 	if !holdsMaintenance {
@@ -525,14 +587,10 @@ func (r *Runner) run(stop, ctx context.Context, job queue.Job, resume *queue.Res
 	return false
 }
 
-// waitStartSettled는 허락받은 컨테이너 실행이 끝나기를 잠깐 기다린다. 먼저 지우면 뒤늦게 만들어진 컨테이너가 남는다.
-func (r *Runner) waitStartSettled(ctx context.Context, deploymentID int64) {
-	deadline := time.Now().Add(canceledStartWait)
-	for time.Now().Before(deadline) && ctx.Err() == nil {
-		if settled, err := r.Queue.StartSettled(ctx, deploymentID); err != nil || settled {
-			return
-		}
-		sleepCtx(ctx, 200*time.Millisecond)
+func drain(c <-chan struct{}) {
+	select {
+	case <-c:
+	default:
 	}
 }
 
@@ -551,7 +609,8 @@ func (r *Runner) removeCanceled(ctx context.Context, log *slog.Logger, job queue
 		return
 	}
 	for _, d := range canceled {
-		r.waitStartSettled(ctx, d.ID)
+		// 먼저 지우면 뒤늦게 만들어진 컨테이너가 남는다.
+		r.Queue.WaitStartSettled(ctx, d.ID, canceledStartWait)
 		for _, name := range d.Containers {
 			if err := exec.Remove(ctx, name, deploy.WithStopTimeout(d.StopTimeout)); err != nil {
 				log.Warn("could not remove the container of a canceled deployment", "container", name, "error", err)

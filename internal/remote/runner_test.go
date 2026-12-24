@@ -24,7 +24,9 @@ func TestRunnerLeaseValidation(t *testing.T) {
 		{time.Second, true},
 		{2 * time.Second, true},
 	} {
-		r := Runner{Queue: &queue.Queue{Lease: time.Second}, RenewInterval: tc.interval}
+		q := queue.New(new(store.Store), "server-1")
+		q.Lease = time.Second
+		r := Runner{Queue: q, RenewInterval: tc.interval}
 		if err := r.Run(ctx); (err != nil) != tc.wantErr {
 			t.Errorf("Run with 1s lease and %s interval: %v, want error: %t", tc.interval, err, tc.wantErr)
 		}

@@ -26,6 +26,8 @@ type Proxy struct {
 	// loseIn은 응답을 버릴 커밋까지 남은 커밋 수다. 0이면 버리지 않는다.
 	loseIn int
 	lost   chan struct{}
+
+	transactions atomic.Int64
 }
 
 type proxyState int
@@ -95,6 +97,19 @@ func (p *Proxy) LoseCommit(n int) <-chan struct{} {
 	return p.lost
 }
 
+// Transactions는 지금까지 끝난 트랜잭션 수다. 트랜잭션 밖의 문장 하나와 연결 하나도 하나로 센다.
+func (p *Proxy) Transactions() int64 { return p.transactions.Load() }
+
+// Connections는 지금 열린 연결 수다.
+func (p *Proxy) Connections() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.conns) / 2
+}
+
+// idleMessage는 DB가 트랜잭션 밖에서 다음 요청을 기다린다고 알리는 메시지(ReadyForQuery)다.
+var idleMessage = []byte("Z\x00\x00\x00\x05I")
+
 // commitMessage는 pgx가 트랜잭션을 커밋할 때 보내는 메시지다.
 var commitMessage = []byte("Q\x00\x00\x00\x0bcommit\x00")
 
@@ -155,7 +170,7 @@ func (p *Proxy) handle(down net.Conn) {
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(replyWriter{stallWriter{p, down}, &dropReply}, up)
+		_, _ = io.Copy(&replyWriter{stallWriter: stallWriter{p, down}, dropReply: &dropReply}, up)
 		done <- struct{}{}
 	}()
 	<-done // 한쪽이 끝나면 둘 다 닫는다
@@ -195,13 +210,17 @@ func (w commitWatcher) Write(b []byte) (int, error) {
 	return w.stallWriter.Write(b)
 }
 
-// replyWriter는 버릴 응답이 오면 전달하지 않고 연결을 끝낸다. DB는 커밋한 뒤에 응답하므로 그 커밋은 반영돼 있다.
+// replyWriter는 끝난 트랜잭션을 세고, 버릴 응답이 오면 전달하지 않고 연결을 끝낸다. DB는 커밋한 뒤에 응답하므로 그 커밋은 반영돼 있다.
 type replyWriter struct {
 	stallWriter
 	dropReply *atomic.Bool
+	tail      []byte // 메시지가 나뉘어 올 때를 위해 남긴 앞부분
 }
 
-func (w replyWriter) Write(b []byte) (int, error) {
+func (w *replyWriter) Write(b []byte) (int, error) {
+	seen := append(w.tail, b...)
+	w.p.transactions.Add(int64(bytes.Count(seen, idleMessage)))
+	w.tail = bytes.Clone(seen[max(0, len(seen)-len(idleMessage)+1):])
 	if w.dropReply.Load() {
 		w.p.mu.Lock()
 		defer w.p.mu.Unlock()

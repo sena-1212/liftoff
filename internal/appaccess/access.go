@@ -2,6 +2,7 @@
 package appaccess
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -18,6 +19,8 @@ type Worker struct {
 	Store    *store.Store
 	App      github.App
 	AdminIDs []int64
+	// Interval은 알림을 놓쳐도 요청을 찾는 간격이다. 0이면 checkInterval이다.
+	Interval time.Duration
 }
 
 func (w Worker) log() *slog.Logger {
@@ -193,19 +196,43 @@ func (w Worker) process(ctx context.Context) error {
 	return nil
 }
 
+const (
+	// checkInterval은 알림을 놓쳐도 요청을 찾는 간격이다.
+	checkInterval = time.Minute
+	// checkRest는 찾기에 실패했거나 지금 할 수 있는 확인을 다른 서버가 먼저 잡았을 때 다시 찾기까지의 간격이다.
+	checkRest = time.Second
+)
+
+// Run은 요청된 접근 확인을 ctx가 끝날 때까지 한다. 알림을 받거나 다음 확인을 할 수 있는 때에 찾는다.
 func (w Worker) Run(ctx context.Context) {
+	requested, unsubscribe := w.Store.Subscribe(store.SignalAccess)
+	defer unsubscribe()
 	for ctx.Err() == nil {
 		err := w.process(ctx)
 		if err == nil {
 			continue
 		}
-		if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
-			w.log().ErrorContext(ctx, "저장소 접근 확인 실패", "error", err)
+		wait := cmp.Or(w.Interval, checkInterval)
+		if errors.Is(err, store.ErrNotFound) {
+			var due time.Duration
+			var ok bool
+			if due, ok, err = w.Store.NextAccessCheck(ctx); ok {
+				wait = min(wait, due)
+			}
+			if due == 0 && ok {
+				wait = checkRest
+			}
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				w.log().ErrorContext(ctx, "저장소 접근 확인 실패", "error", err)
+			}
+			wait = checkRest
 		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
+		case <-requested:
+		case <-time.After(wait):
 		}
 	}
 }

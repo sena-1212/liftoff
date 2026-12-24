@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -658,4 +659,70 @@ func TestSourceToken(t *testing.T) {
 			}
 		})
 	}
+}
+
+// reduce-db-polling-1-notify 기준 2·6·7: 접근 확인은 알림을 받거나 다시 할 때가 되면 바로, 알림이 없어도 예비 조회로 시작한다.
+func TestRunStartsChecksPromptly(t *testing.T) {
+	fx := newAccessFixture(t)
+	ctx := t.Context()
+	run := func(t *testing.T, listen bool, interval time.Duration) {
+		ctx, cancel := context.WithCancel(ctx)
+		var workers sync.WaitGroup
+		t.Cleanup(func() { cancel(); workers.Wait() })
+		if listen {
+			connected, unsubscribe := fx.st.Subscribe("test")
+			defer unsubscribe()
+			workers.Go(func() { fx.st.Listen(ctx, slog.New(slog.DiscardHandler)) })
+			<-connected
+		}
+		worker := fx.worker
+		worker.Interval = interval
+		workers.Go(func() { worker.Run(ctx) })
+		time.Sleep(300 * time.Millisecond) // 요청이 없어 쉬기 시작한다
+	}
+	done := func(t *testing.T, since time.Time, within time.Duration) {
+		t.Helper()
+		for {
+			var pending bool
+			if err := fx.st.Pool().QueryRow(ctx, `SELECT access_check_requested_at IS NOT NULL FROM apps WHERE id = $1`, fx.app.ID).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			if !pending {
+				return
+			}
+			if time.Since(since) > within {
+				t.Fatalf("the check did not finish within %s", within)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	request := func(t *testing.T) time.Time {
+		t.Helper()
+		// 확인하면 설치 ID가 바뀌므로 저장소 ID로 요청한다.
+		if err := fx.st.RequestAccessCheck(ctx, 0, []int64{2}); err != nil {
+			t.Fatal(err)
+		}
+		return time.Now()
+	}
+	t.Run("signal", func(t *testing.T) {
+		run(t, true, time.Minute)
+		done(t, request(t), 500*time.Millisecond)
+	})
+	for name, set := range map[string]string{
+		"retry": `UPDATE apps SET access_check_requested_at = now(), access_check_after = clock_timestamp() + interval '1 second' RETURNING access_check_after`,
+		"lease": `UPDATE apps SET access_check_requested_at = now(), access_check_lease_until = clock_timestamp() + interval '1 second' RETURNING access_check_lease_until`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var due time.Time
+			if err := fx.st.Pool().QueryRow(ctx, set).Scan(&due); err != nil {
+				t.Fatal(err)
+			}
+			run(t, true, time.Minute)
+			done(t, due, 500*time.Millisecond)
+		})
+	}
+	t.Run("without signals", func(t *testing.T) {
+		run(t, false, time.Second)
+		done(t, request(t), 1500*time.Millisecond)
+	})
 }

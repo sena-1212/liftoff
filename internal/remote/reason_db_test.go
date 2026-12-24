@@ -229,7 +229,7 @@ func TestUserAPIGitHubRetries(t *testing.T) {
 
 // 기준 15·16: 에이전트가 연결되지 않아 기다리는 배포는 Liftoff 쪽 문제로 기다리는 중으로 보이고, 머신 이름은 응답에 나오지 않는다.
 func TestUserAPIWaitLiftoffHidesMachine(t *testing.T) {
-	f := startUserRunner(t, false, func(*Runner) {})
+	f := startUserRunner(t, false, func(r *Runner) { fixtureQueue(r).CommandSilence = 5 * time.Second })
 	ctx := t.Context()
 	if err := f.agent.starveNow(ctx, starveUnknown); err != nil {
 		t.Fatal(err)
@@ -237,7 +237,7 @@ func TestUserAPIWaitLiftoffHidesMachine(t *testing.T) {
 	f.eventually("the agent is seen as disconnected", func() bool {
 		var gone bool
 		err := f.st.Pool().QueryRow(ctx, `SELECT agent_seen_at < now() - make_interval(secs => $1) FROM machines WHERE id = $2`,
-			queue.AgentTimeout.Seconds()+1, f.agent.machine).Scan(&gone)
+			f.agent.q.CommandSilence.Seconds()+1, f.agent.machine).Scan(&gone)
 		return err == nil && gone
 	})
 	owner, browser := f.user(1, "owner")

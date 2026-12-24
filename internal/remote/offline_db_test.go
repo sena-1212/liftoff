@@ -163,9 +163,16 @@ func TestRunnerDeleteWaitsForBuildAndRegistry(t *testing.T) {
 	if err := q.Delete(ctx, app.ID, owner); err != nil {
 		t.Fatal(err)
 	}
-	for n := int32(1); n <= 2; n++ {
-		f.eventually("stop requested", func() bool { return b.stops.Load() == n })
+	for n := 1; n <= 2; n++ {
+		f.eventually("the cleanup is deferred", func() bool {
+			var attempts int
+			err := f.st.Pool().QueryRow(ctx, `SELECT removal_attempts FROM apps WHERE id = $1`, app.ID).Scan(&attempts)
+			return err == nil && attempts == n
+		})
 		f.waitReleased(app)
+		if b.stops.Load() == 0 {
+			t.Fatal("the build was not asked to stop")
+		}
 		if len(f.agent.answeredOf(queue.CommandRetire, app.Name, queue.OutcomeOK)) == 0 || images.calls.Load() != 0 {
 			t.Fatal("must retire before the build stops and keep its repository until then")
 		}

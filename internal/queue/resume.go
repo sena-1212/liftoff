@@ -33,22 +33,19 @@ type Resume struct {
 
 // resumeReady는 앱 a의 배포 d를 지금 이어갈 수 있는지 묻는 조건이다. m은 앱의 머신이고 $3은 시험 시각이다.
 // 새로 빌드할 배포의 동시 빌드 자리는 resumeCandidate가 본다.
-// 침묵 한도가 더 짧으면 그 안에 연결된 에이전트만 본다. 방금 끊긴 에이전트의 빌드를 잃은 것으로 보지 않기 위해서다.
 func (q *Queue) resumeReady() string {
-	connected := min(AgentTimeout, q.CommandSilence)
 	return `(` + store.SQLResumable + `
  AND (a.turn_holder IS NULL OR a.turn_expires_at < coalesce($3::timestamptz,now()))
- AND m.agent_seen_at > coalesce($3::timestamptz,now()) - interval '` + strconv.FormatInt(connected.Milliseconds(), 10) + ` milliseconds'
+ AND m.agent_seen_at > coalesce($3::timestamptz,now()) - interval '` + strconv.FormatInt(q.CommandSilence.Milliseconds(), 10) + ` milliseconds'
  AND (d.retry_at IS NULL OR (d.retry_at <= coalesce($3::timestamptz,now()) AND coalesce(m.free_commands,1)>0
       AND (` + strconv.FormatBool(q.externalBuilds) + ` OR coalesce(m.free_builds,1)>0))))`
 }
 
 // continueReady는 앱 a의 되돌린 배포 d를 지금 이어갈 수 있는지 묻는 조건이다. 빌드하지 않으므로 빌드 자리는 보지 않는다.
 func (q *Queue) continueReady() string {
-	connected := min(AgentTimeout, q.CommandSilence)
 	return `(` + store.SQLContinuable + `
  AND (a.turn_holder IS NULL OR a.turn_expires_at < coalesce($3::timestamptz,now()))
- AND m.agent_seen_at > coalesce($3::timestamptz,now()) - interval '` + strconv.FormatInt(connected.Milliseconds(), 10) + ` milliseconds'
+ AND m.agent_seen_at > coalesce($3::timestamptz,now()) - interval '` + strconv.FormatInt(q.CommandSilence.Milliseconds(), 10) + ` milliseconds'
  AND d.retry_at <= coalesce($3::timestamptz,now()) AND coalesce(m.free_commands,1)>0)`
 }
 
@@ -77,13 +74,9 @@ func (q *Queue) resumeWaiting(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return waiting, err
 }
 
-// claimResume은 중단된 배포 가운데 먼저 시작한 것의 차례를 잡고 이어갈 일을 정한다. 없으면 nil이다.
-func (q *Queue) claimResume(ctx context.Context) (*Turn, error) {
-	tx, err := q.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
+// claimResume은 중단된 배포 가운데 먼저 시작한 것의 차례를 잡고 이어갈 일을 정한 뒤 커밋한다. 없으면 nil이다.
+// clean은 아무것도 잠그지 않아 tx를 이어 써도 되는지다.
+func (q *Queue) claimResume(ctx context.Context, tx pgx.Tx) (_ *Turn, clean bool, err error) {
 	candidate := strings.ReplaceAll(q.resumeCandidate(), "$3", "$1")
 	var (
 		appID, id int64
@@ -92,24 +85,24 @@ func (q *Queue) claimResume(ctx context.Context) (*Turn, error) {
 	err = tx.QueryRow(ctx, `SELECT a.id, d.id, a.owner_id`+sqlResumeFrom+candidate+`
  ORDER BY d.started_at, d.id LIMIT 1 FOR NO KEY UPDATE OF a SKIP LOCKED`, q.st.Now()).Scan(&appID, &id, &owner)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return nil, true, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// 앱과 주인을 잠근 뒤 다시 본다. 그사이 다른 배포가 자리를 썼을 수 있다.
 	if owner != nil {
 		if _, err := tx.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, *owner); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	var ready bool
 	if err := tx.QueryRow(ctx, `SELECT `+candidate+sqlResumeFrom+`d.id=$2`, q.st.Now(), id).Scan(&ready); err != nil || !ready {
-		return nil, err
+		return nil, false, err
 	}
 	turn, err := q.takeTurn(ctx, tx, appID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	turn.Purpose = PurposeResume
 	resume := &Resume{Job: turn.Job()}
@@ -127,7 +120,7 @@ func (q *Queue) claimResume(ctx context.Context) (*Turn, error) {
  d.commit_sha, d.kind, a.repo_url, a.branch, coalesce(d.deploy_timeout_seconds,0), coalesce(d.stop_timeout_seconds,0)
  FROM deployments d JOIN apps a ON a.id=d.app_id WHERE d.id=$1`, id, turn.Generation).Scan(&retry, &built, &completed, &job.Image, &job.BuildGeneration, &resume.BuildID,
 		&job.CommitSHA, &job.Kind, &job.RepoURL, &job.Branch, &deploySeconds, &stopSeconds); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	job.DeployTimeout = time.Duration(deploySeconds) * time.Second
 	job.StopTimeout = time.Duration(stopSeconds) * time.Second
@@ -137,27 +130,27 @@ func (q *Queue) claimResume(ctx context.Context) (*Turn, error) {
 			resume.From = deploy.StageSwitch
 		}
 		if _, err := tx.Exec(ctx, `UPDATE deployments SET generation=$2, retry_at=NULL WHERE id=$1`, id, turn.Generation); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return &turn, tx.Commit(ctx)
+		return &turn, false, tx.Commit(ctx)
 	}
 	if retry {
 		if err := q.startRetry(ctx, tx, *job); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return &turn, tx.Commit(ctx)
+		return &turn, false, tx.Commit(ctx)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE deployments SET status='running', reason_code=NULL, waiting_reason=NULL,
  generation=$2, build_generation=$3 WHERE id=$1`, id, turn.Generation, job.BuildGeneration); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if resume.BuildID == "" {
 		if resume.CommandID, err = q.liveBuildCommand(ctx, tx, *job); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		resume.Lost = resume.CommandID == ""
 	}
-	return &turn, tx.Commit(ctx)
+	return &turn, false, tx.Commit(ctx)
 }
 
 // startRetry는 버린 빌드 대신 새 빌드를 시작한다고 적고 동시 빌드 자리를 잡는다. 앱과 주인을 잠근 뒤 부른다.
@@ -190,8 +183,8 @@ func (q *Queue) liveBuildCommand(ctx context.Context, tx pgx.Tx, job Job) (strin
 }
 
 // expireTurn은 다른 서버가 바로 이어받게 차례를 만료시킨다. 차례를 비우면 이전 버전의 서버가 진행 중인 기록을 정리하지 못한다.
-const expireTurn = `UPDATE apps SET turn_expires_at=coalesce($4::timestamptz,clock_timestamp())-interval '1 second'
- WHERE id=$1 AND generation=$2 AND turn_holder=$3`
+var expireTurn = notifyChanged(`UPDATE apps SET turn_expires_at=coalesce($4::timestamptz,clock_timestamp())-interval '1 second'
+ WHERE id=$1 AND generation=$2 AND turn_holder=$3`)
 
 // HandOffBuild는 빌드를 기다리던 배포를 넘긴다. 빌드는 그대로 둔다.
 func (q *Queue) HandOffBuild(ctx context.Context, job Job) error {

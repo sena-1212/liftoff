@@ -594,6 +594,8 @@ func setupRunner(t *testing.T, timed bool, configure func(*Runner)) *runnerFixtu
 		CheckInterval: 300 * time.Millisecond, Grace: 2 * time.Second}
 	// 에이전트와 Runner가 함께 쓰는 Queue의 값도 바꿀 수 있으므로 둘을 띄우기 전에 고친다.
 	configure(r)
+	listenDone := make(chan struct{})
+	go func() { defer close(listenDone); st.Listen(ctx, r.Log) }()
 	agentDone := make(chan struct{})
 	go func() { defer close(agentDone); fa.loop(ctx, t) }()
 	f := &runnerFixture{t: t, st: st, dsn: dsn, agent: fa, clock: clock, checkInterval: r.CheckInterval}
@@ -609,6 +611,7 @@ func setupRunner(t *testing.T, timed bool, configure func(*Runner)) *runnerFixtu
 		cancel()
 		<-f.done
 		<-agentDone
+		<-listenDone
 	})
 	return f
 }
@@ -649,7 +652,10 @@ func (f *runnerFixture) appOn(name string, agent *fakeAgent) store.App {
 
 // fixtureQueue는 시험 서버를 띄우기 전에 실제 DB 큐의 설정을 바꿀 때 쓴다.
 func fixtureQueue(r *Runner) *queue.Queue {
-	if q, ok := r.Queue.(killedQueue); ok {
+	switch q := r.Queue.(type) {
+	case killedQueue:
+		return q.Queue
+	case *searchLog:
 		return q.Queue
 	}
 	return r.Queue.(*queue.Queue)
@@ -1034,7 +1040,7 @@ func TestRunnerReleasesTurnWhenMaintenanceCommandIsNotTaken(t *testing.T) {
 	}
 	checks, turns := len(f.agent.commandsOf(queue.CommandObserve, c.Name)), f.turnsEnded(c)
 	f.clock.Advance(f.checkInterval)
-	// 점검 기한이 된 뒤의 마지막 폴링이다. 아직 명령이 없어 아무것도 가져가지 않는다. 시계를 AgentTimeout보다 멀리 밀었으므로
+	// 점검 기한이 된 뒤의 마지막 폴링이다. 아직 명령이 없어 아무것도 가져가지 않는다. 시계를 끊김 판정보다 멀리 밀었으므로
 	// 이 폴링 전에는 에이전트가 연결되지 않은 것으로 보여 Runner가 차례를 잡지 못하고, 명령도 이 폴링 뒤에야 만들어진다.
 	if cmds, err := f.agent.q.Poll(t.Context(), f.agent.machine, "fake-agent", nil, nil); err != nil || len(cmds) != 0 {
 		t.Fatalf("poll = %+v, %v, want no commands yet", cmds, err)

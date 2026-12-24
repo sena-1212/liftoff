@@ -144,8 +144,8 @@ func TestTwoServersFinishAllDeploymentsWithSmallPool(t *testing.T) {
 	const each, lease = 8, 3 * time.Second
 	f := startRunner(t, func(r *Runner) { fixtureQueue(r).Lease = lease })
 	f.realHost()
-	if got := f.st.Pool().Config().MaxConns; got != 6 {
-		t.Fatalf("pool size = %d, want the default of 6", got)
+	if got := f.st.Pool().Config().MaxConns; got != 5 {
+		t.Fatalf("pool size = %d, want the default of 5", got)
 	}
 	gate := make(chan struct{})
 	f.agent.set(func(a *fakeAgent) {

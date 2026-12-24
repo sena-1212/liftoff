@@ -302,6 +302,7 @@ func TestDBCallsReturnWhenTheConnectionStalls(t *testing.T) {
 	}{
 		{"ClaimTurn", func() error { _, err := f.q.ClaimTurn(ctx, everything); return err }},
 		{"TakeOverExpired", func() error { _, err := f.q.TakeOverExpired(ctx); return err }},
+		{"NextDue", func() error { _, err := f.q.NextDue(ctx, time.Now(), everything, time.Minute); return err }},
 		{"UpdateWaitingReasons", func() error { return f.q.UpdateWaitingReasons(ctx) }},
 		{"StartNext", func() error { _, err := f.q.StartNext(ctx, turn); return err }},
 		{"CreateCommand", func() error {
@@ -315,7 +316,7 @@ func TestDBCallsReturnWhenTheConnectionStalls(t *testing.T) {
 		{"MarkVerifying", func() error { return f.q.MarkVerifying(ctx, job, "unknown") }},
 		{"ReleaseTurn", func() error { return f.q.ReleaseTurn(ctx, turn, 0, 0, "") }},
 		{"HasFreeCommands", func() error { _, err := f.q.HasFreeCommands(ctx, job.MachineID); return err }},
-		{"StartSettled", func() error { _, err := f.q.StartSettled(ctx, job.DeploymentID); return err }},
+		{"OpenStart", func() error { _, err := f.q.OpenStart(ctx, job.DeploymentID); return err }},
 		{"CanceledBy", func() error { _, err := f.q.CanceledBy(ctx, job); return err }},
 		{"PruneCheckCommands", func() error { return f.q.PruneCheckCommands(ctx, turn, time.Hour) }},
 		{"AbortAttempted", func() error { _, err := f.q.AbortAttempted(ctx, turn, 0, "c"); return err }},

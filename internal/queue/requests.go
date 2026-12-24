@@ -132,6 +132,9 @@ func (q *Queue) RequestDeployLatest(ctx context.Context, appID int64, conditions
 		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, origin).Scan(&id, &paused); err != nil {
 		return 0, false, err
 	}
+	if err := store.Notify(ctx, tx, store.SignalWork); err != nil {
+		return 0, false, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, false, err
 	}
@@ -264,6 +267,9 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 			return 0, err
 		}
 	}
+	if err := store.Notify(ctx, tx, store.SignalWork); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
@@ -330,6 +336,11 @@ func (q *Queue) ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest 
 	if _, err := tx.Exec(ctx, `UPDATE deployments SET held_by_pause = false WHERE app_id = $1 AND held_by_pause`, appID); err != nil {
 		return nil, err
 	}
+	if created != nil {
+		if err := store.Notify(ctx, tx, store.SignalWork); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -382,6 +393,9 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, source_deployment_id,commit_message)
 		VALUES ($4, $1, $2, 'redeploy', 'queued', $3,(select commit_message from deployments where id=$3))
 		RETURNING id, (SELECT auto_deploy_paused FROM apps WHERE id = $1)`, appID, commitSHA, sourceID, origin).Scan(&id, &paused); err != nil {
+		return 0, false, err
+	}
+	if err := store.Notify(ctx, tx, store.SignalWork); err != nil {
 		return 0, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -460,6 +474,9 @@ func (q *Queue) TakeDown(ctx context.Context, appID int64, reason string, by, ve
 	if err := q.stopDeployments(ctx, tx, appID, store.TakenDownSkipReason, "taken_down"); err != nil {
 		return err
 	}
+	if err := notifyRemoval(ctx, tx, appID); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -503,6 +520,9 @@ func (q *Queue) Restore(ctx context.Context, appID, version int64) (*int64, erro
 		WHERE id = $1`, appID, restoreID != nil); err != nil {
 		return nil, err
 	}
+	if err := store.Notify(ctx, tx, store.SignalWork); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -537,6 +557,9 @@ func (q *Queue) Delete(ctx context.Context, appID, ownerID int64) error {
 		return err
 	}
 	if err := q.stopDeployments(ctx, tx, appID, DeletedSkipReason, "deleting"); err != nil {
+		return err
+	}
+	if err := notifyRemoval(ctx, tx, appID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -581,12 +604,43 @@ const sqlStartKnown = `NOT EXISTS (
 	  AND c.generation > COALESCE(d.launch_generation, 0)
 	  AND NOT (c.status = 'finished' AND COALESCE(c.outcome, '') IN ('ok', 'failed')))`
 
-// StartSettled는 sqlStartOpen의 반대다.
-func (q *Queue) StartSettled(ctx context.Context, deploymentID int64) (bool, error) {
+// openStart는 sqlStartOpen에 맞는 명령 하나의 ID다. 없으면 빈 값이다.
+func (q *Queue) openStart(ctx context.Context, deploymentID int64) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
-	var settled bool
-	err := q.pool.QueryRow(ctx, `SELECT NOT `+sqlStartOpen+` FROM (SELECT $1::bigint AS id) d`,
-		deploymentID).Scan(&settled)
-	return settled, err
+	var id string
+	err := q.pool.QueryRow(ctx, `SELECT coalesce(min(c.id::text), '') FROM commands c JOIN machines m ON m.id = c.machine_id
+	 WHERE c.deployment_id = $1 AND c.kind = 'start' AND c.status = 'started'
+	   AND c.agent_instance_id IS NOT DISTINCT FROM m.agent_instance_id`, deploymentID).Scan(&id)
+	return id, err
+}
+
+// WaitStartSettled는 허락받은 컨테이너 실행이 끝나기를 within까지 기다린다. 읽지 못하면 다시 읽는다.
+func (q *Queue) WaitStartSettled(ctx context.Context, deploymentID int64, within time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	var (
+		waiting     string
+		finished    <-chan struct{}
+		unsubscribe = func() {}
+	)
+	defer func() { unsubscribe() }()
+	for {
+		id, err := q.openStart(ctx, deploymentID)
+		if err == nil && id == "" {
+			return
+		}
+		if err == nil && id != waiting {
+			unsubscribe()
+			waiting = id
+			finished, unsubscribe = q.st.Subscribe(store.SignalCommand(id))
+			continue // 알림을 받기 전에 끝났을 수 있어 다시 읽는다.
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-finished:
+		case <-time.After(q.CommandPoll):
+		}
+	}
 }

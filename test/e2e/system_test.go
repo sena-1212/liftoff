@@ -679,7 +679,14 @@ func (s *system) commandCount(deploymentID int64, kind string) int {
 // 대기 기록이 생기기 전에는 연결 상태가 API에 보이지 않아, 마지막 폴링에서 연결 기한이 지나기를 기다린다.
 // 멈춘 에이전트는 다시 폴링하지 않으므로 더 늦어져도 결과는 같다. 판정은 그 뒤에 만든 기록의 대기 사유로 한다.
 func (s *system) waitAgentTimeout() {
-	time.Sleep(queue.AgentTimeout + time.Second)
+	silence := queue.DefaultCommandSilence
+	if s.opts.silence != "" {
+		var err error
+		if silence, err = time.ParseDuration(s.opts.silence); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	time.Sleep(silence + time.Second)
 }
 
 // waitsForAgent는 그 기록이 에이전트가 연결되지 않았다는 사유로 대기 중인지다.

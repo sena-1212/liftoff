@@ -7,6 +7,7 @@ import (
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
+	"github.com/sena-1212/liftoff/internal/store"
 )
 
 // ExecutionQueue는 배포 하나를 실행하며 명령과 결과를 주고받는 큐다.
@@ -35,6 +36,10 @@ type RunnerQueue interface {
 	ExternalBuilds(context.Context, queue.Turn) (map[int64]string, bool, error)
 
 	SetExternalBuilds(enabled bool)
+	// Subscribe는 신호가 올 때 깨우는 채널과 그만 받는 함수를 돌려준다. 신호를 놓칠 수 있어 늘 시간을 정해 함께 기다린다.
+	Subscribe(store.Signal) (<-chan struct{}, func())
+	// NextDue는 빈손으로 끝난 찾기를 다시 할 때까지 남은 시간이다. most보다 길지 않다.
+	NextDue(ctx context.Context, started time.Time, filter queue.ClaimFilter, most time.Duration) (time.Duration, error)
 	ExecutionQueue
 	ClaimTurn(context.Context, queue.ClaimFilter) (*queue.Turn, error)
 	LeaseDuration() time.Duration
@@ -50,7 +55,7 @@ type RunnerQueue interface {
 	DeferOrFinish(context.Context, queue.Turn, int64, queue.Decision) error
 	StartChecked(context.Context, queue.Turn, int64, string, string) (*queue.Job, error)
 	MarkVerifying(context.Context, queue.Job, string) error
-	StartSettled(context.Context, int64) (bool, error)
+	WaitStartSettled(ctx context.Context, deploymentID int64, within time.Duration)
 	CanceledBy(context.Context, queue.Job) ([]queue.CanceledDeployment, error)
 
 	Unsettled(context.Context, queue.Turn) (queue.Unsettled, error)
