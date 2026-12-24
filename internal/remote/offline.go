@@ -13,18 +13,25 @@ import (
 	"github.com/sena-1212/liftoff/internal/queue"
 )
 
+// trackedBuild는 서버의 빌더로 빌드하며 외부 빌드의 ID와 실행 시간을 큐에 적는다.
 type trackedBuild struct {
 	builder deploy.Builder
 	q       RunnerQueue
 	job     queue.Job
+	// id는 기다리는 외부 빌드다. 이어받은 빌드면 처음부터 있다.
+	id string
 }
 
-func (b trackedBuild) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
+func (b *trackedBuild) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	req.NeedsSourceCredential = b.job.OwnerID != 0
 	var result deploy.BuildResult
 	var err error
 	if external, ok := b.builder.(deploy.ExternalBuilder); ok {
-		result, err = external.BuildTracked(ctx, req, b)
+		if b.id != "" {
+			result, err = external.ResumeBuild(ctx, b.id, req, b)
+		} else {
+			result, err = external.BuildTracked(ctx, req, b)
+		}
 	} else {
 		started := time.Now()
 		result, err = b.builder.Build(ctx, req)
@@ -32,28 +39,32 @@ func (b trackedBuild) Build(ctx context.Context, req deploy.BuildRequest) (deplo
 			result.Timing = &deploy.BuildTiming{StartedAt: started, FinishedAt: time.Now()}
 		}
 	}
+	if ctx.Err() != nil || errors.Is(err, deploy.ErrBuildLost) {
+		return result, err // 이어받는 서버나 새 빌드가 시간을 적는다.
+	}
 	var failure *deploy.Failure
-	if result.Timing != nil && err != nil && !errors.Is(err, context.Canceled) && (!errors.As(err, &failure) || failure.Code.WaivesBuild()) {
+	if result.Timing != nil && err != nil && (!errors.As(err, &failure) || failure.Code.WaivesBuild()) {
 		result.Timing.Waived = true
 	}
 	if result.Timing != nil {
-		if recordErr := b.q.CompleteBuild(context.WithoutCancel(ctx), req.DeploymentID, result.Timing); recordErr != nil {
+		if recordErr := b.q.CompleteBuild(context.WithoutCancel(ctx), req.DeploymentID, b.job.BuildGeneration, result.Timing); recordErr != nil {
 			return result, recordErr
 		}
 	}
 	return result, err
 }
 
-func (b trackedBuild) Reserve(ctx context.Context, within time.Duration) error {
+func (b *trackedBuild) Reserve(ctx context.Context, within time.Duration) error {
 	return b.q.ReserveBuild(ctx, b.job, within)
 }
 
-func (b trackedBuild) Record(ctx context.Context, id string) error {
-	return b.q.RecordBuild(context.WithoutCancel(ctx), b.job.DeploymentID, id)
+func (b *trackedBuild) Record(ctx context.Context, id string) error {
+	b.id = id
+	return b.q.RecordBuild(context.WithoutCancel(ctx), b.job, id)
 }
 
 // StartLog는 외부 빌더가 덧붙일 빌드 로그를 시작한다.
-func (b trackedBuild) StartLog(ctx context.Context) error {
+func (b *trackedBuild) StartLog(ctx context.Context) error {
 	return b.q.StartExternalLog(ctx, b.job)
 }
 
@@ -95,7 +106,7 @@ func (r *Runner) stopExternal(ctx context.Context, ids map[int64]string, startin
 				return cleanupError("stop external build", err)
 			}
 			waiting = true
-		} else if err := r.Queue.CompleteBuild(ctx, dep, timing); err != nil {
+		} else if err := r.Queue.CompleteBuild(ctx, dep, 0, timing); err != nil {
 			return err
 		}
 	}

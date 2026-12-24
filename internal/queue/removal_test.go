@@ -555,6 +555,7 @@ func TestOfflineTurnOrder(t *testing.T) {
 	verifying, _ := f.servingUserApp("verifying", owner)
 	f.pushUser(verifying)
 	job := f.claim()
+	f.built(*job)
 	if err := f.q.MarkVerifying(ctx, *job, "the agent restarted"); err != nil {
 		t.Fatal(err)
 	}
@@ -1060,7 +1061,7 @@ func TestExternalBuildDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 		if id != "" {
-			if err := f.q.RecordBuild(ctx, job.DeploymentID, id); err != nil {
+			if err := f.q.RecordBuild(ctx, *job, id); err != nil {
 				t.Fatal(err)
 			}
 		}

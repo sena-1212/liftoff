@@ -22,7 +22,7 @@ func (q *Queue) CommandsOpen(ctx context.Context, turn Turn) (bool, error) {
 	return open, err
 }
 
-// ReserveBuild는 외부 빌드를 부르기 전에 실행 권한과 시작 중임을 함께 적는다.
+// ReserveBuild는 외부 빌드를 부르기 전에 실행 권한과 시작 중임을 함께 적는다. 차례를 잃었으면 ErrLost다.
 func (q *Queue) ReserveBuild(ctx context.Context, job Job, within time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -50,13 +50,20 @@ func (q *Queue) ReserveBuild(ctx context.Context, job Job, within time.Duration)
 }
 
 // RecordBuild는 외부 빌드의 ID를 적는다. 취소된 뒤에 도착한 ID도 보관한다.
-// 빈 ID는 예약까지 지우므로, 빌드가 끝났거나 시작되지 않은 것이 확실할 때만 넘긴다.
-func (q *Queue) RecordBuild(ctx context.Context, deploymentID int64, id string) error {
+// 빈 ID는 예약까지 지우므로, 빌드가 끝났거나 시작되지 않은 것이 확실할 때만 넘긴다. 그사이 버린 시도거나 자리를 놓았으면 ErrLost다.
+func (q *Queue) RecordBuild(ctx context.Context, job Job, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
-	_, err := q.pool.Exec(ctx, `UPDATE deployments SET external_build_id=NULLIF($2,''),
- external_build_until=CASE WHEN $2<>'' THEN external_build_until END WHERE id=$1`, deploymentID, id)
-	return err
+	tag, err := q.pool.Exec(ctx, `UPDATE deployments d SET external_build_id=NULLIF($2,''),
+ external_build_until=CASE WHEN $2<>'' THEN external_build_until END WHERE d.id=$1 AND d.build_finished_at IS NULL AND `+store.SQLBuildAttempt+`=$3`,
+		job.DeploymentID, id, job.BuildGeneration)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLost
+	}
+	return nil
 }
 
 // ExternalBuilds는 외부 빌드의 ID를 돌려준다. 아직 ID를 모르는 빌드가 있으면 starting이다.
@@ -116,7 +123,9 @@ func (q *Queue) CanceledBuilds(ctx context.Context, machineID int64, instance st
 	rows, err := q.pool.Query(ctx, `
  SELECT c.id::text FROM commands c JOIN deployments d ON d.id=c.deployment_id
  WHERE c.machine_id=$1 AND c.agent_instance_id=$2 AND c.id=ANY($3::uuid[])
- AND c.status='started' AND c.kind='build' AND d.status<>'running'`, machineID, instance, running)
+ AND c.status='started' AND c.kind='build'
+ AND ((d.status<>'running' AND NOT EXISTS (SELECT FROM apps a WHERE a.id=d.app_id AND `+store.SQLResumable+`))
+      OR `+store.SQLBuildAttempt+` IS DISTINCT FROM c.generation)`, machineID, instance, running)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +133,8 @@ func (q *Queue) CanceledBuilds(ctx context.Context, machineID int64, instance st
 }
 
 // CompleteBuild는 끝난 외부 빌드의 자리를 반환한다. 취소된 배포도 같다.
-func (q *Queue) CompleteBuild(ctx context.Context, id int64, timing *deploy.BuildTiming) error {
+// attempt는 그 빌드를 시작한 세대이고, 이미 버린 시도면 아무것도 적지 않는다. 0이면 보지 않는다.
+func (q *Queue) CompleteBuild(ctx context.Context, id, attempt int64, timing *deploy.BuildTiming) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	tx, err := q.pool.Begin(ctx)
@@ -132,14 +142,15 @@ func (q *Queue) CompleteBuild(ctx context.Context, id int64, timing *deploy.Buil
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := q.completeBuild(ctx, tx, id, timing); err != nil {
+	if err := q.completeBuild(ctx, tx, id, attempt, timing); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-// 잠금 순서는 앱, 주인이다. 늦게 온 결과는 넘겨받을 때 정한 면제를 바꾸지 않는다.
-func (q *Queue) completeBuild(ctx context.Context, tx pgx.Tx, id int64, timing *deploy.BuildTiming) error {
+// 잠금 순서는 앱, 주인이다. 늦게 온 결과는 먼저 정한 면제를 바꾸지 않는다.
+// 배포가 진행 중이면 외부 빌드의 ID를 남긴다. 결과를 적기 전에 서버가 멈춰도 다시 읽을 수 있어야 한다.
+func (q *Queue) completeBuild(ctx context.Context, tx pgx.Tx, id, attempt int64, timing *deploy.BuildTiming) error {
 	var owner *int64
 	var origin *string
 	if err := tx.QueryRow(ctx, `SELECT a.owner_id,d.origin FROM apps a JOIN deployments d ON d.app_id=a.id
@@ -156,12 +167,13 @@ func (q *Queue) completeBuild(ctx context.Context, tx pgx.Tx, id int64, timing *
 	if minutes > 0 && owner != nil && origin != nil && *origin != "token" {
 		finished = &timing.FinishedAt
 	}
-	_, err := tx.Exec(ctx, `UPDATE deployments SET
- external_build_id=NULL,external_build_until=NULL,
+	_, err := tx.Exec(ctx, `UPDATE deployments d SET
+ external_build_id=CASE WHEN status='running' THEN external_build_id END,
+ external_build_until=CASE WHEN status='running' THEN external_build_until END,
  build_finished_at=coalesce($2::timestamptz,statement_timestamp()),
  build_minutes=CASE WHEN build_charge IS NULL AND $3::timestamptz IS NOT NULL THEN $4::integer ELSE build_minutes END,
  build_charged_at=CASE WHEN build_charge IS NULL THEN $3 ELSE build_charged_at END,
  build_charge=coalesce(build_charge,CASE WHEN $3 IS NULL THEN 'waived' ELSE 'charged' END)
- WHERE id=$1 AND build_finished_at IS NULL`, id, q.st.Now(), finished, minutes)
+ WHERE id=$1 AND build_finished_at IS NULL AND ($5::bigint=0 OR `+store.SQLBuildAttempt+`=$5)`, id, q.st.Now(), finished, minutes, attempt)
 	return err
 }

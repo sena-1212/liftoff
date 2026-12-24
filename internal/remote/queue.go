@@ -25,8 +25,11 @@ type RunnerQueue interface {
 	FinishDelete(context.Context, queue.Turn) error
 	CommandsOpen(context.Context, queue.Turn) (bool, error)
 	ReserveBuild(context.Context, queue.Job, time.Duration) error
-	RecordBuild(context.Context, int64, string) error
-	CompleteBuild(context.Context, int64, *deploy.BuildTiming) error
+	RecordBuild(context.Context, queue.Job, string) error
+	CompleteBuild(ctx context.Context, id, attempt int64, timing *deploy.BuildTiming) error
+	HandOffBuild(context.Context, queue.Job) error
+	RetryBuild(ctx context.Context, job queue.Job, buildID string) (retrying bool, err error)
+	BuildOverdue(context.Context, queue.Job) (bool, error)
 	StartExternalLog(context.Context, queue.Job) error
 	InterruptedBuilds(context.Context) (map[int64]string, error)
 	ExternalBuilds(context.Context, queue.Turn) (map[int64]string, bool, error)

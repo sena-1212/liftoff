@@ -90,6 +90,16 @@ const AppNameReservation = 7 * 24 * time.Hour
 // SQLAppDeployable은 앱 a가 배포를 받을 수 있는지다. 일시 중지했거나 삭제를 요청했으면 아니다.
 const SQLAppDeployable = `(a.taken_down_at IS NULL AND a.deleted_at IS NULL)`
 
+const (
+	// SQLNeedsBuild는 배포 d가 빌드해야 하는지다. 이미지가 있는 롤백과 복원만 빌드하지 않는다.
+	SQLNeedsBuild = `NOT (d.kind IN ('rollback', 'restore') AND COALESCE(d.image, '') <> '')`
+	// SQLResumable은 중단되면 이어받을 배포 d인지다. 앱 a의 차례를 누가 쥐고 있는지는 보지 않는다.
+	// verifying은 이 기능이 없던 서버가 빌드 중에 멈추며 남긴 것이다.
+	SQLResumable = `(d.status IN ('running', 'verifying') AND d.completed_stage IS NULL AND ` + SQLNeedsBuild + ` AND ` + SQLAppDeployable + `)`
+	// SQLBuildAttempt는 배포 d의 지금 빌드 시도를 구별하는 세대다. 버린 시도면 NULL이다.
+	SQLBuildAttempt = `CASE WHEN d.retry_at IS NULL THEN coalesce(d.build_generation, d.generation) END`
+)
+
 // 앱 이름 advisory lock의 첫 번째 키. 두 번째 키는 이름의 해시다.
 const appNameLockClass = 0x6c66746f
 

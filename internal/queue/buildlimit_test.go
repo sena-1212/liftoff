@@ -71,15 +71,15 @@ func TestInterruptedBuildHoldsSlotUntilFinished(t *testing.T) {
 		if err := f.q.ReserveBuild(ctx, *job, time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.q.RecordBuild(ctx, job.DeploymentID, "active"); err != nil {
+		if err := f.q.RecordBuild(ctx, *job, "active"); err != nil {
 			t.Fatal(err)
 		}
 		other := f.userApp("two", owner)
 		if takeover {
 			f.clock.Advance(queue.DefaultLease + time.Second)
 			f.connectAgent()
-			if ok, err := queue.New(f.st, "second").TakeOverExpired(ctx); !ok || err != nil {
-				t.Fatal(ok, err)
+			if resumed := f.resume(f.server("second")); resumed.BuildID != "active" {
+				t.Fatalf("resumed %+v, want the active build", resumed)
 			}
 		} else {
 			f.takeDown(app, admin)
@@ -87,7 +87,7 @@ func TestInterruptedBuildHoldsSlotUntilFinished(t *testing.T) {
 		if next := f.claim(); next != nil {
 			t.Fatalf("external build still active: %+v", next)
 		}
-		if err := f.q.RecordBuild(ctx, job.DeploymentID, ""); err != nil {
+		if err := f.q.CompleteBuild(ctx, job.DeploymentID, 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.q.UpdateWaitingReasons(ctx); err != nil {
@@ -185,7 +185,7 @@ func TestBuildMinutesAtActualFinish(t *testing.T) {
 		name    string
 		minutes int
 	}{
-		{"success", 2}, {"failure", 2}, {"canceled", 2}, {"liftoff", 0}, {"takeover", 0}, {"token", 0},
+		{"success", 2}, {"failure", 2}, {"canceled", 2}, {"liftoff", 0}, {"takeover", 2}, {"token", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTimedFixture(t)
@@ -226,8 +226,9 @@ func TestBuildMinutesAtActualFinish(t *testing.T) {
 				outcome = queue.OutcomeUnknown
 			case "takeover":
 				f.clock.Advance(queue.DefaultLease + time.Second)
-				if ok, err := second.TakeOverExpired(ctx); err != nil || !ok {
-					t.Fatal(ok, err)
+				f.connectAgent()
+				if resumed := f.resume(second); resumed.CommandID != id {
+					t.Fatalf("resumed %+v, want build command %s", resumed, id)
 				}
 			}
 			f.clock.Set(end.AddDate(0, 1, 0))
@@ -254,6 +255,37 @@ func TestBuildMinutesAtActualFinish(t *testing.T) {
 				if err != nil || got.UsedMinutes != want {
 					t.Fatalf("usage at %s = %+v %v want %d", at, got, err, want)
 				}
+			}
+		})
+	}
+}
+
+// 배포가 빌드보다 먼저 끝나도 Liftoff 쪽 실패면 뒤늦게 끝난 빌드의 시간을 세지 않고, 사용자가 취소했으면 센다.
+func TestBuildMinutesWhenBuildOutlivesDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		minutes int
+	}{{"liftoff", 0}, {"canceled", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTimedFixture(t)
+			admin, owner := f.people()
+			app := f.userApp("one", owner)
+			job := f.externalJob("build-1")
+			if tc.name == "canceled" {
+				f.takeDown(app, admin)
+			} else if err := f.q.Finish(t.Context(), job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageBuild, Code: deploy.Liftoff}); err != nil {
+				t.Fatal(err)
+			}
+			if ids, err := f.q.InterruptedBuilds(t.Context()); err != nil || ids[job.DeploymentID] != "build-1" {
+				t.Fatalf("builds to stop = %v, %v; want build-1", ids, err)
+			}
+			end := *f.st.Now()
+			timing := &deploy.BuildTiming{StartedAt: end.Add(-61 * time.Second), FinishedAt: end}
+			if err := f.q.CompleteBuild(t.Context(), job.DeploymentID, 0, timing); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.usedMinutes(owner); got != tc.minutes {
+				t.Fatalf("used %d minutes, want %d", got, tc.minutes)
 			}
 		})
 	}

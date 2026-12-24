@@ -20,10 +20,11 @@ const (
 	sqlDue          = `(d.status = 'queued' AND (d.restore_after IS NULL OR d.restore_after <= coalesce($3::timestamptz, now())))`
 	sqlHasQueued    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' AND d.reason_code IS DISTINCT FROM 'wait_build_slot')`
 	sqlHasRunning   = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'running')`
-	sqlHasVerifying = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'verifying')`
+	sqlHasVerifying = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'verifying' AND NOT ` + store.SQLResumable + `)`
 	sqlHasActive    = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status IN ('running', 'verifying'))`
-	// 기록 d가 빌드해야 하는지. 이미지가 있는 롤백과 복원만 빌드하지 않는다.
-	sqlNeedsBuild = `NOT (d.kind IN ('rollback', 'restore') AND COALESCE(d.image, '') <> '')`
+	// 빌드 중인 배포. 중단되면 확정하지 않고 이어받는다(claimResume).
+	sqlHasRunningBuild = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status = 'running' AND ` + store.SQLResumable + `)`
+	sqlHasBuild        = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND ` + store.SQLResumable + `)`
 	// 일시 중지했거나 삭제를 요청한 앱.
 	sqlRemoved = `NOT ` + store.SQLAppDeployable
 	// 허락받고 결과가 없는 프록시 호출. retire는 에이전트가 실행 중이면 끝날 때까지 기다린다.
@@ -54,7 +55,7 @@ const (
 // readyWork는 앱 a에 지금 시작할 수 있는 기록이 있는지 묻는 조건이다.
 func (q *Queue) readyWork() string {
 	return `(` + store.SQLAppDeployable + ` AND coalesce((SELECT
- (` + strconv.FormatBool(q.externalBuilds) + ` OR coalesce(m.free_builds,1)>0 OR NOT ` + sqlNeedsBuild + `)
+ (` + strconv.FormatBool(q.externalBuilds) + ` OR coalesce(m.free_builds,1)>0 OR NOT ` + store.SQLNeedsBuild + `)
  AND ` + q.slotCandidate() + ` FROM deployments d WHERE d.app_id=a.id AND ` + sqlDue + ` ORDER BY d.id LIMIT 1),false))`
 }
 
@@ -67,6 +68,8 @@ type Purpose string
 const (
 	// 중단된 작업의 결과를 확정한다. 다른 일보다 먼저다.
 	PurposeSettle Purpose = "settle"
+	// 빌드 중에 멈춘 배포를 이어받는다. 배포 자리를 쓴다.
+	PurposeResume Purpose = "resume"
 	// 일시 중지했거나 삭제하는 앱의 경로와 컨테이너를 지운다.
 	PurposeOffline Purpose = "offline"
 	// 대기 중인 기록을 실행한다. 먼저 프록시를 점검한다.
@@ -93,6 +96,8 @@ type Turn struct {
 	ServingStopTimeout time.Duration
 	Purpose            Purpose
 	PruneDue           bool
+	// Resume은 이어받은 배포다. PurposeResume일 때만 있다.
+	Resume *Resume
 }
 
 // ClaimFilter는 이 서버에 남은 자리로 잡을 수 있는 차례다.
@@ -151,7 +156,7 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	job := turn.Job()
 	var limited bool
 	err := tx.QueryRow(ctx, `
-		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+sqlNeedsBuild+` THEN '' ELSE d.image END,
+		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE d.image END,
 		       a.repo_url, a.branch, coalesce(d.origin <> 'token',false)
 		FROM deployments d JOIN apps a ON a.id = d.app_id
 		WHERE d.app_id = $1 AND a.generation=$2 AND `+sqlDue+` AND `+store.SQLAppDeployable+`
@@ -179,7 +184,7 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	var deploySeconds, stopSeconds int
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments d
-		SET status = 'running', reason_code = NULL, started_at = coalesce($5::timestamptz, now()), generation = $2, waiting_reason = NULL,
+		SET status = 'running', reason_code = NULL, started_at = coalesce($5::timestamptz, now()), generation = $2, build_generation = $2, waiting_reason = NULL,
 		    build_started_at=CASE WHEN $8 THEN coalesce($5::timestamptz,statement_timestamp()) END,agent_build = $3, commit_sha=$4, commit_message=CASE WHEN $6 THEN nullif($7,'') ELSE d.commit_message END,
 		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
 		FROM apps a
@@ -192,13 +197,14 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	if err != nil {
 		return nil, err
 	}
+	job.BuildGeneration = job.Generation
 	job.Containers = containersOf(job.AppName, job.DeploymentID)
 	job.DeployTimeout = time.Duration(deploySeconds) * time.Second
 	job.StopTimeout = time.Duration(stopSeconds) * time.Second
 	return &job, nil
 }
 
-// ClaimTurn은 할 일이 있는 앱 하나의 차례를 잡는다. 없으면 nil이다. 확정, 일시 중지·삭제, 배포, 점검·정리 순서로 고른다.
+// ClaimTurn은 할 일이 있는 앱 하나의 차례를 잡는다. 없으면 nil이다. 이어받기, 확정, 일시 중지·삭제, 배포, 점검·정리 순서로 고른다.
 // 에이전트가 연결되지 않았거나 자리가 없는 머신의 앱은 서버의 자리만 쥐므로 고르지 않는다.
 func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error) {
 	if !filter.Work && !filter.Maintenance {
@@ -206,6 +212,11 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	}
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
+	if filter.Work {
+		if turn, err := q.claimResume(ctx); err != nil || turn != nil {
+			return turn, err
+		}
+	}
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -222,7 +233,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 		WHERE a.turn_holder IS NULL AND a.delete_finished_at IS NULL
 		  AND m.agent_seen_at > coalesce($3::timestamptz, now()) - make_interval(secs => $1)
 		  AND (m.free_commands IS NULL OR m.free_commands > 0)
-		  AND NOT `+sqlHasRunning+`
+		  AND NOT `+sqlHasRunning+` AND NOT `+sqlHasBuild+`
 		  AND (a.retry_after IS NULL OR a.retry_after <= coalesce($3::timestamptz, now()))
 		  AND ($4 OR NOT `+sqlUnsettled+`)
 		  AND (($4 AND (`+sqlUnsettled+` OR `+sqlOfflineDue+` OR `+sqlCheckDue+` OR `+sqlPruneDue+`)) OR ($5 AND `+readyWork+`))
@@ -240,7 +251,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 	// 위의 조건은 잠금 전의 모습일 수 있어 다시 본다.
 	var free, unsettled, offlineDue, ready, checkDue, pruneDue bool
 	if err := tx.QueryRow(ctx, `
-		SELECT a.turn_holder IS NULL AND a.delete_finished_at IS NULL AND NOT `+sqlHasRunning+`
+		SELECT a.turn_holder IS NULL AND a.delete_finished_at IS NULL AND NOT `+sqlHasRunning+` AND NOT `+sqlHasBuild+`
 		       AND (a.retry_after IS NULL OR a.retry_after <= coalesce($3::timestamptz, now())),
 		       `+sqlUnsettled+`, `+sqlOfflineDue+`, `+readyWork+`, `+sqlCheckDue+`, `+sqlPruneDue+`
 		FROM apps a JOIN machines m ON m.id = a.machine_id
@@ -301,6 +312,10 @@ func (q *Queue) StartChecked(ctx context.Context, turn Turn, checkedID int64, sh
 	}
 	if !ready {
 		return nil, nil
+	}
+	// 점검 차례가 도중에 얻은 배포 자리로 이어받을 배포를 앞지르지 않는다.
+	if waiting, err := q.resumeWaiting(ctx, tx); err != nil || waiting {
+		return nil, err
 	}
 	job, err := q.startNext(ctx, tx, turn, checkedID, sha, message)
 	if err != nil {

@@ -238,7 +238,12 @@ func TestBuildScriptSourceFailures(t *testing.T) {
 				t.Fatalf("result = %q %q %q after %d requests, want %q %q after %d", got.result, got.code, got.reason, s.asked, want, tc.code, tc.asked)
 			}
 			if want == "failed" {
-				if f := got.failure(t); f.Code != deploy.ReasonCode(tc.code) || f.Code.WaivesBuild() != (tc.code != "access_lost") {
+				if tc.name == "server unavailable" {
+					// 서버가 없어 실패한 것은 새로 빌드한다.
+					if err := got.readError(t); !errors.Is(err, deploy.ErrBuildLost) {
+						t.Errorf("the server read %v, want a lost build", err)
+					}
+				} else if f := got.failure(t); f.Code != deploy.ReasonCode(tc.code) || f.Code.WaivesBuild() != (tc.code != "access_lost") {
 					t.Errorf("the server read %+v, want code %q", f, tc.code)
 				}
 			}

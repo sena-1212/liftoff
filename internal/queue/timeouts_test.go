@@ -110,6 +110,7 @@ func TestTakeoverAndSweepUseTheTimeoutsPinnedAtStart(t *testing.T) {
 	if job == nil || job.StopTimeout != 120*time.Second {
 		t.Fatalf("job = %+v, want stop timeout 120s", job)
 	}
+	f.built(*job)
 
 	// 진행 중에 운영팀이 값을 바꾸고, 그 사이 서버가 멈춰 다른 서버가 넘겨받는다.
 	f.patchTimeouts("blog", ptr(1), ptr(1))

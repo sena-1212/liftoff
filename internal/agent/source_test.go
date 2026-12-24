@@ -85,6 +85,10 @@ func TestSourceCredential(t *testing.T) {
 				if token != tc.token || errors.As(err, &f) != tc.failed || (err == nil) == tc.failed || transport.asked != tc.asked {
 					t.Fatalf("credential = %q, %v after %d requests", token, err, transport.asked)
 				}
+				// 서버는 이 문구로 새로 빌드할지 정한다.
+				if unreachable := f != nil && f.Reason == deploy.SourceCredentialUnreachable; unreachable != (tc.name == "server stays unreachable") {
+					t.Errorf("failure = %+v", f)
+				}
 				if f != nil && f.Code != tc.code {
 					t.Errorf("code = %q, want %q", f.Code, tc.code)
 				}

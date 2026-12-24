@@ -13,7 +13,7 @@ var ErrBuildNotRunning = errors.New("store: the build is not running")
 // 빌드 시도 b의 앱과, 그 빌드가 지금 실행 중인지를 읽는다. $1은 시험 시각이다. 토큰 API로 등록한 앱은 뺀다.
 const sqlSourceBuild = `
 	SELECT a.id, a.github_repo_id, a.github_installation_id, a.repo_full_name, coalesce($1::timestamptz, clock_timestamp()),
-	       b.active AND d.status = 'running' AND d.build_finished_at IS NULL AND d.generation = b.generation AND a.generation = b.generation
+	       b.active AND d.status = 'running' AND d.build_finished_at IS NULL AND a.generation = d.generation AND ` + SQLBuildAttempt + ` = b.generation
 	FROM b JOIN deployments d ON d.id = b.deployment_id JOIN apps a ON a.id = d.app_id
 	WHERE a.owner_id IS NOT NULL`
 
@@ -26,7 +26,8 @@ func (s *Store) AgentSourceBuild(ctx context.Context, machineID int64, commandID
 
 // ExternalSourceBuild는 외부 빌드가 받을 저장소를 찾는다. 그 ID가 아직 기록되지 않았거나 끝났으면 ErrNotFound다.
 func (s *Store) ExternalSourceBuild(ctx context.Context, buildID string) (AccessCheck, error) {
-	return s.sourceBuild(ctx, `WITH b AS (SELECT id AS deployment_id, generation, true AS active FROM deployments WHERE external_build_id = $2)`, buildID)
+	return s.sourceBuild(ctx, `WITH b AS (SELECT d.id AS deployment_id, `+SQLBuildAttempt+` AS generation, true AS active
+		FROM deployments d WHERE d.external_build_id = $2)`, buildID)
 }
 
 func (s *Store) sourceBuild(ctx context.Context, build string, args ...any) (AccessCheck, error) {
@@ -65,9 +66,9 @@ func (s *Store) ExternalLogToken(ctx context.Context, buildID string) (string, e
 	err = tx.QueryRow(ctx, `SELECT generation FROM apps WHERE id = (SELECT app_id FROM deployments WHERE external_build_id = $1)
 		FOR NO KEY UPDATE`, buildID).Scan(&generation)
 	if err == nil {
-		err = tx.QueryRow(ctx, `SELECT id, coalesce(generation, 0),
-			coalesce(status = 'running' AND build_finished_at IS NULL AND generation = $2, false)
-			FROM deployments WHERE external_build_id = $1`, buildID, generation).Scan(&ref.DeploymentID, &ref.Generation, &running)
+		err = tx.QueryRow(ctx, `SELECT d.id, coalesce(`+SQLBuildAttempt+`, 0),
+			coalesce(d.status = 'running' AND d.build_finished_at IS NULL AND d.generation = $2 AND d.retry_at IS NULL, false)
+			FROM deployments d WHERE d.external_build_id = $1`, buildID, generation).Scan(&ref.DeploymentID, &ref.Generation, &running)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound

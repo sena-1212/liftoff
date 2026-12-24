@@ -103,7 +103,7 @@ func (f *logFixture) externalBuild(job queue.Job) string {
 	if err := f.q.StartExternalLog(f.t.Context(), job); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := f.q.RecordBuild(f.t.Context(), job.DeploymentID, externalID(job)); err != nil {
+	if err := f.q.RecordBuild(f.t.Context(), job, externalID(job)); err != nil {
 		f.t.Fatal(err)
 	}
 	token, err := f.a.store.ExternalLogToken(f.t.Context(), externalID(job))

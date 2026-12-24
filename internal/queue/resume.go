@@ -1,0 +1,246 @@
+package queue
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sena-1212/liftoff/internal/store"
+)
+
+// 중단된 배포는 Temporal 같은 작업 도구 없이, 만료된 차례와 배포 기록에 남은 빌드 ID·명령으로 이어간다.
+// 그런 도구를 따로 이중화해 운영하지 않기 위해서다(docs/design.md).
+
+// MaxBuildRetries는 중단 때문에 한 배포를 새로 빌드하는 횟수의 상한이다.
+const MaxBuildRetries = 5
+
+// 마감을 모르는 에이전트 빌드를 이어받는 한도.
+const agentBuildWithin = time.Hour
+
+// Resume은 이어받은 배포와 이어갈 일이다. BuildID, CommandID, Lost가 모두 비면 새로 빌드한다.
+type Resume struct {
+	Job       Job
+	BuildID   string // 이어서 기다릴 외부 빌드
+	CommandID string // 이어서 기다리거나 결과를 읽을 에이전트의 빌드 명령
+	Lost      bool   // 빌드를 시작했는지 모르거나 결과가 오지 않는다
+}
+
+// resumeReady는 앱 a의 배포 d를 지금 이어갈 수 있는지 묻는 조건이다. m은 앱의 머신이고 $3은 시험 시각이다.
+// 새로 빌드할 배포의 동시 빌드 자리는 resumeCandidate가 본다.
+// 침묵 한도가 더 짧으면 그 안에 연결된 에이전트만 본다. 방금 끊긴 에이전트의 빌드를 잃은 것으로 보지 않기 위해서다.
+func (q *Queue) resumeReady() string {
+	connected := min(AgentTimeout, q.CommandSilence)
+	return `(` + store.SQLResumable + `
+ AND (a.turn_holder IS NULL OR a.turn_expires_at < coalesce($3::timestamptz,now()))
+ AND m.agent_seen_at > coalesce($3::timestamptz,now()) - interval '` + strconv.FormatInt(connected.Milliseconds(), 10) + ` milliseconds'
+ AND (d.retry_at IS NULL OR (d.retry_at <= coalesce($3::timestamptz,now()) AND coalesce(m.free_commands,1)>0
+      AND (` + strconv.FormatBool(q.externalBuilds) + ` OR coalesce(m.free_builds,1)>0))))`
+}
+
+// waitingRetries는 앱 a의 주인이 새로 빌드하려고 자리를 기다리는 배포 수다. 기록 d는 빼고, filter로 더 거른다.
+func (q *Queue) waitingRetries(filter string) string {
+	return `(SELECT count(*) FROM (SELECT a.owner_id, d.id, d.started_at
+  FROM deployments d JOIN apps a ON a.id=d.app_id JOIN machines m ON m.id=a.machine_id
+  WHERE d.retry_at IS NOT NULL AND d.origin <> 'token' AND ` + q.resumeReady() + `) w
+  WHERE w.owner_id=a.owner_id AND w.id<>d.id ` + filter + `)`
+}
+
+// resumeCandidate는 resumeReady에 동시 빌드 자리를 더한 조건이다. 먼저 시작한 배포가 자리를 먼저 쓴다.
+func (q *Queue) resumeCandidate() string {
+	return `(` + q.resumeReady() + ` AND (d.retry_at IS NULL OR a.owner_id IS NULL OR d.origin IS NULL OR d.origin='token'
+ OR ` + sqlBuilding + ` + ` + q.waitingRetries(`AND (w.started_at,w.id)<(d.started_at,d.id)`) + `
+    < (SELECT coalesce(u.build_concurrency,` + strconv.Itoa(q.Limits.BuildConcurrency) + `) FROM users u WHERE u.id=a.owner_id)))`
+}
+
+const sqlResumeFrom = ` FROM deployments d JOIN apps a ON a.id=d.app_id JOIN machines m ON m.id=a.machine_id WHERE `
+
+// resumeWaiting은 지금 이어갈 수 있는 배포가 있는지다.
+func (q *Queue) resumeWaiting(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var waiting bool
+	err := tx.QueryRow(ctx, strings.ReplaceAll(`SELECT EXISTS (SELECT 1`+sqlResumeFrom+q.resumeCandidate()+`)`, "$3", "$1"),
+		q.st.Now()).Scan(&waiting)
+	return waiting, err
+}
+
+// claimResume은 빌드 중에 멈춘 배포 가운데 먼저 시작한 것의 차례를 잡고 이어갈 일을 정한다. 없으면 nil이다.
+func (q *Queue) claimResume(ctx context.Context) (*Turn, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	candidate := strings.ReplaceAll(q.resumeCandidate(), "$3", "$1")
+	var (
+		appID, id int64
+		owner     *int64
+	)
+	err = tx.QueryRow(ctx, `SELECT a.id, d.id, a.owner_id`+sqlResumeFrom+candidate+`
+ ORDER BY d.started_at, d.id LIMIT 1 FOR NO KEY UPDATE OF a SKIP LOCKED`, q.st.Now()).Scan(&appID, &id, &owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// 앱과 주인을 잠근 뒤 다시 본다. 그사이 다른 배포가 자리를 썼을 수 있다.
+	if owner != nil {
+		if _, err := tx.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, *owner); err != nil {
+			return nil, err
+		}
+	}
+	var ready bool
+	if err := tx.QueryRow(ctx, `SELECT `+candidate+sqlResumeFrom+`d.id=$2`, q.st.Now(), id).Scan(&ready); err != nil || !ready {
+		return nil, err
+	}
+	turn, err := q.takeTurn(ctx, tx, appID)
+	if err != nil {
+		return nil, err
+	}
+	turn.Purpose = PurposeResume
+	resume := &Resume{Job: turn.Job()}
+	turn.Resume = resume
+	job := &resume.Job
+	job.DeploymentID, job.Containers = id, containersOf(turn.AppName, id)
+	var (
+		retry                      bool
+		deploySeconds, stopSeconds int
+	)
+	if err := tx.QueryRow(ctx, `SELECT d.retry_at IS NOT NULL, coalesce(`+store.SQLBuildAttempt+`,$2), coalesce(d.external_build_id,''),
+ d.commit_sha, d.kind, a.repo_url, a.branch, coalesce(d.deploy_timeout_seconds,0), coalesce(d.stop_timeout_seconds,0)
+ FROM deployments d JOIN apps a ON a.id=d.app_id WHERE d.id=$1`, id, turn.Generation).Scan(&retry, &job.BuildGeneration, &resume.BuildID,
+		&job.CommitSHA, &job.Kind, &job.RepoURL, &job.Branch, &deploySeconds, &stopSeconds); err != nil {
+		return nil, err
+	}
+	job.DeployTimeout = time.Duration(deploySeconds) * time.Second
+	job.StopTimeout = time.Duration(stopSeconds) * time.Second
+	if retry {
+		if err := q.startRetry(ctx, tx, *job); err != nil {
+			return nil, err
+		}
+		return &turn, tx.Commit(ctx)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE deployments SET status='running', reason_code=NULL, waiting_reason=NULL,
+ generation=$2, build_generation=$3 WHERE id=$1`, id, turn.Generation, job.BuildGeneration); err != nil {
+		return nil, err
+	}
+	if resume.BuildID == "" {
+		if resume.CommandID, err = q.liveBuildCommand(ctx, tx, *job); err != nil {
+			return nil, err
+		}
+		resume.Lost = resume.CommandID == ""
+	}
+	return &turn, tx.Commit(ctx)
+}
+
+// startRetry는 버린 빌드 대신 새 빌드를 시작한다고 적고 동시 빌드 자리를 잡는다. 앱과 주인을 잠근 뒤 부른다.
+func (q *Queue) startRetry(ctx context.Context, tx pgx.Tx, job Job) error {
+	if _, err := tx.Exec(ctx, `UPDATE deployments SET generation=$2, build_generation=$2, retry_at=NULL, agent_build=$3,
+ build_started_at=coalesce($4::timestamptz,statement_timestamp()), build_finished_at=NULL,
+ build_charge=NULL, build_minutes=NULL, build_charged_at=NULL WHERE id=$1`,
+		job.DeploymentID, job.Generation, !q.externalBuilds, q.st.Now()); err != nil {
+		return err
+	}
+	if q.externalBuilds {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE machines SET free_builds=free_builds-1 WHERE id=$1 AND free_builds>0`, job.MachineID)
+	return err
+}
+
+// liveBuildCommand는 이 시도의 빌드 명령 가운데 결과가 있거나 같은 에이전트가 아직 하고 있는 것의 ID다. 없으면 빈 값이다.
+// WaitCommand와 같은 조건으로 봐야 한다. 다르면 이어받기와 넘김이 되풀이된다.
+func (q *Queue) liveBuildCommand(ctx context.Context, tx pgx.Tx, job Job) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `SELECT id::text FROM commands
+ WHERE deployment_id=$1 AND kind='build' AND generation=$3
+   AND (status='finished' OR (status='started' AND NOT `+sqlCommandLost+`))
+ ORDER BY created_at DESC, id DESC LIMIT 1`, job.DeploymentID, q.CommandSilence.Seconds(), job.BuildGeneration, q.st.Now()).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// expireTurn은 다른 서버가 바로 이어받게 차례를 만료시킨다. 차례를 비우면 이전 버전의 서버가 진행 중인 기록을 정리하지 못한다.
+const expireTurn = `UPDATE apps SET turn_expires_at=coalesce($4::timestamptz,clock_timestamp())-interval '1 second'
+ WHERE id=$1 AND generation=$2 AND turn_holder=$3`
+
+// HandOffBuild는 빌드를 기다리던 배포를 넘긴다. 빌드는 그대로 둔다.
+func (q *Queue) HandOffBuild(ctx context.Context, job Job) error {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	_, err := q.pool.Exec(ctx, expireTurn, job.AppID, job.Generation, q.owner, q.st.Now())
+	return err
+}
+
+// BuildOverdue는 이 빌드가 끝났어야 할 때가 지났는지다.
+func (q *Queue) BuildOverdue(ctx context.Context, job Job) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	var overdue bool
+	err := q.pool.QueryRow(ctx, `SELECT coalesce(coalesce(external_build_until, build_started_at+make_interval(secs=>$2)) < coalesce($3::timestamptz,now()), false)
+ FROM deployments WHERE id=$1`, job.DeploymentID, agentBuildWithin.Seconds(), q.st.Now()).Scan(&overdue)
+	return overdue, err
+}
+
+// buildRetryDelay는 n번째 새 빌드를 시작하기까지의 간격이다. 첫 번째는 바로 한다.
+func buildRetryDelay(n int) time.Duration {
+	if n <= 1 {
+		return 0
+	}
+	return min(10*time.Second<<min(n-2, 5), 5*time.Minute)
+}
+
+// RetryBuild는 결과를 받을 수 없는 빌드를 버리고 새로 빌드할 때를 정한 뒤 차례를 넘긴다. 버린 빌드의 시간은 세지 않는다.
+// 이미 MaxBuildRetries번 했으면 버리기만 하고 false다. 그때는 차례를 쥔 채이므로 부른 쪽이 실패로 끝낸다.
+// buildID는 잃었다고 본 외부 빌드다. 그사이 다른 ID가 기록됐으면 버리지 않고 넘겨 그 빌드를 이어받게 한다.
+func (q *Queue) RetryBuild(ctx context.Context, job Job, buildID string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	generation, err := lockApp(ctx, tx, job.AppID)
+	if err != nil {
+		return false, err
+	}
+	if generation != job.Generation {
+		return false, ErrLost
+	}
+	var (
+		retries  int
+		recorded string
+	)
+	// RecordBuild는 앱을 잠그지 않으므로 배포 행을 잠가, 그사이 적힌 ID를 지우지 않게 한다.
+	err = tx.QueryRow(ctx, `SELECT coalesce(retries,0), coalesce(external_build_id,'') FROM deployments
+ WHERE id=$1 AND status='running' AND generation=$2 AND completed_stage IS NULL FOR UPDATE`, job.DeploymentID, job.Generation).Scan(&retries, &recorded)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrLost
+	}
+	if err != nil {
+		return false, err
+	}
+	again := retries < MaxBuildRetries
+	if recorded == "" || recorded == buildID {
+		if _, err := tx.Exec(ctx, `UPDATE deployments SET external_build_id=NULL, external_build_until=NULL,
+ build_finished_at=coalesce(build_finished_at,$2::timestamptz,now()), build_charge='waived', build_minutes=NULL, build_charged_at=NULL,
+ retries=CASE WHEN $3 THEN $4::integer ELSE retries END,
+ retry_at=CASE WHEN $3 THEN coalesce($2::timestamptz,now())+make_interval(secs=>$5) END WHERE id=$1`,
+			job.DeploymentID, q.st.Now(), again, retries+1, buildRetryDelay(retries+1).Seconds()); err != nil {
+			return false, err
+		}
+		if !again {
+			return false, tx.Commit(ctx)
+		}
+	}
+	if _, err := tx.Exec(ctx, expireTurn, job.AppID, job.Generation, q.owner, q.st.Now()); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -41,6 +42,11 @@ func (e *Executor) run(ctx context.Context, kind queue.CommandKind, payload any)
 	if err != nil {
 		return queue.Command{}, fmt.Errorf("create %s command: %w", kind, err)
 	}
+	return e.wait(ctx, kind, id)
+}
+
+// wait는 명령이 끝날 때까지 기다린다. 오류의 뜻은 run과 같다.
+func (e *Executor) wait(ctx context.Context, kind queue.CommandKind, id string) (queue.Command, error) {
 	cmd, err := e.q.WaitCommandWithin(ctx, id, e.deliverWithin)
 	if errors.Is(err, queue.ErrNotDelivered) {
 		e.undelivered = true
@@ -62,21 +68,37 @@ func (e *Executor) run(ctx context.Context, kind queue.CommandKind, payload any)
 // Build는 에이전트에게 이미지를 만들게 한다.
 func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	req.NeedsSourceCredential = e.job.OwnerID != 0
-	cmd, err := e.run(ctx, queue.CommandBuild, req)
+	id, err := e.q.CreateCommand(ctx, e.job, queue.CommandBuild, req)
+	if err != nil {
+		return deploy.BuildResult{}, fmt.Errorf("create build command: %w", err)
+	}
+	return e.waitBuild(ctx, id)
+}
+
+// waitBuild는 빌드 명령의 결과를 기다린다. 실행되지 않았거나 결과를 알 수 없게 끝났으면 deploy.ErrBuildLost다.
+// 에이전트를 잃은 것(queue.ErrAgentLost)은 다시 연결되면 이어질 수 있어 그대로 돌려준다.
+func (e *Executor) waitBuild(ctx context.Context, id string) (deploy.BuildResult, error) {
+	cmd, err := e.wait(ctx, queue.CommandBuild, id)
 	var result protocol.BuildResult
 	decodeErr := json.Unmarshal(cmd.Result, &result)
 	if err != nil {
 		if decodeErr != nil {
-			return deploy.BuildResult{}, err
+			result = deploy.BuildResult{}
 		}
 		var failure *deploy.Failure
-		if errors.As(err, &failure) {
+		switch {
+		case errors.As(err, &failure):
 			failure.Code, failure.Detail = result.Code, result.Detail
+			if failure.Code == "" && (failure.Reason == deploy.SourceCredentialUnreachable || strings.HasPrefix(failure.Reason, deploy.BuildNotStarted)) {
+				return deploy.BuildResult{}, fmt.Errorf("%w: %s", deploy.ErrBuildLost, failure.Reason)
+			}
+		case cmd.ID != "":
+			return deploy.BuildResult{}, fmt.Errorf("%w: %w", deploy.ErrBuildLost, err)
 		}
 		return result, err
 	}
 	if decodeErr != nil || result.Image == "" {
-		return deploy.BuildResult{}, fmt.Errorf("build command %s returned no image", cmd.ID)
+		return deploy.BuildResult{}, fmt.Errorf("%w: build command %s returned no image", deploy.ErrBuildLost, cmd.ID)
 	}
 	return result, nil
 }

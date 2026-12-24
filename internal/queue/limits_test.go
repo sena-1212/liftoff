@@ -154,6 +154,7 @@ func TestClaimTurnFilter(t *testing.T) {
 		blog := f.app("blog")
 		f.push(blog)
 		job := f.claim()
+		f.built(*job)
 		if err := f.q.MarkVerifying(ctx, *job, "unknown"); err != nil {
 			t.Fatal(err)
 		}
