@@ -91,6 +91,6 @@ func TestRunnerCommandsForOneContainer(t *testing.T) {
 	f.agent.set(func(fa *fakeAgent) { fa.loseSwitch = false })
 	f.clock.Advance(deploy.GrantTimeout + deploy.SwitchMargin)
 	f.eventually("the deployment succeeds", func() bool { return f.status(id) == "succeeded" })
-	expect("an unconfirmed switch after its deadline", "observe -", "abort "+c, "remove "+c,
+	expect("an unconfirmed switch after its deadline", "observe -", "abort "+c, "observe "+b, "remove "+c,
 		"remove "+c, "start "+c, "switch "+c, "remove "+b)
 }

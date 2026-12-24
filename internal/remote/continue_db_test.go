@@ -565,9 +565,16 @@ func TestRunnerTakesDownWhileVerifying(t *testing.T) {
 	}
 }
 
-// 기준 13: 동시 배포 자리가 찼으면 되돌린 배포는 기다렸다가, 자리가 나면 다른 앱의 새 배포보다 먼저 진행된다.
-func TestRunnerContinuesBeforeNewDeployments(t *testing.T) {
-	f := startTimedRunner(t, killableNow)
+// slotWait는 중단돼 되돌려졌지만 server-2의 하나뿐인 배포 자리를 다른 앱이 써서 기다리는 배포다.
+type slotWait struct {
+	app, other          store.App
+	id, holder, waiting int64
+	free, stop          func()
+	done                <-chan struct{}
+}
+
+func (f *runnerFixture) waitForSlot(grace time.Duration) slotWait {
+	f.t.Helper()
 	f.realHost()
 	app, busy, other := f.app("blog"), f.app("busy"), f.app("other")
 	reached, release := f.hold(queue.CommandStart, false)
@@ -577,9 +584,9 @@ func TestRunnerContinuesBeforeNewDeployments(t *testing.T) {
 
 	occupied, free := f.hold(queue.CommandStart, true)
 	holder := f.push(busy)
-	stop, done := f.startServer(&Runner{Queue: queue.New(f.st, "server-2"), MaxDeployments: 1, RenewInterval: 20 * time.Millisecond, Grace: time.Second,
+	stop, done := f.startServer(&Runner{Queue: queue.New(f.st, "server-2"), MaxDeployments: 1, RenewInterval: 20 * time.Millisecond, Grace: grace,
 		Log: slog.New(slog.DiscardHandler), Interval: 20 * time.Millisecond, CheckInterval: time.Hour})
-	t.Cleanup(func() { stop(); <-done })
+	f.t.Cleanup(func() { stop(); <-done })
 	f.reach("the start of the app that uses the slot", occupied)
 	waiting := f.push(other)
 	// 중단된 앱의 임대만 만료되도록, 도는 배포가 임대를 갱신할 때마다 나눠서 민다.
@@ -587,35 +594,70 @@ func TestRunnerContinuesBeforeNewDeployments(t *testing.T) {
 		f.clock.Advance(f.agent.q.Lease / 3)
 		f.eventually("the running deployment renews its lease", func() bool {
 			var renewed bool
-			if err := f.st.Pool().QueryRow(t.Context(), `SELECT turn_expires_at = $2::timestamptz + make_interval(secs => $3) FROM apps WHERE id = $1`,
+			if err := f.st.Pool().QueryRow(f.t.Context(), `SELECT turn_expires_at = $2::timestamptz + make_interval(secs => $3) FROM apps WHERE id = $1`,
 				busy.ID, f.st.Now(), f.agent.q.Lease.Seconds()).Scan(&renewed); err != nil {
-				t.Fatal(err)
+				f.t.Fatal(err)
 			}
 			return renewed
 		})
 	}
 	release()
-	f.eventually("the interrupted deployment waits for the slot", func() bool {
-		var ready bool
-		if err := f.st.Pool().QueryRow(t.Context(), `SELECT status = 'running' AND retry_at IS NOT NULL FROM deployments WHERE id = $1`, id).Scan(&ready); err != nil {
-			t.Fatal(err)
-		}
-		return ready
-	})
+	f.eventually("the interrupted deployment waits for the slot", func() bool { return f.waitsToContinue(id) })
 	if f.status(holder) != "running" || f.status(waiting) != "queued" {
-		t.Fatalf("the slot holder is %s and the new deployment %s, want running and queued", f.status(holder), f.status(waiting))
+		f.t.Fatalf("the slot holder is %s and the new deployment %s, want running and queued", f.status(holder), f.status(waiting))
 	}
-	free()
+	return slotWait{app: app, other: other, id: id, holder: holder, waiting: waiting, free: free, stop: stop, done: done}
+}
+
+// waitsToContinue는 되돌린 배포를 아직 아무 서버도 잡지 않았는지다.
+func (f *runnerFixture) waitsToContinue(id int64) (waits bool) {
+	f.t.Helper()
+	if err := f.st.Pool().QueryRow(f.t.Context(), `SELECT status = 'running' AND retry_at IS NOT NULL FROM deployments WHERE id = $1`, id).Scan(&waits); err != nil {
+		f.t.Fatal(err)
+	}
+	return waits
+}
+
+// 기준 13: 동시 배포 자리가 찼으면 되돌린 배포는 기다렸다가, 자리가 나면 다른 앱의 새 배포보다 먼저 진행된다.
+func TestRunnerContinuesBeforeNewDeployments(t *testing.T) {
+	f := startTimedRunner(t, killableNow)
+	w := f.waitForSlot(time.Second)
+	w.free()
 	f.eventually("all deployments succeed", func() bool {
-		return f.status(holder) == "succeeded" && f.status(id) == "succeeded" && f.status(waiting) == "succeeded"
+		return f.status(w.holder) == "succeeded" && f.status(w.id) == "succeeded" && f.status(w.waiting) == "succeeded"
 	})
 	f.agent.set(func(a *fakeAgent) {
-		switched := slices.IndexFunc(a.seen, func(cmd queue.Command) bool { return cmd.Kind == queue.CommandSwitch && commandApp(cmd) == app.Name })
-		built := slices.IndexFunc(a.seen, func(cmd queue.Command) bool { return cmd.Kind == queue.CommandBuild && commandApp(cmd) == other.Name })
+		switched := slices.IndexFunc(a.seen, func(cmd queue.Command) bool {
+			return cmd.Kind == queue.CommandSwitch && commandApp(cmd) == w.app.Name
+		})
+		built := slices.IndexFunc(a.seen, func(cmd queue.Command) bool { return cmd.Kind == queue.CommandBuild && commandApp(cmd) == w.other.Name })
 		if switched < 0 || built < switched {
 			t.Errorf("the new deployment built (%d) before the interrupted one switched (%d)", built, switched)
 		}
 	})
+}
+
+// 기준 14: 종료 신호를 받은 서버는 자리가 나도 이어갈 배포를 잡지 않고, 다른 서버가 이어간다.
+func TestRunnerStoppingServerLeavesContinuedDeployment(t *testing.T) {
+	f := startTimedRunner(t, killableNow)
+	w := f.waitForSlot(time.Minute)
+	w.stop()
+	w.free()
+	f.eventually("the stopping server exits", func() bool {
+		select {
+		case <-w.done:
+			return true
+		default:
+			return false
+		}
+	})
+	if f.status(w.holder) != "succeeded" || !f.waitsToContinue(w.id) || f.status(w.waiting) != "queued" {
+		t.Fatalf("after the shutdown the running deployment is %s, the interrupted one %s and the new one %s, want succeeded, still waiting and queued",
+			f.status(w.holder), f.status(w.id), f.status(w.waiting))
+	}
+	stop, done := f.startServer(&Runner{Queue: queue.New(f.st, "server-3"), Log: slog.New(slog.DiscardHandler), Interval: 20 * time.Millisecond, CheckInterval: time.Hour})
+	t.Cleanup(func() { stop(); <-done })
+	f.eventually("the other server finishes it", func() bool { return f.status(w.id) == "succeeded" })
 }
 
 // 기준 14: 종료 유예 안에 끝난 전환은 그 서버가 기록하고, 유예를 넘긴 배포는 다른 서버가 이어서 끝낸다.
@@ -653,7 +695,7 @@ func TestRunnerShutdownDuringSwitch(t *testing.T) {
 }
 
 // 기준 20: 전환을 준비하거나 전환하는 중에 프록시가 재시작되거나 앱 VM이 재부팅되면 판정 기한을 기다리지 않고 이어가 성공한다.
-// 프록시가 대상을 잃어도 서비스 중이던 버전이 끝까지 남아 있고, 새 버전이 서비스한다.
+// 프록시가 대상을 잃어도 다시 띄우기 전에 서비스 중이던 버전이 트래픽을 되찾고, 새 버전이 서비스할 때까지 남아 있다.
 func TestRunnerContinuesAfterRestartedProxyOrMachine(t *testing.T) {
 	const drain = time.Hour
 	points := map[string]struct {
@@ -673,10 +715,20 @@ func TestRunnerContinuesAfterRestartedProxyOrMachine(t *testing.T) {
 			t.Run(how+"/"+point, func(t *testing.T) {
 				t.Parallel()
 				f := startTimedRunner(t, func(*Runner) {})
-				f.realHost()
+				h := f.realHost()
 				app := f.app("blog")
 				serving := f.served(app)
-				f.agent.set(func(a *fakeAgent) { a.drainTimeout = drain })
+				f.agent.set(func(a *fakeAgent) {
+					a.drainTimeout = drain
+					h.call = func(cmd queue.Command) callEnd {
+						a.mu.Lock()
+						defer a.mu.Unlock()
+						if want := deploy.ContainerName(app.Name, serving); h.calls[cmd.ID].proxy == h.proxy() && a.targets[app.Name] != want {
+							t.Errorf("traffic goes to %q while the continued switch runs, want %q", a.targets[app.Name], want)
+						}
+						return ""
+					}
+				})
 				reached, release := f.hold(at.kind, at.granted)
 				id := f.push(app)
 				f.reach(point, reached)

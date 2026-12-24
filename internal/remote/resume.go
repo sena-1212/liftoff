@@ -166,6 +166,11 @@ func isUp(state string) bool {
 
 // continueDeployment는 확인 중인 배포를 되돌려 이어가게 한다. 되돌리기 전에 멈췄거나 그사이 일시 중지·삭제한 앱이면 unsettled다.
 func (r *Runner) continueDeployment(ctx context.Context, log *slog.Logger, turn queue.Turn, exec *Executor, dep *queue.Verifying, next continuation) settleResult {
+	// 새 배포처럼 프록시의 복구가 먼저다. 프록시가 대상을 잃었으면 이어가는 동안 서비스 중이던 버전이 답하지 못한다.
+	switch r.checkProxy(ctx, log, turn, exec) {
+	case proxyUnread, proxyUnsettled:
+		return unsettled
+	}
 	if next.lost {
 		// 다음 시도를 기다리는 동안 쓰지 않는 컨테이너를 남기지 않는다. 지우지 못한 것은 이어갈 때 다시 지운다.
 		if err := r.removeContainers(ctx, exec, dep.ID, dep.Containers, dep.StopTimeout); err != nil && ctx.Err() == nil {

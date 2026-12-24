@@ -81,10 +81,11 @@
 - abort를 비교할 배포 ID는 `SwitchGrant.DeploymentID`로 넘긴다 — `confirmSwitch`의 서명과 하는 일을 그대로 둔다 — 틀렸을 때 비용: 없음(시험이 잡는다).
 - 되돌리기 전에 일시 중지·삭제됐거나 서버가 종료 중이면 차례를 놓고 확인 중으로 둔다 — 다음 서버가 다시 판단한다 — 틀렸을 때 비용: 결과가 `retryDelay`만큼 늦는다.
 - 확인 중에 일시 중지했다가 확정되기 전에 재개하면 그 배포를 이어간다 — 이때 앱은 배포할 수 있는 상태다 — 틀렸을 때 비용: 사용자가 원하지 않으면 롤백한다.
+- 진행 중으로 되돌리기 전에 새 배포와 같은 `checkProxy`로 서비스 중이던 버전의 프록시 등록을 복구한다 — 프록시가 대상을 잃으면 이어가는 동안 앱이 답하지 못한다 — 틀렸을 때 비용: 조회가 한 번 는다. 되돌린 뒤 다음 시도나 자리를 기다리는 동안 대상을 잃으면, 이어간 배포가 끝나거나 다시 중단될 때 복구된다.
 
 ### 확인한 결과
 - 전체 단위·DB 시험(`-race`): 실패 0, 건너뜀 0.
 - `make e2e RUN='Interrupted|Shutdown|SwitchWithoutResult|LateCommands|GrantExpires|ProxyRestart'`: `ok`. 바뀐 코드를 지나는 롤백·배포·프록시 점검 e2e도 통과했다.
 - `make lint`: `0 issues.`
 - 일부러 망가뜨린 3건은 각각 `TestRunnerFailsWhenRelaunchedContainerIsUnhealthy`, `TestRunnerSettlesDeadSwitchCall`, `TestRunnerGivesUpRelaunching`이 실패해 잡았다.
-- 이전 서버는 `6019c6b`의 조회문으로만 확인했다. 앱 VM 재부팅은 가짜 에이전트 시험으로만 확인했다. 종료 신호를 받은 서버가 이어갈 배포를 잡지 않는 것은 직접 보는 시험이 없어 코드로 확인했다.
+- 이전 서버는 `6019c6b`의 조회문으로만 확인했다. 앱 VM 재부팅은 가짜 에이전트 시험으로만 확인했다.
