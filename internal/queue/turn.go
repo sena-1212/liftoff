@@ -440,7 +440,7 @@ func (q *Queue) AbortAttempted(ctx context.Context, turn Turn, deploymentID int6
 	defer cancel()
 	var attempted bool
 	err := q.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND kind = 'abort' AND payload->>'container' = $2
+		SELECT EXISTS (SELECT 1 FROM commands WHERE app_id = $1 AND (deployment_id IS NULL OR deployment_id = $3) AND kind = 'abort' AND payload->>'container' = $2
 		               AND generation > coalesce((SELECT launch_generation FROM deployments WHERE id = $3), 0))`,
 		turn.AppID, container, deploymentID).Scan(&attempted)
 	return attempted, err

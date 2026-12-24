@@ -64,6 +64,10 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	if _, ok := parsed.RuntimeParams["pool_ping_timeout"]; !ok {
 		cfg.PingTimeout = defaultPingTimeout
 	}
+	if _, ok := parsed.RuntimeParams["jit"]; !ok {
+		// 짧은 조회만 하므로 컴파일이 실행보다 오래 걸린다.
+		cfg.ConnConfig.RuntimeParams["jit"] = "off"
+	}
 	return cfg, nil
 }
 

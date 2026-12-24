@@ -553,7 +553,8 @@ func (q *Queue) CanceledBy(ctx context.Context, job Job) ([]CanceledDeployment, 
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	rows, err := q.pool.Query(ctx, `
-		SELECT id, COALESCE(stop_timeout_seconds, 0) FROM deployments WHERE canceled_by_id = $1 ORDER BY id`, job.DeploymentID)
+		SELECT id, COALESCE(stop_timeout_seconds, 0) FROM deployments
+		WHERE app_id = $2 AND status = 'canceled' AND canceled_by_id = $1 ORDER BY id`, job.DeploymentID, job.AppID)
 	if err != nil {
 		return nil, err
 	}

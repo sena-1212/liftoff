@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
 
@@ -308,10 +310,10 @@ func TestMigrateCommandIndexAfterInterruption(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, "CREATE INDEX CONCURRENTLY commands_unacked_idx ON commands (machine_id)"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.MigrateTo(ctx, 16); err != nil {
 		t.Fatalf("resume migration: %v", err)
 	}
-	if err := st.Migrate(ctx); err != nil {
+	if err := st.MigrateTo(ctx, 16); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 
@@ -606,5 +608,52 @@ func TestMigrateResumeSwitch(t *testing.T) {
 	var kept bool
 	if err := st.Pool().QueryRow(ctx, `SELECT count(*) = 1 FROM deployments WHERE image = 'image-1'`).Scan(&kept); err != nil || !kept {
 		t.Fatalf("the deployment is gone after migrating down (%v)", err)
+	}
+}
+
+// 0029를 적용하는 중에 중단돼도 다시 시작하면 색인이 모두 유효하고, 되돌리면 이전 색인만 남는다.
+func TestMigrateCommandsIndexes(t *testing.T) {
+	st, _ := storetest.NewEmpty(t)
+	ctx := t.Context()
+	indexes := func() []string {
+		t.Helper()
+		rows, _ := st.Pool().Query(ctx, `SELECT indexrelid::regclass::text FROM pg_index
+			WHERE indrelid = 'commands'::regclass AND indisvalid ORDER BY 1`)
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	if err := st.MigrateTo(ctx, 28); err != nil {
+		t.Fatal(err)
+	}
+	before := indexes()
+	if _, err := st.Pool().Exec(ctx, "CREATE INDEX CONCURRENTLY commands_open_app_idx ON commands (kind)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MigrateTo(ctx, 29); err != nil {
+		t.Fatalf("resume migration: %v", err)
+	}
+	want := []string{"commands_check_finished_idx", "commands_of_deployment_idx", "commands_open_app_idx", "commands_open_machine_idx", "commands_pkey"}
+	if got := indexes(); !slices.Equal(got, want) {
+		t.Fatalf("indexes after 0029 = %v, want %v", got, want)
+	}
+	var key string
+	if err := st.Pool().QueryRow(ctx, "SELECT pg_get_indexdef('commands_open_app_idx'::regclass, 1, true)").Scan(&key); err != nil || key != "app_id" {
+		t.Fatalf("commands_open_app_idx key = %q, %v; want app_id", key, err)
+	}
+
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 28); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	if got := indexes(); !slices.Equal(got, before) {
+		t.Fatalf("indexes after migrating down = %v, want %v", got, before)
 	}
 }
