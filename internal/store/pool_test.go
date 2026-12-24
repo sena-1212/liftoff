@@ -87,3 +87,29 @@ func TestPoolPingTimeout(t *testing.T) {
 		}
 	}
 }
+
+// 연결 문자열이 jit을 정하지 않으면 끄고, 정하면 그 값을 쓴다.
+func TestPoolJIT(t *testing.T) {
+	_, dsn := storetest.NewEmpty(t)
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ set, want string }{{"", "off"}, {"on", "on"}} {
+		q := u.Query()
+		if c.set != "" {
+			q.Set("jit", c.set)
+		}
+		u.RawQuery = q.Encode()
+		st, err := store.Open(t.Context(), u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		err = st.Pool().QueryRow(t.Context(), "SHOW jit").Scan(&got)
+		st.Close()
+		if err != nil || got != c.want {
+			t.Errorf("jit with %q in the connection string = %q, %v; want %q", c.set, got, err, c.want)
+		}
+	}
+}
