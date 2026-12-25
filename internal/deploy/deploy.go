@@ -106,10 +106,12 @@ type Builder interface {
 // ErrBuildLost는 빌드의 결과가 없고 앞으로도 오지 않는다는 뜻이다. 같은 커밋을 새로 빌드해야 한다.
 var ErrBuildLost = errors.New("deploy: the build was lost")
 
-// 서버에 닿지 못해 시작하거나 끝내지 못한 빌드의 실패 문구다. 이전 버전의 에이전트와 빌드 스크립트도 같은 문구를 쓴다.
+// 서버가 다시 할 수 있는 실패를 알아보는 문구다. 이전 버전의 에이전트와 빌드 스크립트(build.sh)도 같은 문구를 쓰므로 바꾸지 않는다.
 const (
+	// SourceCredentialUnreachable은 서버에 닿지 못해 자격 증명을 받지 못한 빌드의 실패다.
 	SourceCredentialUnreachable = "could not get the repository credential from the server"
-	BuildNotStarted             = "not started: "
+	// NotStarted는 중단 때문에 시작하지 못한 명령의 실패가 시작하는 말이다. 뒤에 까닭이 붙는다.
+	NotStarted = "not started: "
 )
 
 // ExternalBuilder는 서버와 따로 도는 빌더다. 서버가 재시작한 뒤에도 결과를 이어서 기다리거나 중지할 수 있다.

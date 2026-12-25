@@ -71,7 +71,7 @@ func (a *Agent) sourceCredential(ctx context.Context, server SourceServer, comma
 	if errorCode(last) == protocol.CodeGitHubUnavailable {
 		return "", deploy.Failf("could not get the repository credential from GitHub").WithCode(deploy.GitHubUnavailable)
 	}
-	return "", deploy.Failf("could not get the repository credential from the server")
+	return "", deploy.Failf(deploy.SourceCredentialUnreachable)
 }
 
 // errorCode는 서버의 오류 응답에 든 error.code다. 없으면 빈 값이다.

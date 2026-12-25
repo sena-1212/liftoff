@@ -89,7 +89,7 @@ func (e *Executor) waitBuild(ctx context.Context, id string) (deploy.BuildResult
 		switch {
 		case errors.As(err, &failure):
 			failure.Code, failure.Detail = result.Code, result.Detail
-			if failure.Code == "" && (failure.Reason == deploy.SourceCredentialUnreachable || strings.HasPrefix(failure.Reason, deploy.BuildNotStarted)) {
+			if failure.Code == "" && (failure.Reason == deploy.SourceCredentialUnreachable || strings.HasPrefix(failure.Reason, deploy.NotStarted)) {
 				return deploy.BuildResult{}, fmt.Errorf("%w: %s", deploy.ErrBuildLost, failure.Reason)
 			}
 		case cmd.ID != "":

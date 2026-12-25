@@ -374,7 +374,7 @@ func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result 
 	a.hold(ctx, "build")
 	if ctx.Err() != nil {
 		// 서버가 유실 판정까지 기다리지 않게 결과를 보낸다.
-		return nil, false, deploy.Failf("not started: agent is stopping")
+		return nil, false, deploy.Failf(deploy.NotStarted + "agent is stopping")
 	}
 	var shipper *buildLogShipper
 	if server, ok := a.Server.(LogServer); ok {
@@ -876,11 +876,11 @@ func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.R
 		resp, err = ask()
 		// 앞선 허락이 서버에 남아 있을 수 있어, 실행하지 않았다고 알려 닫는다.
 		if err == nil && !resp.Granted {
-			return false, interrupted("not started: permission denied after a lost response")
+			return false, interrupted(deploy.NotStarted + "permission denied after a lost response")
 		}
 	}
 	if err != nil {
-		return false, interrupted("not started: could not ask the server for permission: %v", err)
+		return false, interrupted(deploy.NotStarted+"could not ask the server for permission: %v", err)
 	}
 	if !resp.Granted {
 		return false, nil
@@ -889,7 +889,7 @@ func (a *Agent) grant(ctx context.Context, commandID, handle string, info json.R
 		a.hold(ctx, holdAt)
 	}
 	if elapsedSince(asked) > grantWindow {
-		return false, interrupted("not started: more than %s passed since permission was requested", grantWindow)
+		return false, interrupted(deploy.NotStarted+"more than %s passed since permission was requested", grantWindow)
 	}
 	return true, nil
 }

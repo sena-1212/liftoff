@@ -1060,7 +1060,7 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 		}
 		if tag.RowsAffected() > 0 {
 			delay = d.RetryAfter
-			waiting = "GitHub 확인 대기"
+			waiting = waitingForGitHub
 		}
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE deployments SET status=CASE WHEN $3 THEN 'skipped' ELSE 'failed' END,
