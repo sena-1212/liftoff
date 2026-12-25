@@ -55,17 +55,18 @@ func Failf(format string, args ...any) *Failure {
 var ErrCanceled = errors.New("deploy: canceled")
 
 // BuildRequest는 한 커밋의 이미지를 만드는 데 필요한 값이다.
+// build 명령의 내용이기도 해서, 옛 서버·에이전트와 DB에 남은 JSON 이름을 바꾸지 않는다.
 type BuildRequest struct {
-	DeploymentID int64
-	AppID        int64 // 에이전트가 이미지를 앱별로 정리할 때 쓴다
-	AppName      string
-	RepoURL      string
-	Branch       string
-	CommitSHA    string // 비어 있으면 빌드가 등록 브랜치의 HEAD를 정한다.
+	DeploymentID int64  `json:"DeploymentID"`
+	AppID        int64  `json:"AppID"` // 에이전트가 이미지를 앱별로 정리할 때 쓴다
+	AppName      string `json:"AppName"`
+	RepoURL      string `json:"RepoURL"`
+	Branch       string `json:"Branch"`
+	CommitSHA    string `json:"CommitSHA"` // 비어 있으면 빌드가 등록 브랜치의 HEAD를 정한다.
 	// nil이면 출력을 버린다. 에이전트에게 보내는 명령에는 넣지 않는다.
 	Log BuildLog `json:"-"`
 	// 저장소 자격 증명으로 소스를 받아야 한다는 표시다. 명령은 DB에 남으므로 자격 증명은 넣지 않는다.
-	NeedsSourceCredential bool `json:",omitempty"`
+	NeedsSourceCredential bool `json:"NeedsSourceCredential,omitempty"`
 	// 소스를 받기 직전에 자격 증명(SourceUser의 암호)을 새로 받는다. 빈 값이면 인증 없이 받는다.
 	SourceCredential func(context.Context) (string, error) `json:"-"`
 }
@@ -144,14 +145,14 @@ type BuildVerifier interface {
 	VerifyBuild(ctx context.Context, proof string) (string, error)
 }
 
-// ContainerSpec은 띄울 컨테이너다.
+// ContainerSpec은 띄울 컨테이너다. start 명령의 내용이기도 해서 JSON 이름은 BuildRequest처럼 바꾸지 않는다.
 type ContainerSpec struct {
-	Port         int
-	Name         string
-	Image        string
-	AppID        int64
-	AppName      string
-	DeploymentID int64
+	Port         int    `json:"Port"`
+	Name         string `json:"Name"`
+	Image        string `json:"Image"`
+	AppID        int64  `json:"AppID"`
+	AppName      string `json:"AppName"`
+	DeploymentID int64  `json:"DeploymentID"`
 }
 
 // Runtime은 컨테이너를 띄우고 지운다.
