@@ -90,6 +90,8 @@ func (s *Server) userDeploy(w http.ResponseWriter, r *http.Request, u store.User
 		return
 	}
 	condition := queue.AppCondition{Name: r.PathValue("name"), OwnerID: u.ID}
+	log := s.log.With("user", u.ID, "app", appID)
+	accepted := "deploy latest accepted"
 	var id int64
 	var paused bool
 	if source := r.PathValue("id"); source != "" {
@@ -98,6 +100,7 @@ func (s *Server) userDeploy(w http.ResponseWriter, r *http.Request, u store.User
 			s.writeActionError(w, r, store.ErrNotFound)
 			return
 		}
+		log, accepted = log.With("source", sourceID), "redeploy accepted"
 		id, paused, err = s.requests.RequestRedeploy(r.Context(), appID, sourceID, condition)
 	} else {
 		condition.LatestDisabled = !s.DeployLatestEnabled
@@ -110,5 +113,6 @@ func (s *Server) userDeploy(w http.ResponseWriter, r *http.Request, u store.User
 		s.writeActionError(w, r, err)
 		return
 	}
+	log.InfoContext(r.Context(), accepted, "deployment", id)
 	writeJSON(w, http.StatusAccepted, actionResponse{DeploymentID: &id, AutoDeployPaused: paused})
 }

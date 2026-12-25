@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -39,7 +40,9 @@ func TestUserDeploymentRequests(t *testing.T) {
 	f.wantOK(f.owner, f.b, "POST", latest, "", 202)
 	unresolved := f.wantOK(f.owner, f.a, "GET", "/api/apps/blog", "", 200)
 	pendingID := int64(field(unresolved, "last_deployment", "id").(float64))
-	f.wantOK(f.owner, f.a, "POST", again, "", 202)
+	f.wantLogged(f.b, "deploy latest accepted", map[string]any{"user": f.ownerID, "app": app.ID, "deployment": pendingID})
+	redeployed := int64(field(f.wantOK(f.owner, f.a, "POST", again, "", 202), "deployment_id").(float64))
+	f.wantLogged(f.a, "redeploy accepted", map[string]any{"user": f.ownerID, "app": app.ID, "source": app.Last.ID, "deployment": redeployed})
 	f.wantError(f.owner, f.b, "POST", fmt.Sprintf("/api/apps/blog/deployments/%d/redeploy?id=%d", pendingID, app.ID), "", 409, "not_redeployable")
 	got := f.wantOK(f.owner, f.b, "GET", "/api/apps/blog", "", 200)
 	if field(got, "last_deployment", "trigger") != "redeploy" || field(got, "last_deployment", "commit_sha") != "first" || field(got, "last_deployment", "redeployable") != false {
@@ -48,6 +51,30 @@ func TestUserDeploymentRequests(t *testing.T) {
 	f.wantOK(f.owner, f.a, "DELETE", deletePath(app.ID), "", 202)
 	for _, path := range []string{latest, again} {
 		f.wantError(f.owner, f.a, "POST", path, "", 409, "app_deleting")
+	}
+}
+
+// wantLogged는 서버가 msg를 그 값들과 함께 한 번 남겼는지 본다.
+func (f *removalFixture) wantLogged(s *webServer, msg string, want map[string]any) {
+	f.t.Helper()
+	found := 0
+	for line := range strings.Lines(s.logs.String()) {
+		var got map[string]any
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			f.t.Fatal(err)
+		}
+		if got["msg"] != msg {
+			continue
+		}
+		found++
+		for key, value := range want {
+			if fmt.Sprint(got[key]) != fmt.Sprint(value) {
+				f.t.Errorf("%q has %s=%v, want %v: %s", msg, key, got[key], value, line)
+			}
+		}
+	}
+	if found != 1 {
+		f.t.Errorf("%q is logged %d times, want once", msg, found)
 	}
 }
 
