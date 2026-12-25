@@ -709,6 +709,8 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const [path, setPath] = useState('/');
   const [isAdvancedOpen, setAdvancedOpen] = useState(false);
   const [isPortValid, setPortValid] = useState(true);
+  /** 만들기 응답을 받지 못한 앱 이름. */
+  const missed = useRef<string>(undefined);
   const form = useRef<HTMLFormElement>(null);
   const animatedLayout = useAnimatedLayout({ containerRef: form });
   const adviceId = useId();
@@ -782,13 +784,16 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         onSuccess: (app) => leave(firstDeployment(app)),
         onError: (failed, sent) => {
           const failedCode = failed instanceof ApiError ? failed.code : undefined;
+          if (isOutcomeUnknown(failed)) missed.current = sent.name;
           if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
             setAdvancedOpen(true);
           }
-          // 응답을 놓친 요청이 뒤늦게 저장됐으면 이름이 이미 쓰이는 것으로 온다. 같은 앱이면 만들어진 것이다.
+          // 응답을 놓친 요청이 뒤늦게 저장됐으면 이름이 이미 쓰이는 것으로 온다. 놓친 적이 없으면 예전에 만든 앱이다.
           if (failedCode === 'name_taken') {
             check.mutate(sent, {
-              onSuccess: ({ result, deploymentId }) => result === 'created' && leave(deploymentId),
+              onSuccess: ({ result, deploymentId }) =>
+                result === 'created' &&
+                leave(missed.current === sent.name ? deploymentId : undefined),
             });
           }
         },

@@ -2455,6 +2455,16 @@ describe('저장소 선택', () => {
         expect(server.posted).toHaveLength(1);
       });
 
+      test('응답을 놓친 적 없이 예전에 만든 같은 앱과 이름이 겹치면, 예전 첫 배포를 새 결과처럼 보이지 않고 첫 화면으로 간다', async () => {
+        server.apps.push(created());
+        const router = open('/apps/new');
+        await pick('my-app');
+        await create();
+        await heading('앱');
+        expect(router.state.location.pathname).toBe('/');
+        expect(server.apps).toHaveLength(1);
+      });
+
       test.each([
         ['포트', { port: 3000 }],
         ['준비 확인 경로', { health_path: '/healthz' }],
