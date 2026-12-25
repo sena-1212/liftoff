@@ -39,6 +39,7 @@ import { Pager } from '../components/usePager';
 import { formatResetTime, isExhausted, relativeTime } from '../deploymentText';
 import { explainSave } from '../env/envQueries';
 import { ENV_ERRORS } from '../env/envText';
+import { focusField } from '../env/focusField';
 import { useLeaveGuard, useUnsaved } from '../env/leaveGuard';
 import { addAll, hasInput, NewAppEnv, NO_ENV, takeBack } from '../env/NewAppEnv';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
@@ -776,9 +777,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const [wrongField, setWrongField] = useState<Field>();
   useEffect(() => {
     if (!wrongField || isLocked) return;
-    // `focus()`는 칸이 배포 버튼 뒤에 있어도 보이는 것으로 여겨 스크롤하지 않는다.
-    inputs.current[wrongField]?.focus({ preventScroll: true });
-    inputs.current[wrongField]?.scrollIntoView({ block: 'nearest' });
+    focusField(inputs.current[wrongField]);
     setWrongField(undefined);
   }, [wrongField, isLocked]);
   const showWrong = (which: Field) => {

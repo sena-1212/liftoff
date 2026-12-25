@@ -14,6 +14,7 @@ import {
   sizeOf,
   valueError,
 } from './envText';
+import { focusField } from './focusField';
 
 /** 새로 넣으려고 적는 변수. */
 export interface EnvInput {
@@ -141,7 +142,7 @@ export function EnvFields(props: EnvFieldsProps) {
   useEffect(() => box.current?.querySelector('input')?.focus(), []);
   useEffect(() => {
     if (!errors || isDisabled) return;
-    box.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+    focusField(box.current?.querySelector<HTMLElement>('[aria-invalid="true"]'));
   }, [errors, isDisabled]);
 
   const isChecked = !isTyping && name !== '';
