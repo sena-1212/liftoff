@@ -178,7 +178,9 @@ func (g *fakeGitHub) app() github.App {
 }
 
 // gateRef는 Runner를 띄운 뒤에 만든 Store로 빌드 전 확인을 연결한다. 앱을 만들기 전에 채운다.
-type gateRef struct{ w atomic.Pointer[appaccess.Worker] }
+type gateRef struct {
+	w atomic.Pointer[appaccess.Worker]
+}
 
 func (g *gateRef) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decision, error) {
 	return g.w.Load().BeforeBuild(ctx, p)
