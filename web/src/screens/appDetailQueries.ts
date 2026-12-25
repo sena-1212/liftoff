@@ -35,7 +35,7 @@ export type DeployRequest = { app: { name: string; id: number } } & (
   | { type: 'latest' }
   | { type: 'redeploy'; deploymentId: number }
   /** `after`는 요청할 때의 마지막 배포다. */
-  | { type: 'env'; after?: number }
+  | { type: 'env'; after?: number; rebuild?: boolean }
 );
 
 const REFUSED: Record<string, string> = {
@@ -69,7 +69,7 @@ export function useDeploy() {
       request.type === 'latest'
         ? deployLatest(request.app).then(() => undefined)
         : request.type === 'env'
-          ? deployEnv(request.app)
+          ? deployEnv(request.app, request.rebuild)
           : redeploy(request.app, request.deploymentId),
     onSuccess: () => toast({ body: '배포를 요청했습니다.' }),
     // 환경 변수를 배포하지 못한 까닭은 고칠 때까지 화면에 남긴다.

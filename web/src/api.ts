@@ -251,6 +251,8 @@ export interface App {
   env_unapplied?: boolean;
   /** 지금 저장된 환경 변수를 쓰는 배포가 대기 중이거나 진행 중이다. 관리자 응답에는 없다. */
   env_deploying?: boolean;
+  /** 방법을 고르지 않고 배포하면 새로 빌드한다. 옛 서버와 관리자 응답에는 없다. */
+  env_needs_build?: boolean;
 }
 
 export interface DeployContext {
@@ -337,9 +339,13 @@ export async function saveEnv(app: Pick<App, 'name' | 'id'>, change: EnvChange):
   return (await (await request(envPath(app), { method: 'PATCH', body })).json()).variables;
 }
 
-/** 서비스 중인 커밋을 저장한 환경 변수로 배포하고 배포의 ID를 돌려준다. */
-export async function deployEnv(app: Pick<App, 'name' | 'id'>): Promise<number> {
-  return (await (await request(envPath(app, '/deployments'), { method: 'POST' })).json())
+/**
+ * 서비스 중인 커밋을 저장한 환경 변수로 배포하고 배포의 ID를 돌려준다.
+ * `rebuild`가 없으면 새로 빌드할지 서버가 정한다.
+ */
+export async function deployEnv(app: Pick<App, 'name' | 'id'>, rebuild?: boolean): Promise<number> {
+  const body = rebuild === undefined ? undefined : JSON.stringify({ rebuild });
+  return (await (await request(envPath(app, '/deployments'), { method: 'POST', body })).json())
     .deployment_id;
 }
 

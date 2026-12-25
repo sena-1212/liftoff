@@ -147,8 +147,13 @@ function Screen({ me, name }: { me: Me; name: string }) {
               isSending={sending === 'env'}
               refused={refused}
               isEnv={isEnv}
-              onDeploy={() =>
-                deploy.mutate({ type: 'env', app: detail, after: detail.last_deployment?.id })
+              onDeploy={(rebuild) =>
+                deploy.mutate({
+                  type: 'env',
+                  app: detail,
+                  after: detail.last_deployment?.id,
+                  rebuild,
+                })
               }
             />
           </div>

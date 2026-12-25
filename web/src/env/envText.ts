@@ -10,7 +10,8 @@ export const KINDS = {
     tab: 'Secrets',
     about: '비밀번호, API 키처럼 숨겨야 하는 값입니다.',
     inBuild: 'RUN --mount=type=secret,id=이름',
-    buildNote: '값을 바꾸면 ‘다시 배포’를 눌러야 빌드에 반영됩니다.',
+    buildNote:
+      '값을 바꿨으면 ‘새로 빌드해서 배포’를, 이미 배포했으면 ‘다시 배포’를 눌러야 빌드에 반영됩니다.',
   },
   plain: {
     name: 'Variable',
@@ -20,6 +21,9 @@ export const KINDS = {
     buildNote: '빌드에 쓴 값은 이미지에 남을 수 있습니다.',
   },
 } as const;
+
+/** 환경 변수를 배포하는 두 방법. */
+export const DEPLOY_WITH = { rebuild: '새로 빌드해서 배포', reuse: '빌드 없이 배포' } as const;
 
 export const kindOf = (secret: boolean) => KINDS[secret ? 'secret' : 'plain'];
 

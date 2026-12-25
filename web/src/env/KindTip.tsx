@@ -10,8 +10,8 @@ export function KindTip({ secret }: { secret: boolean }) {
       label={`${name} 정보`}
       content={
         <>
-          {about} 빌드에서도 쓰려면 Dockerfile에 <code className={css.inBuild}>{inBuild}</code>을
-          적어 주세요. {buildNote}
+          {about} 빌드에서도 쓸 수 있습니다. 저장소에 Dockerfile이 있으면 Dockerfile에{' '}
+          <code className={css.inBuild}>{inBuild}</code>을 적어 주세요. {buildNote}
         </>
       }
     />

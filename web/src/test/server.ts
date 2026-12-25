@@ -328,7 +328,18 @@ export class FakeServer {
     return {
       env_unapplied: serving && saved !== (this.servedEnv.get(id) ?? ''),
       env_deploying: isMoving && used === saved,
+      env_needs_build: this.needsBuild(id),
     };
+  }
+
+  /** 서비스 중인 버전과 일반 변수가 하나라도 다르면 새로 빌드한다. */
+  private needsBuild(id: number) {
+    const plain = (version = '') =>
+      version
+        .split('\n')
+        .filter((each) => !each.includes(' secret '))
+        .join('\n');
+    return plain(this.envVersion(id)) !== plain(this.servedEnv.get(id));
   }
 
   private envReply(method: string, name: string, url: URL, change: EnvChange): Reply {
@@ -348,7 +359,7 @@ export class FakeServer {
     return { status: 200, body: { variables } };
   }
 
-  private envDeployReply(name: string, url: URL): Reply {
+  private envDeployReply(name: string, url: URL, sent?: { rebuild?: boolean }): Reply {
     if (this.me?.status !== 'approved' && !this.me?.admin) return error(403, 'approval_required');
     const found = this.apps.find((each) => each.name === name);
     if (!found || String(found.id) !== url.searchParams.get('id'))
@@ -359,11 +370,7 @@ export class FakeServer {
     if (this.rollingBack.has(found.id)) return error(409, 'rollback_unfinished');
     const last = found.last_deployment;
     if (last?.status === 'queued') return { status: 202, body: { deployment_id: last.id } };
-    // 일반 변수가 다르면 다시 빌드해야 한다.
-    const plain = (version = '') =>
-      version.split('\n').filter((each) => !each.includes(' secret '));
-    const builds =
-      `${plain(this.envVersion(found.id))}` !== `${plain(this.servedEnv.get(found.id))}`;
+    const builds = sent?.rebuild ?? this.needsBuild(found.id);
     if (builds && this.usage.used_minutes >= this.usage.limit_minutes) return this.exhausted();
     if (last) this.record(found, last);
     found.last_deployment = deployment({
@@ -395,7 +402,11 @@ export class FakeServer {
     const [, envMethod, envApp, envRest] =
       key.match(/^(GET|PATCH|POST) \/api\/apps\/([^/]+)\/env(\/deployments)?$/) ?? [];
     if (envMethod === 'POST' && envRest) {
-      return this.envDeployReply(decodeURIComponent(envApp ?? ''), url);
+      return this.envDeployReply(
+        decodeURIComponent(envApp ?? ''),
+        url,
+        sent as { rebuild?: boolean } | undefined,
+      );
     }
     if (envMethod && envMethod !== 'POST' && !envRest) {
       return this.envReply(envMethod, decodeURIComponent(envApp ?? ''), url, sent as EnvChange);
@@ -593,7 +604,13 @@ function gitHubPage<T>(all: T[], page: number) {
 /** 배포 기록만으로 정한 단계. 시험이 보려는 단계는 `stages`에 직접 둔다. */
 function stagesOf({ status, reason, started_at, finished_at }: Deployment): DeploymentStage[] {
   const code = reason?.code ?? '';
-  const at = ['build_failed', 'build_timeout', 'dockerfile_missing'].includes(code)
+  const at = [
+    'build_failed',
+    'build_timeout',
+    'dockerfile_missing',
+    'build_method_missing',
+    'start_command_missing',
+  ].includes(code)
     ? 1
     : ['start_failed', 'health_failed'].includes(code)
       ? 2
