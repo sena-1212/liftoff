@@ -1,5 +1,7 @@
 # cloud-deploy
 
+> 이후 바뀜: 서버는 두 대로 운영한다(→ `intent/two-servers.md`).
+
 ## 문제
 Liftoff는 지금 개발 컴퓨터에서만 돈다. 서버·에이전트·PostgreSQL·kamal-proxy를 로컬 Docker로 띄우고, 웹훅도 시험이 로컬 수신기로 보낸다. 실제 GitHub 저장소에 push해도 배포되지 않고, 사용자 앱은 `<앱>.localhost`의 HTTP로만 닿는다. 그래서 MVP 목표 1~3을 실제 사용자 앞에서 시험할 수 없다.
 

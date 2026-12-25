@@ -1,6 +1,6 @@
 # local-deploy-rollback
 
-> 이후 바뀜: 배포 종류에 최신 커밋 배포가 더해졌고, 다시 배포는 끝난 어떤 기록이든 받는다(→ `spec/redeploy-any-deployment.md`).
+> 이후 바뀜: 배포 종류에 최신 커밋 배포가 더해졌고, 다시 배포는 끝난 어떤 기록이든 받는다(→ `spec/redeploy-any-deployment.md`). 중단된 배포는 자동으로 이어서 끝낸다(→ `intent/resume-deploy.md`).
 
 ## 요구
 1. 컴퓨터 한 대에서 Liftoff 서버와 Liftoff 에이전트(둘 다 Go), kamal-proxy, Docker Engine, PostgreSQL로 intent의 결과 1~4를 만든다.

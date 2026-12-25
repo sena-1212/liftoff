@@ -2,6 +2,8 @@
 
 # cloud-deploy-2-server
 
+> 이후 바뀜: 서버는 두 대이고, 서버로 가는 요청은 Tunnel 대신 GCP 로드 밸런서로 받는다(→ `intent/two-servers.md`).
+
 ## 요구
 1. Liftoff 서버 한 대가 GCP 서울 리전의 e2-small VM에서 이 저장소 Dockerfile의 `server` 타깃 이미지로 상시 실행된다. 서버 프로세스가 비정상 종료되거나 VM이 재시작되면 사람 손 없이 다시 실행된다.
 2. DB는 Cloud SQL for PostgreSQL 17 Enterprise edition이다. 서버는 연결 풀러 없이 Cloud SQL 인스턴스에 직접 연결한다. 인스턴스는 공개 IP 없이 VPC 안에서만 닿고, 자동 백업을 켠다. 빈 DB의 스키마는 지금처럼 서버가 시작할 때 마이그레이션으로 만든다.

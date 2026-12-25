@@ -54,7 +54,7 @@ liftoff(PR 2)
   - ci-path-filters 5·6단계를 체크한다. 로컬 리뷰 뒤 PR.
   - 파일: `docs/operations.md`, `plan/ci-path-filters.md`, `plan/app-version-out-of-iac.md`
   - 확인: `git diff --check`.
-- [ ] 8. **운영 검증(사용자 승인).** spec 검증 방법대로 서버·에이전트 출시와 직전 버전 롤백, 실패 출시와 복구, 받기 실패, 새 VM·재부팅·꺼진 VM, 빈 환경 plan을 확인하고 결과를 결정·메모에 남긴다.
+- [x] 8. **운영 검증(사용자 승인).** spec 검증 방법대로 서버·에이전트 출시와 직전 버전 롤백, 실패 출시와 복구, 받기 실패, 새 VM·재부팅·꺼진 VM, 빈 환경 plan을 확인하고 결과를 결정·메모에 남긴다.
   - 파일: `plan/app-version-out-of-iac.md`
   - 확인: spec 완료 기준 1~14.
 
