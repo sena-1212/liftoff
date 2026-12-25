@@ -1,6 +1,7 @@
 .sky,
 .front,
-.floor {
+.floor,
+.floorBall {
   position: fixed;
   left: 0;
 }
@@ -17,14 +18,22 @@
   visibility: hidden;
 }
 
-.pile {
+.pile,
+.ball {
   position: absolute;
   z-index: 1;
   top: 0;
   left: 0;
 }
 
-.floor {
+/* 구를 때 뒤의 글과 카드를 다시 그리지 않게 한다. */
+.ball,
+.floorBall {
+  will-change: transform;
+}
+
+.floor,
+.floorBall {
   z-index: 1;
   bottom: 0;
 }

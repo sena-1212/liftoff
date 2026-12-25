@@ -1,4 +1,3 @@
-import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { type ReactNode, type Ref, useState } from 'react';
 import { Link } from 'react-router';
@@ -14,11 +13,10 @@ import css from './Landing.module.css';
 
 interface LandingProps {
   titleRef: Ref<HTMLHeadingElement>;
-  isDisconnected: boolean;
 }
 
 /** 로그인 전의 소개 화면. */
-export function Landing({ titleRef, isDisconnected }: LandingProps) {
+export function Landing({ titleRef }: LandingProps) {
   const [isSnowing] = useState(() => isWinter(new Date()));
   return (
     <div className={css.page} data-winter={isSnowing || undefined}>
@@ -29,15 +27,6 @@ export function Landing({ titleRef, isDisconnected }: LandingProps) {
         </span>
       </SiteHeader>
       <main>
-        {isDisconnected && (
-          <div className={css.connection}>
-            <Banner
-              status="error"
-              role="alert"
-              title="서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요."
-            />
-          </div>
-        )}
         <section className={css.hero}>
           <h1 ref={titleRef} tabIndex={-1}>
             GitHub에 푸시하면 <br />

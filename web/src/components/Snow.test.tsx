@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter } from 'react-router';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { App, routes } from '../App';
 import { createQueryClient } from '../queries';
 import { FakeServer } from '../test/server';
@@ -46,9 +46,10 @@ beforeEach(() => {
 
 const today = (date: string) => vi.useFakeTimers({ toFake: ['Date'], now: new Date(date) });
 const canvases = () => document.querySelectorAll('canvas').length;
-/** 60Hz로 화면을 진행한다. */
+let now = 0;
+/** 60Hz로 화면을 진행한다. 앞서 진행한 시각에서 이어 간다. */
 function advance(seconds: number) {
-  let now = performance.now();
+  now = Math.max(now, performance.now());
   for (let i = 0; i < seconds * 60; i++) {
     now += 1000 / 60;
     const due = [...frames.values()];
@@ -235,4 +236,166 @@ test.each([
   const rises = [...outside].map(([canvas, top]) => top - (entered.get(canvas) ?? top));
   expect(rises.filter((rise) => rise > 5)).toHaveLength(screen.getAllByRole('figure').length);
   for (const [canvas, top] of entered) expect(tops.get(canvas)).toBeCloseTo(top, 0);
+});
+
+describe('눈덩이', () => {
+  const SURFACE = 300;
+  let base: number;
+
+  /** 눈이 가득 쌓인 카드 하나만 화면에 있는 첫 화면. 카드는 x 200~700, y 300~500이다. */
+  beforeEach(async () => {
+    today('2026-12-25T12:00:00');
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(700);
+    vi.stubGlobal('innerHeight', 700);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.getAttribute('aria-label') === '예시: 앱 구성') {
+        return new DOMRect(200, SURFACE, 500, 200);
+      }
+      return this.hasAttribute('data-snow')
+        ? new DOMRect(0, -5000, 400, 48)
+        : new DOMRect(0, 0, 1000, 3000);
+    });
+  });
+  const openSnowy = async () => {
+    const router = await open();
+    await waitFor(() => expect(canvases()).toBeGreaterThan(0));
+    advance(90);
+    base = canvases();
+    return router;
+  };
+
+  /** 눈덩이마다 하나씩 더해지는 그림의 자리. */
+  const balls = () =>
+    [...document.querySelectorAll('canvas')].slice(base).map(({ style }) => {
+      const [x = 0, y = 0] = (style.transform.match(/-?[\d.]+(?=px)/g) ?? []).map(Number);
+      const half = Number.parseFloat(style.width) / 2;
+      return { x: x + half, y: y + half };
+    });
+  const card = () => screen.getByRole('figure', { name: '예시: 앱 구성' });
+  const at = (x: number, y: number, more = {}) => ({
+    clientX: x,
+    clientY: y,
+    pointerType: 'mouse',
+    pointerId: 1,
+    isPrimary: true,
+    ...more,
+  });
+  const slide = (from: number, to: number, y: number, more = {}) => {
+    for (let i = 0; i <= 30; i++) {
+      fireEvent.pointerMove(card(), at(from + ((to - from) * i) / 30, y, more));
+      advance(1 / 60);
+    }
+  };
+  const TOUCH = { pointerType: 'touch' };
+
+  test('마우스를 옆으로 움직이면 카드 위에 생기고, 누르면 흩어져 없어진다', async () => {
+    await openSnowy();
+    slide(300, 450, SURFACE - 4);
+    fireEvent.pointerMove(card(), at(450, 100));
+    advance(4);
+    const [ball, ...more] = balls();
+    if (!ball) throw new Error('no ball');
+    expect(more).toEqual([]);
+    expect(ball.x).toBeGreaterThan(420);
+    expect(ball.y).toBeGreaterThan(SURFACE - 60);
+    expect(ball.y).toBeLessThan(SURFACE);
+    // 다른 곳을 누르면 그대로다.
+    fireEvent.pointerDown(card(), at(ball.x, 450));
+    advance(0.1);
+    expect(balls()).toHaveLength(1);
+    fireEvent.pointerDown(card(), at(ball.x, ball.y));
+    advance(0.1);
+    expect(balls()).toEqual([]);
+  });
+
+  test('카드 끝에서 떨어지는 중에도 눌러 흩뜨릴 수 있다', async () => {
+    await openSnowy();
+    slide(500, 700, SURFACE - 4);
+    for (let i = 0; i < 120 && (balls()[0]?.y ?? 0) < SURFACE + 60; i++) advance(1 / 60);
+    const [ball] = balls();
+    if (!ball) throw new Error('no ball');
+    expect(ball.x).toBeGreaterThan(700);
+    fireEvent.pointerDown(document.body, at(ball.x, ball.y));
+    advance(1 / 60);
+    expect(balls()).toEqual([]);
+  });
+
+  test('마우스를 누른 채 움직이면 글자를 고르는 것이라 구르지 않는다', async () => {
+    await openSnowy();
+    slide(300, 500, SURFACE - 4, { buttons: 1 });
+    expect(balls()).toEqual([]);
+  });
+
+  test('손가락을 옆으로 밀면 구르고, 떼어도 흩어지거나 아래의 링크가 눌리지 않는다', async () => {
+    const router = await openSnowy();
+    const start = at(300, SURFACE + 15, TOUCH);
+    fireEvent.pointerDown(card(), start);
+    slide(300, 450, SURFACE + 15, TOUCH);
+    fireEvent.pointerUp(card(), at(450, SURFACE + 15, TOUCH));
+    const [link] = screen.getAllByRole('link', { name: '시작하기' });
+    if (!link) throw new Error('no link');
+    fireEvent.click(link);
+    expect(router.state.location.pathname).toBe('/');
+    advance(4);
+    const [ball] = balls();
+    if (!ball) throw new Error('no ball');
+
+    // 짧게 누르면 흩어진다.
+    fireEvent.pointerDown(card(), at(ball.x, ball.y, TOUCH));
+    advance(0.05);
+    expect(balls()).toHaveLength(1);
+    fireEvent.pointerUp(card(), at(ball.x + 2, ball.y, TOUCH));
+    advance(0.05);
+    expect(balls()).toEqual([]);
+  });
+
+  test('버튼을 누르는 손가락이 조금 흔들려도 버튼은 눌린다', async () => {
+    const router = await openSnowy();
+    const [link] = screen.getAllByRole('link', { name: '시작하기' });
+    if (!link) throw new Error('no link');
+    fireEvent.pointerDown(link, at(450, 600, TOUCH));
+    fireEvent.pointerMove(link, at(462, 601, TOUCH));
+    fireEvent.pointerUp(link, at(462, 601, TOUCH));
+    fireEvent.click(link);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
+  });
+
+  test.each([
+    ['위아래로 밀어 브라우저가 스크롤하면', 300, 304],
+    ['화면 끝에서 밀면', 5, 400],
+  ])('손가락을 %s 구르지 않는다', async (_, from, to) => {
+    await openSnowy();
+    fireEvent.pointerDown(card(), at(from, SURFACE - 4, TOUCH));
+    for (let i = 1; i <= 20; i++) {
+      const y = from === 300 ? SURFACE - 4 - i * 6 : SURFACE - 4;
+      fireEvent.pointerMove(card(), at(from + ((to - from) * i) / 20, y, TOUCH));
+      advance(1 / 60);
+    }
+    fireEvent.pointerCancel(card(), at(to, 0, TOUCH));
+    advance(1);
+    expect(balls()).toEqual([]);
+  });
+
+  test('세로 스크롤과 확대는 브라우저에 맡기고, 확대했거나 눈이 그치면 모두 돌려준다', async () => {
+    const viewport = Object.assign(new EventTarget(), { scale: 1 });
+    vi.stubGlobal('visualViewport', viewport);
+    await openSnowy();
+    const page = document.querySelector<HTMLElement>('[data-winter]');
+    if (!page) throw new Error('no page');
+    const action = () => page.style.touchAction;
+    expect(action().split(' ').sort()).toEqual(['pan-y', 'pinch-zoom']);
+    viewport.scale = 2;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(action()).toBe('');
+    viewport.scale = 1;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(action()).not.toBe('');
+    motion.matches = true;
+    motion.dispatchEvent(new Event('change'));
+    await waitFor(() => expect(canvases()).toBe(0));
+    expect(action()).toBe('');
+  });
 });

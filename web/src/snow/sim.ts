@@ -76,6 +76,21 @@ export class Pile {
     return fallen;
   }
 
+  /** from과 to 사이의 눈을 얇은 층만 남기고 걷는다. 걷은 넓이를 돌려준다. */
+  scoop(from: number, to: number) {
+    const last = Math.min(this.#goal.length, Math.max(from, to) / COLUMN);
+    let area = 0;
+    for (let i = Math.max(0, Math.ceil(Math.min(from, to) / COLUMN)); i < last; i++) {
+      const thin = (this.#most[i] ?? 0) * 0.13;
+      const shown = this.shown[i] ?? 0;
+      area += Math.max(0, shown - thin) * COLUMN;
+      this.#goal[i] = Math.min(thin, this.#goal[i] ?? 0);
+      this.shown[i] = Math.min(thin, shown);
+    }
+    if (area > 0) this.#isMoving = true;
+    return area;
+  }
+
   /** 보이는 모양이 바뀌었으면 true. */
   step(seconds: number) {
     if (!this.#isMoving) return false;
@@ -163,6 +178,9 @@ export interface Ledge {
   y: number;
   pile: Pile;
   isFloor?: boolean;
+  /** 떨어지는 눈덩이가 부딪히는 몸통의 높이와 모서리의 둥근 정도. */
+  height?: number;
+  corner?: number;
 }
 
 const MARGIN = 24;
@@ -296,7 +314,328 @@ export class Snowfall {
 }
 
 /** 눈송이 하나가 쌓는 눈의 양. */
-export const flakeAmount = ({ radius }: Pick<Flake, 'radius'>) => 8 + 5 * radius;
+export const flakeAmount = ({ radius }: Pick<Flake, 'radius'>) => 14 + 8.5 * radius;
+
+/** 굴려서 뭉친 눈. (x, y)는 가운데다. */
+export interface Ball {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  /** 구른 각도(라디안). */
+  angle: number;
+  /** 울퉁불퉁한 모양을 정하는 값. */
+  shape: number;
+}
+
+const SMALLEST = 6;
+/** 바닥에 살짝 파묻히는 정도. */
+const SEAT = 0.92;
+/** 이만큼 옆으로 움직여야 굴리려는 것으로 본다. */
+const NUDGE = 10;
+const FASTEST = 1500;
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/** (x, y)에서 reach 안에 있는 가장 가까운 눈덩이. */
+function nearest(balls: Iterable<Ball>, x: number, y: number, reach: number) {
+  let found: Ball | undefined;
+  let least = reach;
+  for (const ball of balls) {
+    const distance = Math.hypot(ball.x - x, ball.y - y) - ball.radius;
+    if (distance > least) continue;
+    found = ball;
+    least = distance;
+  }
+  return found;
+}
+
+interface RollerOptions {
+  pile: Pile;
+  /** 눈덩이가 커질 수 있는 반지름과 한 곳에 남을 수 있는 수. 좁은 곳에는 100px에 하나씩만 남는다. */
+  largest: number;
+  most: number;
+  /** 둥근 모서리에 닿으면 떨어지기 시작한다. */
+  corner?: number;
+  /** 양 끝이 창의 벽이면 true. 떨어지지 않고 부딪힌다. */
+  walled?: boolean;
+  random?: Random;
+}
+
+/** 쌓인 눈 하나의 위에서 구르는 눈덩이들. x는 눈의 왼쪽 끝, y는 눈이 쌓인 면에서 잰다(위가 음수). */
+export class Roller {
+  /** 왼쪽부터 늘어선다. 굴러도 서로 앞지르지 않는다. */
+  readonly balls: Ball[] = [];
+  readonly #options: RollerOptions;
+  readonly #random: Random;
+  #held: Ball | undefined;
+  /** 한 번에 이어진 움직임. way는 가는 방향, turn은 그 방향으로 가장 멀리 간 자리다. */
+  #stroke:
+    | { fromX: number; fromY: number; x: number; way: number; turn: number; idle: number }
+    | undefined;
+
+  constructor(options: RollerOptions) {
+    this.#options = options;
+    this.#random = options.random ?? Math.random;
+  }
+
+  /** 손이 눈덩이를 굴리고 있다. */
+  get isHolding() {
+    return this.#held !== undefined;
+  }
+
+  /** 손이 (x, y)로 왔다. slack은 눈의 위아래로 벗어나도 되는 거리다. */
+  move(x: number, y: number, slack: number) {
+    const { pile } = this.#options;
+    const under = this.#held ?? this.balls.find((ball) => Math.abs(ball.x - x) < ball.radius);
+    const high = Math.max(pile.at(x), under ? under.radius - under.y : 0);
+    if (x < 0 || x > pile.width || y < -high - slack || y > slack) return this.leave();
+
+    this.#stroke ??= { fromX: x, fromY: y, x, way: 0, turn: x, idle: 0 };
+    const stroke = this.#stroke;
+    stroke.x = x;
+    stroke.idle = 0;
+    if (this.#held) {
+      // 손떨림에 앞뒤가 바뀌지 않게 조금 되돌아온 뒤에 방향을 바꾼다.
+      if ((x - stroke.turn) * stroke.way > 0) stroke.turn = x;
+      else if (Math.abs(x - stroke.turn) > 4) {
+        stroke.way = -stroke.way;
+        stroke.turn = x;
+      }
+      return;
+    }
+    const across = x - stroke.fromX;
+    if (Math.abs(across) < NUDGE || Math.abs(across) < 1.5 * Math.abs(y - stroke.fromY)) return;
+    stroke.way = Math.sign(across);
+    stroke.turn = x;
+    this.#held = this.#grab(stroke.fromX, x) ?? this.#form(stroke.fromX, x);
+    if (this.#held) return;
+    stroke.fromX = x;
+    stroke.fromY = y;
+  }
+
+  /** 손이 떠났다. 구르던 눈덩이는 그 속도로 조금 더 구른다. */
+  leave() {
+    if (this.#held) this.#held.vx = clamp(this.#held.vx, -600, 600);
+    this.#held = undefined;
+    this.#stroke = undefined;
+  }
+
+  /** 끝에서 떨어지는 눈덩이와 벽에 부딪힌 눈덩이를 빼서 돌려준다. */
+  step(seconds: number) {
+    const dropped: Ball[] = [];
+    const crashed: Ball[] = [];
+    const { pile, largest, corner = 0, walled } = this.#options;
+    const stroke = this.#stroke;
+    if (stroke) {
+      stroke.idle += seconds;
+      if (!this.#held && stroke.idle > 0.3) this.#stroke = undefined;
+    }
+    const before = this.balls.map(({ x }) => x);
+    for (const ball of this.balls) {
+      if (ball === this.#held && stroke) {
+        const gap = stroke.x + stroke.way * ball.radius * 0.4 - ball.x;
+        const speed = clamp(gap * Math.min(14, 1 / seconds), -FASTEST, FASTEST);
+        ball.vx += (speed - ball.vx) * (1 - Math.exp(-24 * seconds));
+      } else {
+        const speed = Math.abs(ball.vx) * Math.exp(-1.6 * seconds) - 45 * seconds;
+        ball.vx = Math.sign(ball.vx) * Math.max(0, speed);
+      }
+      ball.x += ball.vx * seconds;
+    }
+    this.#separate();
+    this.balls.forEach((ball, i) => {
+      const from = before[i] ?? ball.x;
+      // 커질수록 덜 붙고, 다 커지면 눈을 눌러 다지기만 한다.
+      // 바로 뒤도 다시 걷어, 앞의 눈이 무너져 자국이 울퉁불퉁해지지 않게 한다.
+      const back = 12 * Math.sign(ball.x - from);
+      const taken = pile.scoop(from - back, ball.x) * (1 - (ball.radius / largest) ** 4);
+      ball.radius = Math.min(largest, Math.sqrt(ball.radius ** 2 + (0.6 * taken) / Math.PI));
+      ball.angle += (ball.x - from) / ball.radius;
+      const rest = -pile.at(clamp(ball.x, 0, pile.width)) - ball.radius * SEAT;
+      ball.y += (rest - ball.y) * (1 - Math.exp(-16 * seconds));
+
+      const isOff = walled
+        ? ball.x < ball.radius || ball.x > pile.width - ball.radius
+        : ball.x < corner || ball.x > pile.width - corner;
+      if (isOff) (walled ? crashed : dropped).push(ball);
+    });
+    for (const ball of [...dropped, ...crashed]) this.remove(ball);
+    return { dropped, crashed };
+  }
+
+  find(x: number, y: number, reach: number) {
+    return nearest(this.balls, x, y, reach);
+  }
+
+  /** 있던 눈덩이면 빼고 true. */
+  remove(ball: Ball) {
+    const at = this.balls.indexOf(ball);
+    if (at < 0) return false;
+    this.balls.splice(at, 1);
+    if (ball === this.#held) this.leave();
+    return true;
+  }
+
+  /** 쌓인 눈의 폭과 함께 바꾼다. 눈덩이는 같은 비율의 자리에 남는다. */
+  resize(width: number) {
+    const { pile } = this.#options;
+    const ratio = width / pile.width;
+    pile.resize(width);
+    if (ratio === 1) return;
+    this.leave();
+    for (const ball of this.balls) ball.x *= ratio;
+  }
+
+  /** from에서 to로 가는 길에 닿는 눈덩이. */
+  #grab(from: number, to: number) {
+    const touched = this.balls.filter(
+      ({ x, radius }) => x + radius + 4 > Math.min(from, to) && x - radius - 4 < Math.max(from, to),
+    );
+    return from < to ? touched[0] : touched.at(-1);
+  }
+
+  /** from의 눈을 뭉친다. 눈이 얇거나, 곧 닿을 눈덩이가 있으면 만들지 않는다. */
+  #form(from: number, to: number) {
+    const { pile, most, corner = 0, walled } = this.#options;
+    const way = Math.sign(to - from);
+    const edge = walled ? SMALLEST + 2 : corner + 2;
+    const isAhead = this.balls.some(({ x, radius }) => {
+      const gap = (x - to) * way - radius;
+      return gap > 0 && gap < 36;
+    });
+    const depth = (pile.at(from) + pile.at((from + to) / 2) + pile.at(to)) / 3;
+    const isThin = depth < Math.max(2.2, pile.limit * 0.16);
+    const room = clamp(Math.floor(pile.width / 100), 1, most);
+    if (isAhead || isThin || this.balls.length >= room) return undefined;
+    if (from < edge || from > pile.width - edge) return undefined;
+    const ball: Ball = {
+      x: from,
+      y: -pile.at(from) - SMALLEST * SEAT,
+      vx: 0,
+      vy: 0,
+      radius: SMALLEST,
+      angle: 0,
+      shape: this.#random() * Math.PI * 2,
+    };
+    const at = this.balls.findIndex(({ x }) => x > from);
+    this.balls.splice(at < 0 ? this.balls.length : at, 0, ball);
+    return ball;
+  }
+
+  /** 닿은 눈덩이는 겹치지 않게 밀려나고 같은 속도로 함께 구른다. */
+  #separate() {
+    const heft = (ball: Ball) => ball.radius ** 2 * (ball === this.#held ? 20 : 1);
+    for (let turn = 0; turn < 4; turn++) {
+      for (let i = 1; i < this.balls.length; i++) {
+        const left = this.balls[i - 1];
+        const right = this.balls[i];
+        if (!left || !right) continue;
+        const overlap = (left.radius + right.radius) * 0.92 - (right.x - left.x);
+        if (overlap <= 0) continue;
+        const share = heft(left) / (heft(left) + heft(right));
+        left.x -= overlap * (1 - share);
+        right.x += overlap * share;
+        if (left.vx <= right.vx) continue;
+        left.vx = right.vx = left.vx * share + right.vx * (1 - share);
+      }
+    }
+  }
+}
+
+/** 둥근 모서리의 몸통에서 (x, y)까지의 거리와 밀어낼 방향. 안쪽이면 거리가 0 이하다. */
+function apart({ x: left, y: top, pile, height = 0, corner = 0 }: Ledge, x: number, y: number) {
+  const round = Math.min(corner, height / 2, pile.width / 2);
+  const dx = x - clamp(x, left + round, left + pile.width - round);
+  const dy = y - clamp(y, top + round, top + height - round);
+  const length = Math.hypot(dx, dy);
+  return { distance: length - round, dx: dx / (length || 1), dy: dy / (length || 1) };
+}
+
+/** 끝에서 떨어지는 눈덩이들. 좌표는 화면 기준이다. */
+export class Falling {
+  /** 눈덩이와 그것이 떨어져 나온 곳. */
+  readonly #from = new Map<Ball, Ledge>();
+
+  get balls(): Iterable<Ball> {
+    return this.#from.keys();
+  }
+
+  /** ledge 위에서 구르던 눈덩이가 떨어지기 시작한다. */
+  add(ball: Ball, ledge: Ledge) {
+    const way = ball.x < ledge.pile.width / 2 ? -1 : 1;
+    ball.vx = way * Math.max(40, Math.abs(ball.vx));
+    ball.vy = 0;
+    ball.x += ledge.x;
+    ball.y += ledge.y;
+    this.#from.set(ball, ledge);
+  }
+
+  /** 무언가에 부딪힌 눈덩이를 빼서 돌려준다. */
+  step(seconds: number, ledges: readonly Ledge[], width: number) {
+    const crashed: Ball[] = [];
+    for (const [ball, from] of this.#from) {
+      const farthest = Math.max(Math.abs(ball.vx), Math.abs(ball.vy) + 1300 * seconds) * seconds;
+      const parts = Math.ceil(farthest / 5) || 1;
+      for (let i = 0; i < parts; i++) {
+        this.#fly(ball, from, seconds / parts);
+        if (!this.#hits(ball, from, ledges, width)) continue;
+        this.#from.delete(ball);
+        crashed.push(ball);
+        break;
+      }
+    }
+    return crashed;
+  }
+
+  /** 스크롤한 만큼 컴포넌트와 함께 밀린다. 화면 밖으로 나가면 없어진다. */
+  scroll(distance: number, height: number) {
+    for (const ball of this.#from.keys()) {
+      ball.y -= distance;
+      if (ball.y < -ball.radius || ball.y > height) this.#from.delete(ball);
+    }
+  }
+
+  find(x: number, y: number, reach: number) {
+    return nearest(this.balls, x, y, reach);
+  }
+
+  /** 있던 눈덩이면 빼고 true. */
+  remove(ball: Ball) {
+    return this.#from.delete(ball);
+  }
+
+  #fly(ball: Ball, from: Ledge, seconds: number) {
+    ball.vy += 1300 * seconds;
+    ball.x += ball.vx * seconds;
+    ball.y += ball.vy * seconds;
+    ball.angle += (ball.vx / ball.radius) * seconds;
+    // 떨어져 나온 곳의 모서리는 뚫지 않고 타고 넘는다.
+    const { distance, dx, dy } = apart(from, ball.x, ball.y);
+    const deep = ball.radius * SEAT - distance;
+    if (deep <= 0 || distance <= 0) return;
+    ball.x += dx * deep;
+    ball.y += dy * deep;
+    const inward = Math.min(0, ball.vx * dx + ball.vy * dy);
+    ball.vx -= inward * dx;
+    ball.vy -= inward * dy;
+  }
+
+  #hits(ball: Ball, from: Ledge, ledges: readonly Ledge[], width: number) {
+    const reach = ball.radius * SEAT;
+    if (ball.x < reach || ball.x > width - reach) return true;
+    return ledges.some((ledge) => {
+      const { x, y, pile, isFloor } = ledge;
+      if (isFloor) return ball.y + reach > y - pile.at(ball.x - x);
+      const { distance } = apart(ledge, ball.x, ball.y);
+      // 배치가 바뀌어 떨어져 나온 곳과 겹쳤을 때만 그곳에도 부딪힌다.
+      if (ledge === from) return distance <= 0;
+      const snow = ball.y < y ? pile.at(ball.x - x) : 0;
+      return distance < reach + snow;
+    });
+  }
+}
 
 export interface Grain {
   x: number;
@@ -369,6 +708,28 @@ export class Grains {
         life: between(random, 0.35, 0.95),
         phase: random() * Math.PI * 2,
         isFlake: true,
+      });
+    }
+  }
+
+  /** 눈덩이가 부서져 흩어진다. 클수록 많이 나온다. */
+  shatter({ x, y, radius, vx }: Ball) {
+    const random = this.#random;
+    const pieces = Math.round(8 + radius ** 2 * 0.2);
+    for (let i = 0; i < pieces && this.list.length < MAX_GRAINS; i++) {
+      const angle = random() * Math.PI * 2;
+      const away = Math.sqrt(random()) * radius;
+      const clump = random() < 0.25;
+      const across = Math.cos(angle) * away;
+      this.list.push({
+        x: x + across,
+        y: y + Math.sin(angle) * away,
+        vx: across * between(random, 1, 6) + between(random, -30, 30) + vx * 0.2,
+        vy: clump ? between(random, -90, 10) : between(random, -190, -10),
+        radius: clump ? between(random, 1.8, 3.2) : between(random, 0.6, 1.8),
+        age: 0,
+        life: between(random, 0.8, 1.7),
+        phase: random() * Math.PI * 2,
       });
     }
   }

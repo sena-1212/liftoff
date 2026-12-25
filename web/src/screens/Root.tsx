@@ -36,5 +36,5 @@ export function Root() {
     return <Waiting key={me.data.login} me={me.data} titleRef={title} />;
   }
   if (isLoading) return <Loading />;
-  return <Landing titleRef={title} isDisconnected={failed} />;
+  return <Landing titleRef={title} />;
 }
