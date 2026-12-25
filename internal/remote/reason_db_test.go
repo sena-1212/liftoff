@@ -101,7 +101,9 @@ var reasonCases = []reasonCase{
 			a.startFailure = deploy.Failf("could not execute image command").WithCode(deploy.StartFailed)
 		}},
 	{name: "proxy failure", status: store.StatusFailed, code: deploy.Liftoff,
-		agent: func(a *fakeAgent) { a.proxyRejects = "kamal-proxy at " + testInternalIP + " refused liftoff-site-9: " + testInstallToken }},
+		agent: func(a *fakeAgent) {
+			a.proxyRejects = "kamal-proxy at " + testInternalIP + " refused liftoff-site-9: " + testInstallToken
+		}},
 	{name: "agent failure", status: store.StatusFailed, code: deploy.Liftoff,
 		agent: func(a *fakeAgent) {
 			a.startFailure = deploy.Failf("create container liftoff-site-3: Error response from daemon: dial %s", testInternalIP)
@@ -201,7 +203,9 @@ func TestUserAPIGitHubRetries(t *testing.T) {
 	created := f.userApp(owner, "site")
 	app := store.App{ID: created.ID}
 	h := f.apiServer("api-1", f.st, nil)
-	f.eventually("the check is retried", func() bool { return field(browser.app(h, "site").body, "last_deployment", "reason", "code") == "wait_github" })
+	f.eventually("the check is retried", func() bool {
+		return field(browser.app(h, "site").body, "last_deployment", "reason", "code") == "wait_github"
+	})
 	got := browser.app(h, "site")
 	list := browser.do(h, "GET", "/api/apps", "")
 	if field(got.body, "last_deployment", "status") != "queued" || field(list.body, "apps", "0", "last_deployment", "reason", "code") != "wait_github" {
@@ -247,7 +251,9 @@ func TestUserAPIWaitLiftoffHidesMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := f.apiServer("api-1", f.st, nil)
-	f.eventually("waiting for Liftoff", func() bool { return field(browser.app(h, "site").body, "last_deployment", "reason", "code") == "wait_liftoff" })
+	f.eventually("waiting for Liftoff", func() bool {
+		return field(browser.app(h, "site").body, "last_deployment", "reason", "code") == "wait_liftoff"
+	})
 	for _, path := range []string{"/api/apps/site", "/api/apps"} {
 		got := browser.do(h, "GET", path, "")
 		if strings.Contains(got.raw, machine) || strings.Contains(got.raw, "agent") {

@@ -24,15 +24,7 @@ func (f *proxyFacts) startSwitch(deployTimeout time.Duration, containers ...stri
 	ctx := testContext(f.t)
 	driver := kamalproxy.New(f.cli, f.proxy)
 	driver.DrainTimeout = heldLimit // 긴 요청은 시험이 finish-slow로 끝낸다
-	callID := uniqueName(f.service)
-	// DB를 거치지 않은 호출이라 결과 파일을 직접 지운다. 시험 ctx는 끝났을 수 있어 새로 만든다.
-	f.t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := driver.Forget(ctx, callID); err != nil {
-			f.t.Logf("forget call %s: %v", callID, err)
-		}
-	})
+	callID := uniqueName(f.service) // 결과 파일은 newProxyFactsOn의 정리가 이름으로 지운다
 	handle, err := driver.PrepareSwitch(ctx, callID, deploy.SwitchRequest{
 		AppName: f.service, Host: f.host, Containers: containers, Port: appPort, HealthPath: appHealthPath, DeployTimeout: deployTimeout,
 	})

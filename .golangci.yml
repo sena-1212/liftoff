@@ -8,6 +8,10 @@ run:
     - e2e
     - liftoff_test
 
+formatters:
+  enable:
+    - gofmt
+
 linters:
   # 표준 묶음(errcheck, govet, ineffassign, staticcheck, unused)에 보안 검사 gosec을 더한다.
   default: standard

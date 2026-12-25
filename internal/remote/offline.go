@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -16,6 +17,12 @@ import (
 
 // interruptedBuildsInterval은 알림을 놓쳐도 멈출 외부 빌드를 찾는 간격이다.
 const interruptedBuildsInterval = time.Minute
+
+// cleanupWarnInterval은 같은 배포의 외부 빌드 정리가 같은 까닭으로 계속 실패할 때 다시 경고하는 간격이다.
+const cleanupWarnInterval = 10 * time.Minute
+
+// errBuildsStopping은 중지를 요청한 외부 빌드가 아직 끝나지 않았다는 뜻이다. 실패가 아니다.
+var errBuildsStopping = errors.New("waiting for external builds")
 
 // trackedBuild는 서버의 빌더로 빌드하며 외부 빌드의 ID와 실행 시간을 큐에 적는다.
 type trackedBuild struct {
@@ -115,7 +122,7 @@ func (r *Runner) stopExternal(ctx context.Context, ids map[int64]string, startin
 		}
 	}
 	if waiting {
-		return errors.New("waiting for external builds")
+		return errBuildsStopping
 	}
 	return nil
 }
@@ -248,9 +255,10 @@ func remainError(r protocol.RetireResult) error {
 func (r *Runner) cleanInterrupted(ctx context.Context) {
 	found, unsubscribe := r.Queue.Subscribe(store.SignalBuilds)
 	defer unsubscribe()
+	warned := cleanupWarnings{}
 	for ctx.Err() == nil {
 		wait := r.buildsInterval
-		if r.stopInterrupted(ctx) {
+		if r.stopInterrupted(ctx, warned) {
 			wait = retryDelay
 		}
 		select {
@@ -261,8 +269,26 @@ func (r *Runner) cleanInterrupted(ctx context.Context) {
 	}
 }
 
+// cleanupWarnings는 배포와 실패한 까닭마다 마지막으로 경고한 시각이다.
+type cleanupWarnings map[cleanupFailure]time.Time
+
+type cleanupFailure struct {
+	deployment int64
+	cause      string
+}
+
+// due는 지금 경고할 때인지 보고, 그러면 시각을 적는다.
+func (w cleanupWarnings) due(deployment int64, err error) bool {
+	failure := cleanupFailure{deployment, err.Error()}
+	if last, ok := w[failure]; ok && time.Since(last) < cleanupWarnInterval {
+		return false
+	}
+	w[failure] = time.Now()
+	return true
+}
+
 // stopInterrupted는 멈춰야 할 외부 빌드에 모두 중지를 요청한다. 남았거나 읽지 못했으면 true다.
-func (r *Runner) stopInterrupted(ctx context.Context) (remain bool) {
+func (r *Runner) stopInterrupted(ctx context.Context, warned cleanupWarnings) (remain bool) {
 	ids, err := r.Queue.InterruptedBuilds(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -270,13 +296,20 @@ func (r *Runner) stopInterrupted(ctx context.Context) (remain bool) {
 		}
 		return true
 	}
+	maps.DeleteFunc(warned, func(f cleanupFailure, _ time.Time) bool { return ids[f.deployment] == "" })
 	for dep, id := range ids {
+		err := r.stopExternal(ctx, map[int64]string{dep: id}, false)
 		if ctx.Err() != nil {
 			return true
 		}
-		if err := r.stopExternal(ctx, map[int64]string{dep: id}, false); err != nil {
+		if err == nil {
+			continue
+		}
+		remain = true
+		if errors.Is(err, errBuildsStopping) {
 			r.Log.Debug("external build cleanup pending", "deployment", dep, "error", err)
-			remain = true
+		} else if warned.due(dep, err) {
+			r.Log.Warn("external build cleanup failed", "deployment", dep, "error", err)
 		}
 	}
 	return remain

@@ -114,7 +114,7 @@ func interrupted(cmd queue.Command) bool {
 	if json.Unmarshal(cmd.Result, &result) == nil && result.Interrupted {
 		return true
 	}
-	for _, prefix := range []string{"not started: ", "switch could not attach proxy to app network", "switch could not be prepared", "proxy is not available"} {
+	for _, prefix := range []string{deploy.NotStarted, "switch could not attach proxy to app network", "switch could not be prepared", "proxy is not available"} {
 		if strings.HasPrefix(cmd.Reason, prefix) {
 			return true
 		}

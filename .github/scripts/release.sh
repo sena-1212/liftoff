@@ -328,14 +328,16 @@ agent_find_vms() {
   [ -z "$out" ] || mapfile -t agent_ids < <(tr '\t' '\n' <<<"$out" | sed '/^$/d')
 }
 
-# 모든 대상 VM에서 같은 셸 스크립트를 실행하고 VM마다 결과를 확인한다. 하나라도 실패면 실패.
-agent_run() { # <설명> <스크립트>
-  local command_id id status failed=0 waited
-  command_id=$(jq -n --arg s "$2" '{commands: [$s]}' >"$work/params.json" &&
-    aws ssm send-command --document-name AWS-RunShellScript --comment "$1" \
-      --instance-ids "${agent_ids[@]}" --parameters "file://$work/params.json" \
-      --timeout-seconds 600 --query Command.CommandId --output text)
-  for id in "${agent_ids[@]}"; do
+# VM들에서 같은 셸 스크립트를 함께 실행하고 VM마다 결과를 확인한다. 하나라도 실패면 실패.
+agent_run() { # <설명> <스크립트> <VM>...
+  local comment=$1 script=$2 command_id id status failed=0 waited
+  shift 2
+  # agent_restart가 if 안에서 불러 set -e가 꺼져 있다. 보내지 못한 것은 직접 실패로 돌려준다.
+  command_id=$(jq -n --arg s "$script" '{commands: [$s]}' >"$work/params.json" &&
+    aws ssm send-command --document-name AWS-RunShellScript --comment "$comment" \
+      --instance-ids "$@" --parameters "file://$work/params.json" \
+      --timeout-seconds 600 --query Command.CommandId --output text) || return 1
+  for id in "$@"; do
     waited=0
     while :; do
       status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$id" \
@@ -356,7 +358,7 @@ agent_run() { # <설명> <스크립트>
       sleep 5
       waited=$((waited + 5))
     done
-    log "$1: $id $status"
+    log "$comment: $id $status"
     if [ "$status" != Success ]; then
       aws ssm get-command-invocation --command-id "$command_id" --instance-id "$id" \
         --query StandardErrorContent --output text >&2 || true
@@ -377,21 +379,42 @@ DOCKER_CONFIG=\$d docker pull --quiet $REPOSITORY@$digest >/dev/null
 EOF
 }
 
+# 새 이미지의 컨테이너가 뜨기를 2분까지 기다리고, 그 컨테이너가 15초 동안 그대로 떠 있는지 본다. 죽은 에이전트는 systemd가 새 컨테이너로,
+# Docker 재시작 정책이라면 같은 컨테이너로 다시 띄우므로 ID와 재시작 횟수를 함께 본다.
 agent_restart_script() {
   cat <<EOF
 set -euo pipefail
 shopt -s inherit_errexit
+running() { docker inspect -f '{{if .State.Running}}{{.Id}} {{.RestartCount}} {{.Image}}{{end}}' liftoff-agent 2>/dev/null || true; }
 systemctl restart liftoff-agent
 for _ in \$(seq 60); do
-  id=\$(docker inspect -f '{{if .State.Running}}{{.Image}}{{end}}' liftoff-agent 2>/dev/null || true)
-  if [ -n "\$id" ] && docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "\$id" | grep -qxF '$REPOSITORY@$digest'; then
+  started=\$(running)
+  if [ -n "\$started" ] && docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "\${started##* }" | grep -qxF '$REPOSITORY@$digest'; then
+    for _ in \$(seq 15); do
+      sleep 1
+      if [ "\$(running)" != "\$started" ]; then
+        echo '새 에이전트가 뜬 뒤 15초 안에 죽거나 다시 시작했다.' >&2
+        exit 1
+      fi
+    done
     exit 0
   fi
   sleep 2
 done
-echo '실행 중인 에이전트의 다이제스트가 다르다.' >&2
+echo '새 다이제스트의 에이전트가 뜨지 않았다.' >&2
 exit 1
 EOF
+}
+
+# 한 대씩 바꾸고, 한 대가 실패하면 나머지는 그대로 둔다.
+agent_restart() {
+  local id
+  for id in "${agent_ids[@]}"; do
+    if ! agent_run "재시작" "$(agent_restart_script)" "$id"; then
+      echo "::error::${id}의 에이전트가 새 버전으로 떠 있지 못해 나머지 VM은 재시작하지 않는다."
+      return 1
+    fi
+  done
 }
 
 # --- 흐름 ---------------------------------------------------------------------------------------
@@ -426,7 +449,7 @@ if [ "$COMPONENT" = server ]; then
   if [ ${#server_vms[@]} -gt 0 ]; then server_pull; fi
 else
   agent_find_vms
-  if [ ${#agent_ids[@]} -gt 0 ]; then agent_run "받기" "$(agent_pull_script)"; fi
+  if [ ${#agent_ids[@]} -gt 0 ]; then agent_run "받기" "$(agent_pull_script)" "${agent_ids[@]}"; fi
 fi
 log "대상 VM $((${#server_vms[@]} + ${#agent_ids[@]}))대"
 
@@ -462,13 +485,8 @@ else
   before=$(printf '%s\n' "${agent_ids[@]}")
   agent_find_vms
   mapfile -t added < <(added_lines "$(printf '%s\n' "${agent_ids[@]}")" "$before")
-  if [ ${#added[@]} -gt 0 ]; then
-    all=("${agent_ids[@]}")
-    agent_ids=("${added[@]}")
-    agent_run "받기(새 VM)" "$(agent_pull_script)"
-    agent_ids=("${all[@]}")
-  fi
-  if [ ${#agent_ids[@]} -gt 0 ]; then agent_run "재시작" "$(agent_restart_script)"; fi
+  if [ ${#added[@]} -gt 0 ]; then agent_run "받기(새 VM)" "$(agent_pull_script)" "${added[@]}"; fi
+  agent_restart
 fi
 
 # 7. 성공했을 때만 태그를 옮긴다. previous = 지금 production이 가리키는 이미지(새 다이제스트와 다를 때만), production = 새 다이제스트.

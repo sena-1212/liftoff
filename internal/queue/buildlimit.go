@@ -21,7 +21,7 @@ const sqlBuilding = `(SELECT count(*) FROM apps x JOIN deployments b ON b.app_id
 const sqlAhead = `(` + sqlBuilding + ` + waiting_retries +
  (SELECT count(*) FROM apps x JOIN machines m2 ON m2.id=x.machine_id JOIN deployments b ON b.app_id=x.id
   WHERE x.owner_id=a.owner_id AND b.id<d.id AND b.status='queued' AND b.origin <> 'token'
-    AND b.kind NOT IN ('restore','rollback') AND x.deleted_at IS NULL AND x.taken_down_at IS NULL
+    AND b.kind NOT IN ` + store.SQLImageKinds + ` AND x.deleted_at IS NULL AND x.taken_down_at IS NULL
     AND (x.retry_after IS NULL OR x.retry_after<=coalesce($3::timestamptz,now()))
     AND m2.agent_seen_at > coalesce($3::timestamptz,now()) - interval 'agent_timeout milliseconds'
     AND coalesce(m2.free_commands,1)>0 AND (external_builder OR coalesce(m2.free_builds,1)>0)
@@ -80,6 +80,8 @@ const sqlInterruptedBuilds = ` FROM deployments d JOIN apps a ON a.id=d.app_id
 
 // InterruptedBuilds는 배포가 취소됐거나 실패해 멈춰야 할 외부 빌드의 ID다.
 func (q *Queue) InterruptedBuilds(ctx context.Context) (map[int64]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	rows, err := q.pool.Query(ctx, `SELECT d.id,d.external_build_id`+sqlInterruptedBuilds)
 	if err != nil {
 		return nil, err

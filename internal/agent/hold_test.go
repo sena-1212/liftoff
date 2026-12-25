@@ -32,7 +32,7 @@ func TestStoppedAfterBuildGrantReportsFailure(t *testing.T) {
 		}},
 	}
 	a.execute(ctx, command(t, "cmd", protocol.KindBuild, deploy.BuildRequest{}))
-	if got := server.results["cmd"]; len(builder.Builds()) != 0 || got.Outcome != protocol.OutcomeFailed || !strings.HasPrefix(got.Reason, deploy.BuildNotStarted) {
+	if got := server.results["cmd"]; len(builder.Builds()) != 0 || got.Outcome != protocol.OutcomeFailed || !strings.HasPrefix(got.Reason, deploy.NotStarted) {
 		t.Fatalf("builds = %v, results = %v", builder.Builds(), server.results)
 	}
 }

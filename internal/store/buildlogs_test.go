@@ -389,8 +389,9 @@ func TestMigrateBuildLogs(t *testing.T) {
 		SELECT 'old','https://example.com/r','example.com/r','main','/',8080,id,$1 FROM machines LIMIT 1 RETURNING id`, u.ID).Scan(&app); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, `INSERT INTO deployments(app_id,kind,status,commit_sha,reason_code,reason_detail,finished_at)
-		VALUES($1,'auto','failed','abc','build_failed','{"output":"kept"}',now())`, app); err != nil {
+	var deployment int64
+	if err := st.Pool().QueryRow(ctx, `INSERT INTO deployments(app_id,kind,status,commit_sha,reason_code,reason_detail,finished_at)
+		VALUES($1,'auto','failed','abc','build_failed','{"output":"kept"}',now()) RETURNING id`, app).Scan(&deployment); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Migrate(ctx); err != nil {
@@ -405,11 +406,10 @@ func TestMigrateBuildLogs(t *testing.T) {
 		WHERE d.app_id=$1 AND i.indexrelid='deployments_logs_unpruned_idx'::regclass`, app).Scan(&output, &valid); err != nil || output != "kept" || !valid {
 		t.Fatalf("after upgrade: output %q, index valid %v, %v", output, valid, err)
 	}
-	page, err := st.ReadBuildLog(ctx, u.ID, 1, 0)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		t.Fatal(err)
+	// 로그가 생기기 전의 배포는 조각 없이 끝난 로그로 읽힌다.
+	if page, err := st.ReadBuildLog(ctx, u.ID, deployment, 0); err != nil || page.Generation != 0 || len(page.Chunks) != 0 || !page.Complete {
+		t.Fatalf("log of a deployment from before the logs = %+v, %v, want an empty complete log", page, err)
 	}
-	_ = page
 }
 
 // 크기 상한으로 첫 조각의 줄이 모두 지워지면 그 조각은 남지 않고 줄 번호가 겹치지 않는다.

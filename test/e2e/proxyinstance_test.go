@@ -3,10 +3,8 @@
 package e2e
 
 import (
-	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/kamalproxy"
@@ -24,15 +22,7 @@ func TestProxyCallRecordsTheProxyItRanIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	callID := uniqueName(f.service)
-	// DB를 거치지 않은 호출이라 시험 정리가 결과 파일을 지우지 않는다. 시험 ctx는 끝났을 수 있어 새로 만든다.
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := driver.Forget(ctx, callID); err != nil {
-			t.Logf("forget call %s: %v", callID, err)
-		}
-	})
+	callID := uniqueName(f.service) // 결과 파일은 newProxyFactsOn의 정리가 이름으로 지운다
 	handle, err := driver.PrepareSwitch(ctx, callID, deploy.SwitchRequest{
 		AppName: f.service, Host: f.host, Containers: []string{a}, Port: appPort, HealthPath: appHealthPath,
 	})

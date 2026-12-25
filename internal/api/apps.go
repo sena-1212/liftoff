@@ -2,10 +2,8 @@ package api
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -168,23 +166,7 @@ func (r createAppRequest) validate() (store.NewApp, error) {
 
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 	var req createAppRequest
-	dec := json.NewDecoder(limitBody(w, r, maxRequestBody))
-	dec.DisallowUnknownFields()
-	// 객체 하나만 받는다. 뒤에 다른 값이 이어지면 저장하지 않는다.
-	err := dec.Decode(&req)
-	if err == nil {
-		switch err = dec.Decode(&struct{}{}); err {
-		case io.EOF:
-			err = nil
-		case nil:
-			err = errors.New("trailing value")
-		}
-	}
-	if writeIfTooLarge(w, err, "request body is too large") {
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be a single JSON object with name, repo_url, branch, health_path, port, deploy_timeout_seconds and stop_timeout_seconds")
+	if !decodeBody(w, r, &req, "request body must be a single JSON object with name, repo_url, branch, health_path, port, deploy_timeout_seconds and stop_timeout_seconds") {
 		return
 	}
 	in, err := req.validate()

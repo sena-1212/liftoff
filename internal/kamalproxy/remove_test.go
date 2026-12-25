@@ -103,14 +103,21 @@ func (p *removeProxy) driver(t *testing.T) *kamalproxy.Driver {
 	return kamalproxy.New(cli, "proxy")
 }
 
-// Remove는 그 앱의 서비스만 지우고, 이미 없는 서비스는 지운 것으로 본다. 지우지 못했으면(서비스가 남았거나 남았는지 읽지
+// PrepareRemove가 돌려준 함수는 그 앱의 서비스만 지우고, 이미 없는 서비스는 지운 것으로 본다. 지우지 못했으면(서비스가 남았거나 남았는지 읽지
 // 못하면) 오류다.
 func TestRemove(t *testing.T) {
 	ctx := t.Context()
 	proxy := &removeProxy{services: map[string][]string{"blog": {"liftoff-blog-2:80"}, "shop": {"liftoff-shop-3:80"}}}
 	d := proxy.driver(t)
+	remove := func(appName string) error {
+		_, run, err := d.PrepareRemove(ctx, appName)
+		if err != nil {
+			return err
+		}
+		return run(ctx)
+	}
 
-	if err := d.Remove(ctx, "blog"); err != nil {
+	if err := remove("blog"); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := d.Targets(ctx, "blog"); err != nil || len(got) != 0 {
@@ -121,16 +128,16 @@ func TestRemove(t *testing.T) {
 	}
 
 	// 다시 지워도(프록시는 "service not found"로 답한다) 성공이다.
-	if err := d.Remove(ctx, "blog"); err != nil {
+	if err := remove("blog"); err != nil {
 		t.Fatalf("removing a missing service = %v, want success", err)
 	}
 
 	proxy.stuck = true
-	if err := d.Remove(ctx, "shop"); err == nil || !strings.Contains(err.Error(), "unexpected EOF") {
+	if err := remove("shop"); err == nil || !strings.Contains(err.Error(), "unexpected EOF") {
 		t.Fatalf("remove that left the service = %v, want the proxy's error", err)
 	}
 	proxy.stuck, proxy.listFail = false, true
-	if err := d.Remove(ctx, "blog"); err == nil {
+	if err := remove("blog"); err == nil {
 		t.Fatal("remove failed and the services could not be listed, but it was reported as removed")
 	}
 }

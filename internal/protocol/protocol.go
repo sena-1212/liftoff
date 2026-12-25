@@ -134,7 +134,7 @@ const (
 	CodeGitHubUnavailable = string(deploy.GitHubUnavailable) // 다시 시도할 수 있다.
 )
 
-// 명령 종류.
+// 명령 종류. build, start 명령의 내용은 각각 deploy.BuildRequest, deploy.ContainerSpec이고, 나머지는 아래의 <종류>Payload다.
 const (
 	KindBuild  = "build"
 	KindStart  = "start"
@@ -199,15 +199,15 @@ type ObservePayload struct {
 }
 
 // SwitchPayload는 switch, register 명령의 내용이다. 컨테이너는 하나만 보낼 수 있다.
-// 필드 이름은 옛 서버·에이전트와 DB에 남은 형식이라 바꾸지 않는다.
+// JSON 이름은 옛 서버·에이전트와 DB에 남은 형식이라 바꾸지 않는다.
 type SwitchPayload struct {
-	DeploymentID  int64
-	AppName       string
-	Host          string
-	Container     string
-	Port          int
-	HealthPath    string
-	DeployTimeout time.Duration
+	DeploymentID  int64         `json:"DeploymentID"`
+	AppName       string        `json:"AppName"`
+	Host          string        `json:"Host"`
+	Container     string        `json:"Container"`
+	Port          int           `json:"Port"`
+	HealthPath    string        `json:"HealthPath"`
+	DeployTimeout time.Duration `json:"DeployTimeout"`
 }
 
 // NewSwitchPayload는 전환 요청을 보낼 형식으로 바꾼다. 컨테이너가 하나가 아니면 *deploy.Failure다.
@@ -234,15 +234,15 @@ func (p SwitchPayload) Request() deploy.SwitchRequest {
 }
 
 // SwitchResult는 switch, register와 전환 호출을 조회한 observe의 결과다. 대상은 하나만 알릴 수 있다.
-// 필드 이름은 SwitchPayload처럼 바꾸지 않는다.
+// JSON 이름은 SwitchPayload처럼 바꾸지 않는다.
 type SwitchResult struct {
 	Code          deploy.ReasonCode `json:"code,omitempty"`
-	Call          deploy.CallState
-	Reason        string
-	ProxyInstance string
-	CallProxy     string
-	TargetKnown   bool
-	Target        string // 대상이 없으면 빈 값
+	Call          deploy.CallState  `json:"Call"`
+	Reason        string            `json:"Reason"`
+	ProxyInstance string            `json:"ProxyInstance"`
+	CallProxy     string            `json:"CallProxy"`
+	TargetKnown   bool              `json:"TargetKnown"`
+	Target        string            `json:"Target"` // 대상이 없으면 빈 값
 }
 
 // NewSwitchResult는 조회 결과를 보낼 형식으로 바꾼다. 대상이 둘 이상이면 읽지 못한 것으로 한다.
@@ -387,9 +387,3 @@ type SwitchGrantInfo struct {
 	DeployTimeout time.Duration `json:"deploy_timeout"`
 	DrainTimeout  time.Duration `json:"drain_timeout"`
 }
-
-// build, start 명령의 내용은 각각 deploy.BuildRequest, deploy.ContainerSpec이다.
-var (
-	_ = deploy.BuildRequest{}
-	_ = deploy.ContainerSpec{}
-)

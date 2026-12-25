@@ -60,7 +60,7 @@ func TestIdleServerRarelyUsesDatabase(t *testing.T) {
 		t.Errorf("the busy server used %d connections, want 5 for requests and 1 for notifications", most)
 	}
 
-	time.Sleep(2 * time.Second) // 요청과 시작할 때 한 일이 끝난다
+	settle(t, db) // 요청과 시작할 때 한 일이 끝난다
 	perMinute := func() int64 {
 		before := db.Transactions()
 		time.Sleep(time.Minute)
@@ -83,7 +83,15 @@ func TestIdleServerRarelyUsesDatabase(t *testing.T) {
 		(&agent.Agent{Server: agent.NewHTTPServer("http://"+addr, token), InstanceID: "agent-1", Log: discardLogger()}).Run(ctx)
 	}()
 	defer func() { cancel(); <-polling }()
-	time.Sleep(2 * time.Second) // 처음 온 에이전트 때문에 한 일이 끝난다
+	for seen, end := false, time.Now().Add(10*time.Second); !seen; time.Sleep(20 * time.Millisecond) {
+		if err := st.Pool().QueryRow(t.Context(), `SELECT agent_seen_at IS NOT NULL FROM machines WHERE name = 'default'`).Scan(&seen); err != nil {
+			t.Fatal(err)
+		}
+		if !seen && time.Now().After(end) {
+			t.Fatal("the agent did not reach the server")
+		}
+	}
+	settle(t, db) // 처음 온 에이전트 때문에 한 일이 끝난다
 	with := perMinute()
 	t.Logf("%d transactions in a minute with an idle agent", with)
 	if with <= idle || with-idle > 30 {
@@ -91,6 +99,20 @@ func TestIdleServerRarelyUsesDatabase(t *testing.T) {
 	}
 	stop()
 	waitExited(t, exited, 10*time.Second)
+}
+
+// settle은 몰아서 하던 일이 끝나 0.5초 동안 새 트랜잭션이 없을 때까지 기다린다.
+func settle(t *testing.T, db *storetest.Proxy) {
+	t.Helper()
+	last, since := db.Transactions(), time.Now()
+	for end := time.Now().Add(20 * time.Second); time.Since(since) < 500*time.Millisecond; time.Sleep(10 * time.Millisecond) {
+		if n := db.Transactions(); n != last {
+			last, since = n, time.Now()
+		}
+		if time.Now().After(end) {
+			t.Fatal("the server is still busy after 20s")
+		}
+	}
 }
 
 // answering은 받은 명령에 성공으로 답하는 에이전트다. 요청은 시험하는 서버가 아니라 다른 서버가 받는다.

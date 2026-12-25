@@ -158,7 +158,7 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 	}
 	if err == nil {
 		// 롤백과 다시 배포는 접수할 때 고른 커밋을 그대로 쓴다.
-		if p.Kind != store.KindAuto && p.Kind != store.KindDeployLatest {
+		if !p.Kind.UsesBranchHead() {
 			return queue.Decision{}, nil
 		}
 		sha, message, branchErr := w.App.BranchHead(read, found.token, found.name, p.Branch)

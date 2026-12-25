@@ -46,6 +46,8 @@ const (
 	logLockTimeout, logStatementTimeout = "1s", "2s"
 	// 한 번 멈춰도 임대 안에서 다시 할 수 있게 callTimeout보다 짧다.
 	leaseCallTimeout = 5 * time.Second
+	// waitingForGitHub는 GitHub 확인을 미룬 앱의 대기 사유다. 이전 서버도 이 문구로 사유 코드를 정하므로 바꾸지 않는다.
+	waitingForGitHub = "GitHub 확인 대기"
 	// defaultCommandPoll은 알림이 없어도 기다리는 명령을 다시 읽는 간격이다.
 	defaultCommandPoll = time.Second
 )
@@ -276,7 +278,7 @@ func (q *Queue) UpdateWaitingReasons(ctx context.Context) error {
 		UPDATE deployments d
 		SET waiting_reason = COALESCE(w.agent_reason, w.wait_reason),
  reason_code = CASE WHEN w.agent_reason IS NOT NULL THEN 'wait_liftoff'
- WHEN w.wait_reason = 'GitHub 확인 대기' THEN 'wait_github'
+ WHEN w.wait_reason = '`+waitingForGitHub+`' THEN 'wait_github'
  WHEN w.wait_reason IS NOT NULL THEN 'wait_liftoff'
  WHEN d.reason_code='wait_build_slot' THEN d.reason_code END
 		FROM (

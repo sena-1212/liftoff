@@ -50,7 +50,9 @@ func deploymentID(t *testing.T, got apiResponse) int64 {
 }
 
 // buildsOf는 에이전트가 받은 그 앱의 빌드 명령 수다.
-func (f *userFixture) buildsOf(name string) int { return len(f.agent.commandsOf(queue.CommandBuild, name)) }
+func (f *userFixture) buildsOf(name string) int {
+	return len(f.agent.commandsOf(queue.CommandBuild, name))
+}
 
 // 기준 22: 관리자 재개 중인 앱의 최신 커밋 배포 요청은 접수되고, 재개(복원)가 끝난 뒤에 빌드한다.
 func TestUserDeployDuringRestoreRunsAfterIt(t *testing.T) {

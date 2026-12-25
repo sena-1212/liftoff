@@ -14,6 +14,10 @@
 #   lb-partial-at       이 번째 조회는 첫 그룹만 출력하고 실패한다
 #   lb-lost-after       이 VM을 재시작한 뒤부터 로드 밸런서의 상태를 읽을 수 없다
 #   bad-digest          이 다이제스트로 재시작하면 정상이 되지 않는다
+#   clock               가짜 sleep이 더한 초
+#   vm/<이름>/started   에이전트를 재시작한 때의 clock
+#   vm/<이름>/lives     에이전트 컨테이너가 이만큼(초) 떠 있다가 죽고, systemd가 5초 뒤 새 컨테이너로 다시 띄운다. 없으면 죽지 않는다
+#   vm/<이름>/same-id   있으면 다시 떠도 컨테이너 ID는 같고 재시작 횟수만 오른다
 #   tag/<태그>, value   레지스트리의 태그와 저장소 값
 #   log                 한 일의 순서
 set -euo pipefail
@@ -146,11 +150,102 @@ fake_curl() {
 
 fake_sudo() { "$@"; }
 
-fake_docker() {
-  [[ "$*" == "container inspect --format "*" liftoff-server" ]] || { echo "unexpected docker $*" >&2 && return 1; }
-  echo 10.0.0.1
+clock() { cat "$state/clock" 2>/dev/null || echo 0; }
+
+# 앱 VM의 서비스는 시작할 때마다 저장소 값의 이미지로 뜬다.
+fake_systemctl() {
+  [ "$*" = "restart liftoff-agent" ] || { echo "unexpected systemctl $*" >&2 && return 1; }
+  log "restart $FAKE_VM"
+  cp "$state/value" "$state/vm/$FAKE_VM/version"
+  clock >"$state/vm/$FAKE_VM/started"
 }
 
-fake_sleep() { :; }
+# 지금 떠 있는 에이전트 컨테이너로 docker inspect의 형식 문자열을 채운다. 떠 있지 않으면 컨테이너가 없다(docker run --rm).
+agent_inspect() { # <형식>
+  local vm=$state/vm/$FAKE_VM out=$1 started lives age count=0 id
+  started=$(cat "$vm/started")
+  if [ -e "$vm/lives" ]; then
+    lives=$(cat "$vm/lives")
+    age=$(($(clock) - started))
+    count=$((age / (lives + 5)))
+    if [ $((age % (lives + 5))) -ge "$lives" ]; then
+      echo "No such object: liftoff-agent" >&2
+      return 1
+    fi
+  fi
+  id=container-$started-$count
+  if [ -e "$vm/same-id" ]; then id=container-$started; else count=0; fi
+  out=${out//'{{if .State.Running}}'/}
+  out=${out//'{{end}}'/}
+  out=${out//'{{.Id}}'/$id}
+  out=${out//'{{.RestartCount}}'/$count}
+  out=${out//'{{.Image}}'/image-$(cat "$vm/version")}
+  echo "$out"
+}
+
+fake_docker() {
+  case "$*" in
+    "container inspect --format "*" liftoff-server") echo 10.0.0.1 ;;
+    "login "*) cat >/dev/null ;;
+    "pull --quiet "*) log "pull $FAKE_VM" ;;
+    "inspect -f "*" liftoff-agent") agent_inspect "$3" ;;
+    "image inspect -f "*" image-sha256:"*) echo "$REPOSITORY@${5#image-}" ;;
+    *) echo "unexpected docker $*" >&2 && return 1 ;;
+  esac
+}
+
+# 옵션 뒤의 값을 낸다.
+option() { # <옵션> <인자>...
+  local name=$1
+  shift
+  while [ $# -gt 1 ]; do
+    if [ "$1" = "$name" ]; then echo "$2" && return; fi
+    shift
+  done
+  return 1
+}
+
+fake_aws() {
+  local id image
+  case "$*" in
+    "ec2 describe-instances "*) cut -d' ' -f1 "$state/vms" | paste -s - ;;
+    "ecr get-login-password "*) echo password ;;
+    "ecr describe-images "*)
+      image=$(option --image-ids "$@")
+      if ! cat "$state/tag/${image#imageTag=}" 2>/dev/null; then
+        echo ImageNotFoundException >&2
+        return 1
+      fi
+      ;;
+    "ecr batch-get-image "*)
+      image=$(option --image-ids "$@")
+      jq -n --arg digest "${image#imageDigest=}" '{mediaType: "manifest", digest: $digest}'
+      ;;
+    "ecr put-image "*) option --image-manifest "$@" | jq -r .digest >"$state/tag/$(option --image-tag "$@")" ;;
+    "ssm put-parameter "*)
+      option --value "$@" >"$state/value"
+      log value
+      ;;
+    "ssm send-command "*) # 받은 VM 모두에서 스크립트를 돌린다
+      image=$(option --parameters "$@")
+      jq -r '.commands[]' "${image#file://}" >"$state/script"
+      shift 2
+      while [ "$1" != --instance-ids ]; do shift; done
+      shift
+      while [[ $1 != --* ]]; do
+        if FAKE_VM=$1 bash "$state/script" >/dev/null 2>"$state/vm/$1/stderr"; then echo Success; else echo Failed; fi >"$state/vm/$1/command"
+        shift
+      done
+      echo command
+      ;;
+    "ssm get-command-invocation "*)
+      id=$(option --instance-id "$@")
+      if [ "$(option --query "$@")" = Status ]; then cat "$state/vm/$id/command"; else cat "$state/vm/$id/stderr"; fi
+      ;;
+    *) echo "unexpected aws $*" >&2 && return 1 ;;
+  esac
+}
+
+fake_sleep() { echo $(($(clock) + $1)) >"$state/clock"; }
 
 "fake_$(basename "$0")" "$@"
