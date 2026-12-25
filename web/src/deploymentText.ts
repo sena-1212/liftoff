@@ -204,7 +204,7 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
   }),
   start_command_missing: () => ({
     title: '시작 명령을 찾지 못했습니다',
-    body: 'package.json의 start 스크립트에 시작 명령을 적어 푸시하거나, Variables에 RAILPACK_START_CMD로 추가한 뒤 다시 배포해 주세요.',
+    body: 'Variables에 RAILPACK_START_CMD로 시작 명령을 추가한 뒤 다시 배포해 주세요. Node.js 앱은 package.json의 start 스크립트에 적고 푸시해도 됩니다.',
   }),
   build_failed: ({ detail }) => ({
     title: '빌드에 실패했습니다',

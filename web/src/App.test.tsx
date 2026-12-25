@@ -4343,7 +4343,7 @@ describe('배포 결과의 이유', () => {
       'start_command_missing',
       undefined,
       '시작 명령을 찾지 못했습니다',
-      [/package\.json의 start 스크립트에 .*Variables에 RAILPACK_START_CMD/],
+      [/package\.json의 start 스크립트에/, /Variables에 RAILPACK_START_CMD로/],
     ],
     [
       'failed',
