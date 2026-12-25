@@ -374,15 +374,25 @@ article.card:hover {
   }
 }
 
-/* 앱 수와 버튼을 한 줄에, 빌드 시간을 그 아래에 둔다. */
+.beside {
+  margin-inline-start: auto;
+}
+
+.toolbar .reset {
+  font-size: 13px;
+}
+
 @media (max-width: 767px) {
-  .tools {
-    display: contents;
+  .toolbar {
+    gap: var(--spacing-2);
   }
 
-  .tools > section {
-    order: 1;
+  .tools {
     flex-basis: 100%;
+  }
+
+  .tools:empty {
+    display: none;
   }
 }
 

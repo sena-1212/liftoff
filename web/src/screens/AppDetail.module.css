@@ -227,8 +227,8 @@ a.row:hover {
 }
 
 @media (max-width: 767px) {
-  .actions {
-    justify-content: space-between;
+  .actions > section {
+    margin-inline-end: auto;
   }
 
   .card {

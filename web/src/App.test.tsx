@@ -4142,6 +4142,55 @@ describe('앱 화면', () => {
     expect(screen.queryByRole('region', { name: '빌드 시간' })).toBeNull();
   });
 
+  describe('휴대폰의 앱 목록', () => {
+    beforeEach(() => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query === '(max-width: 767px)',
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }));
+      server.usage = { used_minutes: 37, limit_minutes: 300, reset_at: RESET_AT };
+    });
+    /** 앞의 것이 문서에서 먼저 나오는지. */
+    const isInOrder = (elements: HTMLElement[]) =>
+      elements.every((each, i) => {
+        const next = elements[i + 1];
+        return (
+          !next || (each.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        );
+      });
+
+    test('제목 옆에 빌드 시간, 그 아래에 앱 수와 초기화 날짜, 저장소 가져오기 순서로 한 번씩 보인다', async () => {
+      server.apps = [app('my-app', 'haneul-dev/my-app')];
+      open();
+      const usage = await screen.findByRole('region', { name: '빌드 시간' });
+      expect(usage.textContent).toMatch(/^빌드 시간 37 \/ 300분/);
+      expect(usage.textContent).not.toContain('초기화');
+      const reset = screen.getByText(`${shownDay(RESET_AT)} 초기화`);
+      const order = [
+        await heading('앱'),
+        usage,
+        screen.getByText(/개 사용 중$/),
+        reset,
+        screen.getByRole('link', { name: '저장소 가져오기' }),
+      ];
+      expect(isInOrder(order)).toBe(true);
+    });
+
+    test('목록을 읽는 동안 제목에 둔 초점이 읽은 뒤에도 남는다', async () => {
+      server.apps = [app('my-app', 'haneul-dev/my-app')];
+      const release = server.hold('GET /api/apps');
+      open();
+      const title = await heading('앱');
+      title.focus();
+      release();
+      await screen.findByRole('region', { name: '빌드 시간' });
+      expect(document.activeElement).toBe(await heading('앱'));
+      expect(await heading('앱')).toBe(title);
+    });
+  });
+
   test('사용한 빌드 시간과 상한, 초기화 날짜가 앱 화면과 목록에 한 줄로 보인다', async () => {
     server.usage = { used_minutes: 37, limit_minutes: 300, reset_at: RESET_AT };
     server.apps = [app('my-app', 'haneul-dev/my-app')];
