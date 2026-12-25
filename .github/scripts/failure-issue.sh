@@ -58,8 +58,9 @@ close_issue() {
   local numbers number
   numbers=$(open_issues) || return 1
   for number in $numbers; do
-    comment "$number" "다시 성공해 닫는다."$'\n'"$run" || return 1
+    # 먼저 닫아야 다시 시도할 때 같은 댓글이 또 달리지 않는다.
     jq -n '{state: "closed", state_reason: "completed"}' | gh api -X PATCH "repos/$GH_REPO/issues/$number" --input - >/dev/null || return 1
+    comment "$number" "다시 성공해 닫는다."$'\n'"$run" || echo "::warning::닫은 이슈 #$number에 실행 주소를 남기지 못했다."
   done
 }
 

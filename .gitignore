@@ -5,6 +5,7 @@ CLAUDE.local.md
 web/node_modules/
 web/dist/
 /bin/e2e/
+coverage-*.out
 
 # 외부에서 가져온 조사 자료(클론·복사본). 커밋하지 않는다.
 .research/

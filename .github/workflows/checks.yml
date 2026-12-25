@@ -157,9 +157,10 @@ jobs:
           persist-credentials: false
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT" -color
+      # internal/의 셸 조각은 빌드할 때 이어 붙여 쓰는 것이라 하나씩 검사할 수 없다.
       - name: shellcheck
         run: |
-          git ls-files -z '.github/scripts/*.sh' 'scripts/*.sh' 'test/*.sh' |
+          git ls-files -z '*.sh' ':!internal/' |
             xargs -0 docker run --rm -v "$PWD:/repo:ro" -w /repo --entrypoint shellcheck "$ACTIONLINT" -x -P SCRIPTDIR -S warning
       # 워크플로의 보안 문제를 찾는다. 예외는 .github/zizmor.yml에 둔다.
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
