@@ -45,16 +45,16 @@ env:
   REPOSITORY: ${{ inputs.component == 'server' && secrets.PUBLISH_GCP_REPOSITORY || secrets.PUBLISH_AWS_REPOSITORY }}
   GH_REPO: ${{ github.repository }}
   RUN_ID: ${{ github.run_id }}
+  RUN_ATTEMPT: ${{ github.run_attempt }}
   SERVER_URL: ${{ github.server_url }}
   AWS_REGION: ap-southeast-2
 
 jobs:
   release:
     name: release (${{ inputs.component }})
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Deployment는 입력 커밋으로 release.sh가 만든다.
+    # main이 아닌 브랜치에서 실행하면 environment가 거절해 실패한다. Deployment는 입력 커밋으로 release.sh가 만든다.
     environment: &environment
       name: production
       deployment: false
@@ -104,7 +104,7 @@ jobs:
   after-failure:
     name: after-failure (${{ inputs.component }})
     needs: release
-    if: always() && (needs.release.result == 'failure' || needs.release.result == 'cancelled')
+    if: always() && github.ref == 'refs/heads/main' && (needs.release.result == 'failure' || needs.release.result == 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: *environment

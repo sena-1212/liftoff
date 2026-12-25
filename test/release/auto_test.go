@@ -415,6 +415,38 @@ func TestRecordFailureKeepsNewVersion(t *testing.T) {
 	}
 }
 
+// 기준 11: 모든 VM이 정상인 것을 확인한 뒤 태그를 옮기다 끊겨도 새 버전 그대로다.
+func TestInterruptedAfterChecksKeepsNewVersion(t *testing.T) {
+	t.Parallel()
+	p := newPipeline(t)
+	p.server.write("tag/previous", fixedDigest)
+	p.server.write("cut", "KILL tag previous\n")
+	p.wantOutcomes(p.auto(newCommit, newCommit), "failed")
+	p.server.want(map[string]string{"vm/a/version": newDigest, "vm/b/version": newDigest, "value": newDigest})
+	p.wantStatus("production-server", newCommit, "failure")
+	p.wantIssue("서버 출시 실패", newCommit, "정상")
+}
+
+// 다시 실행한 시도가 운영을 바꾸기 전에 실패하면 앞 시도의 결과를 알리지 않는다.
+func TestRerunReportsItsOwnResult(t *testing.T) {
+	t.Parallel()
+	p := newPipeline(t)
+	p.server.write("bad-digest", newDigest)
+	p.manual("server", newCommit)
+
+	p.server.remove("tag/" + newCommit)
+	env := []string{"RUN_ATTEMPT=2"}
+	for _, step := range [][]string{{"release.sh"}, {"release.sh", "recover"}, {"notify-failure.sh", "release", "server"}} {
+		if out, err := p.server.run(step[0], newCommit, env, step[1:]...); (err == nil) != (len(step) > 1) {
+			t.Fatalf("%v: %v\n%s", step, err, out)
+		}
+	}
+	comments := p.github.issues()[0].Comments
+	if len(comments) != 1 || strings.Contains(comments[0], "되돌림") || !strings.Contains(comments[0], "바꾸기 전에 실패") {
+		t.Fatalf("comments = %q, want the second attempt's own result", comments)
+	}
+}
+
 // 기준 12: 값을 바꾼 뒤 어느 때 끊겨도 이전 버전으로 돌아오고 알린다. TERM은 취소, KILL은 러너가 강제로 끝낸 때다.
 func TestInterruptedReleaseIsRolledBack(t *testing.T) {
 	t.Parallel()

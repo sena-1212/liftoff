@@ -46,6 +46,7 @@ finished=false
 interrupted=false
 changed=false  # 운영 버전 값을 바꾸기 시작했다. 여기서 실패하면 되돌린다.
 verified=false # 모든 VM이 새 버전으로 정상이다. 여기서부터는 실패해도 되돌리지 않는다.
+verified_note="모든 VM이 새 버전으로 정상." # 이 문구로 시작하는 상태 설명은 recover에도 그것을 알린다.
 # 실패 때 Deployment 설명에 남길, 지금까지 바뀐 것.
 fail_note="저장소 값·태그 그대로."
 work=$(mktemp -d)
@@ -459,6 +460,11 @@ if [ "$mode" = recover ]; then
   case $deployment_state in
     queued) ;;
     in_progress)
+      # shellcheck disable=SC2154 # find_deployment가 정한다.
+      if [[ $deployment_description == "$verified_note"* ]]; then
+        retry set_status failure "출시가 끊김. $verified_note 태그는 확인하지 못함. 같은 커밋으로 다시 실행하면 맞춰진다."
+        exit 0
+      fi
       current=$(retry tag_digest production)
       digest=$(retry tag_digest "$COMMIT")
       if [ "$current" = "$digest" ]; then
@@ -558,6 +564,7 @@ else
   agent_restart
 fi
 verified=true
+retry set_status in_progress "$verified_note 태그를 옮기는 중 | $started_by" || true
 
 # 8. 성공했을 때만 태그를 옮긴다. previous = 지금 production이 가리키는 이미지(새 다이제스트와 다를 때만), production = 새 다이제스트.
 # 일부만 옮겨지면 Deployment 설명에 그 사실과 원래 값을 남긴다.

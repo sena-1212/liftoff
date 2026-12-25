@@ -161,7 +161,7 @@ func (c *cloud) run(script, commit string, env []string, args ...string) (string
 	cmd.Env = append(os.Environ(), "PATH="+c.bin+":"+os.Getenv("PATH"), "FAKE_STATE="+c.dir, "FAKE_GH="+c.github.dir,
 		"COMPONENT="+c.component, "COMMIT="+commit, "REPOSITORY="+image, "AWS_REGION=ap-southeast-2",
 		"BUCKET=web", "WEB_URL=https://web.example", "ACTOR=someone", "AUTO=false",
-		"GH_TOKEN=token", "GH_REPO=owner/repo", "RUN_ID="+strconv.Itoa(c.github.run), "SERVER_URL=https://github.example",
+		"GH_TOKEN=token", "GH_REPO=owner/repo", "RUN_ID="+strconv.Itoa(c.github.run), "RUN_ATTEMPT=1", "SERVER_URL=https://github.example",
 		"GITHUB_OUTPUT="+filepath.Join(c.dir, "output"), "GITHUB_STEP_SUMMARY="+filepath.Join(c.dir, "summary"))
 	cmd.Env = append(cmd.Env, env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // fake.sh의 cut이 이 묶음에만 신호를 보낸다
