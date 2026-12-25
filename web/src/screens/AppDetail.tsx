@@ -5,7 +5,7 @@ import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import { Link, Navigate, useParams } from 'react-router';
+import { Link, useParams } from 'react-router';
 import type { Deployment, AppDetail as Detail, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
@@ -13,7 +13,7 @@ import { BuildUsage } from '../components/BuildUsage';
 import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
-import { Loading } from '../components/Loading';
+import { SignedIn } from '../components/SignedIn';
 import { DeploymentStatus, StatusText } from '../components/StatusText';
 import {
   commitSummary,
@@ -25,22 +25,17 @@ import {
   reasonText,
   TRIGGER,
 } from '../deploymentText';
-import { meQuery } from '../queries';
 import css from './AppDetail.module.css';
 import { appDetailQuery, useDeploy } from './appDetailQueries';
 
 /** `/app/:name`. 승인된 사용자와 승인이 취소된 주인이 본다. */
 export function AppDetail() {
-  const me = useQuery(meQuery);
   const { name = '' } = useParams();
-
-  if (me.data === null) return <Navigate to="/login" replace />;
-  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
-  if (me.data === undefined ? me.isError : me.data.status === 'pending' && !me.data.admin) {
-    return <Navigate to="/" replace />;
-  }
-  if (!me.data) return <Loading />;
-  return <Screen key={`${me.data.login}/${name}`} me={me.data} name={name} />;
+  return (
+    <SignedIn allow="owner">
+      {(me) => <Screen key={`${me.login}/${name}`} me={me} name={name} />}
+    </SignedIn>
+  );
 }
 
 function Screen({ me, name }: { me: Me; name: string }) {

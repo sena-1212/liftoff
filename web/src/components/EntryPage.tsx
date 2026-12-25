@@ -15,7 +15,7 @@ export function EntryPage({ mark, title, body, footer, children }: EntryPageProp
     <main className={css.page}>
       <div className={css.box}>
         <div className={css.mark}>{mark}</div>
-        <h1>{title}</h1>
+        <h1 tabIndex={-1}>{title}</h1>
         <p>{body}</p>
         <div className={css.action}>{children}</div>
       </div>

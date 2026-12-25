@@ -13,6 +13,7 @@ import { DeploymentLog } from '../components/DeploymentLog';
 import { DeploymentReason } from '../components/DeploymentReason';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
+import { SignedIn } from '../components/SignedIn';
 import { DeploymentStatus } from '../components/StatusText';
 import {
   commitSummary,
@@ -26,13 +27,16 @@ import {
 import { appDetailQuery, useDeploy } from './appDetailQueries';
 import css from './DeploymentDetail.module.css';
 import { DeploymentStages } from './DeploymentStages';
-import { SignedIn } from './Deployments';
 import { deploymentQuery } from './deploymentsQueries';
 
 /** `/deployments/:id`. */
 export function DeploymentDetail() {
   const { id = '' } = useParams();
-  return <SignedIn>{(me) => <Screen key={`${me.login}/${id}`} me={me} id={id} />}</SignedIn>;
+  return (
+    <SignedIn allow="owner">
+      {(me) => <Screen key={`${me.login}/${id}`} me={me} id={id} />}
+    </SignedIn>
+  );
 }
 
 function Screen({ me, id }: { me: Me; id: string }) {
