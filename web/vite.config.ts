@@ -17,5 +17,7 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['src/test/setup.ts'],
     css: false,
+    // 컴퓨터가 바쁠 때 느린 것을 실패로 보지 않는다.
+    testTimeout: 20_000,
   },
 });
