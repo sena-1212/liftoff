@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -34,15 +36,38 @@ const (
 	loginServer    = "server"    // 사용자나 토큰, 세션을 저장하지 못했다
 )
 
-// loginToNewApp이면 로그인 뒤 저장소 고르기 화면으로 돌아간다.
-const loginToNewApp = "new-app"
+const (
+	// loginToNewApp이면 로그인 뒤 저장소 고르기 화면으로 돌아간다.
+	loginToNewApp = "new-app"
+	// maxReturnPath는 돌아갈 주소의 최대 길이다. 로그인 쿠키가 브라우저의 한도(4096바이트)를 넘지 않게 한다.
+	maxReturnPath = 2048
+)
 
-// loginReturnPath는 로그인 뒤에 돌아갈 화면이다. 정해 둔 화면만 쓰고 요청에 적힌 주소는 쓰지 않는다.
+// loginReturnPath는 로그인 뒤에 돌아갈 화면의 주소다. 검색 조건은 남기고, 다른 사이트나 API의 주소, 형식이 틀린 주소면 "/"다.
+// 결과는 쿠키에 그대로 넣을 수 있는 글자로만 되어 있다.
 func loginReturnPath(to string) string {
 	if to == loginToNewApp {
 		return "/apps/new"
 	}
-	return "/"
+	u, err := url.Parse(to)
+	if err != nil || u.Scheme != "" || u.Host != "" || !strings.HasPrefix(u.Path, "/") {
+		return "/"
+	}
+	// 브라우저가 "..", "//", "\"를 풀어 다른 곳으로 가지 않게, 이미 정리된 경로만 받는다. ";"와 ","는 쿠키에 넣을 수 없다.
+	clean := path.Clean(u.Path)
+	if (u.Path != clean && u.Path != clean+"/") || strings.ContainsAny(clean, `\;,`) ||
+		clean == "/api" || strings.HasPrefix(clean, "/api/") {
+		return "/"
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "/"
+	}
+	screen := (&url.URL{Path: clean, RawQuery: query.Encode()}).String()
+	if len(screen) > maxReturnPath {
+		return "/"
+	}
+	return screen
 }
 
 func (s *Server) requireLoginConfig(h http.HandlerFunc) http.HandlerFunc {
@@ -59,7 +84,12 @@ func (s *Server) requireLoginConfig(h http.HandlerFunc) http.HandlerFunc {
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	state, verifier := rand.Text(), oauth2.GenerateVerifier()
 	login := state + "." + verifier
-	if to := r.URL.Query().Get("to"); to == loginToNewApp {
+	to := r.URL.Query().Get("to")
+	// 이전 버전의 서버가 로그인을 끝내도 알아보게 loginToNewApp은 그대로 둔다.
+	if to != loginToNewApp {
+		to = loginReturnPath(to)
+	}
+	if to != "/" {
 		login += "." + to
 	}
 	s.setCookie(w, loginCookie, login, int(loginTimeout.Seconds()))
@@ -133,5 +163,9 @@ func (s *Server) loginServerError(w http.ResponseWriter, r *http.Request, return
 }
 
 func (s *Server) redirectLoginError(w http.ResponseWriter, r *http.Request, returnPath, reason string) {
-	http.Redirect(w, r, s.WebURL+returnPath+"?login_error="+reason, http.StatusSeeOther)
+	separator := "?"
+	if strings.Contains(returnPath, "?") {
+		separator = "&"
+	}
+	http.Redirect(w, r, s.WebURL+returnPath+separator+"login_error="+reason, http.StatusSeeOther)
 }
