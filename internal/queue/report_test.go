@@ -775,37 +775,90 @@ func TestReportSkipsLockedApp(t *testing.T) {
 	}
 }
 
-// 요구 6·7과 기준 10: 멈춘 앱을 잠겨서 건너뛴 보고는 옛 상태를 방금 확인한 것으로 보이게 하지 않지만, 머신은 보고하는 것으로 본다.
+// 요구 6·7과 기준 10: 멈춘 앱을 잠겨서 건너뛴 보고는 그 앱의 옛 상태를 방금 확인한 것으로 보이게 하지 않고, 같은 머신의 다른 앱에는 쓰인다.
 // 바뀐 것이 없는 앱은 잠겨 있어도 건너뛴 것이 아니다. 잠금이 풀린 뒤의 보고가 상태와 점검을 맞춘다.
 func TestReportOfLockedAppDoesNotFreshenIt(t *testing.T) {
 	f := newTimedFixture(t)
 	f.q.RestartEnabled = true
-	app := f.app("blog")
-	dep := f.serve(app)
+	app, other := f.app("blog"), f.app("shop")
+	dep, otherDep := f.serve(app).ID, f.serve(other).ID
 	f.checked()
 	r := f.reporter()
-	r.report(0, running(app, dep.ID))
+	r.report(0, running(app, dep), running(other, otherDep))
 	_, release := f.lockApp(app)
 	defer release()
-	r.report(10*time.Second, running(app, dep.ID))
+	r.report(10*time.Second, running(app, dep), running(other, otherDep))
 	healthy := f.container(app)
 	if !healthy.CheckedAt.Equal(*f.clock.Now()) {
 		t.Errorf("a healthy locked app was checked at %s, want %s", healthy.CheckedAt, *f.clock.Now())
 	}
 
-	r.busy(10*time.Second, seen(app, dep.ID, "stopped"))
-	if got := f.container(app); got != healthy {
-		t.Errorf("the skipped app shows %+v, want %+v", got, healthy)
+	r.busy(10*time.Second, seen(app, dep, "stopped"), running(other, otherDep))
+	if got := f.container(app); got.State != "running" || got.CheckedAt.Equal(*f.clock.Now()) {
+		t.Errorf("the skipped app shows %+v, want its old state not to look fresh", got)
+	}
+	if got := f.container(other); got.State != "running" || !got.CheckedAt.Equal(*f.clock.Now()) {
+		t.Errorf("the other app shows %+v, want it checked at %s", got, *f.clock.Now())
 	}
 	if !f.query(`SELECT reports_until > $1 AND report_seq = $2 FROM machines WHERE id = $3`, f.clock.Now().Add(20*time.Second), r.seq, f.machine()) {
 		t.Error("the machine does not count as reporting")
 	}
 	release()
-	r.report(2*time.Second, seen(app, dep.ID, "stopped"))
-	if got := f.container(app).State; got != "stopped" {
-		t.Errorf("recorded %q after the lock was released, want stopped", got)
+	r.report(2*time.Second, seen(app, dep, "stopped"), running(other, otherDep))
+	if got := f.container(app); got.State != "stopped" || !got.CheckedAt.Equal(*f.clock.Now()) {
+		t.Errorf("recorded %+v after the lock was released, want stopped at %s", got, *f.clock.Now())
 	}
 	f.wantCheck(app, queue.PurposeCheck)
+}
+
+// 요구 7과 기준 10: 점검이나 배포를 하는 동안 온 보고가 기록과 다르면 앱에 적지 않는다. 차례가 풀린 뒤에도 옛 상태가 그 보고로 확인된 것으로
+// 보이지 않고, 다음 보고가 맞춘다.
+func TestSkippedStaleReportDoesNotFreshen(t *testing.T) {
+	for name, during := range map[string]func(f *fixture, r *reporter, app store.App, dep int64, report func()){
+		"a check": func(f *fixture, r *reporter, app store.App, dep int64, report func()) {
+			detached := running(app, dep)
+			detached.ProxyDetached = true
+			r.report(0, detached)
+			turn := f.turn()
+			if turn == nil {
+				f.t.Fatal("no check for the app")
+			}
+			report()
+			f.finishCheck(*turn)
+		},
+		"a deployment being verified": func(f *fixture, _ *reporter, app store.App, _ int64, report func()) {
+			f.push(app)
+			job := f.claim()
+			f.built(*job)
+			if err := f.q.MarkVerifying(f.t.Context(), *job, "the agent restarted"); err != nil {
+				f.t.Fatal(err)
+			}
+			report()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTimedFixture(t)
+			app := f.app("blog")
+			dep := f.serve(app).ID
+			f.checked()
+			r := f.reporter()
+			r.report(0, running(app, dep))
+			recorded := f.container(app)
+			during(f, r, app, dep, func() { r.report(time.Second, seen(app, dep, "stopped")) })
+			if !f.query(`SELECT turn_holder IS NULL AND NOT check_wanted FROM apps WHERE id = $1`, app.ID) {
+				t.Fatal("the turn is not over")
+			}
+			if got := f.container(app); got != recorded {
+				t.Errorf("the app shows %+v, want %+v", got, recorded)
+			}
+			if name == "a check" {
+				r.report(time.Second, seen(app, dep, "stopped"))
+				if got := f.container(app); got.State != "stopped" || !got.CheckedAt.Equal(*f.clock.Now()) {
+					t.Errorf("recorded %+v by the next report, want stopped at %s", got, *f.clock.Now())
+				}
+			}
+		})
+	}
 }
 
 // 기준 11: 보고와 다른 일이 서버 두 대에서 겹쳐도 교착이 없고, 둘 다 제 결과를 남긴다. 머신 행을 잡아 두고 둘을 차례로 줄 세워

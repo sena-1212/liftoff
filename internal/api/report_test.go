@@ -153,7 +153,7 @@ func TestStateReportReachesAnyServer(t *testing.T) {
 		}
 	}
 
-	// 다른 일이 앱을 잠그고 있으면 곧 다시 보고하라고 답하고, 옛 상태를 방금 확인한 것으로 보이지 않는다.
+	// 다른 일이 앱을 잠그고 있으면 곧 다시 보고하라고 답하고, 확인 시각은 점검할 앱처럼 그 상태를 적은 때다.
 	tx, err := f.st.Pool().Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -165,8 +165,8 @@ func TestStateReportReachesAnyServer(t *testing.T) {
 	if status, body := f.sendReport(f.b, f.token, encoded(t, report(7, "agent-1", since))); status != http.StatusConflict {
 		t.Fatalf("a report with a locked app: %d %v, want 409", status, body)
 	}
-	if f.checkWanted() || f.machineReport() != 7 || !checkedAt().Equal(second) {
-		t.Errorf("report %d, checked at %s; want the skipped app to keep %s", f.machineReport(), checkedAt(), second)
+	if f.checkWanted() || f.machineReport() != 7 || !checkedAt().Equal(first) {
+		t.Errorf("report %d, checked at %s; want the skipped app to show when its state was recorded (%s)", f.machineReport(), checkedAt(), first)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)

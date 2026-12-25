@@ -18,9 +18,8 @@
 - 대상 불일치인 앱에 남은 컨테이너가 있으면 30초마다 점검이 이어진다 — `SweepPlan`의 조건은 불일치를 보지 않는데 점검은 불일치인 동안 지우지 않는다(지금과 같다) — 틀렸을 때 비용: 사람이 불일치를 풀 때까지 그 앱만 이전처럼 점검한다.
 - 마이그레이션을 표마다 나누고(`0030` machines, `0031` apps) 색인(`0032`)은 `CONCURRENTLY`로 만든다 — 한 트랜잭션에서 둘을 바꾸면 출시 중에 이전 서버의 폴링·찾기와 교착한다(리뷰에서 재현, 40P01) — 틀렸을 때 비용: 없음.
 - 보고 둘이 겹쳐 번호가 작은 쪽이 앱을 잠근 동안 큰 쪽이 오면, 큰 쪽은 그 앱을 건너뛰고 다음 보고가 맞춘다(요구 6) — 에이전트는 한 번에 하나만 보내 제한 시간을 넘긴 때만 겹친다 — 틀렸을 때 비용: 그 앱의 상태가 다음 보고(1~3초)까지 이전 보고의 것이다.
-- 바꿀 앱을 잠겨서 건너뛴 보고는 확인 시각을 새로 적지 않고 409로 답해 에이전트가 1~3초 뒤 다시 보고하게 한다(요구 6·7, 구현 뒤 사용자 승인으로 더함) — 에이전트가 실패한 보고를 다시 보내는 길을 그대로 써 통신 형식과 열이 늘지 않는다 — 틀렸을 때 비용: 다시 보고할 때까지 그 머신의 다른 앱의 확인 시각도 멈춘다.
+- 보고가 기록과 달랐지만 적지 못한 앱을 머신 행에 적어(`machines.report_skipped`) 그 앱에만 보고 시각을 쓰지 않고, 잠겨서 못 적었으면 409로 답해 1~3초 뒤 다시 보고하게 한다(요구 6·7, 구현 뒤 사용자 승인으로 더함) — 머신 행은 보고마다 쓰므로 쓰기가 늘지 않고, 같은 머신의 다른 앱의 확인 시각이 멈추지 않는다 — 틀렸을 때 비용: 열 하나.
 - 기존 시험의 기대값은 고치지 않았다. 시험 틀만 바꿨다: 가짜 에이전트 서버에 보고 받기(요구 1), 시험 서버의 큐에 점검 설정 넣기, 가짜 머신에 재시작과 앱별 `retire`(머신에 앱이 여럿인 시험을 쓰려고).
-- 배포 결과를 몰라 확인을 기다리며 차례가 풀린 사이(`verifying`)에는 보고가 그 앱을 비교하지 않지만 `checked_at`은 보고 시각으로 보인다 — 요구 7의 조건을 그대로 따랐고, 에이전트가 돌아오면 서버가 곧 차례를 잡아 확인한다 — 틀렸을 때 비용: 그 사이 확인 시각이 실제보다 새롭게 보인다.
 
 ### 확인한 결과
 - 기준 1: `TestTwoIdleServersWithReportingAgent` 1분에 83번(보고 6번, 서버 두 대의 합). 찾기를 합치기 전에는 100번이었다.
@@ -32,7 +31,7 @@
 - 기준 7: `TestStaleReportChangesNothing`, `TestReportOfAnotherMachinesApp`, `TestStateReportReachesAnyServer`(두 서버에 HTTP로).
 - 기준 8: `TestReportReadBeforeChangeIsStale`, `TestReportDuringDeployment`.
 - 기준 9: `TestChecksEachAppOnlyWithoutReports`(25초), `TestReportWindow`, `TestPeriodicChecksReplaceMissingReports`(끊긴 것으로 보는 시간을 1초로 줄여 1.06초 뒤 점검).
-- 기준 10: `TestReportFreshensCheckedAt`, `TestStateReportReachesAnyServer`(토큰 API). e2e에서 정상 앱은 30초 안.
+- 기준 10: `TestReportFreshensCheckedAt`, `TestStateReportReachesAnyServer`(토큰 API). e2e에서 정상 앱은 30초 안. 건너뛴 앱은 `TestReportOfLockedAppDoesNotFreshenIt`, `TestSkippedStaleReportDoesNotFreshen`.
 - 기준 11: `TestReportsDoNotDeadlock`(겹치는 순서 10가지, 끝난 뒤의 차례·세대·기록까지), `TestReportSkipsLockedApp`.
 - 기준 12(버전마다 빌드해 함께 띄움, 점검 간격 30초): 에이전트 `6f88801`·`0945ac7`+새 서버, 새 에이전트+서버 `cee944e`·`0945ac7`, 새 서버와 `cee944e`·`0945ac7`을 두 순서로 섞기, 새 서버를 `cee944e`·`0945ac7`로 되돌리기. 10가지 모두 배포가 되고, 멈춤·대상 유실·네트워크 분리·일시 중지한 앱의 되살아남을 11.3~24.8초 안에 고치기 시작했다.
 - 기준 13: 아래 규모 시험. 한 머신의 앱 100개가 함께 멈추면 2.5초 안에 모두 다시 시작(`TestHundredAppsOfOneMachine`, 점검 간격 1초).

@@ -701,7 +701,7 @@ func TestMigrateStateReport(t *testing.T) {
 		app     string
 		added   []string
 	}{
-		{30, "between", []string{"machines.report_instance_id", "machines.report_seq", "machines.report_window", "machines.reported_at", "machines.reports_until"}},
+		{30, "between", []string{"machines.report_instance_id", "machines.report_seq", "machines.report_skipped", "machines.report_window", "machines.reported_at", "machines.reports_until"}},
 		{31, "after", []string{"apps.check_wanted"}},
 		{32, "indexed", nil},
 	}
