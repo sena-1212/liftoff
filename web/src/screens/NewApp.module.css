@@ -215,14 +215,24 @@
   border-block: 1px solid var(--lift-edge);
 }
 
-.advanced button[aria-expanded] {
+.advanced button[aria-expanded]:not([role]) {
   padding: var(--spacing-3) var(--inset);
   font-size: var(--font-size-base);
   line-height: 20px;
 }
 
+/* 이어진 두 줄 사이는 띄우지 않는다. */
+.advanced + .advanced {
+  margin-top: calc(-1 * var(--spacing-5));
+  border-top: 0;
+}
+
+.envFields {
+  padding: var(--spacing-1) var(--inset) var(--spacing-5);
+}
+
 /* 긴 값이 줄어들 수 있게 한다. */
-.advanced button[aria-expanded] > :last-child {
+.advanced button[aria-expanded]:not([role]) > :last-child {
   min-width: 0;
 }
 
@@ -267,7 +277,7 @@
   text-overflow: ellipsis;
 }
 
-.values > :first-child {
+.values > :first-child:not(:only-child) {
   flex: none;
   max-width: 50%;
 }
@@ -280,6 +290,12 @@
   padding: var(--spacing-1) var(--inset) var(--spacing-5);
 }
 
+/* 환경 변수 안의 버튼과 안내에는 위의 줄 모양을 쓰지 않는다. */
+.envFields button[aria-expanded]:not([role]) {
+  padding: 0;
+  font-size: 13px;
+}
+
 .advancedFields p {
   grid-column: 1 / -1;
   color: var(--color-text-secondary);
@@ -287,10 +303,33 @@
 }
 
 .submit {
+  --inset: var(--spacing-5);
+
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-2) var(--spacing-4);
+}
+
+/* 환경 변수가 많으면 배포 버튼을 화면 아래에 붙여 둔다. 격자 안에서는 붙지 않아 세로로 쌓는다. */
+.form[data-long]:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+
+.form[data-long] .submit {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  margin: 0 calc(-1 * var(--inset)) calc(-1 * var(--inset));
+  padding: var(--spacing-3) var(--inset);
+  border-top: 1px solid var(--lift-edge);
+  border-radius: 0 0 var(--radius-container) var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.form[data-long] .advanced + .submit {
+  margin-top: calc(-1 * var(--spacing-5) - 1px);
 }
 
 .submit p {
@@ -312,7 +351,8 @@
     padding: var(--spacing-4);
   }
 
-  .advanced {
+  .advanced,
+  .submit {
     --inset: var(--spacing-4);
   }
 }

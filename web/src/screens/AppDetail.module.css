@@ -5,6 +5,14 @@
   margin-top: var(--spacing-6);
 }
 
+.tabbed {
+  margin-top: var(--spacing-3);
+}
+
+.tabbed > .screen {
+  margin-top: 0;
+}
+
 .stale {
   margin-top: var(--spacing-4);
 }

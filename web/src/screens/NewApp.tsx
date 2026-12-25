@@ -19,6 +19,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
   ApiError,
@@ -37,6 +38,18 @@ import { Select } from '../components/Select';
 import { SignedIn } from '../components/SignedIn';
 import { Pager } from '../components/usePager';
 import { formatResetTime, isExhausted, relativeTime } from '../deploymentText';
+import {
+  checkDrafts,
+  type DraftErrors,
+  type EnvDraft,
+  filled,
+  focusFirstError,
+  isLong,
+  toSet,
+} from '../env/EnvFields';
+import { explainSave } from '../env/envQueries';
+import { kindOf } from '../env/envText';
+import { NewAppEnv } from '../env/NewAppEnv';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import type { Listing, ListPage } from '../listing';
 import { appsQuery, installationsQuery, repositoriesQuery } from '../queries';
@@ -710,6 +723,12 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const [path, setPath] = useState('/');
   const [isAdvancedOpen, setAdvancedOpen] = useState(false);
   const [isPortValid, setPortValid] = useState(true);
+  const [env, setEnv] = useState<EnvDraft[]>([]);
+  const [isEnvOpen, setEnvOpen] = useState(false);
+  // 처음 펼칠 때 만들고, 접어도 남겨 접히는 움직임을 잇는다.
+  const [hasEnvFields, setEnvFields] = useState(false);
+  if (isEnvOpen && !hasEnvFields) setEnvFields(true);
+  const [envErrors, setEnvErrors] = useState<DraftErrors>({});
   /** 만들기 응답을 받지 못한 앱 이름. */
   const missed = useRef<string>(undefined);
   const form = useRef<HTMLFormElement>(null);
@@ -752,6 +771,12 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         ? { type: 'error' as const, message }
         : undefined;
 
+  const envCount = filled(env).length;
+  // `PORT`를 넣으면 고급 설정의 포트 대신 쓴다.
+  const envPort = env.find((each) => each.name === 'PORT')?.value;
+  const refusedEnv = error instanceof ApiError && error.envName ? explainSave(error) : undefined;
+  const refusedAt = env.find((each) => each.name === refusedEnv?.name)?.key;
+
   const edit = (set: (value: string) => void) => (value: string) => {
     if (isLocked) return;
     set(value);
@@ -770,6 +795,16 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
       setAdvancedOpen(true);
       return;
     }
+    const wrong = checkDrafts(env);
+    if (Object.keys(wrong).length > 0) {
+      // 접혀 있으면 펼친 뒤에야 초점을 옮길 수 있다.
+      flushSync(() => {
+        setEnvErrors(wrong);
+        setEnvOpen(true);
+      });
+      focusFirstError(form.current, env, wrong);
+      return;
+    }
     const slash = repository.full_name.indexOf('/');
     check.reset();
     create.mutate(
@@ -780,12 +815,14 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         branch,
         port: portNumber,
         health_path: path.trim(),
+        ...(envCount > 0 && { env: filled(env).map(toSet) }),
       },
       {
         onSuccess: (app) => leave(firstDeployment(app)),
         onError: (failed, sent) => {
           const failedCode = failed instanceof ApiError ? failed.code : undefined;
           if (isOutcomeUnknown(failed)) missed.current = sent.name;
+          if (failed instanceof ApiError && failed.envName) setEnvOpen(true);
           if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
             setAdvancedOpen(true);
           }
@@ -822,6 +859,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
       ref={form}
       className={css.form}
       hidden={isHidden}
+      data-long={(isEnvOpen && isLong(env)) || undefined}
       onSubmit={submit}
       noValidate
       aria-labelledby="app-settings"
@@ -863,10 +901,57 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
             <Collapsible
               trigger={
                 <span className={css.summary}>
+                  <span className={css.summaryName}>환경 변수</span>{' '}
+                  <span className={css.values} aria-hidden={isEnvOpen || undefined}>
+                    {envCount === 0 && <span>없음</span>}
+                    {[true, false].map((secret) => {
+                      const count = filled(env).filter((each) => each.secret === secret).length;
+                      return (
+                        count > 0 && (
+                          <span key={String(secret)}>
+                            {kindOf(secret).tab} <strong>{count}개</strong>
+                          </span>
+                        )
+                      );
+                    })}
+                  </span>
+                </span>
+              }
+              chevronPosition="start"
+              isOpen={isEnvOpen}
+              onOpenChange={setEnvOpen}
+              animatedLayout={animatedLayout}
+            >
+              <div className={css.envFields}>
+                {hasEnvFields && (
+                  <NewAppEnv
+                    drafts={env}
+                    onChange={(next) => {
+                      if (isLocked) return;
+                      setEnv(next);
+                      setEnvErrors({});
+                      create.reset();
+                      check.reset();
+                    }}
+                    errors={
+                      refusedAt === undefined
+                        ? envErrors
+                        : { ...envErrors, [refusedAt]: { name: refusedEnv?.message } }
+                    }
+                    isDisabled={isLocked}
+                  />
+                )}
+              </div>
+            </Collapsible>
+          </div>
+          <div className={css.advanced}>
+            <Collapsible
+              trigger={
+                <span className={css.summary}>
                   <span className={css.summaryName}>고급 설정</span>{' '}
                   <span className={css.values} aria-hidden={isAdvancedOpen || undefined}>
                     <span>
-                      포트 <strong>{port.trim() || '없음'}</strong>
+                      포트 <strong>{envPort || port.trim() || '없음'}</strong>
                     </span>{' '}
                     <span>
                       준비 확인 경로 <strong title={path.trim()}>{path.trim() || '없음'}</strong>
@@ -940,7 +1025,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
               />
             </div>
           )}
-          {error && !field && !isUnsure && (
+          {error && !field && !isUnsure && refusedAt === undefined && (
             <div role="alert">
               <Banner
                 status="error"
