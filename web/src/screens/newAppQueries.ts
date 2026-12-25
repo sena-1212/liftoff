@@ -23,6 +23,8 @@ export function useCreateApp() {
   const client = useQueryClient();
   return useMutation({
     mutationKey: CREATE_APP_KEY,
+    // 보낸 비밀값이 끝난 요청의 기록에 남지 않게 한다.
+    gcTime: 0,
     mutationFn: (app: NewApp) => createApp(app),
     // 목록을 다 읽은 뒤에 끝나, 첫 화면에 새 앱이 바로 보인다.
     onSuccess: () => client.invalidateQueries({ ...appsQuery, refetchType: 'all' }),
@@ -53,6 +55,7 @@ export interface CreateCheck {
 export function useCheckCreate() {
   const client = useQueryClient();
   return useMutation({
+    gcTime: 0,
     mutationFn: async (sent: NewApp): Promise<CreateCheck> => {
       const found = await getApp(sent.name);
       if (!found) return { result: 'absent' };

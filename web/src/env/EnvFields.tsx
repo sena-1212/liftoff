@@ -2,7 +2,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { type ClipboardEvent, useEffect, useRef, useState } from 'react';
+import { type ClipboardEvent, useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { EnvSet, EnvVar } from '../api';
 import { Icon } from '../components/Icon';
 import css from './Env.module.css';
@@ -96,6 +96,14 @@ export function focusFirstError(
   root?.querySelector<HTMLElement>(`[data-draft="${first.key}"] ${field}`)?.focus();
 }
 
+/** 서버가 거절하면 그 칸으로 옮긴다. 보내는 동안 막아 둔 칸이 풀린 뒤에 부른다. */
+export function useFocusOnError(error: Error | null, focus: () => void): void {
+  const onError = useEffectEvent(focus);
+  useEffect(() => {
+    if (error) onError();
+  }, [error]);
+}
+
 interface ValueInputProps {
   label: string;
   isLabelHidden?: boolean;
@@ -138,7 +146,7 @@ export function PublicNote({ isSecret }: { isSecret: boolean }) {
   return (
     <p className={css.public}>
       <Icon name="warning" />
-      브라우저 코드에 들어가는 이름입니다. 누구나 값을 볼 수 있습니다.
+      브라우저에 공개되어 누구나 볼 수 있는 값입니다.
       {isSecret && ' 보통 Variables에 추가합니다.'}
     </p>
   );
@@ -158,13 +166,13 @@ export function ValueText({ value }: { value: string }) {
 
 /** 저장하면 이미 있는 변수의 값이 바뀐다는 것. */
 function ReplaceNote({ saved, value }: { saved: EnvVar; value: string }) {
-  if (saved.value === value) return <p className={css.replace}>지금 값과 같습니다.</p>;
+  if (saved.value === value) return <p className={css.replace}>현재 값과 같습니다.</p>;
   return (
     <p className={css.replace}>
       이미 있는 이름입니다. 저장하면 {value === '' ? '빈 값으로' : '값이'} 바뀝니다.
       {saved.value !== undefined && (
         <span className={css.before}>
-          지금 값 <ValueText value={saved.value} />
+          현재 값 <ValueText value={saved.value} />
         </span>
       )}
     </p>
@@ -253,7 +261,7 @@ export function EnvFields(props: EnvFieldsProps) {
         <p className={css.blocked}>
           저장할 수 없는 이름이 {blocked.length}개 있습니다.
           <Button
-            label={`${blocked.length}개 빼기`}
+            label={`${blocked.length}개 제외`}
             size="sm"
             isDisabled={isDisabled}
             onClick={() => remove(blocked.map(({ key }) => key))}
@@ -302,7 +310,7 @@ export function EnvFields(props: EnvFieldsProps) {
             <div className={css.remove}>
               {!isBlank && (
                 <IconButton
-                  label={`${name || `${i + 1}번째 줄`} 빼기`}
+                  label={`${name || `${i + 1}번째 줄`} 제외`}
                   variant="ghost"
                   icon={<Icon name="close" />}
                   isDisabled={isDisabled}
@@ -316,8 +324,15 @@ export function EnvFields(props: EnvFieldsProps) {
         );
       })}
       <div className={css.more}>
-        <Button label="한 개 더 추가" size="sm" isDisabled={isDisabled} onClick={add} />
-        <p className={css.about}>이름 칸에 .env 내용을 붙여 넣으면 한꺼번에 추가됩니다.</p>
+        <IconButton
+          label="입력 칸 추가"
+          tooltip="입력 칸 추가"
+          size="sm"
+          icon={<Icon name="plus" />}
+          isDisabled={isDisabled}
+          onClick={add}
+        />
+        <p className={css.about}>이름 칸에 .env를 붙여 넣으면 한 번에 추가됩니다.</p>
       </div>
     </div>
   );
@@ -332,10 +347,8 @@ function PasteResult({ count, rejected }: Pasted) {
   return (
     <div className={css.pasted} role="status">
       <p>
-        {count > 0
-          ? `환경 변수 ${count}개를 채웠습니다.`
-          : '붙여 넣은 내용에서 환경 변수를 찾지 못했습니다.'}
-        {rejected.length > 0 && ` ${rejected.length}줄은 뺐습니다.`}
+        {count > 0 ? `${count}개를 불러왔습니다.` : '추가할 환경 변수가 없습니다.'}
+        {rejected.length > 0 && ` ${rejected.length}줄은 제외했습니다.`}
       </p>
       {shown.length > 0 && (
         <ul>
@@ -350,7 +363,7 @@ function PasteResult({ count, rejected }: Pasted) {
       )}
       {shown.length < rejected.length && (
         <div>
-          <Button label="뺀 줄 모두 보기" size="sm" onClick={() => setAll(true)} />
+          <Button label="모두 보기" size="sm" onClick={() => setAll(true)} />
         </div>
       )}
     </div>

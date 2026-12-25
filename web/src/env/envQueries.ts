@@ -18,6 +18,8 @@ export const envQuery = (app: Target) =>
 export function useSaveEnv(app: Target) {
   const client = useQueryClient();
   return useMutation({
+    // 보낸 비밀값이 끝난 요청의 기록에 남지 않게 한다.
+    gcTime: 0,
     mutationFn: (change: EnvChange) => saveEnv(app, change),
     onSuccess: async (vars) => {
       await client.cancelQueries({ queryKey: envKey(app) });
@@ -25,18 +27,35 @@ export function useSaveEnv(app: Target) {
       // 적용되지 않은 변경이 있는지는 앱 정보에 있다.
       return client.invalidateQueries({ queryKey: [...appsQuery.queryKey, 'detail', app.name] });
     },
+    // 거절됐으면 다른 화면에서 바꾼 것일 수 있다.
+    onError: (error) =>
+      error instanceof ApiError &&
+      error.status < 500 &&
+      client.invalidateQueries({ queryKey: appsQuery.queryKey }),
   });
 }
 
-/** 저장하지 못한 이유. 변수 하나의 문제면 그 이름도 함께 준다. */
-export function explainSave(error: Error): { name?: string; message: string } {
-  if (error instanceof ApiError && error.code) {
-    const { code, envName: name } = error;
-    if (Object.hasOwn(ENV_ERRORS, code)) return { name, message: ENV_ERRORS[code] ?? '' };
-    if (code === 'approval_required')
-      return { message: '승인이 취소되어 환경 변수를 바꿀 수 없습니다.' };
-    if (code === 'app_deleting') return { message: '삭제 중인 앱의 환경 변수는 바꿀 수 없습니다.' };
-    if (code === 'app_not_found') return { message: '앱을 찾을 수 없습니다.' };
-  }
-  return { message: '저장하지 못했습니다. 다시 시도해 주세요.' };
+const REFUSED: Record<string, string> = {
+  approval_required: '승인이 취소되어 환경 변수를 바꿀 수 없습니다.',
+  app_deleting: '삭제 중인 앱의 환경 변수는 바꿀 수 없습니다.',
+  app_not_found: '앱을 찾을 수 없습니다.',
+};
+
+/** 값 칸에 보일 오류. 나머지는 이름 칸에 보인다. */
+const VALUE_CODES = ['invalid_env_value', 'invalid_env_port', 'env_value_required'];
+
+export interface SaveFailure {
+  message: string;
+  /** 거절된 변수와 그 칸. */
+  name?: string;
+  field: 'name' | 'value';
+}
+
+export function explainSave(error: Error): SaveFailure {
+  const { code = '', envName } = error instanceof ApiError ? error : {};
+  return {
+    message: ENV_ERRORS[code] ?? REFUSED[code] ?? '저장하지 못했습니다. 다시 시도해 주세요.',
+    name: envName || undefined,
+    field: VALUE_CODES.includes(code) ? 'value' : 'name',
+  };
 }

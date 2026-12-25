@@ -34,8 +34,8 @@ function seenApp(client: QueryClient, name: string): AppDetail | undefined {
 export type DeployRequest = { app: { name: string; id: number } } & (
   | { type: 'latest' }
   | { type: 'redeploy'; deploymentId: number }
-  /** `isSaved`면 방금 저장하고 이어서 배포한다. */
-  | { type: 'env'; isSaved?: boolean }
+  /** `isSaved`면 방금 저장하고 이어서 배포한다. `after`는 요청할 때의 마지막 배포다. */
+  | { type: 'env'; isSaved?: boolean; after?: number }
 );
 
 const REFUSED: Record<string, string> = {

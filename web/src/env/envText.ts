@@ -8,12 +8,12 @@ export const KINDS = {
   secret: {
     name: 'Secret',
     tab: 'Secrets',
-    about: '비밀번호나 API 키처럼 숨겨야 하는 값입니다. 저장한 뒤에는 다시 볼 수 없습니다.',
+    about: '비밀번호, API 키처럼 숨겨야 하는 값입니다. 저장하면 다시 볼 수 없습니다.',
   },
   plain: {
     name: 'Variable',
     tab: 'Variables',
-    about: '로그 수준이나 주소처럼 화면에 보여도 되는 값입니다.',
+    about: '로그 수준, 주소처럼 숨기지 않아도 되는 값입니다.',
   },
 } as const;
 
@@ -33,10 +33,12 @@ export const ENV_ERRORS: Record<string, string> = {
   env_name_required: '이름을 입력해 주세요.',
   invalid_env_name: '영문, 숫자, 밑줄(_)만 쓸 수 있고 숫자로 시작할 수 없습니다.',
   reserved_env_name: 'LIFTOFF_로 시작하는 이름은 쓸 수 없습니다.',
-  env_name_repeated: '위에 같은 이름이 있습니다.',
-  invalid_env_value: '저장할 수 없는 문자가 있습니다.',
-  invalid_env_port: '1~65535 사이의 숫자만 쓸 수 있습니다.',
-  secret_env_port: 'PORT는 Variables에서 추가해 주세요.',
+  env_name_repeated: '중복된 이름입니다.',
+  invalid_env_value: '사용할 수 없는 문자가 있습니다.',
+  invalid_env_port: '1~65535 사이의 숫자를 입력해 주세요.',
+  secret_env_port: 'PORT는 Variables에 추가해 주세요.',
+  env_secret_to_plain: 'Secrets에 이미 있는 이름입니다.',
+  env_value_required: '값을 입력해 주세요.',
   env_too_large: '이름과 값을 합쳐 64KB까지 저장할 수 있습니다.',
 };
 
@@ -51,6 +53,7 @@ export function valueError(name: string, value: string): string | undefined {
   if (name === 'PORT' && !(/^\d{1,5}$/.test(value) && +value >= 1 && +value <= 65_535)) {
     return ENV_ERRORS.invalid_env_port;
   }
+  if (sizeOf(name, value) > ENV_MAX_BYTES) return ENV_ERRORS.env_too_large;
 }
 
 /** 값 앞뒤의 공백이나 줄바꿈을 알린다. 넣은 그대로 저장한다. */

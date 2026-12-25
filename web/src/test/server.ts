@@ -5,6 +5,8 @@ import type {
   Deployment,
   DeploymentDetail,
   DeploymentStage,
+  EnvChange,
+  EnvSet,
   HistoryDeployment,
   Installation,
   LogChunk,
@@ -39,6 +41,17 @@ function abortable<T>(signal: AbortSignal | null | undefined, work: Promise<T>):
   });
 }
 
+/** 저장한 환경 변수. `version`은 값이나 종류가 바뀔 때, Secret은 다시 넣을 때마다 바뀐다. */
+interface StoredEnv {
+  name: string;
+  value: string;
+  secret: boolean;
+  version: string;
+}
+
+const versionOf = (vars: StoredEnv[]) =>
+  vars.map((each) => `${each.name} ${each.version}`).join('\n');
+
 /** API 계약대로 답하는 가짜 서버. `override`에 넣은 요청은 그 답을 먼저 쓴다. 쿼리까지 적으면 그 요청만이다. */
 export class FakeServer {
   me: Me | null = null;
@@ -66,6 +79,14 @@ export class FakeServer {
   /** 로그 한 번에 담는 조각 수. */
   logPage = 100;
   usage: Usage = { used_minutes: 12, limit_minutes: 200, reset_at: RESET_AT };
+  /** 앱 ID별로 저장한 환경 변수. 넣을 때는 `setEnv`를 쓴다. */
+  env = new Map<number, StoredEnv[]>();
+  /** 앱 ID별로 서비스 중인 버전이 쓰는 환경 변수의 버전. */
+  private servedEnv = new Map<number, string>();
+  /** 시작한 배포 ID별로 고정한 환경 변수의 버전. */
+  private pinnedEnv = new Map<number, string>();
+  /** 끝나지 않은 롤백이 있는 앱 ID. */
+  rollingBack = new Set<number>();
   /** 보낸 앱 만들기 요청의 본문. */
   posted: NewApp[] = [];
   requests: string[] = [];
@@ -231,6 +252,131 @@ export class FakeServer {
     };
   }
 
+  /** 이미 저장돼 서비스 중인 버전에도 적용된 환경 변수로 둔다. */
+  setEnv(target: App, set: EnvSet[]) {
+    this.env.set(target.id, []);
+    const refused = this.changeEnv(target.id, { set });
+    if (refused) throw new Error(JSON.stringify(refused.body));
+    this.servedEnv.set(target.id, this.envVersion(target.id));
+  }
+
+  /** 다른 화면에서 저장한 것처럼 바꾼다. */
+  changeEnv(id: number, { set = [], unset = [] }: EnvChange): Reply | undefined {
+    const vars = new Map((this.env.get(id) ?? []).map((each) => [each.name, each]));
+    for (const name of unset) vars.delete(name);
+    for (const { name, value, secret: wanted } of set) {
+      const old = vars.get(name);
+      const isPlain = name === 'PORT' || /^(VITE_|NEXT_PUBLIC_|REACT_APP_)/.test(name);
+      const secret = wanted ?? old?.secret ?? !isPlain;
+      const port = Number(value);
+      const code = !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+        ? 'invalid_env_name'
+        : name.startsWith('LIFTOFF_')
+          ? 'reserved_env_name'
+          : name === 'PORT' && secret
+            ? 'secret_env_port'
+            : old?.secret && !secret
+              ? 'env_secret_to_plain'
+              : value === undefined && !old
+                ? 'env_value_required'
+                : value?.includes('\0')
+                  ? 'invalid_env_value'
+                  : name === 'PORT' &&
+                      value !== undefined &&
+                      !(/^[0-9]{1,5}$/.test(value) && port >= 1 && port <= 65_535)
+                    ? 'invalid_env_port'
+                    : undefined;
+      if (code) return { status: 400, body: { error: { code, message: code, name } } };
+      const next = value ?? old?.value ?? '';
+      const isKept = secret && old?.secret && value === undefined;
+      const version = isKept ? old.version : secret ? `secret ${nextVersion++}` : `plain ${next}`;
+      vars.set(name, { name, value: next, secret, version });
+    }
+    const all = [...vars.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
+    const bytes = new TextEncoder();
+    const size = all.reduce((sum, { name, value }) => sum + bytes.encode(name + value).length, 0);
+    if (size > 65_536) return error(400, 'env_too_large');
+    this.env.set(id, all);
+    return undefined;
+  }
+
+  private envVersion = (id: number) => versionOf(this.env.get(id) ?? []);
+
+  /** 대기 중인 마지막 배포를 시작한다. 그때 저장된 환경 변수를 끝까지 쓴다. */
+  start(target: App) {
+    const last = target.last_deployment;
+    if (!last) throw new Error('배포가 없다');
+    this.pinnedEnv.set(last.id, this.envVersion(target.id));
+    target.last_deployment = { ...last, status: 'running', started_at: NOW };
+  }
+
+  /** 시작한 마지막 배포를 끝낸다. */
+  finish(target: App, status: 'succeeded' | 'failed') {
+    const last = target.last_deployment;
+    if (!last) throw new Error('배포가 없다');
+    target.last_deployment = { ...last, status, finished_at: NOW };
+    if (status === 'failed') return;
+    target.serving = true;
+    this.servedEnv.set(target.id, this.pinnedEnv.get(last.id) ?? '');
+  }
+
+  /** 주인의 앱 응답에 담는 환경 변수의 상태. */
+  private envState({ id, serving, last_deployment: last }: App) {
+    const saved = this.envVersion(id);
+    const used = last?.status === 'queued' ? saved : last && (this.pinnedEnv.get(last.id) ?? '');
+    const isMoving = ['queued', 'running', 'verifying'].includes(last?.status ?? '');
+    return {
+      env_unapplied: serving && saved !== (this.servedEnv.get(id) ?? ''),
+      env_deploying: isMoving && used === saved,
+    };
+  }
+
+  private envReply(method: string, name: string, url: URL, change: EnvChange): Reply {
+    if (!this.isOwner()) return error(403, 'approval_required');
+    const found = this.apps.find((each) => each.name === name);
+    if (!found) return error(404, 'app_not_found');
+    if (method === 'PATCH') {
+      if (this.me?.status !== 'approved' && !this.me?.admin) return error(403, 'approval_required');
+      if (String(found.id) !== url.searchParams.get('id')) return error(404, 'app_not_found');
+      if (found.state === 'deleting') return error(409, 'app_deleting');
+      const refused = this.changeEnv(found.id, change);
+      if (refused) return refused;
+    }
+    const variables = (this.env.get(found.id) ?? []).map(({ name, value, secret }) =>
+      secret ? { name, secret } : { name, secret, value },
+    );
+    return { status: 200, body: { variables } };
+  }
+
+  private envDeployReply(name: string, url: URL): Reply {
+    if (this.me?.status !== 'approved' && !this.me?.admin) return error(403, 'approval_required');
+    const found = this.apps.find((each) => each.name === name);
+    if (!found || String(found.id) !== url.searchParams.get('id'))
+      return error(404, 'app_not_found');
+    if (found.state === 'taking_down' || found.state === 'down')
+      return error(409, 'app_taken_down');
+    if (found.state === 'deleting') return error(409, 'app_deleting');
+    if (this.rollingBack.has(found.id)) return error(409, 'rollback_unfinished');
+    const last = found.last_deployment;
+    if (last?.status === 'queued') return { status: 202, body: { deployment_id: last.id } };
+    // 일반 변수가 다르면 다시 빌드해야 한다.
+    const plain = (version = '') =>
+      version.split('\n').filter((each) => !each.includes(' secret '));
+    const builds =
+      `${plain(this.envVersion(found.id))}` !== `${plain(this.servedEnv.get(found.id))}`;
+    if (builds && this.usage.used_minutes >= this.usage.limit_minutes) return this.exhausted();
+    if (last) this.record(found, last);
+    found.last_deployment = deployment({
+      trigger: 'env_change',
+      status: 'queued',
+      commit_sha: found.serving_version?.commit_sha ?? '',
+      started_at: null,
+      finished_at: null,
+      redeployable: false,
+    });
+    return { status: 202, body: { deployment_id: found.last_deployment.id } };
+  }
+
   private reply(key: string, url: URL, sent: unknown): Reply {
     if (!this.me) return error(401, 'not_logged_in');
     if (key === 'GET /api/me') return { status: 200, body: this.me };
@@ -245,6 +391,14 @@ export class FakeServer {
     if (logged) return this.logReply(Number(logged), url);
     if (key.startsWith('GET /api/deployments/')) {
       return this.deploymentReply(Number(url.pathname.split('/').pop()));
+    }
+    const [, envMethod, envApp, envRest] =
+      key.match(/^(GET|PATCH|POST) \/api\/apps\/([^/]+)\/env(\/deployments)?$/) ?? [];
+    if (envMethod === 'POST' && envRest) {
+      return this.envDeployReply(decodeURIComponent(envApp ?? ''), url);
+    }
+    if (envMethod && envMethod !== 'POST' && !envRest) {
+      return this.envReply(envMethod, decodeURIComponent(envApp ?? ''), url, sent as EnvChange);
     }
     if (key.startsWith('GET /api/apps/')) return this.appReply(url.pathname.split('/').pop() ?? '');
     const [, deployed, source] =
@@ -374,13 +528,14 @@ export class FakeServer {
     if (!this.isOwner()) return error(403, 'approval_required');
     const found = this.apps.find((each) => each.name === name);
     return found
-      ? { status: 200, body: { ...found, ...this.context() } }
+      ? { status: 200, body: { ...found, ...this.envState(found), ...this.context() } }
       : error(404, 'app_not_found');
   }
 
   private appsReply(sent: NewApp | undefined): Reply {
     const { apps, appLimit: limit } = this;
-    const list = { apps, limit, count: apps.length, ...this.context() };
+    const owned = apps.map((each) => ({ ...each, ...this.envState(each) }));
+    const list = { apps: owned, limit, count: apps.length, ...this.context() };
     if (!sent && this.isOwner()) return { status: 200, body: list };
     if (this.me?.status !== 'approved') return error(403, 'approval_required');
     if (!sent) return { status: 200, body: list };
@@ -401,6 +556,8 @@ export class FakeServer {
         redeployable: false,
       }),
     });
+    const refused = sent.env && this.changeEnv(created.id, { set: sent.env });
+    if (refused) return refused;
     apps.push(created);
     return { status: 201, body: created };
   }
@@ -499,6 +656,7 @@ export const RESET_AT = '2026-12-31T15:00:00Z';
 
 let nextAppId = 1;
 let nextDeploymentId = 1;
+let nextVersion = 1;
 
 /** 끝난 배포 기록. 시험이 보려는 값만 바꾼다. */
 export function deployment(more: Partial<Deployment> = {}): Deployment {

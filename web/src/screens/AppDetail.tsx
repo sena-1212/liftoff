@@ -70,10 +70,17 @@ function Screen({ me, name }: { me: Me; name: string }) {
   const canDeployLatest = detail && block === null && detail.deploy_latest_enabled;
   // 빌드 시간을 다 써도 Secret만 바꿨으면 배포할 수 있어, 그때는 서버가 정한다.
   const canDeployEnv = block === null || block === 'exhausted';
+  // 거절된 뒤에 다른 배포가 생겼으면 그 이유는 지난 것이다.
   const refused =
-    deploy.isError && deploy.variables.type === 'env' && deploy.variables.app.id === detail?.id
+    deploy.isError &&
+    deploy.variables.type === 'env' &&
+    deploy.variables.app.id === detail?.id &&
+    deploy.variables.after === detail.last_deployment?.id
       ? explainRefusal(deploy.error)
       : undefined;
+  const deployEnv = (isSaved: boolean) =>
+    detail &&
+    deploy.mutate({ type: 'env', app: detail, isSaved, after: detail.last_deployment?.id });
   const retry = (
     <Button label="다시 시도" size="sm" isLoading={app.isFetching} onClick={() => app.refetch()} />
   );
@@ -137,7 +144,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
               canDeploy={canDeployEnv}
               isSending={sending === 'env'}
               refused={refused}
-              onDeploy={() => deploy.mutate({ type: 'env', app: detail })}
+              onDeploy={() => deployEnv(false)}
             />
             {isEnv ? (
               <EnvPanel
@@ -146,7 +153,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
                 secret={tab === 'secrets'}
                 canEdit={block !== 'revoked' && block !== 'deleting'}
                 canDeploy={canDeployEnv}
-                onDeploy={() => deploy.mutate({ type: 'env', app: detail, isSaved: true })}
+                onDeploy={() => deployEnv(true)}
               />
             ) : (
               <Overview

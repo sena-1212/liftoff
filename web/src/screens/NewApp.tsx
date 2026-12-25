@@ -46,9 +46,11 @@ import {
   focusFirstError,
   isLong,
   toSet,
+  useFocusOnError,
 } from '../env/EnvFields';
 import { explainSave } from '../env/envQueries';
-import { kindOf } from '../env/envText';
+import { ENV_ERRORS, kindOf } from '../env/envText';
+import { useLeaveGuard, useUnsaved } from '../env/leaveGuard';
 import { NewAppEnv } from '../env/NewAppEnv';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import type { Listing, ListPage } from '../listing';
@@ -691,6 +693,8 @@ function explainCreate(
     }
     case 'repository_not_found':
       return { title: '저장소에 접근할 수 없습니다', description: '다른 저장소를 선택해 주세요.' };
+    case 'env_too_large':
+      return { title: '환경 변수가 너무 큽니다', description: ENV_ERRORS.env_too_large };
     case 'branch_not_found':
       return { title: '브랜치를 찾을 수 없습니다', description: '다른 브랜치를 선택해 주세요.' };
     case 'github_reconnect_required':
@@ -741,8 +745,12 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
     if (!isHidden) heading.current?.focus();
   }, [isHidden]);
   // 뒤로 가면 만들기 화면이 아니라 그 앞 화면이 나오게 한다.
-  const leave = (deploymentId: number | undefined) =>
+  const { mark, dialog } = useLeaveGuard();
+  useUnsaved(mark, 'env', filled(env).length > 0);
+  const leave = (deploymentId: number | undefined) => {
+    mark('env', false);
     navigate(deploymentId === undefined ? '/' : `/deployments/${deploymentId}`, { replace: true });
+  };
 
   const options = branchOptions(repository, query.data);
   // 고른 브랜치가 없어졌으면 기본 브랜치로 바꾸지 않고 다시 고르게 한다.
@@ -775,7 +783,15 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   // `PORT`를 넣으면 고급 설정의 포트 대신 쓴다.
   const envPort = env.find((each) => each.name === 'PORT')?.value;
   const refusedEnv = error instanceof ApiError && error.envName ? explainSave(error) : undefined;
-  const refusedAt = env.find((each) => each.name === refusedEnv?.name)?.key;
+  const refusedAt = refusedEnv && env.find((each) => each.name === refusedEnv.name)?.key;
+  const shownEnvErrors =
+    refusedEnv === undefined || refusedAt === undefined
+      ? envErrors
+      : { ...envErrors, [refusedAt]: { [refusedEnv.field]: refusedEnv.message } };
+  useFocusOnError(
+    error,
+    () => refusedAt !== undefined && focusFirstError(form.current, env, shownEnvErrors),
+  );
 
   const edit = (set: (value: string) => void) => (value: string) => {
     if (isLocked) return;
@@ -855,206 +871,205 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   };
 
   return (
-    <form
-      ref={form}
-      className={css.form}
-      hidden={isHidden}
-      data-long={(isEnvOpen && isLong(env)) || undefined}
-      onSubmit={submit}
-      noValidate
-      aria-labelledby="app-settings"
-    >
-      <div className={css.formHead}>
-        <h2 id="app-settings" ref={heading} tabIndex={-1}>
-          앱 설정
-        </h2>
-        <p>저장소 루트의 Dockerfile로 빌드합니다.</p>
-      </div>
-      <BranchPicker
-        repository={repository}
-        query={query}
-        value={branch}
-        onChange={(each) => {
-          setChosen(each);
-          create.reset();
-          check.reset();
-        }}
-        isGone={isBranchGone}
-        isDisabled={isLocked}
-      />
-      {canCreate && (
-        <>
-          <TextInput
-            label="앱 이름"
-            isDisabled={isLocked}
-            description="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 입력해 주세요."
-            width="100%"
-            autoComplete="off"
-            hasSpellCheck={false}
-            autoCapitalize="none"
-            value={name}
-            onChange={edit(setName)}
-            status={fieldError('name')}
-            statusVariant="detached"
-          />
-          <div className={css.advanced}>
-            <Collapsible
-              trigger={
-                <span className={css.summary}>
-                  <span className={css.summaryName}>환경 변수</span>{' '}
-                  <span className={css.values} aria-hidden={isEnvOpen || undefined}>
-                    {envCount === 0 && <span>없음</span>}
-                    {[true, false].map((secret) => {
-                      const count = filled(env).filter((each) => each.secret === secret).length;
-                      return (
-                        count > 0 && (
-                          <span key={String(secret)}>
-                            {kindOf(secret).tab} <strong>{count}개</strong>
-                          </span>
-                        )
-                      );
-                    })}
-                  </span>
-                </span>
-              }
-              chevronPosition="start"
-              isOpen={isEnvOpen}
-              onOpenChange={setEnvOpen}
-              animatedLayout={animatedLayout}
-            >
-              <div className={css.envFields}>
-                {hasEnvFields && (
-                  <NewAppEnv
-                    drafts={env}
-                    onChange={(next) => {
-                      if (isLocked) return;
-                      setEnv(next);
-                      setEnvErrors({});
-                      create.reset();
-                      check.reset();
-                    }}
-                    errors={
-                      refusedAt === undefined
-                        ? envErrors
-                        : { ...envErrors, [refusedAt]: { name: refusedEnv?.message } }
-                    }
-                    isDisabled={isLocked}
-                  />
-                )}
-              </div>
-            </Collapsible>
-          </div>
-          <div className={css.advanced}>
-            <Collapsible
-              trigger={
-                <span className={css.summary}>
-                  <span className={css.summaryName}>고급 설정</span>{' '}
-                  <span className={css.values} aria-hidden={isAdvancedOpen || undefined}>
-                    <span>
-                      포트 <strong>{envPort || port.trim() || '없음'}</strong>
-                    </span>{' '}
-                    <span>
-                      준비 확인 경로 <strong title={path.trim()}>{path.trim() || '없음'}</strong>
+    <>
+      <form
+        ref={form}
+        className={css.form}
+        hidden={isHidden}
+        data-long={(isEnvOpen && isLong(env)) || undefined}
+        onSubmit={submit}
+        noValidate
+        aria-labelledby="app-settings"
+      >
+        <div className={css.formHead}>
+          <h2 id="app-settings" ref={heading} tabIndex={-1}>
+            앱 설정
+          </h2>
+          <p>저장소 루트의 Dockerfile로 빌드합니다.</p>
+        </div>
+        <BranchPicker
+          repository={repository}
+          query={query}
+          value={branch}
+          onChange={(each) => {
+            setChosen(each);
+            create.reset();
+            check.reset();
+          }}
+          isGone={isBranchGone}
+          isDisabled={isLocked}
+        />
+        {canCreate && (
+          <>
+            <TextInput
+              label="앱 이름"
+              isDisabled={isLocked}
+              description="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 입력해 주세요."
+              width="100%"
+              autoComplete="off"
+              hasSpellCheck={false}
+              autoCapitalize="none"
+              value={name}
+              onChange={edit(setName)}
+              status={fieldError('name')}
+              statusVariant="detached"
+            />
+            <div className={css.advanced}>
+              <Collapsible
+                trigger={
+                  <span className={css.summary}>
+                    <span className={css.summaryName}>환경 변수</span>{' '}
+                    <span className={css.values} aria-hidden={isEnvOpen || undefined}>
+                      {envCount === 0 && <span>없음</span>}
+                      {[true, false].map((secret) => {
+                        const count = filled(env).filter((each) => each.secret === secret).length;
+                        return (
+                          count > 0 && (
+                            <span key={String(secret)}>
+                              {kindOf(secret).tab} <strong>{count}개</strong>
+                            </span>
+                          )
+                        );
+                      })}
                     </span>
                   </span>
-                </span>
-              }
-              chevronPosition="start"
-              isOpen={isAdvancedOpen}
-              onOpenChange={setAdvancedOpen}
-              animatedLayout={animatedLayout}
-            >
-              <div className={css.advancedFields}>
-                <TextInput
-                  label="포트"
-                  isDisabled={isLocked}
-                  aria-describedby={adviceId}
-                  width="100%"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={port}
-                  onChange={edit(setPort)}
-                  status={fieldError('port')}
-                  statusVariant="detached"
-                />
-                <TextInput
-                  label="준비 확인 경로"
-                  isDisabled={isLocked}
-                  aria-describedby={adviceId}
-                  width="100%"
-                  autoComplete="off"
-                  hasSpellCheck={false}
-                  autoCapitalize="none"
-                  value={path}
-                  onChange={edit(setPath)}
-                  status={fieldError('path')}
-                  statusVariant="detached"
-                />
-                <p id={adviceId}>
-                  앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다. 준비 확인 경로가 정상
-                  응답하면 주소를 새 버전으로 바꿉니다.
-                </p>
-              </div>
-            </Collapsible>
-          </div>
-          {isUnsure && (
-            <div role="alert">
-              <Banner
-                status="warning"
-                title="앱이 만들어졌는지 알 수 없습니다"
-                description={
-                  check.isError
-                    ? '확인하지 못했습니다. 잠시 후 다시 확인해 주세요.'
-                    : check.data?.result === 'absent'
-                      ? '아직 찾지 못했습니다. 서버가 처리 중일 수 있으니 잠시 후 다시 확인해 주세요.'
-                      : '응답을 받지 못했습니다. 확인한 뒤 다시 시도해 주세요.'
                 }
-                endContent={
-                  <>
-                    <Button
-                      label="확인하기"
-                      size="sm"
-                      isLoading={check.isPending}
-                      onClick={verify}
+                chevronPosition="start"
+                isOpen={isEnvOpen}
+                onOpenChange={setEnvOpen}
+                animatedLayout={animatedLayout}
+              >
+                <div className={css.envFields}>
+                  {hasEnvFields && (
+                    <NewAppEnv
+                      drafts={env}
+                      onChange={(next) => {
+                        if (isLocked) return;
+                        setEnv(next);
+                        setEnvErrors({});
+                        create.reset();
+                        check.reset();
+                      }}
+                      errors={shownEnvErrors}
+                      isDisabled={isLocked}
                     />
-                    {check.data?.result === 'absent' && (
-                      <Button label="다시 만들기" size="sm" onClick={retry} />
-                    )}
-                  </>
-                }
-              />
+                  )}
+                </div>
+              </Collapsible>
             </div>
-          )}
-          {error && !field && !isUnsure && refusedAt === undefined && (
-            <div role="alert">
-              <Banner
-                status="error"
-                {...explainCreate(error, create.variables?.branch ?? '', apps.data?.limit)}
-                endContent={
-                  code === 'github_reconnect_required' && (
-                    <Button label="GitHub에 다시 연결" size="sm" href={NEW_APP_LOGIN_URL} />
-                  )
+            <div className={css.advanced}>
+              <Collapsible
+                trigger={
+                  <span className={css.summary}>
+                    <span className={css.summaryName}>고급 설정</span>{' '}
+                    <span className={css.values} aria-hidden={isAdvancedOpen || undefined}>
+                      <span>
+                        포트 <strong>{envPort || port.trim() || '없음'}</strong>
+                      </span>{' '}
+                      <span>
+                        준비 확인 경로 <strong title={path.trim()}>{path.trim() || '없음'}</strong>
+                      </span>
+                    </span>
+                  </span>
                 }
-              />
+                chevronPosition="start"
+                isOpen={isAdvancedOpen}
+                onOpenChange={setAdvancedOpen}
+                animatedLayout={animatedLayout}
+              >
+                <div className={css.advancedFields}>
+                  <TextInput
+                    label="포트"
+                    isDisabled={isLocked}
+                    aria-describedby={adviceId}
+                    width="100%"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={port}
+                    onChange={edit(setPort)}
+                    status={fieldError('port')}
+                    statusVariant="detached"
+                  />
+                  <TextInput
+                    label="준비 확인 경로"
+                    isDisabled={isLocked}
+                    aria-describedby={adviceId}
+                    width="100%"
+                    autoComplete="off"
+                    hasSpellCheck={false}
+                    autoCapitalize="none"
+                    value={path}
+                    onChange={edit(setPath)}
+                    status={fieldError('path')}
+                    statusVariant="detached"
+                  />
+                  <p id={adviceId}>
+                    앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다. 준비 확인 경로가 정상
+                    응답하면 주소를 새 버전으로 바꿉니다.
+                  </p>
+                </div>
+              </Collapsible>
             </div>
-          )}
-          <div className={css.submit}>
-            <Button
-              type="submit"
-              label="배포하기"
-              variant="primary"
-              isLoading={isSending}
-              isDisabled={!branch || isUnsure}
-            />
-            {branch && (
-              <p>
-                {`${branch} 브랜치의 최신 커밋을 배포하고, 이후 push할 때마다 다시 배포합니다.`}
-              </p>
+            {isUnsure && (
+              <div role="alert">
+                <Banner
+                  status="warning"
+                  title="앱이 만들어졌는지 알 수 없습니다"
+                  description={
+                    check.isError
+                      ? '확인하지 못했습니다. 잠시 후 다시 확인해 주세요.'
+                      : check.data?.result === 'absent'
+                        ? '아직 찾지 못했습니다. 서버가 처리 중일 수 있으니 잠시 후 다시 확인해 주세요.'
+                        : '응답을 받지 못했습니다. 확인한 뒤 다시 시도해 주세요.'
+                  }
+                  endContent={
+                    <>
+                      <Button
+                        label="확인하기"
+                        size="sm"
+                        isLoading={check.isPending}
+                        onClick={verify}
+                      />
+                      {check.data?.result === 'absent' && (
+                        <Button label="다시 만들기" size="sm" onClick={retry} />
+                      )}
+                    </>
+                  }
+                />
+              </div>
             )}
-          </div>
-        </>
-      )}
-    </form>
+            {error && !field && !isUnsure && refusedAt === undefined && (
+              <div role="alert">
+                <Banner
+                  status="error"
+                  {...explainCreate(error, create.variables?.branch ?? '', apps.data?.limit)}
+                  endContent={
+                    code === 'github_reconnect_required' && (
+                      <Button label="GitHub에 다시 연결" size="sm" href={NEW_APP_LOGIN_URL} />
+                    )
+                  }
+                />
+              </div>
+            )}
+            <div className={css.submit}>
+              <Button
+                type="submit"
+                label="배포하기"
+                variant="primary"
+                isLoading={isSending}
+                isDisabled={!branch || isUnsure}
+              />
+              {branch && (
+                <p>
+                  {`${branch} 브랜치의 최신 커밋을 배포하고, 이후 push할 때마다 다시 배포합니다.`}
+                </p>
+              )}
+            </div>
+          </>
+        )}
+      </form>
+      {dialog}
+    </>
   );
 }
 

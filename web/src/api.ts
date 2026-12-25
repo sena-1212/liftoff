@@ -242,8 +242,10 @@ export interface App {
   service_state: ServiceState;
   last_deployment: Deployment | null;
   access: { lost: boolean; reason?: string; reconnect_url?: string };
-  /** 저장한 환경 변수가 서비스 중인 버전에 적용되지 않았다. */
+  /** 저장한 환경 변수가 서비스 중인 버전에 적용되지 않았다. 관리자 응답에는 없다. */
   env_unapplied?: boolean;
+  /** 지금 저장된 환경 변수를 쓰는 배포가 대기 중이거나 진행 중이다. 관리자 응답에는 없다. */
+  env_deploying?: boolean;
 }
 
 export interface DeployContext {
@@ -299,7 +301,7 @@ export async function getApp(name: string, signal?: AbortSignal): Promise<AppDet
 export interface EnvVar {
   name: string;
   secret: boolean;
-  /** Variable에만 있다. Secret의 값은 받지 않는다. */
+  /** Secret과, 서버가 읽지 못한 Variable에는 없다. */
   value?: string;
 }
 
@@ -322,12 +324,12 @@ export async function getEnv(
   app: Pick<App, 'name' | 'id'>,
   signal?: AbortSignal,
 ): Promise<EnvVar[]> {
-  return (await (await request(envPath(app), { signal })).json()).vars;
+  return (await (await request(envPath(app), { signal })).json()).variables;
 }
 
 export async function saveEnv(app: Pick<App, 'name' | 'id'>, change: EnvChange): Promise<EnvVar[]> {
   const body = JSON.stringify(change);
-  return (await (await request(envPath(app), { method: 'PATCH', body })).json()).vars;
+  return (await (await request(envPath(app), { method: 'PATCH', body })).json()).variables;
 }
 
 /** 서비스 중인 커밋을 저장한 환경 변수로 배포하고 배포의 ID를 돌려준다. */

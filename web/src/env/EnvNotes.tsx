@@ -16,14 +16,12 @@ export function EnvNotes({ secret, name, isReplacing }: EnvNotesProps) {
   const sample = nameError(name) ? '변수_이름' : name;
   return (
     <div className={css.notes}>
-      {isReplacing && (
-        <p>빌드에 쓰는 Secret이면 저장한 뒤 ‘다시 배포’를 눌러 다시 빌드해야 합니다.</p>
-      )}
+      {isReplacing && <p>빌드에 쓰는 Secret은 저장한 뒤 ‘다시 배포’를 눌러야 반영됩니다.</p>}
       <Collapsible
         className={css.build}
         chevronPosition="start"
         defaultIsOpen={false}
-        trigger="빌드할 때도 쓰려면 Dockerfile에 적어야 합니다"
+        trigger="빌드에 쓰려면 Dockerfile 설정이 필요합니다"
       >
         <div className={css.way}>
           <pre>
@@ -31,9 +29,8 @@ export function EnvNotes({ secret, name, isReplacing }: EnvNotesProps) {
           </pre>
           {secret ? (
             <p>
-              명령에서 /run/secrets/{sample} 파일로 읽습니다.
-              {!isReplacing &&
-                ' 나중에 값만 바꾸면 다시 빌드하지 않으므로 ‘다시 배포’를 눌러 주세요.'}
+              명령에서 /run/secrets/{sample} 파일을 읽습니다.
+              {!isReplacing && ' 값을 바꾼 뒤에는 ‘다시 배포’를 눌러야 반영됩니다.'}
             </p>
           ) : (
             <p>빌드에 쓴 값은 이미지에 남을 수 있습니다.</p>
