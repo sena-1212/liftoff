@@ -103,7 +103,7 @@
 /* 시각의 자릿수가 바뀌어도 아이콘이 움직이지 않게 가장 긴 시각의 너비를 둔다. */
 .details .checked {
   display: grid;
-  grid-template-columns: minmax(0, 13em) auto 1fr;
+  grid-template-columns: minmax(0, 11em) auto 1fr;
   gap: 0;
 }
 
@@ -139,7 +139,7 @@
   }
 
   .details .checked {
-    grid-template-columns: minmax(0, 13em) auto;
+    grid-template-columns: minmax(0, 11em) auto;
   }
 
   .checked p {

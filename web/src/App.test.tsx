@@ -150,7 +150,9 @@ describe('상태별 화면', () => {
     await status('승인 대기 관리자 승인 후 이용할 수 있습니다.');
     const main = within(screen.getByRole('main'));
     expect(main.getByText('haneul-dev')).toBeTruthy();
-    expect(main.getByText('마지막 확인').nextSibling?.textContent).toMatch(/\d:\d\d/);
+    expect(main.getByText('마지막 확인').nextSibling?.firstChild?.textContent).toMatch(
+      /^\d{1,2}월 \d{1,2}일 (오전|오후) \d{1,2}:\d\d$/,
+    );
     expect(currentStep()).toBe('승인');
     expect(screen.queryByRole('navigation')).toBeNull();
     await button('새로고침');

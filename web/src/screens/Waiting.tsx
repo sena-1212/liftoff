@@ -5,13 +5,12 @@ import type { Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { IconAction } from '../components/IconAction';
 import { USER_STATUS, UserStatus } from '../components/StatusText';
+import { formatTime } from '../deploymentText';
 import { meQuery } from '../queries';
 import css from './Waiting.module.css';
 
 const BODY = '관리자 승인 후 이용할 수 있습니다.';
 const UNCHANGED = '아직 승인되지 않았습니다.';
-
-const clock = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'medium' });
 
 interface WaitingProps {
   me: Me;
@@ -61,7 +60,7 @@ export function Waiting({ me, titleRef }: WaitingProps) {
           <div>
             <dt>마지막 확인</dt>
             <dd className={css.checked}>
-              <span>{clock.format(dataUpdatedAt)}</span>
+              <span>{formatTime(new Date(dataUpdatedAt).toISOString())}</span>
               <IconAction action="refresh" tip="above" isLoading={checking} onClick={check} />
               <p role="status">{result}</p>
             </dd>
