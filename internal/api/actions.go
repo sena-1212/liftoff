@@ -41,26 +41,39 @@ type actionResponse struct {
 
 // decodeOptionalBody는 본문이 있으면 JSON으로 읽는다. 없으면 v를 그대로 둔다.
 func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	err := readJSON(w, r, v)
+	return errors.Is(err, io.EOF) || acceptBody(w, err, "request body is not valid JSON for this request")
+}
+
+// decodeBody는 본문을 JSON으로 읽는다. 읽을 수 없거나 본문이 없으면 invalid로 답하고 false를 돌려준다.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any, invalid string) bool {
+	return acceptBody(w, readJSON(w, r, v), invalid)
+}
+
+// readJSON은 본문의 JSON 값 하나를 읽는다. v에 없는 필드나 뒤에 이어지는 값은 오류고, 본문이 없으면 io.EOF다.
+func readJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	dec := json.NewDecoder(limitBody(w, r, maxRequestBody))
 	dec.DisallowUnknownFields()
-	err := dec.Decode(v)
-	if errors.Is(err, io.EOF) {
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	switch err := dec.Decode(&struct{}{}); {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err != nil:
+		return err
+	}
+	return errors.New("trailing value")
+}
+
+// acceptBody는 본문을 읽은 오류가 있으면 답하고 false를 돌려준다.
+func acceptBody(w http.ResponseWriter, err error, invalid string) bool {
+	if err == nil {
 		return true
 	}
-	// 첫 값 뒤에 다른 것이 붙어 있어도 거절한다.
-	if err == nil {
-		err = dec.Decode(&struct{}{})
-		if errors.Is(err, io.EOF) {
-			return true
-		}
-		if err == nil {
-			err = errors.New("trailing value")
-		}
+	if !writeIfTooLarge(w, err, "request body is too large") {
+		writeError(w, http.StatusBadRequest, "invalid_request", invalid)
 	}
-	if writeIfTooLarge(w, err, "request body is too large") {
-		return false
-	}
-	writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON for this request")
 	return false
 }
 

@@ -242,3 +242,31 @@ func TestUserAppsOwnership(t *testing.T) {
 		t.Errorf("user: GET /api/apps = %d %s, want only one", got.status, got.raw)
 	}
 }
+
+// 앱 만들기의 본문이 한도(1MB)를 넘으면 413이고, 한도 안에서 읽을 수 없으면 400이다. 어느 쪽도 앱을 만들지 않는다.
+func TestCreateUserAppRejectsBadBodies(t *testing.T) {
+	f := newUserAppsFixture(t, 1)
+	large := strings.Repeat(" ", 1<<20)
+	for name, tt := range map[string]struct {
+		body   string
+		status int
+		code   string
+	}{
+		"too large":               {`{"name":"` + strings.Repeat("a", 1<<20) + `"}`, 413, "payload_too_large"},
+		"too large after a value": {userAppBody + large, 413, "payload_too_large"},
+		"no body":                 {"", 400, "invalid_request"},
+		"broken":                  {`{"name":`, 400, "invalid_request"},
+		"unknown field":           {`{"nmae":"blog"}`, 400, "invalid_request"},
+		"second value":            {userAppBody + "{}", 400, "invalid_request"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := postAppResult(t, f.user, f.a, tt.body)
+			if got.status != tt.status || field(got.body, "error", "code") != tt.code {
+				t.Errorf("status = %d, body = %s, want %d %s", got.status, got.raw, tt.status, tt.code)
+			}
+		})
+	}
+	if got := f.user.send(f.a, "GET", "/api/apps", nil); got.body["count"] != float64(0) {
+		t.Errorf("apps after the rejected requests = %s", got.raw)
+	}
+}

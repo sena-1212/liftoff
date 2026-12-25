@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -134,10 +132,7 @@ func validHealthPath(path string) bool {
 
 func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.User) {
 	in := userAppRequest{Port: 8080, HealthPath: "/"}
-	dec := json.NewDecoder(limitBody(w, r, maxRequestBody))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
-		writeError(w, 400, "invalid_request", "invalid app request")
+	if !decodeBody(w, r, &in, "invalid app request") {
 		return
 	}
 	switch {
