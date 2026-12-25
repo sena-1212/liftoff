@@ -46,6 +46,8 @@ export const routes: RouteObject[] = [
             // `/apps/new`와 겹치지 않아야 `new`라는 앱도 열 수 있다.
             path: '/app/:name',
             lazy: async () => ({ Component: (await import('./screens/AppDetail')).AppDetail }),
+            // 탭을 옮겨도 화면을 새로 그리지 않게 아래 경로로 둔다.
+            children: [{ path: 'secrets' }, { path: 'variables' }],
           },
           {
             path: '/deployments',

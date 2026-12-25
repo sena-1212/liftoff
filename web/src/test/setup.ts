@@ -17,6 +17,7 @@ HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
 
 // jsdom은 스크롤하지 못하고 오류만 남긴다.
 window.scrollTo = () => undefined;
+HTMLElement.prototype.scrollIntoView = () => undefined;
 
 // jsdom은 화면을 배치하지 않아 크기가 모두 0이고 스크롤도 하지 않는다. 보이는 줄만 그리는 로그를 시험할 수
 // 있게, 로그의 스크롤 상자는 높이 400px, 한 줄은 20px로 본다.

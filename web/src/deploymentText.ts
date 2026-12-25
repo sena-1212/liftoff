@@ -20,6 +20,7 @@ export const TRIGGER: Record<DeploymentTrigger, string> = {
   rollback: '롤백',
   auto_deploy_resume: '자동 배포 재개',
   restore: '관리자 재개',
+  env_change: '환경 변수 변경',
 };
 
 const dateTime = new Intl.DateTimeFormat('ko-KR', {

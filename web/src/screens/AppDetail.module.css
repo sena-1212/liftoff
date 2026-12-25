@@ -5,6 +5,29 @@
   margin-top: var(--spacing-6);
 }
 
+.tabbed {
+  margin-top: var(--spacing-3);
+}
+
+.tabbed > .screen {
+  margin-top: 0;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* 알릴 것이 있으면 내려 봐도 보인다. */
+.bar[data-sticky] {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  background: var(--color-background-body);
+}
+
 .stale {
   margin-top: var(--spacing-4);
 }
@@ -43,6 +66,11 @@
   align-items: center;
   justify-content: flex-end;
   gap: var(--spacing-2) var(--spacing-5);
+}
+
+.room {
+  order: -1;
+  visibility: hidden;
 }
 
 .card {
@@ -229,6 +257,11 @@ a.row:hover {
 @media (max-width: 767px) {
   .actions > section {
     margin-inline-end: auto;
+  }
+
+  /* 휴대폰에서는 환경 변수 알림이 이 줄을 쓴다. */
+  .room {
+    display: none;
   }
 
   .card {

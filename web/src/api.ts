@@ -28,14 +28,22 @@ export class ApiError extends Error {
   readonly code?: string;
   /** 요청 한도를 넘었을 때 다시 할 수 있는 시각. */
   readonly retryAt?: Date;
+  /** 거절된 환경 변수의 이름. */
+  readonly envName?: string;
 
-  constructor(status: number, message: string, code?: string, retryAt?: Date) {
+  constructor(status: number, message: string, code?: string, retryAt?: Date, envName?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.retryAt = retryAt;
+    this.envName = envName;
   }
+}
+
+/** 요청이 처리됐는지 알 수 없는 오류. 응답이 없거나, 프록시 등이 5xx로 끊어 오류 코드가 없다. */
+export function isOutcomeUnknown(error: unknown): boolean {
+  return !(error instanceof ApiError) || (error.status >= 500 && error.code === undefined);
 }
 
 /** `Retry-After`는 초 수이거나 날짜다. */
@@ -54,6 +62,7 @@ async function toApiError(res: Response, request: string): Promise<ApiError> {
     `${request}: ${res.status}`,
     body?.error?.code,
     retryAt(res.headers.get('Retry-After')),
+    body?.error?.name,
   );
 }
 
@@ -171,7 +180,8 @@ export type DeploymentTrigger =
   | 'redeploy'
   | 'rollback'
   | 'auto_deploy_resume'
-  | 'restore';
+  | 'restore'
+  | 'env_change';
 
 /** 실패·취소·건너뜀·대기의 이유. */
 export interface Reason {
@@ -237,6 +247,10 @@ export interface App {
   service_state: ServiceState;
   last_deployment: Deployment | null;
   access: { lost: boolean; reason?: string; reconnect_url?: string };
+  /** 저장한 환경 변수가 서비스 중인 버전에 적용되지 않았다. 관리자 응답에는 없다. */
+  env_unapplied?: boolean;
+  /** 지금 저장된 환경 변수를 쓰는 배포가 대기 중이거나 진행 중이다. 관리자 응답에는 없다. */
+  env_deploying?: boolean;
 }
 
 export interface DeployContext {
@@ -263,6 +277,7 @@ export interface NewApp {
   branch: string;
   port: number;
   health_path: string;
+  env?: EnvSet[];
 }
 
 export async function createApp(app: NewApp): Promise<App> {
@@ -286,6 +301,46 @@ export async function getApp(name: string, signal?: AbortSignal): Promise<AppDet
     }
     throw error;
   }
+}
+
+export interface EnvVar {
+  name: string;
+  secret: boolean;
+  /** Secret과, 서버가 읽지 못한 Variable에는 없다. */
+  value?: string;
+}
+
+/** 값이 없으면 지금 값을, 종류가 없으면 지금 종류나 이름의 기본 종류를 쓴다. */
+export interface EnvSet {
+  name: string;
+  value?: string;
+  secret?: boolean;
+}
+
+export interface EnvChange {
+  set?: EnvSet[];
+  unset?: string[];
+}
+
+const envPath = (app: Pick<App, 'name' | 'id'>, rest = '') =>
+  `/api/apps/${encodeURIComponent(app.name)}/env${rest}?id=${app.id}`;
+
+export async function getEnv(
+  app: Pick<App, 'name' | 'id'>,
+  signal?: AbortSignal,
+): Promise<EnvVar[]> {
+  return (await (await request(envPath(app), { signal })).json()).variables;
+}
+
+export async function saveEnv(app: Pick<App, 'name' | 'id'>, change: EnvChange): Promise<EnvVar[]> {
+  const body = JSON.stringify(change);
+  return (await (await request(envPath(app), { method: 'PATCH', body })).json()).variables;
+}
+
+/** 서비스 중인 커밋을 저장한 환경 변수로 배포하고 배포의 ID를 돌려준다. */
+export async function deployEnv(app: Pick<App, 'name' | 'id'>): Promise<number> {
+  return (await (await request(envPath(app, '/deployments'), { method: 'POST' })).json())
+    .deployment_id;
 }
 
 const deploymentsPath = (app: Pick<App, 'name'>) =>

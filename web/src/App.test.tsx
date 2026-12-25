@@ -1736,7 +1736,7 @@ describe('저장소 선택', () => {
       await goTo(150);
       await pick(name(TOTAL));
       await screen.findByText('haneul-dev/repo-1500');
-      await screen.findByText(/^main 브랜치의 최신 커밋을 배포/);
+      await waitFor(async () => expect((await branch()).textContent).toContain('main'));
       await reopen();
       expect(listed()).toHaveLength(10);
       await goTo(1);
@@ -2084,7 +2084,7 @@ describe('저장소 선택', () => {
       fireEvent.click(await link('저장소 가져오기'));
       await pick('my-app');
       expect(((await nameInput()) as HTMLInputElement).value).toBe('my-app');
-      expect(screen.getByText(/main 브랜치의 최신 커밋을 배포/)).toBeTruthy();
+      await waitFor(async () => expect((await branch()).textContent).toContain('main'));
       await type('앱 이름', 'my-site');
       await create();
       await firstDeployment(router);
@@ -2152,9 +2152,8 @@ describe('저장소 선택', () => {
       const describedBy = (element: HTMLElement) =>
         (element.getAttribute('aria-describedby') ?? '')
           .split(' ')
+          .filter(Boolean)
           .map((id) => document.getElementById(id)?.textContent ?? '');
-      const ADVICE =
-        '앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다. 준비 확인 경로가 정상 응답하면 주소를 새 버전으로 바꿉니다.';
 
       test('접혀 있으면 지금 값을, 펼치면 이름만 읽고, 바꾸고 접으면 바꾼 값을 보인다', async () => {
         open('/apps/new');
@@ -2181,21 +2180,27 @@ describe('저장소 선택', () => {
         await button('고급 설정 포트 없음 준비 확인 경로 없음');
       });
 
-      test('설명은 한 번만 보이고, 두 칸이 모두 그 설명으로 이어진다', async () => {
+      test.each([
+        ['포트', /이 포트에서 요청을 받아야 합니다/],
+        ['준비 확인 경로', /정상 응답하면 주소를 새 버전으로 바꿉니다/],
+      ])('%s 칸의 설명은 이름 옆의 버튼으로 열고 닫는다', async (name, text) => {
         open('/apps/new');
         await pick('my-app');
         fireEvent.click(advanced());
-        expect(screen.getAllByText(ADVICE)).toHaveLength(1);
-        for (const name of ['포트', '준비 확인 경로']) {
-          expect(describedBy(field(name))).toEqual([ADVICE]);
-        }
+        const help = await button(`${name} 정보`);
+        // 열기 전에도 스크린 리더가 읽을 수 있다.
+        expect(describedBy(help).join()).toMatch(text);
+        fireEvent.click(help);
+        await waitFor(() => expect(screen.getByRole('tooltip').textContent).toMatch(text));
+        // 여는 버튼이 폼을 보내지 않는다.
+        expect(server.posted).toEqual([]);
       });
 
       test.each([
         ['포트', 'invalid_port', '1~65535 사이의 숫자를 입력해 주세요.', '준비 확인 경로'],
         ['준비 확인 경로', 'invalid_health_path', '/로 시작하는 경로를 입력해 주세요.', '포트'],
       ])(
-        '접은 채 만들다 %s 오류가 나면 펼쳐지고, 그 칸만 설명과 오류를 함께 읽는다',
+        '접은 채 만들다 %s 오류가 나면 펼쳐지고, 그 칸만 오류를 함께 읽는다',
         async (name, code, text, other) => {
           server.fail('POST /api/apps', 400, code);
           open('/apps/new');
@@ -2204,8 +2209,8 @@ describe('저장소 선택', () => {
           await create();
           await screen.findByText(text);
           expect(advanced().ariaExpanded).toBe('true');
-          expect(describedBy(field(name))).toEqual([ADVICE, expect.stringContaining(text)]);
-          expect(describedBy(field(other))).toEqual([ADVICE]);
+          expect(describedBy(field(name))).toEqual([expect.stringContaining(text)]);
+          expect(describedBy(field(other))).toEqual([]);
         },
       );
 
@@ -2250,6 +2255,51 @@ describe('저장소 선택', () => {
       expect(screen.queryByText('앱을 만들지 못했습니다')).toBeNull();
       await type(field, 'x');
       expect(input.ariaInvalid).not.toBe('true');
+    });
+
+    describe('칸이 틀렸으면 그 칸으로 초점을 옮긴다', () => {
+      const isFocused = (name: string) =>
+        waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name })));
+
+      test.each([
+        [400, 'invalid_name', '앱 이름'],
+        [409, 'name_taken', '앱 이름'],
+        [400, 'invalid_port', '포트'],
+        [400, 'invalid_health_path', '준비 확인 경로'],
+      ])('%i %s: 고급 설정이 접혀 있어도 %s 칸으로 간다', async (status, code, field) => {
+        server.fail('POST /api/apps', status, code);
+        open('/apps/new');
+        await pick('my-app');
+        await create();
+        await isFocused(field);
+      });
+
+      test('보내기 전에 막은 포트도, 다시 누를 때마다 포트 칸으로 간다', async () => {
+        open('/apps/new');
+        await pick('my-app');
+        await click(/^고급 설정/);
+        await type('포트', '80a');
+        await click(/^고급 설정/);
+        for (let i = 0; i < 2; i++) {
+          (await button('배포하기')).focus();
+          await create();
+          await isFocused('포트');
+        }
+        expect(server.posted).toEqual([]);
+      });
+
+      test('"확인하기" 뒤에 이름이 다른 앱의 것이면 앱 이름 칸으로 간다', async () => {
+        server.apps.push(app('my-app', 'haneul-dev/blog'));
+        server.override.set('POST /api/apps', () => {
+          throw new TypeError('Failed to fetch');
+        });
+        open('/apps/new');
+        await pick('my-app');
+        await create();
+        await click('확인하기');
+        await screen.findByText('이미 사용 중인 이름입니다.');
+        await isFocused('앱 이름');
+      });
     });
 
     test.each(['80a', '0', '65536', '99999999999999999999', ''])(
@@ -2338,7 +2388,6 @@ describe('저장소 선택', () => {
       comeBack();
       await screen.findByText('선택한 브랜치를 찾을 수 없습니다. 다른 브랜치를 선택해 주세요.');
       expect((await branch()).textContent).not.toMatch(/develop|main/);
-      expect(screen.queryByText(/브랜치의 최신 커밋을 배포/)).toBeNull();
       await create();
       expect(server.posted).toEqual([]);
 
@@ -3767,7 +3816,7 @@ describe('앱 화면', () => {
     open('/app/new');
     await heading('new');
     await recentSection();
-    expect(screen.queryByText('배포할 GitHub 저장소와 브랜치를 선택해 주세요.')).toBeNull();
+    expect(screen.queryByText('저장소 가져오기')).toBeNull();
   });
 
   test('없는 앱이나 남의 앱은 없는 앱이라고 알리고, 목록으로 갈 수 있다', async () => {

@@ -29,6 +29,40 @@ h1 {
   line-height: 28px;
 }
 
+/* 도움말은 글을 감싼 안쪽 상자가 줄바꿈을 따로 정해 한국어가 낱말 중간에서 끊긴다. */
+.astryx-tooltip > * {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+/* ⓘ 도움말은 방향을 고를 수 없어 여기서 정한다. 제목과 입력칸의 이름을 가리지 않게 아이콘 옆에 첫 줄을 맞추고, 자리가 없으면 아래로 간다. */
+.astryx-field > .astryx-tooltip,
+button[aria-expanded][aria-label] ~ .astryx-tooltip {
+  /* 화면 가장자리와 카드 사이. */
+  --tip-edge: var(--spacing-6);
+  --tip-fallbacks: flip-block, --tip-below, --tip-below flip-block;
+
+  inset: calc(anchor(center) - 15px) var(--tip-edge) auto anchor(right);
+  /* biome-ignore lint/complexity/noImportantStyles: 라이브러리가 요소에 직접 적은 위치를 바꾼다. */
+  place-self: start !important;
+  min-width: 180px;
+  margin: 0 0 0 var(--spacing-1);
+  /* biome-ignore lint/complexity/noImportantStyles: 위와 같다. */
+  position-try-fallbacks: var(--tip-fallbacks) !important;
+}
+
+@position-try --tip-below {
+  inset: anchor(bottom) anchor(right) auto auto;
+  margin: var(--spacing-1) 0 var(--spacing-1) var(--tip-edge);
+}
+
+@media (max-width: 767px) {
+  .astryx-field > .astryx-tooltip,
+  button[aria-expanded][aria-label] ~ .astryx-tooltip {
+    --tip-edge: var(--spacing-4);
+  }
+}
+
 h1:focus {
   outline: none;
 }

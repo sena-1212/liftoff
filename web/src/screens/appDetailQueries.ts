@@ -1,6 +1,6 @@
 import { useToast } from '@astryxdesign/core/Toast';
 import { type QueryClient, queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ApiError, type AppDetail, deployLatest, getApp, redeploy } from '../api';
+import { ApiError, type AppDetail, deployEnv, deployLatest, getApp, redeploy } from '../api';
 import { formatResetTime } from '../deploymentText';
 import { appsQuery, isNotWaiting, pollInterval, untilRead } from '../queries';
 
@@ -34,6 +34,8 @@ function seenApp(client: QueryClient, name: string): AppDetail | undefined {
 export type DeployRequest = { app: { name: string; id: number } } & (
   | { type: 'latest' }
   | { type: 'redeploy'; deploymentId: number }
+  /** `after`는 요청할 때의 마지막 배포다. */
+  | { type: 'env'; after?: number }
 );
 
 const REFUSED: Record<string, string> = {
@@ -46,7 +48,7 @@ const REFUSED: Record<string, string> = {
   deploy_latest_disabled: '지금은 최신 커밋 배포를 쓸 수 없습니다.',
 };
 
-function explain(error: Error): string {
+export function explainRefusal(error: Error): string {
   if (error instanceof ApiError && error.code === 'build_minutes_exhausted') {
     const until = error.retryAt
       ? ` ${formatResetTime(error.retryAt.toISOString())}에 초기화됩니다.`
@@ -66,9 +68,14 @@ export function useDeploy() {
     mutationFn: (request: DeployRequest): Promise<number | undefined> =>
       request.type === 'latest'
         ? deployLatest(request.app).then(() => undefined)
-        : redeploy(request.app, request.deploymentId),
+        : request.type === 'env'
+          ? deployEnv(request.app)
+          : redeploy(request.app, request.deploymentId),
     onSuccess: () => toast({ body: '배포를 요청했습니다.' }),
-    onError: (error) => toast({ type: 'error', isAutoHide: true, body: explain(error) }),
+    // 환경 변수를 배포하지 못한 까닭은 고칠 때까지 화면에 남긴다.
+    onError: (error, request) =>
+      request.type !== 'env' &&
+      toast({ type: 'error', isAutoHide: true, body: explainRefusal(error) }),
     // 읽을 때까지 버튼을 진행 중으로 둔다. 배포 이력과 상세도 키가 이어져 함께 다시 읽는다.
     onSettled: () => client.invalidateQueries({ queryKey: appsQuery.queryKey }),
   });

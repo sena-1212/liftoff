@@ -1,12 +1,6 @@
-.about {
-  margin-top: var(--spacing-1);
-  color: var(--color-text-secondary);
-}
-
 .panel {
   display: grid;
   gap: var(--spacing-4);
-  max-width: 720px;
   margin-top: var(--spacing-6);
 }
 
@@ -191,38 +185,44 @@
   min-width: 0;
 }
 
-.formHead {
+.basics {
   display: grid;
-  gap: var(--spacing-1);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--spacing-5) var(--spacing-4);
 }
 
-.formHead h2 {
+.basics > :only-child {
+  grid-column: 1 / -1;
+}
+
+.formTitle {
   outline: none;
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
 }
 
-.formHead p {
-  color: var(--color-text-secondary);
-}
-
-/* 배포 상세의 "진행 단계"와 같은 줄. 카드의 폭을 채운다. */
-.advanced {
+/* Secrets, Variables, 고급 설정은 같은 높이의 줄로 카드의 폭을 채운다. */
+.sections {
   --inset: var(--spacing-5);
 
   margin-inline: calc(-1 * var(--inset));
   border-block: 1px solid var(--lift-edge);
 }
 
-.advanced button[aria-expanded] {
-  padding: var(--spacing-3) var(--inset);
+.sections > * + * {
+  border-top: 1px solid var(--lift-edge);
+}
+
+.advanced button[aria-expanded]:not([role], [aria-label]) {
+  padding: 14px var(--inset);
   font-size: var(--font-size-base);
   line-height: 20px;
 }
 
 /* 긴 값이 줄어들 수 있게 한다. */
-.advanced button[aria-expanded] > :last-child {
+.advanced button[aria-expanded]:not([role], [aria-label]) > :last-child {
   min-width: 0;
 }
 
@@ -242,6 +242,7 @@
   display: flex;
   gap: var(--spacing-4);
   min-width: 0;
+  margin-inline-end: var(--spacing-2);
   color: var(--color-text-secondary);
   font-size: 13px;
   font-weight: 400;
@@ -267,7 +268,7 @@
   text-overflow: ellipsis;
 }
 
-.values > :first-child {
+.values > :first-child:not(:only-child) {
   flex: none;
   max-width: 50%;
 }
@@ -280,23 +281,44 @@
   padding: var(--spacing-1) var(--inset) var(--spacing-5);
 }
 
-.advancedFields p {
-  grid-column: 1 / -1;
-  color: var(--color-text-secondary);
-  font-size: 13px;
+/* 틀린 칸으로 초점을 옮기면 위의 이름과 아래의 이유가 배포 버튼에 가리지 않고 함께 보이게 한다. */
+.basics input,
+.advancedFields input {
+  scroll-margin-block: 100px 120px;
 }
 
 .submit {
+  --inset: var(--spacing-5);
+
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-2) var(--spacing-4);
 }
 
-.submit p {
-  flex: 1 1 240px;
-  color: var(--color-text-secondary);
-  font-size: 13px;
+/* 환경 변수가 많으면 배포 버튼을 화면 아래에 붙여 둔다. 격자 안에서는 붙지 않아 세로로 쌓는다. */
+.form[data-long]:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+
+.form[data-long] .submit {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  margin: 0 calc(-1 * var(--inset)) calc(-1 * var(--inset));
+  padding: var(--spacing-3) var(--inset);
+  border-top: 1px solid var(--lift-edge);
+  border-radius: 0 0 var(--radius-container) var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.form[data-long] .sections + .submit {
+  margin-top: calc(-1 * var(--spacing-5) - 1px);
+}
+
+/* 나란히 두면 "포트"의 도움말이 옆 칸의 이름을 가리는 너비. */
+@media (max-width: 820px) {
+  .advancedFields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 767px) {
@@ -312,7 +334,12 @@
     padding: var(--spacing-4);
   }
 
-  .advanced {
+  .basics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sections,
+  .submit {
     --inset: var(--spacing-4);
   }
 }

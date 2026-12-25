@@ -14,7 +14,6 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -24,8 +23,10 @@ import {
   ApiError,
   type Installation,
   type InstallationPage,
+  isOutcomeUnknown,
   type Me,
   NEW_APP_LOGIN_URL,
+  type NewApp as NewAppRequest,
   PAGE_SIZE,
   type Repository,
 } from '../api';
@@ -37,6 +38,11 @@ import { Select } from '../components/Select';
 import { SignedIn } from '../components/SignedIn';
 import { Pager } from '../components/usePager';
 import { formatResetTime, isExhausted, relativeTime } from '../deploymentText';
+import { explainSave } from '../env/envQueries';
+import { ENV_ERRORS } from '../env/envText';
+import { focusField } from '../env/focusField';
+import { useLeaveGuard, useUnsaved } from '../env/leaveGuard';
+import { addAll, hasInput, NewAppEnv, NO_ENV, takeBack } from '../env/NewAppEnv';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import type { Listing, ListPage } from '../listing';
 import { appsQuery, installationsQuery, repositoriesQuery } from '../queries';
@@ -44,8 +50,8 @@ import css from './NewApp.module.css';
 import {
   branchesQuery,
   CREATE_APP_KEY,
+  contentOf,
   firstDeployment,
-  isOutcomeUnknown,
   useCheckCreate,
   useCreateApp,
 } from './newAppQueries';
@@ -114,7 +120,6 @@ function Source({ me }: { me: Me }) {
   return (
     <AppFrame me={me} title="저장소 가져오기">
       <title>저장소 가져오기 | Liftoff</title>
-      {!cannotBuild && <p className={css.about}>배포할 GitHub 저장소와 브랜치를 선택해 주세요.</p>}
       <div className={css.panel} ref={panel} tabIndex={-1}>
         {loginError && (
           <div role="alert">
@@ -388,7 +393,7 @@ function Connect({ url, isAwaiting }: { url: string; isAwaiting: boolean }) {
 function Help({ url }: { url: string }) {
   return (
     <div className={css.help}>
-      <p>찾는 저장소가 없나요? {ORGANIZATION_HELP}</p>
+      <p>{ORGANIZATION_HELP}</p>
       <Button label="GitHub에서 권한 설정" size="sm" href={url} />
     </div>
   );
@@ -509,7 +514,6 @@ function RepositoryPicker({
         <TextInput
           type="search"
           label="저장소 검색"
-          placeholder="저장소 이름"
           width="100%"
           startIcon={
             <span className={css.icon}>
@@ -678,6 +682,8 @@ function explainCreate(
     }
     case 'repository_not_found':
       return { title: '저장소에 접근할 수 없습니다', description: '다른 저장소를 선택해 주세요.' };
+    case 'env_too_large':
+      return { title: '환경 변수가 너무 큽니다', description: ENV_ERRORS.env_too_large };
     case 'branch_not_found':
       return { title: '브랜치를 찾을 수 없습니다', description: '다른 브랜치를 선택해 주세요.' };
     case 'github_reconnect_required':
@@ -710,11 +716,31 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const [path, setPath] = useState('/');
   const [isAdvancedOpen, setAdvancedOpen] = useState(false);
   const [isPortValid, setPortValid] = useState(true);
-  /** 만들기 응답을 받지 못한 앱 이름. */
-  const missed = useRef<string>(undefined);
+  const [env, setEnv] = useState(NO_ENV);
+  /** 응답을 받지 못한 요청을 앱 이름마다 둔다. 만들어진 앱이 그 요청의 것인지 알 수 없으면 `content`를 비운다. */
+  const missed = useRef(new Map<string, { content: string; hasEnv: boolean }>()).current;
+  const miss = (sent: NewAppRequest) => {
+    const content = contentOf(sent);
+    const before = missed.get(sent.name);
+    missed.set(sent.name, {
+      content: before && before.content !== content ? '' : content,
+      hasEnv: before?.hasEnv || sent.env !== undefined,
+    });
+  };
+  /** 이름이 이미 쓰인다. 비교하려고 들고 있던 비밀값도 지운다. */
+  const giveUp = ({ name }: NewAppRequest) => {
+    const before = missed.get(name);
+    if (before) missed.set(name, { ...before, content: '' });
+  };
+  // 서버가 앱의 환경 변수는 알려 주지 않는다. 변수를 보낸 적이 있으면 놓친 요청과 내용이 같을 때만 그 앱으로 본다.
+  const isOther = (sent: NewAppRequest) => {
+    const before = missed.get(sent.name);
+    return (
+      (sent.env !== undefined || before?.hasEnv === true) && before?.content !== contentOf(sent)
+    );
+  };
   const form = useRef<HTMLFormElement>(null);
   const animatedLayout = useAnimatedLayout({ containerRef: form });
-  const adviceId = useId();
 
   // 누른 줄이 사라지므로 새로 나온 설정으로 초점을 옮긴다.
   const heading = useRef<HTMLHeadingElement>(null);
@@ -722,8 +748,15 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
     if (!isHidden) heading.current?.focus();
   }, [isHidden]);
   // 뒤로 가면 만들기 화면이 아니라 그 앞 화면이 나오게 한다.
-  const leave = (deploymentId: number | undefined) =>
+  const { mark, dialog } = useLeaveGuard({
+    title: '앱을 만들지 않고 나갈까요?',
+    description: '입력한 내용이 사라집니다.',
+  });
+  useUnsaved(mark, 'env', hasInput(env));
+  const leave = (deploymentId: number | undefined) => {
+    mark('env', false);
     navigate(deploymentId === undefined ? '/' : `/deployments/${deploymentId}`, { replace: true });
+  };
 
   const options = branchOptions(repository, query.data);
   // 고른 브랜치가 없어졌으면 기본 브랜치로 바꾸지 않고 다시 고르게 한다.
@@ -739,6 +772,19 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const isUnsure = create.isError && isOutcomeUnknown(create.error);
   const isLocked = isSending || isUnsure;
 
+  // 틀린 칸이 화면 밖에 있거나 접혀 있어도 이유가 보이게 초점을 옮긴다. 칸이 막혀 있으면 풀린 뒤에 옮긴다.
+  const inputs = useRef<Partial<Record<Field, HTMLInputElement | null>>>({});
+  const [wrongField, setWrongField] = useState<Field>();
+  useEffect(() => {
+    if (!wrongField || isLocked) return;
+    focusField(inputs.current[wrongField]);
+    setWrongField(undefined);
+  }, [wrongField, isLocked]);
+  const showWrong = (which: Field) => {
+    if (which !== 'name') setAdvancedOpen(true);
+    setWrongField(which);
+  };
+
   const error = create.error;
   const code = error instanceof ApiError ? error.code : undefined;
   const [field, message] =
@@ -751,6 +797,13 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
       : field === which
         ? { type: 'error' as const, message }
         : undefined;
+
+  // "저장"을 누르지 않고 적어 둔 것도 함께 보낸다.
+  const envToSend = addAll(env).added;
+  // `PORT`를 넣으면 고급 설정의 포트 대신 쓴다.
+  const envPort = envToSend.find((each) => each.name === 'PORT')?.value;
+  const isEnvRefused =
+    error instanceof ApiError && env.refused !== undefined && error.envName !== undefined;
 
   const edit = (set: (value: string) => void) => (value: string) => {
     if (isLocked) return;
@@ -767,9 +820,12 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
     const portNumber = /^\d{1,5}$/.test(port.trim()) ? Number(port) : 0;
     if (portNumber < 1 || portNumber > 65_535) {
       setPortValid(false);
-      setAdvancedOpen(true);
+      showWrong('port');
       return;
     }
+    const nextEnv = addAll(env);
+    setEnv(nextEnv);
+    if (nextEnv.refused) return;
     const slash = repository.full_name.indexOf('/');
     check.reset();
     create.mutate(
@@ -780,22 +836,32 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         branch,
         port: portNumber,
         health_path: path.trim(),
+        ...(nextEnv.added.length > 0 && { env: nextEnv.added }),
       },
       {
         onSuccess: (app) => leave(firstDeployment(app)),
         onError: (failed, sent) => {
           const failedCode = failed instanceof ApiError ? failed.code : undefined;
-          if (isOutcomeUnknown(failed)) missed.current = sent.name;
-          if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
-            setAdvancedOpen(true);
+          if (isOutcomeUnknown(failed)) miss(sent);
+          if (failed instanceof ApiError && failed.envName) {
+            setEnv(takeBack(nextEnv, explainSave(failed)));
+          }
+          if (failedCode && Object.hasOwn(FIELD_ERRORS, failedCode)) {
+            const [which] = FIELD_ERRORS[failedCode] ?? [];
+            if (which) showWrong(which);
           }
           // 응답을 놓친 요청이 뒤늦게 저장됐으면 이름이 이미 쓰이는 것으로 온다. 놓친 적이 없으면 예전에 만든 앱이다.
           if (failedCode === 'name_taken') {
-            check.mutate(sent, {
-              onSuccess: ({ result, deploymentId }) =>
-                result === 'created' &&
-                leave(missed.current === sent.name ? deploymentId : undefined),
-            });
+            if (isOther(sent)) return giveUp(sent);
+            check.mutate(
+              { sent, isOther: false },
+              {
+                onSuccess: ({ result, deploymentId }) => {
+                  if (result !== 'created') return giveUp(sent);
+                  leave(missed.has(sent.name) ? deploymentId : undefined);
+                },
+              },
+            );
           }
         },
       },
@@ -804,13 +870,21 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
 
   // 아직 없으면 서버가 처리 중일 수 있어 모르는 채로 둔다.
   const verify = () => {
-    if (!create.variables) return;
-    check.mutate(create.variables, {
-      onSuccess: ({ result, deploymentId }) => {
-        if (result === 'created') leave(deploymentId);
-        else if (result === 'other') create.reset();
+    const sent = create.variables;
+    if (!sent) return;
+    check.mutate(
+      { sent, isOther: isOther(sent) },
+      {
+        onSuccess: ({ result, deploymentId }) => {
+          if (result === 'created') leave(deploymentId);
+          else if (result === 'other') {
+            giveUp(sent);
+            create.reset();
+            showWrong('name');
+          }
+        },
       },
-    });
+    );
   };
   const retry = () => {
     create.reset();
@@ -818,158 +892,177 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   };
 
   return (
-    <form
-      ref={form}
-      className={css.form}
-      hidden={isHidden}
-      onSubmit={submit}
-      noValidate
-      aria-labelledby="app-settings"
-    >
-      <div className={css.formHead}>
-        <h2 id="app-settings" ref={heading} tabIndex={-1}>
+    <>
+      <form
+        ref={form}
+        className={css.form}
+        hidden={isHidden}
+        data-long={env.added.length > 6 || undefined}
+        onSubmit={submit}
+        noValidate
+        aria-labelledby="app-settings"
+      >
+        <h2 id="app-settings" ref={heading} tabIndex={-1} className={css.formTitle}>
           앱 설정
         </h2>
-        <p>저장소 루트의 Dockerfile로 빌드합니다.</p>
-      </div>
-      <BranchPicker
-        repository={repository}
-        query={query}
-        value={branch}
-        onChange={(each) => {
-          setChosen(each);
-          create.reset();
-          check.reset();
-        }}
-        isGone={isBranchGone}
-        isDisabled={isLocked}
-      />
-      {canCreate && (
-        <>
-          <TextInput
-            label="앱 이름"
+        <div className={css.basics}>
+          <BranchPicker
+            repository={repository}
+            query={query}
+            value={branch}
+            onChange={(each) => {
+              setChosen(each);
+              create.reset();
+              check.reset();
+            }}
+            isGone={isBranchGone}
             isDisabled={isLocked}
-            description="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 입력해 주세요."
-            width="100%"
-            autoComplete="off"
-            hasSpellCheck={false}
-            autoCapitalize="none"
-            value={name}
-            onChange={edit(setName)}
-            status={fieldError('name')}
-            statusVariant="detached"
           />
-          <div className={css.advanced}>
-            <Collapsible
-              trigger={
-                <span className={css.summary}>
-                  <span className={css.summaryName}>고급 설정</span>{' '}
-                  <span className={css.values} aria-hidden={isAdvancedOpen || undefined}>
-                    <span>
-                      포트 <strong>{port.trim() || '없음'}</strong>
-                    </span>{' '}
-                    <span>
-                      준비 확인 경로 <strong title={path.trim()}>{path.trim() || '없음'}</strong>
-                    </span>
-                  </span>
-                </span>
-              }
-              chevronPosition="start"
-              isOpen={isAdvancedOpen}
-              onOpenChange={setAdvancedOpen}
-              animatedLayout={animatedLayout}
-            >
-              <div className={css.advancedFields}>
-                <TextInput
-                  label="포트"
-                  isDisabled={isLocked}
-                  aria-describedby={adviceId}
-                  width="100%"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={port}
-                  onChange={edit(setPort)}
-                  status={fieldError('port')}
-                  statusVariant="detached"
-                />
-                <TextInput
-                  label="준비 확인 경로"
-                  isDisabled={isLocked}
-                  aria-describedby={adviceId}
-                  width="100%"
-                  autoComplete="off"
-                  hasSpellCheck={false}
-                  autoCapitalize="none"
-                  value={path}
-                  onChange={edit(setPath)}
-                  status={fieldError('path')}
-                  statusVariant="detached"
-                />
-                <p id={adviceId}>
-                  앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다. 준비 확인 경로가 정상
-                  응답하면 주소를 새 버전으로 바꿉니다.
-                </p>
-              </div>
-            </Collapsible>
-          </div>
-          {isUnsure && (
-            <div role="alert">
-              <Banner
-                status="warning"
-                title="앱이 만들어졌는지 알 수 없습니다"
-                description={
-                  check.isError
-                    ? '확인하지 못했습니다. 잠시 후 다시 확인해 주세요.'
-                    : check.data?.result === 'absent'
-                      ? '아직 찾지 못했습니다. 서버가 처리 중일 수 있으니 잠시 후 다시 확인해 주세요.'
-                      : '응답을 받지 못했습니다. 확인한 뒤 다시 시도해 주세요.'
-                }
-                endContent={
-                  <>
-                    <Button
-                      label="확인하기"
-                      size="sm"
-                      isLoading={check.isPending}
-                      onClick={verify}
-                    />
-                    {check.data?.result === 'absent' && (
-                      <Button label="다시 만들기" size="sm" onClick={retry} />
-                    )}
-                  </>
-                }
-              />
-            </div>
-          )}
-          {error && !field && !isUnsure && (
-            <div role="alert">
-              <Banner
-                status="error"
-                {...explainCreate(error, create.variables?.branch ?? '', apps.data?.limit)}
-                endContent={
-                  code === 'github_reconnect_required' && (
-                    <Button label="GitHub에 다시 연결" size="sm" href={NEW_APP_LOGIN_URL} />
-                  )
-                }
-              />
-            </div>
-          )}
-          <div className={css.submit}>
-            <Button
-              type="submit"
-              label="배포하기"
-              variant="primary"
-              isLoading={isSending}
-              isDisabled={!branch || isUnsure}
+          {canCreate && (
+            <TextInput
+              label="앱 이름"
+              ref={(input) => {
+                inputs.current.name = input;
+              }}
+              isDisabled={isLocked}
+              labelTooltip="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 쓸 수 있습니다."
+              width="100%"
+              autoComplete="off"
+              hasSpellCheck={false}
+              autoCapitalize="none"
+              value={name}
+              onChange={edit(setName)}
+              status={fieldError('name')}
+              statusVariant="detached"
             />
-            {branch && (
-              <p>
-                {`${branch} 브랜치의 최신 커밋을 배포하고, 이후 push할 때마다 다시 배포합니다.`}
-              </p>
+          )}
+        </div>
+        {canCreate && (
+          <>
+            <div className={css.sections}>
+              <NewAppEnv
+                env={env}
+                onChange={(next) => {
+                  if (isLocked) return;
+                  setEnv(next);
+                  create.reset();
+                  check.reset();
+                }}
+                isDisabled={isLocked}
+              />
+              <div className={css.advanced}>
+                <Collapsible
+                  trigger={
+                    <span className={css.summary}>
+                      <span className={css.summaryName}>고급 설정</span>{' '}
+                      <span className={css.values} aria-hidden={isAdvancedOpen || undefined}>
+                        <span>
+                          포트 <strong>{envPort || port.trim() || '없음'}</strong>
+                        </span>{' '}
+                        <span>
+                          준비 확인 경로{' '}
+                          <strong title={path.trim()}>{path.trim() || '없음'}</strong>
+                        </span>
+                      </span>
+                    </span>
+                  }
+                  chevronPosition="end"
+                  isOpen={isAdvancedOpen}
+                  onOpenChange={setAdvancedOpen}
+                  // 틀린 칸을 보이려고 펼칠 때는 바로 펼친다. 움직이는 동안에는 칸의 자리를 잘못 잰다.
+                  animatedLayout={wrongField ? undefined : animatedLayout}
+                >
+                  <div className={css.advancedFields}>
+                    <TextInput
+                      label="포트"
+                      ref={(input) => {
+                        inputs.current.port = input;
+                      }}
+                      labelTooltip="앱은 이 포트에서 요청을 받아야 합니다. PORT 환경 변수로도 전달됩니다."
+                      isDisabled={isLocked}
+                      width="100%"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={port}
+                      onChange={edit(setPort)}
+                      status={fieldError('port')}
+                      statusVariant="detached"
+                    />
+                    <TextInput
+                      label="준비 확인 경로"
+                      ref={(input) => {
+                        inputs.current.path = input;
+                      }}
+                      labelTooltip="이 경로가 정상 응답하면 주소를 새 버전으로 바꿉니다."
+                      isDisabled={isLocked}
+                      width="100%"
+                      autoComplete="off"
+                      hasSpellCheck={false}
+                      autoCapitalize="none"
+                      value={path}
+                      onChange={edit(setPath)}
+                      status={fieldError('path')}
+                      statusVariant="detached"
+                    />
+                  </div>
+                </Collapsible>
+              </div>
+            </div>
+            {isUnsure && (
+              <div role="alert">
+                <Banner
+                  status="warning"
+                  title="앱이 만들어졌는지 알 수 없습니다"
+                  description={
+                    check.isError
+                      ? '확인하지 못했습니다. 잠시 후 다시 확인해 주세요.'
+                      : check.data?.result === 'absent'
+                        ? '아직 찾지 못했습니다. 서버가 처리 중일 수 있으니 잠시 후 다시 확인해 주세요.'
+                        : '응답을 받지 못했습니다. 확인한 뒤 다시 시도해 주세요.'
+                  }
+                  endContent={
+                    <>
+                      <Button
+                        label="확인하기"
+                        size="sm"
+                        isLoading={check.isPending}
+                        onClick={verify}
+                      />
+                      {check.data?.result === 'absent' && (
+                        <Button label="다시 만들기" size="sm" onClick={retry} />
+                      )}
+                    </>
+                  }
+                />
+              </div>
             )}
-          </div>
-        </>
-      )}
-    </form>
+            {error && !field && !isUnsure && !isEnvRefused && (
+              <div role="alert">
+                <Banner
+                  status="error"
+                  {...explainCreate(error, create.variables?.branch ?? '', apps.data?.limit)}
+                  endContent={
+                    code === 'github_reconnect_required' && (
+                      <Button label="GitHub에 다시 연결" size="sm" href={NEW_APP_LOGIN_URL} />
+                    )
+                  }
+                />
+              </div>
+            )}
+            <div className={css.submit}>
+              <Button
+                type="submit"
+                label="배포하기"
+                variant="primary"
+                isLoading={isSending}
+                isDisabled={!branch || isUnsure}
+              />
+            </div>
+          </>
+        )}
+      </form>
+      {dialog}
+    </>
   );
 }
 
@@ -1012,7 +1105,7 @@ function BranchPicker({
           <Banner
             status="info"
             title="브랜치가 없습니다"
-            description={`${fullName} 저장소에 코드를 푸시한 뒤 다시 선택해 주세요.`}
+            description={`${fullName} 저장소에 코드를 push한 뒤 다시 선택해 주세요.`}
           />
         </div>
       ) : (

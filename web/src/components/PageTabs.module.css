@@ -9,6 +9,11 @@
   margin: var(--spacing-3) calc(-1 * var(--spacing-3)) var(--spacing-4);
 }
 
+/* 고른 탭도 굵기를 바꾸지 않는다. */
+.tabs [role="tab"] {
+  font-weight: 500;
+}
+
 /* 라이브러리가 띄우는 "← → 탐색" 말풍선을 숨긴다. 끄는 속성이 없다. */
 .tabs > [popover] {
   display: none;

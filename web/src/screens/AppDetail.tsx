@@ -4,10 +4,11 @@ import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { Tab } from '@astryxdesign/core/TabList';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
-import { Link, useParams } from 'react-router';
+import { useState } from 'react';
+import { Link, useMatch, useNavigate, useParams } from 'react-router';
 import type { Deployment, AppDetail as Detail, Me } from '../api';
 import { Ago } from '../components/Ago';
 import { AppFrame } from '../components/AppFrame';
@@ -17,6 +18,7 @@ import { Elapsed } from '../components/Elapsed';
 import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
+import { PageTabs } from '../components/PageTabs';
 import { SignedIn } from '../components/SignedIn';
 import { DeploymentStatus, StatusText } from '../components/StatusText';
 import {
@@ -29,11 +31,20 @@ import {
   runningSince,
   TRIGGER,
 } from '../deploymentText';
+import { EnvPanel } from '../env/EnvPanel';
+import { EnvUnapplied } from '../env/EnvUnapplied';
+import { KINDS } from '../env/envText';
 import css from './AppDetail.module.css';
-import { appDetailQuery, useDeploy } from './appDetailQueries';
+import { appDetailQuery, explainRefusal, useDeploy } from './appDetailQueries';
 import { RECENT, recentQuery } from './deploymentsQueries';
 
-/** `/app/:name`. 승인된 사용자와 승인이 취소된 주인이 본다. */
+const TABS = {
+  overview: { label: 'Overview', path: '' },
+  secrets: { label: KINDS.secret.tab, path: '/secrets' },
+  variables: { label: KINDS.plain.tab, path: '/variables' },
+};
+
+/** `/app/:name`과 그 아래의 탭. 승인된 사용자와 승인이 취소된 주인이 본다. */
 export function AppDetail() {
   const { name = '' } = useParams();
   return (
@@ -47,6 +58,12 @@ function Screen({ me, name }: { me: Me; name: string }) {
   const client = useQueryClient();
   const app = useQuery(appDetailQuery(client, name));
   const deploy = useDeploy();
+  const navigate = useNavigate();
+  // 주소는 대소문자를 가리지 않는다.
+  const path = useMatch('/app/:name/:tab')?.params.tab?.toLowerCase();
+  const tab = (path ?? 'overview') as keyof typeof TABS;
+  const [envChangedAt, setEnvChangedAt] = useState(0);
+  const isEnv = tab !== 'overview';
   const detail = app.data;
   // 같은 이름으로 다시 만든 앱에 앞 앱의 요청 상태를 남기지 않는다.
   const sending =
@@ -55,6 +72,17 @@ function Screen({ me, name }: { me: Me; name: string }) {
       : null;
   const block = detail ? deployBlock(detail, me, detail.usage) : null;
   const canDeployLatest = detail && block === null && detail.deploy_latest_enabled;
+  // 빌드 시간을 다 써도 Secret만 바꿨으면 배포할 수 있어, 그때는 서버가 정한다.
+  const canDeployEnv = block === null || block === 'exhausted';
+  // 거절된 뒤에 다른 배포가 생겼거나 환경 변수를 또 바꿨으면 그 이유는 지난 것이다.
+  const refused =
+    deploy.isError &&
+    deploy.variables.type === 'env' &&
+    deploy.variables.app.id === detail?.id &&
+    deploy.variables.after === detail.last_deployment?.id &&
+    deploy.submittedAt >= envChangedAt
+      ? explainRefusal(deploy.error)
+      : undefined;
   const retry = (
     <Button label="다시 시도" size="sm" isLoading={app.isFetching} onClick={() => app.refetch()} />
   );
@@ -81,7 +109,13 @@ function Screen({ me, name }: { me: Me; name: string }) {
         (detail.usage || canDeployLatest) && (
           <div className={css.actions}>
             {detail.usage && <BuildUsage usage={detail.usage} />}
-            {canDeployLatest && (
+            {/* Secrets와 Variables 탭의 배포는 서비스 중인 커밋을 쓴다. 최신 커밋 배포와 헷갈리지 않게 여기서는 자리만 두어, 탭을 옮겨도 탭 줄이 움직이지 않는다. */}
+            {canDeployLatest && isEnv && (
+              <div className={css.room} aria-hidden="true">
+                <Button label="최신 커밋 배포" isDisabled />
+              </div>
+            )}
+            {canDeployLatest && !isEnv && (
               <Button
                 label="최신 커밋 배포"
                 variant="primary"
@@ -94,20 +128,58 @@ function Screen({ me, name }: { me: Me; name: string }) {
         )
       }
     >
-      <title>{`${name} | Liftoff`}</title>
+      <title>{`${isEnv ? `${TABS[tab].label} | ` : ''}${name} | Liftoff`}</title>
       {detail ? (
-        <Overview
-          key={detail.id}
-          app={detail}
-          updatedAt={app.dataUpdatedAt}
-          block={block}
-          stale={stale}
-          isPlaceholder={app.isPlaceholderData}
-          isSending={sending !== null}
-          onRedeploy={(deploymentId) =>
-            deploy.mutate({ type: 'redeploy', app: detail, deploymentId })
-          }
-        />
+        <div key={detail.id} className={css.tabbed}>
+          <div className={css.bar} data-sticky={detail.env_unapplied || undefined}>
+            <PageTabs
+              aria-label="앱 메뉴"
+              value={tab}
+              onChange={(next) => navigate(`/app/${name}${TABS[next as keyof typeof TABS].path}`)}
+            >
+              {Object.entries(TABS).map(([value, { label }]) => (
+                <Tab key={value} value={value} label={label} panelId="app-panel" />
+              ))}
+            </PageTabs>
+            <EnvUnapplied
+              app={detail}
+              canDeploy={canDeployEnv}
+              isSending={sending === 'env'}
+              refused={refused}
+              isEnv={isEnv}
+              onDeploy={() =>
+                deploy.mutate({ type: 'env', app: detail, after: detail.last_deployment?.id })
+              }
+            />
+          </div>
+          <div id="app-panel" role="tabpanel" aria-label={TABS[tab].label} className={css.screen}>
+            {stale}
+            {detail.takedown && <TakenDown reason={detail.takedown.reason} />}
+            {block && !(isEnv && block === 'exhausted') && (
+              <Blocked block={block} app={detail} isEnv={isEnv} />
+            )}
+            {isEnv ? (
+              <EnvPanel
+                key={tab}
+                app={detail}
+                secret={tab === 'secrets'}
+                canEdit={block !== 'revoked' && block !== 'deleting'}
+                onChanged={() => setEnvChangedAt(Date.now())}
+              />
+            ) : (
+              <Overview
+                app={detail}
+                updatedAt={app.dataUpdatedAt}
+                block={block}
+                isPlaceholder={app.isPlaceholderData}
+                isSending={sending !== null}
+                onRedeploy={(deploymentId) =>
+                  deploy.mutate({ type: 'redeploy', app: detail, deploymentId })
+                }
+              />
+            )}
+          </div>
+        </div>
       ) : (
         <>
           {stale && <div className={css.stale}>{stale}</div>}
@@ -160,7 +232,6 @@ interface OverviewProps {
   /** 앱을 읽은 때. 앱 목록에서 온 값이면 0이다. */
   updatedAt: number;
   block: DeployBlock | null;
-  stale: ReactNode;
   /** 앱 목록에서 읽은 값을 먼저 보이고 있다. */
   isPlaceholder: boolean;
   isSending: boolean;
@@ -168,16 +239,13 @@ interface OverviewProps {
 }
 
 function Overview(props: OverviewProps) {
-  const { app, updatedAt, block, stale, isPlaceholder, isSending, onRedeploy } = props;
+  const { app, updatedAt, block, isPlaceholder, isSending, onRedeploy } = props;
   const last = app.last_deployment;
   // 그사이 새 배포가 생겼을 수 있어, 지금의 마지막 배포를 읽은 뒤에만 다시 배포한다.
   const canRedeploy = !isPlaceholder && block === null && last?.redeployable === true;
 
   return (
-    <div className={css.screen}>
-      {stale}
-      {app.takedown && <TakenDown reason={app.takedown.reason} />}
-      {block && <Blocked block={block} app={app} />}
+    <>
       {/* 빌드 시간 소진은 초기화되면 풀리므로 다시 연결을 그대로 권한다. */}
       {app.access.lost && (
         <AccessLost app={app} isBlocked={block !== null && block !== 'exhausted'} />
@@ -190,7 +258,7 @@ function Overview(props: OverviewProps) {
         isSending={isSending}
         onRedeploy={onRedeploy}
       />
-    </div>
+    </>
   );
 }
 
@@ -354,19 +422,24 @@ function AccessLost({ app, isBlocked }: { app: Detail; isBlocked: boolean }) {
 }
 
 /** 배포 버튼 대신 보이는 안내. */
-function Blocked({ block, app }: { block: DeployBlock; app: Detail }) {
+function Blocked({ block, app, isEnv }: { block: DeployBlock; app: Detail; isEnv: boolean }) {
   if (block === 'taken_down') return null;
   if (block === 'deleting') return <Banner status="info" title="앱을 삭제하고 있습니다" />;
+  if (block === 'revoked' && isEnv) {
+    return (
+      <Banner
+        status="warning"
+        title="승인이 취소되어 환경 변수를 바꿀 수 없습니다"
+        description="관리자에게 문의해 주세요."
+      />
+    );
+  }
   if (block === 'revoked') {
     return (
       <Banner
         status="warning"
         title="승인이 취소되어 배포할 수 없습니다"
-        description={
-          app.serving
-            ? '서비스 중인 앱은 계속 응답합니다. 관리자에게 문의해 주세요.'
-            : '관리자에게 문의해 주세요.'
-        }
+        description="관리자에게 문의해 주세요."
       />
     );
   }
@@ -374,7 +447,7 @@ function Blocked({ block, app }: { block: DeployBlock; app: Detail }) {
     <Banner
       status="warning"
       title="빌드 시간을 모두 썼습니다"
-      description={`${app.usage ? `${formatResetTime(app.usage.reset_at)}에 초기화됩니다. ` : ''}그때까지는 배포할 수 없고, 서비스 중인 앱은 계속 응답합니다.`}
+      description={`${app.usage ? `${formatResetTime(app.usage.reset_at)}에 초기화됩니다. ` : ''}그때까지 배포할 수 없습니다.`}
     />
   );
 }
