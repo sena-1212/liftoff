@@ -24,4 +24,4 @@
 - 이미 쌓인 infra 커밋 기록은 고쳐 쓰지 않고, 새 저장소는 만들지 않는다.
 
 ## 미해결 질문
-- GCP 서버 VM에 원격으로 반영하는 방법(GCP에는 SSM Run Command 같은 기능이 없다). spec에서 근거를 조사해 고른다.
+없음. GCP 서버 VM에는 IAP SSH로 반영한다(→ `spec/app-version-out-of-iac.md`).

@@ -1,5 +1,7 @@
 # cloud-deploy-5-build-service
 
+> 이후 바뀜: 빌드 ID를 DB에 저장하고 중단된 배포를 이어받는다(→ `spec/resume-deploy-1-build.md`).
+
 `spec/cloud-deploy-5-build-service.md`를 구현하며 정한 것과 실측한 것이다. 앱 VM에서 빌드하면 서비스 중인 앱과 CPU·메모리를 나눠 쓰고, VM을 교체하면 롤백할 이미지가 사라진다. 그래서 빌드를 CodeBuild로, 이미지를 ECR로 옮겼다.
 
 끝난 작업이라 결정과 실측만 남겼다. 바뀌는 파일·작업 순서·테스트는 커밋 `fb74940`의 이 파일에 있다.

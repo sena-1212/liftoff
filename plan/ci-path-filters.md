@@ -47,7 +47,7 @@ liftoff-infra(PR 2)
 - 문서 PR에도 main-ci·infra CI가 전부 돌았다(infra는 job마다 분 단위 올림, 12월 47회 328분). 묶음별 허용 목록으로 바뀐 것만 돌린다. 목록 밖 파일(`.agents/`, `.claude/`, 작업 문서 등)은 아무것도 켜지 않는다.
 - 근거 5곳 이상(미국·유럽·중국·일본): PR·main 경로별 실행(GitLab·Azure·Prow·TeamCity·Nx 등), 입력이 바뀐 것만 게시(Vercel·Render·Railway 등), 의존성·CI 설정 변경 시 전체. main 기준을 마지막 성공 실행으로 두는 것은 Nx 권고다.
 - 필수 검사는 `pr-ci-ok` 하나로 두고 워크플로 수준 `paths`는 쓰지 않는다(건너뛰면 Pending). 외부 action 없이 `git diff`로 본다.
-- 하지 않는 것: infra job 합치기·Terraform 루트별 거르기(근거 부족), 앱 버전과 IaC 분리(다음 작업).
+- 하지 않는 것: infra job 합치기·Terraform 루트별 거르기(근거 부족), 앱 버전과 IaC 분리(→ `spec/app-version-out-of-iac.md`에서 했다).
 - main 기준 조회는 성공한 실행 20개에서 `schedule`이 아닌 첫 실행을 쓴다. schedule은 게시하지 않으므로, 기준에 넣으면 게시가 실패한 변경을 다음 커밋이 건너뛸 수 있다.
 - `docker`에 `.hadolint.yaml`을 더했다(hadolint가 루트에서 읽는 설정, 지금은 없음).
 - pr-ci의 `changes`는 `HEAD^1`만 보므로 `fetch-depth: 2`, 권한은 `contents: read`만 둔다(gh 조회 없음). `fetch-depth: 0`과 `actions: read`는 main-ci에만.

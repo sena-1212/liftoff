@@ -2,6 +2,8 @@
 
 # user-onboarding-6-app-status
 
+> 이후 바뀜: 빌드 시간은 매달 1일이 아니라 매달 가입한 날에 초기화한다(→ `spec/build-minutes-signup-cycle.md`).
+
 ## 바뀌는 파일
 서버
 - `internal/store/migrations/0021_app_status.sql`(새 파일)

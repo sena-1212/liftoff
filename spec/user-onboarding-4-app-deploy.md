@@ -2,7 +2,7 @@
 
 # user-onboarding-4-app-deploy
 
-> 이후 바뀜: `make e2e`는 실행마다 전용 환경을 띄워 동시에 돌릴 수 있다(→ `AGENTS.md`).
+> 이후 바뀜: 비공개 저장소도 배포한다(→ `spec/user-onboarding-7-private-repo.md`). `make e2e`는 실행마다 전용 환경을 띄워 동시에 돌릴 수 있다(→ `AGENTS.md`).
 
 ## 요구
 1. 승인된 사용자는 저장소 고르기 화면에서 연결한 공개 저장소와 브랜치를 골라 앱을 만든다. 저장소 루트에 Dockerfile이 있어야 한다. 서버가 배치를 맡고 사용자는 클라우드나 서버를 고르지 않는다.

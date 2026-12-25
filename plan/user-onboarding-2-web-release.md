@@ -2,6 +2,8 @@
 
 # user-onboarding-2-web-release
 
+> 이후 바뀜: `/api/`는 Tunnel 대신 로드 밸런서로 받는다(→ `spec/two-servers-2-load-balancer.md`).
+
 ## 바뀌는 파일
 PR은 `liftoff-infra`와 `liftoff`에 하나씩이다. `liftoff-infra` 브랜치는 `origin/main`에서 만든다. 경로 앞에 `liftoff-infra/`가 없으면 `liftoff`의 파일이다.
 

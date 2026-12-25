@@ -1,5 +1,7 @@
 # local-deploy-rollback
 
+> 이후 바뀜: 중단된 배포는 실패로 확정하지 않고 이어서 끝낸다(→ `intent/resume-deploy.md`).
+
 ## 문제
 Liftoff에는 아직 배포 기능이 없다. 클라우드 계정이 없으므로 핵심 배포 순서를 로컬에서 먼저 만들고 확인한다.
 
