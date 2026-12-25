@@ -158,18 +158,6 @@
   min-width: 0;
 }
 
-.mark {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--lift-edge);
-  border-radius: var(--radius-inner);
-  background: var(--lift-canvas);
-  color: var(--lift-icon);
-}
-
 .head h2 {
   flex: 1;
   min-width: 0;
@@ -181,7 +169,7 @@
   white-space: nowrap;
 }
 
-.head > span:not(.mark) {
+.head > span {
   flex: none;
   font-size: 13px;
 }
@@ -258,7 +246,6 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: var(--spacing-1) var(--spacing-3);
   margin: auto calc(-1 * var(--spacing-5)) calc(-1 * var(--spacing-4));
   padding: var(--spacing-3) var(--spacing-5);
@@ -301,8 +288,17 @@ a.deploy:hover .label::after {
   transform: translateX(2px);
 }
 
+.deploy time {
+  margin-inline-start: auto;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 .why {
   flex-basis: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--color-text-secondary);
 }
 
@@ -336,12 +332,6 @@ article.card:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.result code {
-  color: var(--color-text-primary);
-  font-family: var(--lift-mono);
-  font-size: 12px;
-}
-
 .loading {
   animation: var(--lift-appear);
 }
@@ -359,6 +349,18 @@ article.card:hover {
   .deploy {
     margin-inline: calc(-1 * var(--spacing-4));
     padding-inline: var(--spacing-4);
+  }
+}
+
+/* 앱 수와 버튼을 한 줄에, 빌드 시간을 그 아래에 둔다. */
+@media (max-width: 767px) {
+  .tools {
+    display: contents;
+  }
+
+  .tools > section {
+    order: 1;
+    flex-basis: 100%;
   }
 }
 

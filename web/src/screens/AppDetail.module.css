@@ -227,6 +227,10 @@ a.row:hover {
 }
 
 @media (max-width: 767px) {
+  .actions {
+    justify-content: space-between;
+  }
+
   .card {
     padding-inline: var(--spacing-4);
   }

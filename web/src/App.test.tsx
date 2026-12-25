@@ -2767,7 +2767,7 @@ describe('앱 목록', () => {
     expect(live.getByText('main')).toBeTruthy();
     expect(live.getByText('서비스 중')).toBeTruthy();
     expect(live.getByText('성공')).toBeTruthy();
-    expect(live.getByText('3f9c1ab')).toBeTruthy();
+    expect(live.getByText('첫 화면 문구 수정')).toBeTruthy();
 
     const failed = await card('blog');
     expect(failed.getByText('develop')).toBeTruthy();
@@ -2780,6 +2780,54 @@ describe('앱 목록', () => {
       (await screen.findByRole('link', { name: '저장소 가져오기' })).getAttribute('href'),
     ).toBe('/apps/new');
     expect(screen.queryByRole('figure')).toBeNull();
+  });
+
+  test.each([
+    ['올린 변경을 메시지의 첫 줄로', {}, '타임아웃 늘리기'],
+    ['메시지가 없으면 커밋을', { commit_message: '' }, '9d1e0c7'],
+    [
+      '커밋이 정해지기 전이면 정하는 중이라고',
+      { status: 'queued', commit_message: '', commit_sha: '', started_at: null },
+      '커밋 정하는 중',
+    ],
+    [
+      '실패했으면 까닭을',
+      { status: 'failed', reason: { code: 'build_failed' } },
+      '빌드에 실패했습니다',
+    ],
+  ] as const)('마지막 배포에는 %s 보인다', async (_, more, shown) => {
+    server.apps = [
+      app('my-app', 'haneul-dev/my-app', 'main', {
+        last_deployment: deployment({
+          commit_sha: '9d1e0c7aa1',
+          commit_message: '타임아웃 늘리기\n\n자세한 설명',
+          ...more,
+        }),
+      }),
+    ];
+    open();
+    const last = within((await card('my-app')).getByRole('link', { name: /^마지막 배포/ }));
+    for (const each of ['타임아웃 늘리기', '9d1e0c7', '커밋 정하는 중', '빌드에 실패했습니다']) {
+      expect(last.queryByText(each) !== null).toBe(each === shown);
+    }
+  });
+
+  test('마지막 배포의 시각은 얼마나 지났는지로 보이고, 화면을 열어 두면 따라 바뀐다', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+    const at = ago(20);
+    server.apps = [
+      app('my-app', 'haneul-dev/my-app', 'main', {
+        last_deployment: deployment({ created_at: at }),
+      }),
+    ];
+    open();
+    const last = within((await card('my-app')).getByRole('link', { name: /^마지막 배포/ }));
+    expect(last.getByText('방금').title).toBe(shownTime(at));
+    await act(() => vi.advanceTimersByTimeAsync(3 * 60_000));
+    expect(last.getByText('3분 전')).toBeTruthy();
+    // 끝난 배포뿐이면 시간이 지나도 목록을 다시 읽지 않는다.
+    expect(count()).toBe(1);
   });
 
   test('상한까지 만들었으면 상한을 알리고 새 앱을 막는다', async () => {
