@@ -115,6 +115,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	timing, err := readTimings()
+	if err != nil {
+		return err
+	}
 	drain, err := envDuration("LIFTOFF_SHUTDOWN_DRAIN", defaultDrain, 0)
 	if err != nil {
 		return err
@@ -158,12 +162,7 @@ func run(logger *slog.Logger) error {
 	q := queue.New(st, serverID)
 	q.Limits = login.limits
 	q.Log = logger.With("component", "queue")
-	if q.Lease, err = envDuration("LIFTOFF_LEASE", q.Lease, time.Second); err != nil {
-		return err
-	}
-	if q.CommandSilence, err = envDuration("LIFTOFF_COMMAND_SILENCE", q.CommandSilence, time.Second); err != nil {
-		return err
-	}
+	q.Lease, q.CommandSilence = timing.lease, timing.commandSilence
 	q.PruneInterval = limits.pruneInterval
 	apiLog := logger.With("component", "api")
 	apiServer := api.New(st, q, []byte(webhookSecret), opToken, apiLog)
@@ -181,10 +180,7 @@ func run(logger *slog.Logger) error {
 	apiServer.Secrets = login.secrets
 	apiServer.AdminGitHubIDs = login.adminGitHubIDs
 	access := appaccess.Worker{Log: logger.With("component", "appaccess"), Store: st, App: apiServer.GitHubApp, AdminIDs: login.adminGitHubIDs}
-	runner, err := newRunner(q, access, logger, domain, limits)
-	if err != nil {
-		return err
-	}
+	runner := newRunner(q, access, logger, domain, limits, timing)
 	if builder != nil {
 		runner.Builder = builder
 		runner.Images = builder
@@ -396,9 +392,13 @@ type limits struct {
 	pruneInterval  time.Duration
 }
 
-// newRunner는 서버가 돌리는 Runner를 만든다. 동시 작업 상한과 이미지 보관 개수는 l의 값이고, 점검 주기와 종료 유예는
-// 환경 변수에서 읽는다. 보고를 처리하는 q에도 같은 점검 설정을 넣는다.
-func newRunner(q *queue.Queue, gate remote.Gate, logger *slog.Logger, domain string, l limits) (*remote.Runner, error) {
+// timings는 작업 차례와 점검, 종료에 쓰는 시간 설정이다.
+type timings struct {
+	lease, commandSilence, checkInterval, grace time.Duration
+}
+
+// newRunner는 서버가 돌리는 Runner를 만든다. 보고를 처리하는 q에도 같은 점검 설정을 넣는다.
+func newRunner(q *queue.Queue, gate remote.Gate, logger *slog.Logger, domain string, l limits, t timings) *remote.Runner {
 	runner := &remote.Runner{
 		Gate:         gate,
 		RestartRetry: q.RestartRetry,
@@ -406,16 +406,10 @@ func newRunner(q *queue.Queue, gate remote.Gate, logger *slog.Logger, domain str
 		AppDomain:      domain,
 		RestartEnabled: os.Getenv("LIFTOFF_CONTAINER_RESTART_ENABLED") == "true",
 		MaxDeployments: l.maxDeployments, MaxMaintenance: l.maxMaintenance, ImageRetain: l.imageRetain,
-	}
-	var err error
-	if runner.CheckInterval, err = envDuration("LIFTOFF_PROXY_CHECK_INTERVAL", remote.DefaultCheckInterval, time.Second); err != nil {
-		return nil, err
+		CheckInterval: t.checkInterval, Grace: t.grace,
 	}
 	q.CheckInterval, q.RestartEnabled = runner.CheckInterval, runner.RestartEnabled
-	if runner.Grace, err = envDuration("LIFTOFF_SHUTDOWN_GRACE", remote.DefaultGrace, time.Second); err != nil {
-		return nil, err
-	}
-	return runner, nil
+	return runner
 }
 
 // readLimits는 동시 작업 상한과 이미지 보관 설정을 읽는다. DB에 연결하기 전에 불러 잘못된 값이면 바로 끝낸다.
@@ -437,6 +431,27 @@ func readLimits() (limits, error) {
 		return l, err
 	}
 	return l, nil
+}
+
+// readTimings는 시간 설정을 읽는다. 스키마를 바꾸고 나서 멈추지 않게 readLimits처럼 DB에 연결하기 전에 부른다.
+func readTimings() (timings, error) {
+	var t timings
+	for _, setting := range []struct {
+		key   string
+		def   time.Duration
+		value *time.Duration
+	}{
+		{"LIFTOFF_LEASE", queue.DefaultLease, &t.lease},
+		{"LIFTOFF_COMMAND_SILENCE", queue.DefaultCommandSilence, &t.commandSilence},
+		{"LIFTOFF_PROXY_CHECK_INTERVAL", remote.DefaultCheckInterval, &t.checkInterval},
+		{"LIFTOFF_SHUTDOWN_GRACE", remote.DefaultGrace, &t.grace},
+	} {
+		var err error
+		if *setting.value, err = envDuration(setting.key, setting.def, time.Second); err != nil {
+			return t, err
+		}
+	}
+	return t, nil
 }
 
 // envInt는 환경 변수의 정수를 읽는다. 없으면 def를 돌려주고, 정수가 아니거나 min보다 작으면 오류다.

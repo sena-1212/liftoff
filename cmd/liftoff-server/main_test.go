@@ -115,7 +115,7 @@ func TestRunRejectsBadClientIPHeader(t *testing.T) {
 	}
 }
 
-// 요구 7·10: 동시 작업 상한과 이미지 보관 설정이 잘못됐으면 DB에 연결하기 전에 그 변수 이름의 오류로 시작하지 않는다.
+// 요구 7·10: 동시 작업 상한과 이미지 보관, 시간 설정이 잘못됐으면 DB에 연결하기 전에(스키마를 바꾸지 않고) 그 변수 이름의 오류로 시작하지 않는다.
 func TestRunRejectsBadLimits(t *testing.T) {
 	for _, c := range []struct{ key, value, want string }{
 		{"LIFTOFF_MAX_DEPLOYMENTS", "0", "LIFTOFF_MAX_DEPLOYMENTS must be an integer of at least 1"},
@@ -127,6 +127,10 @@ func TestRunRejectsBadLimits(t *testing.T) {
 		{"LIFTOFF_IMAGE_PRUNE_INTERVAL", "500ms", "LIFTOFF_IMAGE_PRUNE_INTERVAL must be a duration of at least 1s"},
 		{"LIFTOFF_SHUTDOWN_DRAIN", "-1s", "LIFTOFF_SHUTDOWN_DRAIN must be a duration of at least 0s"},
 		{"LIFTOFF_SHUTDOWN_DRAIN", "soon", "LIFTOFF_SHUTDOWN_DRAIN must be a duration of at least 0s"},
+		{"LIFTOFF_LEASE", "500ms", "LIFTOFF_LEASE must be a duration of at least 1s"},
+		{"LIFTOFF_COMMAND_SILENCE", "20", "LIFTOFF_COMMAND_SILENCE must be a duration of at least 1s"},
+		{"LIFTOFF_PROXY_CHECK_INTERVAL", "0s", "LIFTOFF_PROXY_CHECK_INTERVAL must be a duration of at least 1s"},
+		{"LIFTOFF_SHUTDOWN_GRACE", "-2m", "LIFTOFF_SHUTDOWN_GRACE must be a duration of at least 1s"},
 	} {
 		t.Run(c.key+"="+c.value, func(t *testing.T) {
 			t.Setenv("LIFTOFF_DATABASE_URL", unreachableDB)
@@ -162,15 +166,15 @@ func TestReadLimits(t *testing.T) {
 
 // 요구 7·10: 서버가 돌리는 Runner는 설정한 동시 작업 상한과 이미지 보관 개수를 쓴다.
 func TestNewRunnerUsesConfiguredLimits(t *testing.T) {
-	t.Setenv("LIFTOFF_PROXY_CHECK_INTERVAL", "")
-	t.Setenv("LIFTOFF_SHUTDOWN_GRACE", "")
 	// 기본값(16, 16, 5)과도 0과도 다른 값이라 대입이 빠지면 드러난다.
-	r, err := newRunner(&queue.Queue{}, nil, discardLogger(), "", limits{maxDeployments: 1, maxMaintenance: 3, imageRetain: 2, pruneInterval: time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
+	q := &queue.Queue{}
+	r := newRunner(q, nil, discardLogger(), "", limits{maxDeployments: 1, maxMaintenance: 3, imageRetain: 2, pruneInterval: time.Hour},
+		timings{checkInterval: 7 * time.Second, grace: 9 * time.Second})
 	if r.MaxDeployments != 1 || r.MaxMaintenance != 3 || r.ImageRetain != 2 {
 		t.Fatalf("runner limits = deployments %d, maintenance %d, retain %d; want 1, 3, 2", r.MaxDeployments, r.MaxMaintenance, r.ImageRetain)
+	}
+	if r.CheckInterval != 7*time.Second || q.CheckInterval != r.CheckInterval || r.Grace != 9*time.Second {
+		t.Fatalf("check interval = %s in the runner and %s in the queue, grace = %s; want 7s, 7s, 9s", r.CheckInterval, q.CheckInterval, r.Grace)
 	}
 }
 
