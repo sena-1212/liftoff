@@ -27,6 +27,7 @@ jobs:
     outputs:
       image_commit: ${{ steps.target.outputs.image_commit }}
       web_commit: ${{ steps.target.outputs.web_commit }}
+      attempt: ${{ github.run_attempt }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -49,6 +50,8 @@ jobs:
   server:
     name: server
     needs: target
+    # 실패한 job만 다시 실행하면 target은 앞 시도의 출력을 그대로 쓴다. 그 사이 나간 새 버전을 옛 버전으로 덮지 않게 건너뛴다.
+    if: needs.target.outputs.attempt == github.run_attempt
     uses: ./.github/workflows/release-component.yml
     with:
       component: server
@@ -73,6 +76,7 @@ jobs:
     needs: [target, server]
     if: >-
       ${{ !cancelled() && needs.server.result == 'success'
+        && needs.target.outputs.attempt == github.run_attempt
         && contains(fromJSON('["released", "current"]'), needs.server.outputs.outcome) }}
     uses: ./.github/workflows/release-component.yml
     with:
@@ -87,6 +91,7 @@ jobs:
     needs: [target, agent]
     if: >-
       ${{ !cancelled() && needs.agent.result == 'success'
+        && needs.target.outputs.attempt == github.run_attempt
         && contains(fromJSON('["released", "current"]'), needs.agent.outputs.outcome) }}
     uses: ./.github/workflows/web-release-run.yml
     with:

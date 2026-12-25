@@ -185,11 +185,12 @@ server_find_vms() {
   [ -z "$out" ] || mapfile -t server_vms <<<"$out"
 }
 
+# 러너마다 새 키가 서비스 계정의 OS Login 프로필에 등록된다. 만료가 없으면 쌓여서 한도에 닿으면 접속하지 못한다.
 server_ssh() { # <VM 줄> <원격 명령>
   local name zone
   read -r name zone _ <<<"$1"
   gcloud compute ssh "$name" --project "$server_project" --zone "$zone" --tunnel-through-iap \
-    --quiet --strict-host-key-checking=no --command "$2"
+    --ssh-key-expire-after=1h --quiet --strict-host-key-checking=no --command "$2"
 }
 
 server_pull() {

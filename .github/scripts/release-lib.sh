@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # release.sh와 release-web.sh가 함께 쓰는 GitHub Deployment 기록과 재시도. source로 읽는다.
 # Deployment의 상태가 출시가 어디까지 갔는지 알려 준다: queued는 아직 운영을 바꾸지 않음, in_progress는 바꾸기 시작함.
+# 부르는 쪽이 environment(Deployment의 환경 이름)를 먼저 정한다.
 # 필요한 환경 변수: COMMIT, GH_TOKEN, GH_REPO, RUN_ID, SERVER_URL, ACTOR(실행한 사람), AUTO(true면 자동 출시)
 
+: "${environment:?}"
 deployment_id=
 run_url="${SERVER_URL:?}/${GH_REPO:?}/actions/runs/${RUN_ID:?}"
 if [ "${AUTO:-false}" = true ]; then started_by="자동 출시"; else started_by="실행: ${ACTOR:?}"; fi
@@ -52,12 +54,14 @@ attempted() {
 # 이 실행이 만든 Deployment를 찾아 deployment_id, deployment_state, deployment_description을 정한다. 없으면 빈 값, 읽지 못하면 실패다.
 find_deployment() {
   local id latest
+  # shellcheck disable=SC2034 # 부르는 쪽이 쓴다.
   deployment_state='' deployment_description=''
   id=$(gh api "repos/$GH_REPO/deployments?environment=$environment&per_page=1" --jq '.[0].id // empty') || return 1
   [ -n "$id" ] || return 0
   latest=$(gh api "repos/$GH_REPO/deployments/$id/statuses?per_page=1" --jq '.[0] // empty') || return 1
   [ "$(jq -r .log_url <<<"$latest")" = "$run_url" ] || return 0
   deployment_id=$id
+  # shellcheck disable=SC2034 # 부르는 쪽이 쓴다.
   deployment_state=$(jq -r .state <<<"$latest")
   # shellcheck disable=SC2034 # 부르는 쪽이 쓴다.
   deployment_description=$(jq -r .description <<<"$latest")
