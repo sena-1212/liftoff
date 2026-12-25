@@ -20,12 +20,12 @@ export function EnvUnapplied({ app, canDeploy, isSending, refused, onDeploy }: E
     return (
       <Banner
         status="info"
-        title="환경 변수를 배포하고 있습니다"
-        description="배포가 끝나면 적용됩니다."
+        title="환경 변수를 적용하고 있습니다"
+        description="끝나기 전까지는 이전 값을 사용합니다."
         endContent={
           last &&
           deploymentStatus(last.status).inProgress && (
-            <Button label="배포 보기" size="sm" as={Link} href={`/deployments/${last.id}`} />
+            <Button label="진행 상황" size="sm" as={Link} href={`/deployments/${last.id}`} />
           )
         }
       />

@@ -49,8 +49,6 @@ const PATHS = {
     </>
   ),
   moon: <path d="M13.4 9.6A5.8 5.8 0 0 1 6.4 2.6a5.8 5.8 0 1 0 7 7Z" />,
-  close: <path d="m4 4 8 8M12 4l-8 8" />,
-  plus: <path d="M8 3v10M3 8h10" />,
   pulse: <path d="M1.5 8.5h2.8l1.9-5 3.4 9 1.9-4h3" />,
   search: (
     <>

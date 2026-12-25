@@ -8,29 +8,22 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useToast } from '@astryxdesign/core/Toast';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ApiError, type AppDetail, type EnvChange, type EnvVar } from '../api';
 import { EmptyState } from '../components/EmptyState';
-import { Icon } from '../components/Icon';
 import css from './Env.module.css';
 import {
-  checkDrafts,
-  type DraftErrors,
+  checkInput,
+  EMPTY_INPUT,
   EnvFields,
-  filled,
-  findClashes,
-  focusFirstError,
-  isLong,
-  newDraft,
-  PublicNote,
-  toSet,
-  useFocusOnError,
+  type InputErrors,
+  isBlank,
   ValueInput,
   ValueText,
 } from './EnvFields';
 import { EnvNotes } from './EnvNotes';
 import { envQuery, explainSave, useSaveEnv } from './envQueries';
-import { ENV_ERRORS, isPublicName, kindOf, valueError } from './envText';
+import { kindOf, publicNote, valueError } from './envText';
 import { type MarkUnsaved, useLeaveGuard, useUnsaved } from './leaveGuard';
 
 export interface EnvPanelProps {
@@ -172,7 +165,7 @@ function useSave({ app, onDeploy }: Pick<EnvPanelProps, 'app' | 'onDeploy'>) {
       change: EnvChange,
       deploys: boolean,
       onSaved: () => void,
-      done = '환경 변수를 저장했습니다.',
+      done: string,
       onFailed?: (error: Error) => void,
     ) => {
       if (save.isPending) return;
@@ -236,80 +229,60 @@ interface AddProps extends Omit<EnvPanelProps, 'canEdit'> {
 
 function Add({ app, vars, secret, canDeploy, mark, onDeploy, onClose }: AddProps) {
   const save = useSave({ app, onDeploy });
-  const [drafts, setDrafts] = useState(() => [newDraft({ secret })]);
-  const [errors, setErrors] = useState<DraftErrors>({});
-  const box = useRef<HTMLDivElement>(null);
-  const kind = kindOf(secret);
-  useUnsaved(mark, 'add', filled(drafts).length > 0);
-
-  // 서버가 거절한 변수가 있으면 그 칸에, 아니면 버튼 위에 보인다.
+  const [input, setInput] = useState(EMPTY_INPUT);
+  const [errors, setErrors] = useState<InputErrors>();
   const { failure } = save;
-  const at = failure?.name && drafts.find((each) => each.name === failure.name);
-  const shown =
-    at && failure ? { ...errors, [at.key]: { [failure.field]: failure.message } } : errors;
-  useFocusOnError(save.error, () => at && focusFirstError(box.current, drafts, shown));
+  const kind = kindOf(secret);
+  useUnsaved(mark, 'add', !isBlank(input));
 
   const send = (deploys: boolean) => {
-    const all = filled(drafts);
-    const [first] = drafts;
-    const found =
-      all.length === 0 && first
-        ? { [first.key]: { name: ENV_ERRORS.env_name_required } }
-        : checkDrafts(all, vars);
-    setErrors(found);
-    if (Object.keys(found).length > 0) return focusFirstError(box.current, drafts, found);
+    const wrong = checkInput(input, secret, vars);
+    setErrors(wrong);
+    if (wrong) return;
     save.run(
-      { set: all.map(toSet) },
+      { set: [{ ...input, secret }] },
       deploys,
-      () => onClose(all.map(({ name }) => name)),
-      `${kind.name} ${all.length}개를 저장했습니다.`,
+      () => onClose([input.name]),
+      `${input.name} 환경 변수를 저장했습니다.`,
+      (failed) => {
+        const { name, field, message } = explainSave(failed);
+        if (name) setErrors({ [field]: message });
+      },
     );
   };
 
   return (
-    <div className={css.add} ref={box}>
-      <div className={css.addBody}>
-        <h2 id="env">{kind.name} 추가</h2>
-        <p className={css.about}>
-          {kind.about}
-          {!secret && ' 비밀번호, API 키는 Secrets에 추가해 주세요.'}
-        </p>
-        <EnvFields
-          secret={secret}
-          drafts={drafts}
-          saved={vars}
-          clashes={findClashes(drafts, vars)}
-          onChange={(next) => {
-            // 고친 줄의 오류만 지운다.
-            const kept = drafts.filter((each) => next.includes(each)).map(({ key }) => key);
-            setErrors((old) =>
-              Object.fromEntries(Object.entries(old).filter(([key]) => kept.includes(+key))),
-            );
-            setDrafts(next);
-            save.reset();
-          }}
-          errors={shown}
-          isDisabled={save.pending !== null}
-          hasAutoFocus
-        />
-        <EnvNotes secret={secret} name={drafts[0]?.name ?? ''} />
-      </div>
-      <div className={css.bar} data-long={isLong(drafts) || undefined}>
-        {failure && !at && (
-          <div role="alert">
-            <Banner
-              status="error"
-              title={failure.name ? `${failure.name}: ${failure.message}` : failure.message}
-            />
-          </div>
-        )}
-        <Actions
-          pending={save.pending}
-          canDeploy={canDeploy}
-          onSave={send}
-          onCancel={() => onClose()}
-        />
-      </div>
+    <div className={css.add}>
+      <h2 id="env">{kind.name} 추가</h2>
+      <p className={css.about}>
+        {kind.about}
+        {!secret && ' 비밀번호, API 키는 Secrets에 추가해 주세요.'}
+      </p>
+      <EnvFields
+        secret={secret}
+        input={input}
+        onChange={(next) => {
+          setInput(next);
+          setErrors(undefined);
+          save.reset();
+        }}
+        errors={errors}
+        saved={vars}
+        verb="저장"
+        isDisabled={save.pending !== null}
+      />
+      <EnvNotes secret={secret} name={input.name} />
+      {failure && !failure.name && (
+        <div role="alert">
+          <Banner status="error" title={failure.message} />
+        </div>
+      )}
+      <Actions
+        pending={save.pending}
+        canDeploy={canDeploy}
+        onSave={send}
+        onCancel={() => onClose()}
+      />
     </div>
   );
 }
@@ -350,7 +323,11 @@ function Row(props: RowProps) {
   const edit = useRef<HTMLDivElement>(null);
   const focusValue = () => edit.current?.querySelector('textarea')?.focus();
   const { failure } = save;
-  useFocusOnError(save.error, () => failure?.name && focusValue());
+  // 보내는 동안 막아 둔 칸이 풀린 뒤에 옮긴다.
+  const onError = useEffectEvent(() => failure?.name && focusValue());
+  useEffect(() => {
+    if (save.error) onError();
+  }, [save.error]);
   useUnsaved(mark, name, value !== before || secret !== wasSecret);
 
   const summary = (
@@ -392,7 +369,7 @@ function Row(props: RowProps) {
         reset();
         onSaved();
       },
-      secret === wasSecret ? undefined : 'Secrets로 옮겼습니다.',
+      secret === wasSecret ? `${name} 환경 변수를 저장했습니다.` : `${name}: Secrets로 옮겼습니다.`,
       (failed) => {
         // 다른 화면에서 지웠거나 Secret으로 바꿔 이 줄이 사라진다.
         const code = failed instanceof ApiError ? failed.code : undefined;
@@ -443,27 +420,19 @@ function Row(props: RowProps) {
               isReadOnly={!canEdit}
               isDisabled={save.pending !== null}
               error={error ?? (failure?.name && failure.message)}
+              notes={[
+                isStale
+                  ? '다른 화면에서 값이 바뀌었습니다. 저장하면 입력한 값으로 바뀝니다.'
+                  : undefined,
+                publicNote(name, secret),
+              ]}
             />
             {canEdit && (
               <>
-                {isStale && (
-                  <p className={css.replace}>
-                    다른 화면에서 값이 바뀌었습니다. 저장하면 입력한 값으로 바뀝니다.
-                    <span className={css.before}>
-                      현재 값 <ValueText value={before} />
-                    </span>
-                  </p>
-                )}
-                {isHidden && value === '' && (
-                  <p className={css.public}>
-                    <Icon name="warning" />
-                    비워 두면 빈 값으로 저장됩니다.
-                  </p>
-                )}
-                {isPublicName(name) && <PublicNote isSecret={secret} />}
-                {wasSecret && (
+                {isHidden && (
                   <p className={css.note}>
-                    저장된 값은 볼 수 없습니다. Variable로 변경하려면 삭제 후 다시 추가해 주세요.
+                    {wasSecret && '저장된 값은 볼 수 없습니다. '}비워 두면 빈 값으로 저장됩니다.
+                    {wasSecret && ' Variable로 변경하려면 삭제 후 다시 추가해 주세요.'}
                   </p>
                 )}
                 {!wasSecret && name !== 'PORT' && (

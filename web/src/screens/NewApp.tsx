@@ -19,7 +19,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { flushSync } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
   ApiError,
@@ -38,20 +37,10 @@ import { Select } from '../components/Select';
 import { SignedIn } from '../components/SignedIn';
 import { Pager } from '../components/usePager';
 import { formatResetTime, isExhausted, relativeTime } from '../deploymentText';
-import {
-  checkDrafts,
-  type DraftErrors,
-  type EnvDraft,
-  filled,
-  focusFirstError,
-  isLong,
-  toSet,
-  useFocusOnError,
-} from '../env/EnvFields';
 import { explainSave } from '../env/envQueries';
-import { ENV_ERRORS, kindOf } from '../env/envText';
+import { ENV_ERRORS, KINDS } from '../env/envText';
 import { useLeaveGuard, useUnsaved } from '../env/leaveGuard';
-import { NewAppEnv } from '../env/NewAppEnv';
+import { addAll, hasInput, NewAppEnv, NO_ENV, takeBack } from '../env/NewAppEnv';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import type { Listing, ListPage } from '../listing';
 import { appsQuery, installationsQuery, repositoriesQuery } from '../queries';
@@ -727,12 +716,11 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const [path, setPath] = useState('/');
   const [isAdvancedOpen, setAdvancedOpen] = useState(false);
   const [isPortValid, setPortValid] = useState(true);
-  const [env, setEnv] = useState<EnvDraft[]>([]);
+  const [env, setEnv] = useState(NO_ENV);
   const [isEnvOpen, setEnvOpen] = useState(false);
   // 처음 펼칠 때 만들고, 접어도 남겨 접히는 움직임을 잇는다.
   const [hasEnvFields, setEnvFields] = useState(false);
   if (isEnvOpen && !hasEnvFields) setEnvFields(true);
-  const [envErrors, setEnvErrors] = useState<DraftErrors>({});
   /** 만들기 응답을 받지 못한 앱 이름. */
   const missed = useRef<string>(undefined);
   const form = useRef<HTMLFormElement>(null);
@@ -746,7 +734,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   }, [isHidden]);
   // 뒤로 가면 만들기 화면이 아니라 그 앞 화면이 나오게 한다.
   const { mark, dialog } = useLeaveGuard();
-  useUnsaved(mark, 'env', filled(env).length > 0);
+  useUnsaved(mark, 'env', hasInput(env));
   const leave = (deploymentId: number | undefined) => {
     mark('env', false);
     navigate(deploymentId === undefined ? '/' : `/deployments/${deploymentId}`, { replace: true });
@@ -779,19 +767,12 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         ? { type: 'error' as const, message }
         : undefined;
 
-  const envCount = filled(env).length;
+  // "추가"를 누르지 않고 적어 둔 것도 함께 보낸다.
+  const envToSend = addAll(env).added;
   // `PORT`를 넣으면 고급 설정의 포트 대신 쓴다.
-  const envPort = env.find((each) => each.name === 'PORT')?.value;
-  const refusedEnv = error instanceof ApiError && error.envName ? explainSave(error) : undefined;
-  const refusedAt = refusedEnv && env.find((each) => each.name === refusedEnv.name)?.key;
-  const shownEnvErrors =
-    refusedEnv === undefined || refusedAt === undefined
-      ? envErrors
-      : { ...envErrors, [refusedAt]: { [refusedEnv.field]: refusedEnv.message } };
-  useFocusOnError(
-    error,
-    () => refusedAt !== undefined && focusFirstError(form.current, env, shownEnvErrors),
-  );
+  const envPort = envToSend.find((each) => each.name === 'PORT')?.value;
+  const isEnvRefused =
+    error instanceof ApiError && env.refused !== undefined && error.envName !== undefined;
 
   const edit = (set: (value: string) => void) => (value: string) => {
     if (isLocked) return;
@@ -811,16 +792,9 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
       setAdvancedOpen(true);
       return;
     }
-    const wrong = checkDrafts(env);
-    if (Object.keys(wrong).length > 0) {
-      // 접혀 있으면 펼친 뒤에야 초점을 옮길 수 있다.
-      flushSync(() => {
-        setEnvErrors(wrong);
-        setEnvOpen(true);
-      });
-      focusFirstError(form.current, env, wrong);
-      return;
-    }
+    const nextEnv = addAll(env);
+    setEnv(nextEnv);
+    if (nextEnv.refused) return setEnvOpen(true);
     const slash = repository.full_name.indexOf('/');
     check.reset();
     create.mutate(
@@ -831,14 +805,17 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         branch,
         port: portNumber,
         health_path: path.trim(),
-        ...(envCount > 0 && { env: filled(env).map(toSet) }),
+        ...(nextEnv.added.length > 0 && { env: nextEnv.added }),
       },
       {
         onSuccess: (app) => leave(firstDeployment(app)),
         onError: (failed, sent) => {
           const failedCode = failed instanceof ApiError ? failed.code : undefined;
           if (isOutcomeUnknown(failed)) missed.current = sent.name;
-          if (failed instanceof ApiError && failed.envName) setEnvOpen(true);
+          if (failed instanceof ApiError && failed.envName) {
+            setEnv(takeBack(nextEnv, explainSave(failed)));
+            setEnvOpen(true);
+          }
           if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
             setAdvancedOpen(true);
           }
@@ -876,7 +853,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         ref={form}
         className={css.form}
         hidden={isHidden}
-        data-long={(isEnvOpen && isLong(env)) || undefined}
+        data-long={(isEnvOpen && env.added.length > 6) || undefined}
         onSubmit={submit}
         noValidate
         aria-labelledby="app-settings"
@@ -920,13 +897,15 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                   <span className={css.summary}>
                     <span className={css.summaryName}>환경 변수</span>{' '}
                     <span className={css.values} aria-hidden={isEnvOpen || undefined}>
-                      {envCount === 0 && <span>없음</span>}
-                      {[true, false].map((secret) => {
-                        const count = filled(env).filter((each) => each.secret === secret).length;
+                      {envToSend.length === 0 && <span>없음</span>}
+                      {(['secret', 'plain'] as const).map((kind) => {
+                        const count = envToSend.filter(
+                          ({ secret }) => secret === (kind === 'secret'),
+                        ).length;
                         return (
                           count > 0 && (
-                            <span key={String(secret)}>
-                              {kindOf(secret).tab} <strong>{count}개</strong>
+                            <span key={kind}>
+                              {KINDS[kind].tab} <strong>{count}개</strong>
                             </span>
                           )
                         );
@@ -942,15 +921,13 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                 <div className={css.envFields}>
                   {hasEnvFields && (
                     <NewAppEnv
-                      drafts={env}
+                      env={env}
                       onChange={(next) => {
                         if (isLocked) return;
                         setEnv(next);
-                        setEnvErrors({});
                         create.reset();
                         check.reset();
                       }}
-                      errors={shownEnvErrors}
                       isDisabled={isLocked}
                     />
                   )}
@@ -1038,7 +1015,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                 />
               </div>
             )}
-            {error && !field && !isUnsure && refusedAt === undefined && (
+            {error && !field && !isUnsure && !isEnvRefused && (
               <div role="alert">
                 <Banner
                   status="error"

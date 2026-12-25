@@ -49,22 +49,16 @@ const click = async (name: string | RegExp) => fireEvent.click(await button(name
 const page = () => within(screen.getByRole('main'));
 /** 본문에서 찾는다. 본문 밖에는 같은 글이 스크린 리더용으로 한 번 더 있을 수 있다. */
 const findText = (text: string | RegExp) => waitFor(() => page().getByText(text));
-const line = async (at: number) => {
-  const all = await screen.findAllByRole('group');
-  const found = all[at];
-  if (!found) throw new Error(`${at + 1}번째 줄이 없다`);
-  return within(found);
+const field = async (label: string) =>
+  (await waitFor(() => page().getByLabelText(label))) as HTMLInputElement;
+const type = async (label: string, value: string) =>
+  fireEvent.change(await field(label), { target: { value } });
+/** 추가하는 칸을 채운다. */
+const fill = async (name: string, value: string) => {
+  await type('이름', name);
+  await type('값', value);
 };
-const fill = async (at: number, name: string, value: string) => {
-  fireEvent.change((await line(at)).getByLabelText('이름'), { target: { value: name } });
-  fireEvent.blur((await line(at)).getByLabelText('이름'));
-  fireEvent.change((await line(at)).getByLabelText('값'), { target: { value } });
-};
-const paste = async (text: string) =>
-  fireEvent.paste((await line(0)).getByLabelText('이름'), {
-    clipboardData: { getData: () => text },
-  });
-/** 저장된 변수의 줄. 추가하는 칸의 "제외" 버튼과 구분한다. */
+/** 저장된 변수의 줄. */
 const findSaved = (name: string) =>
   screen
     .queryAllByRole('button')
@@ -91,14 +85,14 @@ const sentTo = (request: string) =>
 const comeBack = () => act(() => void window.dispatchEvent(new Event('focus')));
 
 const PENDING = '적용되지 않은 환경 변수가 있습니다';
-const DEPLOYING = '환경 변수를 배포하고 있습니다';
+const DEPLOYING = '환경 변수를 적용하고 있습니다';
 const NOT_DEPLOYED = '저장했지만 배포하지 못했습니다';
 
 describe('추가하고 저장하기', () => {
   test('Secret을 추가해 저장하면 목록에 이름만 보이고, 배포는 생기지 않는다', async () => {
     openTab('secrets');
     await click('Secret 추가');
-    await fill(0, 'API_KEY', SECRET);
+    await fill('API_KEY', SECRET);
     await click('저장');
     await savedRow('API_KEY');
     expect(server.bodies.get(PATCH)).toEqual({
@@ -112,7 +106,7 @@ describe('추가하고 저장하기', () => {
   test('Variable을 추가해 "저장하고 배포"하면 값이 보이고, 배포하고 있다고 알린다', async () => {
     openTab('variables');
     await click('Variable 추가');
-    await fill(0, 'LOG_LEVEL', 'debug');
+    await fill('LOG_LEVEL', 'debug');
     await click('저장하고 배포');
     expect((await savedRow('LOG_LEVEL')).textContent).toContain('debug');
     // 이름만으로는 Secret이 기본이라 종류를 적어 보내야 한다.
@@ -121,8 +115,36 @@ describe('추가하고 저장하기', () => {
     });
     expect(server.queries(DEPLOY)).toEqual([{ id: String(target.id) }]);
     await findText(DEPLOYING);
-    const link = await screen.findByRole('link', { name: '배포 보기' });
+    const link = await screen.findByRole('link', { name: '진행 상황' });
     expect(link.getAttribute('href')).toBe(`/deployments/${target.last_deployment?.id}`);
+  });
+
+  test('저장하면 목록으로 돌아가 바로 하나 더 넣을 수 있고, 모아서 한 번에 배포한다', async () => {
+    openTab('secrets');
+    for (const name of ['FIRST_KEY', 'SECOND_KEY']) {
+      await click('Secret 추가');
+      // 한 번에 하나만 넣는다.
+      expect(page().getAllByRole('textbox')).toHaveLength(2);
+      expect((await field('이름')).value).toBe('');
+      await fill(name, SECRET);
+      await click('저장');
+      await savedRow(name);
+    }
+    expect(Object.keys(saved())).toEqual(['FIRST_KEY', 'SECOND_KEY']);
+    expect(sentTo('POST')).toBe(0);
+    await click('지금 배포');
+    await findText(DEPLOYING);
+    expect(sentTo('POST')).toBe(1);
+  });
+
+  test('여러 줄 값은 적은 그대로 저장한다', async () => {
+    const pem = '-----BEGIN KEY-----\nab=c # d\n\n-----END KEY-----';
+    openTab('secrets');
+    await click('Secret 추가');
+    await fill('TLS_KEY', pem);
+    await click('저장');
+    await savedRow('TLS_KEY');
+    expect(saved()).toEqual({ TLS_KEY: pem });
   });
 
   test('저장된 변수를 지운다', async () => {
@@ -161,13 +183,19 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
   };
   const kind = async (name: 'Secrets' | 'Variables') =>
     within(await screen.findByRole('region', { name }));
-  const add = async (name: 'Secrets' | 'Variables', env: string, value: string) => {
+  /** 이름과 값을 적는다. "추가"는 누르지 않는다. */
+  const write = async (name: 'Secrets' | 'Variables', env: string, value: string) => {
     fireEvent.click((await kind(name)).getByRole('button', { name: /추가$/ }));
     const box = await kind(name);
     fireEvent.change(box.getByLabelText('이름'), { target: { value: env } });
-    fireEvent.blur(box.getByLabelText('이름'));
     fireEvent.change(box.getByLabelText('값'), { target: { value } });
   };
+  const add = async (name: 'Secrets' | 'Variables', env: string, value: string) => {
+    await write(name, env, value);
+    fireEvent.click((await kind(name)).getByRole('button', { name: /추가$/ }));
+  };
+  const list = async (name: 'Secrets' | 'Variables') =>
+    (await kind(name)).queryAllByRole('listitem').map((each) => each.textContent);
 
   test('넣은 Secret과 Variable을 앱 만들기 요청에 함께 보낸다', async () => {
     const { router, queryClient } = await openForm();
@@ -191,7 +219,62 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     expect(server.posted[0]).not.toHaveProperty('env');
   });
 
-  test('서버가 거절한 변수는 그 칸에 이유를 보이고, 접어 두었어도 그 칸으로 옮긴다', async () => {
+  test('추가한 것은 목록에 쌓이고, 빼면 보내지 않는다. Secret의 값은 보이지 않는다', async () => {
+    await openForm();
+    await add('Secrets', 'API_KEY', SECRET);
+    await add('Secrets', 'WRONG_KEY', 'x');
+    await add('Variables', 'LOG_LEVEL', 'info');
+    expect(await list('Secrets')).toEqual(['API_KEY제외', 'WRONG_KEY제외']);
+    expect(await list('Variables')).toEqual(['LOG_LEVELinfo제외']);
+    expect(document.body.innerHTML).not.toContain(SECRET);
+    await click('WRONG_KEY 제외');
+    expect(await list('Secrets')).toEqual(['API_KEY제외']);
+    await click('배포하기');
+    await waitFor(() =>
+      expect(server.posted[0]?.env).toEqual([
+        { name: 'API_KEY', value: SECRET, secret: true },
+        { name: 'LOG_LEVEL', value: 'info', secret: false },
+      ]),
+    );
+  });
+
+  test('"추가"를 누르지 않고 적어 둔 것도 함께 보낸다', async () => {
+    await openForm();
+    await add('Variables', 'LOG_LEVEL', 'info');
+    await write('Secrets', 'API_KEY', SECRET);
+    await click('배포하기');
+    await waitFor(() =>
+      expect(server.posted[0]?.env).toEqual([
+        { name: 'LOG_LEVEL', value: 'info', secret: false },
+        { name: 'API_KEY', value: SECRET, secret: true },
+      ]),
+    );
+  });
+
+  test('적어 둔 것을 넣을 수 없으면 만들지 않고, 접어 두었어도 그 칸으로 옮긴다', async () => {
+    await openForm();
+    await write('Secrets', '1ST', SECRET);
+    await click(/^환경 변수/);
+    await click('배포하기');
+    const box = await kind('Secrets');
+    await waitFor(() => expect(document.activeElement).toBe(box.getByLabelText('이름')));
+    expect((box.getByLabelText('값') as HTMLTextAreaElement).value).toBe(SECRET);
+    expect(server.posted).toEqual([]);
+  });
+
+  test('이미 추가한 이름은 알리고, 다른 종류면 추가하지 않는다', async () => {
+    await openForm();
+    await add('Secrets', 'API_KEY', 'old');
+    await write('Secrets', 'API_KEY', SECRET);
+    await findText('이미 있는 이름입니다. 추가하면 값이 바뀝니다.');
+    fireEvent.click((await kind('Secrets')).getByRole('button', { name: /추가$/ }));
+    expect(await list('Secrets')).toEqual(['API_KEY제외']);
+    await add('Variables', 'API_KEY', 'x');
+    await findText('Secrets에 이미 있어 추가할 수 없습니다.');
+    expect(await list('Variables')).toEqual([]);
+  });
+
+  test('서버가 거절한 변수는 칸으로 돌아와 이유를 보이고, 접어 두었어도 그 칸으로 옮긴다', async () => {
     await openForm();
     await add('Variables', 'MODE', 'a');
     server.override.set('POST /api/apps', () => ({
@@ -201,14 +284,18 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     await click(/^환경 변수/);
     await click('배포하기');
     await findText('사용할 수 없는 문자가 있습니다.');
-    const value = (await kind('Variables')).getByLabelText('값');
+    const value = (await kind('Variables')).getByLabelText('값') as HTMLTextAreaElement;
     await waitFor(() => expect(document.activeElement).toBe(value));
-    expect((value as HTMLTextAreaElement).value).toBe('a');
+    expect(value.value).toBe('a');
+    expect(await list('Variables')).toEqual([]);
   });
 
-  test('입력하고 만들지 않은 채 나가면 묻는다', async () => {
+  test.each([
+    ['적기만 하고', write],
+    ['추가하고', add],
+  ])('%s 만들지 않은 채 나가면 묻는다', async (_, put) => {
     const { router } = await openForm();
-    await add('Secrets', 'API_KEY', SECRET);
+    await put('Secrets', 'API_KEY', SECRET);
     act(() => void router.navigate('/'));
     const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '나가기' }));
@@ -294,7 +381,7 @@ describe('9. 배포를 시작할 수 없을 때', () => {
   const add = async (deploys: boolean) => {
     openTab('variables');
     await click('Variable 추가');
-    await fill(0, 'MODE', 'b');
+    await fill('MODE', 'b');
     await click(deploys ? '저장하고 배포' : '저장');
   };
 
@@ -329,7 +416,7 @@ describe('9. 배포를 시작할 수 없을 때', () => {
     await findText(/신고 접수/);
     await click('Variable 추가');
     expect(screen.queryByRole('button', { name: '저장하고 배포' })).toBeNull();
-    await fill(0, 'MODE', 'b');
+    await fill('MODE', 'b');
     await click('저장');
     await savedRow('MODE');
     expect(saved()).toEqual({ MODE: 'b' });
@@ -386,46 +473,48 @@ describe('11. Secret으로 변경', () => {
     expect(document.body.innerHTML).not.toContain('plain-7d21');
     expect(row.queryByRole('checkbox')).toBeNull();
   });
-
-  test('이미 Secret인 이름은 Variables에 넣을 수 없다', async () => {
-    server.setEnv(target, [{ name: 'API_KEY', value: SECRET, secret: true }]);
-    openTab('variables');
-    await click('Variable 추가');
-    await fill(0, 'API_KEY', 'x');
-    await findText('Secrets에 이미 있는 이름입니다.');
-    await click('저장');
-    expect(sentTo('PATCH')).toBe(0);
-    expect(isSecret('API_KEY')).toBe(true);
-  });
 });
 
 describe('15. 넣을 수 없는 것', () => {
   test.each([
     ['1ST', 'x', '영문, 숫자, 밑줄(_)만 쓸 수 있고 숫자로 시작할 수 없습니다.', '이름'],
+    ['A=1', 'x', '영문, 숫자, 밑줄(_)만 쓸 수 있고 숫자로 시작할 수 없습니다.', '이름'],
     ['LIFTOFF_KEY', 'x', 'LIFTOFF_로 시작하는 이름은 쓸 수 없습니다.', '이름'],
     ['PORT', '99999', '1~65535 사이의 숫자를 입력해 주세요.', '값'],
     ['BAD', 'a\0b', '사용할 수 없는 문자가 있습니다.', '값'],
     ['BIG', 'x'.repeat(65_536), '이름과 값을 합쳐 64KB까지 저장할 수 있습니다.', '값'],
-  ])(
-    '%s는 이유를 보이고 그 칸으로 옮기며, 함께 넣은 것도 저장하지 않는다',
-    async (name, value, why, field) => {
-      openTab('variables');
-      await click('Variable 추가');
-      await fill(0, 'GOOD', '1');
-      await click('입력 칸 추가');
-      await fill(1, name, value);
-      await click('저장');
-      await findText(why);
-      expect(document.activeElement).toBe((await line(1)).getByLabelText(field));
-      expect(sentTo('PATCH')).toBe(0);
-      expect(saved()).toEqual({});
-    },
-  );
+  ])('%s는 이유를 보이고 그 칸으로 옮기며, 저장하지 않는다', async (name, value, why, label) => {
+    openTab('variables');
+    await click('Variable 추가');
+    await fill(name, value);
+    await click('저장');
+    await findText(why);
+    expect(document.activeElement).toBe(await field(label));
+    expect(sentTo('PATCH')).toBe(0);
+    expect(saved()).toEqual({});
+  });
+
+  test('이름을 다 적으면 저장하기 전에도 이유를 보인다. 적는 중이거나 칸을 떠나는 순간에는 화면을 밀지 않는다', async () => {
+    openTab('secrets');
+    await click('Secret 추가');
+    await type('이름', 'API-KEY');
+    fireEvent.blur(await field('이름'));
+    expect(page().queryByText(/^영문, 숫자, 밑줄/)).toBeNull();
+    await findText(/^영문, 숫자, 밑줄/);
+  });
+
+  test('아무것도 적지 않고 저장하면 이름을 넣으라고 한다', async () => {
+    openTab('secrets');
+    await click('Secret 추가');
+    await click('저장');
+    await findText('이름을 입력해 주세요.');
+    expect(sentTo('PATCH')).toBe(0);
+  });
 
   test('PORT는 Secret으로 넣을 수 없다', async () => {
     openTab('secrets');
     await click('Secret 추가');
-    await fill(0, 'PORT', '3000');
+    await fill('PORT', '3000');
     await findText('PORT는 Variables에 추가해 주세요.');
     await click('저장');
     expect(sentTo('PATCH')).toBe(0);
@@ -434,16 +523,14 @@ describe('15. 넣을 수 없는 것', () => {
   test('서버가 거절하면 그 칸에 이유를 보이고 그 칸으로 옮기며, 입력은 남는다', async () => {
     openTab('secrets');
     await click('Secret 추가');
-    await fill(0, 'GOOD', '1');
-    await click('입력 칸 추가');
-    await fill(1, 'BAD', '2');
+    await fill('BAD', '2');
     server.override.set(PATCH, () => ({
       status: 400,
       body: { error: { code: 'invalid_env_value', message: '', name: 'BAD' } },
     }));
     await click('저장');
     await findText('사용할 수 없는 문자가 있습니다.');
-    const value = (await line(1)).getByLabelText('값') as HTMLTextAreaElement;
+    const value = await field('값');
     await waitFor(() => expect(document.activeElement).toBe(value));
     expect(value.value).toBe('2');
     expect(saved()).toEqual({});
@@ -453,7 +540,7 @@ describe('15. 넣을 수 없는 것', () => {
     server.setEnv(target, [{ name: 'BIG', value: 'x'.repeat(60_000), secret: true }]);
     openTab('secrets');
     await click('Secret 추가');
-    await fill(0, 'MORE', 'x'.repeat(6_000));
+    await fill('MORE', 'x'.repeat(6_000));
     await click('저장');
     await findText('이름과 값을 합쳐 64KB까지 저장할 수 있습니다.');
     expect(Object.keys(saved())).toEqual(['BIG']);
@@ -471,60 +558,45 @@ describe('15. 넣을 수 없는 것', () => {
   });
 });
 
-describe('16. .env 붙여 넣기', () => {
-  test('붙여 넣은 것은 넣는 곳의 종류가 되고, 다른 종류로 이미 있는 이름은 빼고 저장한다', async () => {
+describe('16. 이미 있는 이름', () => {
+  beforeEach(() =>
     server.setEnv(target, [
-      { name: 'VITE_API_URL', value: '/api', secret: false },
-      { name: 'LOG_LEVEL', value: 'info', secret: false },
       { name: 'API_KEY', value: 'old', secret: true },
-    ]);
-    openTab('secrets');
-    await click('Secret 추가');
-    await paste(
-      `# 설명\nexport DB_URL="postgres://db"\nAPI_KEY=${SECRET}\nVITE_API_URL=/v2\nLOG_LEVEL=debug\n이상한 줄\nLAST=1\nLAST=2`,
-    );
-    await findText(/5개를 불러왔습니다\. 1줄은 제외했습니다\./);
-    expect(page().getByText('6번째 줄')).toBeTruthy();
-    expect(page().getAllByText('Variables에 이미 있는 이름입니다.')).toHaveLength(2);
-    // 이미 있는 Secret은 값이 바뀐다고 알린다.
-    const replaced = within(screen.getByRole('group', { name: 'API_KEY' }));
-    expect(replaced.getByText(/이미 있는 이름입니다\. 저장하면 값이 바뀝니다/)).toBeTruthy();
+      { name: 'MODE', value: 'a', secret: false },
+    ]),
+  );
 
-    // 틀린 줄이 남아 있으면 저장하지 않는다.
-    await click('저장');
+  test.each([
+    ['secrets', 'Secret 추가', 'API_KEY'],
+    ['variables', 'Variable 추가', 'MODE'],
+  ] as const)('%s: 같은 종류면 값이 바뀐다고 알리고 바꾼다', async (tab, add, name) => {
+    openTab(tab);
+    await click(add);
+    await fill(name, 'new');
+    await findText('이미 있는 이름입니다. 저장하면 값이 바뀝니다.');
     expect(sentTo('PATCH')).toBe(0);
-    await click('2개 제외');
     await click('저장');
-    await savedRow('DB_URL');
-    expect(saved()).toEqual({
-      DB_URL: 'postgres://db',
-      API_KEY: SECRET,
-      LAST: '2',
-      VITE_API_URL: '/api',
-      LOG_LEVEL: 'info',
-    });
-    expect(isSecret('DB_URL')).toBe(true);
-    expect(isSecret('LOG_LEVEL')).toBe(false);
+    await waitFor(() => expect(saved()[name]).toBe('new'));
+    expect(Object.keys(saved())).toHaveLength(2);
   });
 
-  test('채운 줄은 저장하기 전에 고칠 수 있다', async () => {
-    openTab('variables');
-    await click('Variable 추가');
-    await paste('A=1\nB=2');
-    await findText('2개를 불러왔습니다.');
-    await fill(1, 'B2', '22');
-    await click('저장');
-    await savedRow('B2');
-    expect(saved()).toEqual({ A: '1', B2: '22' });
-  });
-
-  test('이름만 붙여 넣으면 이름 칸에 그대로 들어가게 둔다', async () => {
-    openTab('secrets');
-    await click('Secret 추가');
-    // 막지 않으면 fireEvent가 true를 돌려준다.
-    expect(await paste('API_KEY')).toBe(true);
-    expect(page().queryByText(/불러왔습니다/)).toBeNull();
-  });
+  test.each([
+    ['secrets', 'Secret 추가', 'MODE', 'Variables에 이미 있어 추가할 수 없습니다.'],
+    ['variables', 'Variable 추가', 'API_KEY', 'Secrets에 이미 있어 추가할 수 없습니다.'],
+  ] as const)(
+    '%s: 다른 종류면 어디에 있는지 알리고 저장하지 않는다',
+    async (tab, add, name, why) => {
+      openTab(tab);
+      await click(add);
+      await fill(name, 'new');
+      await findText(why);
+      await click('저장');
+      expect(document.activeElement).toBe(await field('이름'));
+      expect(sentTo('PATCH')).toBe(0);
+      expect(saved()).toEqual({ API_KEY: 'old', MODE: 'a' });
+      expect([isSecret('API_KEY'), isSecret('MODE')]).toEqual([true, false]);
+    },
+  );
 });
 
 describe('18. 두 화면에서 함께 바꾸기', () => {
@@ -533,7 +605,7 @@ describe('18. 두 화면에서 함께 바꾸기', () => {
   test('서로 다른 변수는 둘 다 남고, 다른 화면에서 저장한 것도 보인다', async () => {
     openTab('variables');
     await click('Variable 추가');
-    await fill(0, 'MINE', '1');
+    await fill('MINE', '1');
     server.changeEnv(target.id, { set: [{ name: 'THEIRS', value: '2', secret: false }] });
     await click('저장');
     await savedRow('THEIRS');
@@ -582,10 +654,10 @@ describe('19. 저장하기 전의 안내', () => {
   test('Secret: 다시 볼 수 없음, Dockerfile에 적는 방법, 브라우저 이름, 앞뒤 공백을 알리고 그대로 저장한다', async () => {
     openTab('secrets');
     await click('Secret 추가');
-    await fill(0, 'VITE_KEY', 'x \n');
+    await fill('VITE_KEY', 'x \n');
     expect(page().getByText(/저장하면 다시 볼 수 없습니다/)).toBeTruthy();
     expect(page().getByText(/누구나 볼 수 있는 값입니다/)).toBeTruthy();
-    expect(page().getByText('값 뒤에 줄바꿈이 있습니다.')).toBeTruthy();
+    expect(page().getByText('값 뒤에 줄바꿈이 있습니다. 그대로 저장됩니다.')).toBeTruthy();
     await click(/Dockerfile 설정이 필요합니다/);
     await findText(/RUN --mount=type=secret,id=VITE_KEY/);
     expect(page().getByText(/‘다시 배포’를 눌러/)).toBeTruthy();
@@ -597,7 +669,7 @@ describe('19. 저장하기 전의 안내', () => {
   test('Variable: Dockerfile에 적는 방법과 이미지에 남을 수 있음을 알린다', async () => {
     openTab('variables');
     await click('Variable 추가');
-    await fill(0, 'VITE_API_URL', '/api');
+    await fill('VITE_API_URL', '/api');
     expect(page().getByText(/누구나 볼 수 있는 값입니다/)).toBeTruthy();
     await click(/Dockerfile 설정이 필요합니다/);
     await findText('ARG VITE_API_URL');
@@ -613,7 +685,7 @@ describe('19. 저장하기 전의 안내', () => {
     expect(row.getByText(/저장된 값은 볼 수 없습니다/)).toBeTruthy();
     expect(row.getByText(/‘다시 배포’를 눌러야 반영됩니다/)).toBeTruthy();
     // 빈 값도 막지 않고 알린다.
-    expect(row.getByText('비워 두면 빈 값으로 저장됩니다.')).toBeTruthy();
+    expect(row.getByText(/비워 두면 빈 값으로 저장됩니다/)).toBeTruthy();
     await click('저장');
     await waitFor(() => expect(saved()).toEqual({ API_KEY: '' }));
   });
@@ -640,7 +712,7 @@ describe('20. 비밀값', () => {
     server.setEnv(target, [{ name: 'OLD_KEY', value: 'old', secret: true }]);
     const { router, queryClient } = openTab('secrets');
     await click('Secret 추가');
-    await fill(0, 'API_KEY', SECRET);
+    await fill('API_KEY', SECRET);
     await click('저장');
     await savedRow('API_KEY');
     fireEvent.change((await openRow('OLD_KEY')).getByLabelText('새 값'), {
@@ -713,13 +785,13 @@ describe('저장하지 않고 나가기', () => {
   test('탭을 옮기면 묻고, 계속 입력을 고르면 입력이 남는다', async () => {
     const { router } = openTab('secrets');
     await click('Secret 추가');
-    await fill(0, 'API_KEY', SECRET);
+    await fill('API_KEY', SECRET);
     fireEvent.click(screen.getByRole('tab', { name: 'Variables' }));
     const dialog = await screen.findByRole('alertdialog', { name: '저장하지 않고 나갈까요?' });
     fireEvent.click(within(dialog).getByRole('button', { name: '계속 입력' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(router.state.location.pathname).toBe('/app/my-app/secrets');
-    expect(((await line(0)).getByLabelText('값') as HTMLTextAreaElement).value).toBe(SECRET);
+    expect((await field('값')).value).toBe(SECRET);
 
     fireEvent.click(screen.getByRole('tab', { name: 'Variables' }));
     fireEvent.click(
