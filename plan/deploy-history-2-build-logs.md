@@ -2,7 +2,7 @@
 
 # deploy-history-2-build-logs
 
-> 이후 바뀜: 처리기를 받지 못하면 로그 없이 빌드하지 않고 실패한다(→ `spec/build-script-image.md`).
+> 이후 바뀜: 처리기는 해시 태그가 아니라 이미지 다이제스트로 받고, 받지 못하면 로그 없이 빌드하지 않고 실패한다(→ `spec/build-script-image.md`).
 
 ## 바뀌는 파일
 저장소·공통

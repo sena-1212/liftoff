@@ -2,6 +2,8 @@
 
 # user-onboarding-4-app-deploy
 
+> 이후 바뀜: 비공개 저장소도 배포한다(→ `spec/user-onboarding-7-private-repo.md`).
+
 ## Context
 3단위까지 승인된 사용자는 저장소와 브랜치를 고를 수만 있다. 이번 단위에서는 고른 저장소로 앱을 만들고, GitHub App 웹훅으로 push를 받아 자동 배포한다. 첫 화면에서는 내 앱의 주소와 배포 결과를 본다.
 - 배포 흐름은 그대로 쓰고 앱 주인, App 웹훅, 빌드 직전 확인을 더한다.
