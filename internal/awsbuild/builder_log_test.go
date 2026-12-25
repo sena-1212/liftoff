@@ -31,7 +31,7 @@ const (
 
 // testExports는 빌드가 서버에 돌려주는 환경 변수다.
 var testExports = []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT",
-	"LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE"}
+	"LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE", "LIFTOFF_PACKAGES"}
 
 const (
 	testHelperRepository = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/liftoff-buildlog"

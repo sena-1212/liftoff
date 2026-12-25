@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/autobuild"
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
@@ -29,6 +30,8 @@ type Builder struct {
 	QueryTimeout time.Duration
 	// 저장소를 받을 임시 폴더를 만드는 곳. 비어 있으면 시스템 임시 폴더다.
 	WorkDir string
+	// 같은 Docker를 쓰는 다른 에이전트와 자동 빌드의 중간 이미지를 구별하는 이름. 에이전트가 재시작해도 같아야 한다.
+	Scope string
 }
 
 var _ deploy.Builder = (*Builder)(nil)
@@ -42,7 +45,7 @@ const (
 	accessCheckTimeout = 30 * time.Second
 )
 
-// Build는 커밋을 받아 그 안의 Dockerfile로 이미지를 만들고 이미지 ID와 커밋 SHA를 돌려준다.
+// Build는 커밋을 받아 그 안의 Dockerfile로(없으면 자동 빌드로) 이미지를 만들고 이미지 ID와 커밋 SHA를 돌려준다.
 func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	dir, err := os.MkdirTemp(b.WorkDir, "liftoff-build-")
 	if err != nil {
@@ -58,13 +61,15 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	}
 	result := deploy.BuildResult{CommitSHA: commitSHA}
 	setStage(req.Log, deploy.LogStageBuild)
-	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); errors.Is(err, os.ErrNotExist) {
-		return result, deploy.Failf("Dockerfile not found at commit %s", commitSHA).WithCode(deploy.DockerfileMissing)
+	// 링크가 깨졌어도 Dockerfile이 있는 저장소다. docker build가 읽지 못해 사용자 코드의 실패로 끝난다.
+	automatic := false
+	if _, err := os.Lstat(filepath.Join(src, "Dockerfile")); errors.Is(err, os.ErrNotExist) {
+		automatic = true
 	} else if err != nil {
 		return result, fmt.Errorf("stat Dockerfile: %w", err)
 	}
 
-	env, secrets, err := buildEnv(ctx, req, dir)
+	vars, secrets, err := buildVars(ctx, req, dir)
 	if err != nil {
 		return result, err
 	}
@@ -77,23 +82,29 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	}
 	tag := fmt.Sprintf("liftoff-%s:%d-%s", req.AppName, req.DeploymentID, hex.EncodeToString(suffix))
 	iidFile := filepath.Join(dir, "image-id")
-	args := []string{"build", "--progress=plain",
-		"--tag", tag,
+	imageArgs := []string{"--tag", tag,
 		"--iidfile", iidFile,
-		"--build-arg", "LIFTOFF_COMMIT_SHA=" + commitSHA,
-		"--build-arg", "LIFTOFF_DEPLOYMENT_ID=" + strconv.FormatInt(req.DeploymentID, 10),
 		"--label", LabelApp + "=" + req.AppName,
 		"--label", LabelDeploymentID + "=" + strconv.FormatInt(req.DeploymentID, 10),
 	}
 	// 옛 서버는 앱 ID를 보내지 않는다.
 	if req.AppID != 0 {
-		args = append(args, "--label", LabelAppID+"="+strconv.FormatInt(req.AppID, 10))
+		imageArgs = append(imageArgs, "--label", LabelAppID+"="+strconv.FormatInt(req.AppID, 10))
 	}
 	for k, v := range resourceLabels(nil) {
-		args = append(args, "--label", k+"="+v)
+		imageArgs = append(imageArgs, "--label", k+"="+v)
 	}
-	args = append(append(args, env...), src)
-	if err := b.runCommand(ctx, command{log: req.Log, secrets: secrets}, b.buildTimeout(), "docker build", "", "docker", args...); err != nil {
+	if automatic {
+		result.Packages, err = autobuild.Build(ctx, &autoRunner{b: b, log: req.Log, secrets: secrets}, autobuild.Options{
+			Source: src, Dir: filepath.Join(dir, "auto"), Timeout: b.buildTimeout(), Vars: vars, ImageArgs: imageArgs,
+			Intermediate: b.intermediateImage(req.DeploymentID, hex.EncodeToString(suffix)), CacheKey: b.cacheKey(req.AppID), Previous: req.Packages})
+	} else {
+		args := slices.Concat([]string{"build", "--progress=plain",
+			"--build-arg", "LIFTOFF_COMMIT_SHA=" + commitSHA,
+			"--build-arg", "LIFTOFF_DEPLOYMENT_ID=" + strconv.FormatInt(req.DeploymentID, 10)}, imageArgs, dockerfileArgs(vars), []string{src})
+		err = b.runCommand(ctx, command{log: req.Log, secrets: secrets}, b.buildTimeout(), "docker build", "", "docker", args...)
+	}
+	if err != nil {
 		return result, err
 	}
 	data, err := os.ReadFile(iidFile) // #nosec G304 -- 이 빌드가 만든 임시 폴더 안의 경로다.
@@ -108,34 +119,48 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	return result, nil
 }
 
-// buildEnv는 배포의 환경 변수를 받아 docker build의 인자와 가릴 비밀값으로 바꾼다. 비밀값은 dir의 파일로 넘긴다.
-func buildEnv(ctx context.Context, req deploy.BuildRequest, dir string) (args, secrets []string, err error) {
+// buildVars는 배포의 환경 변수를 받는다. 비밀값은 dir의 파일에 쓰고, 출력에서 가릴 값도 함께 돌려준다.
+func buildVars(ctx context.Context, req deploy.BuildRequest, dir string) (vars []autobuild.Var, secrets []string, err error) {
 	if req.Env == nil {
 		if req.HasEnv {
 			return nil, nil, deploy.Failf("this builder cannot receive the environment variables").WithCode(deploy.Liftoff)
 		}
 		return nil, nil, nil
 	}
-	vars, err := req.Env(ctx)
+	env, err := req.Env(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	for i, v := range vars {
+	for i, v := range env {
 		if !v.Secret {
-			args = append(args, "--build-arg", v.Name+"="+v.Value)
+			vars = append(vars, autobuild.Var{Name: v.Name, Value: v.Value})
 			continue
 		}
 		file := filepath.Join(dir, "secret-"+strconv.Itoa(i))
 		if err := os.WriteFile(file, []byte(v.Value), 0o600); err != nil {
 			return nil, nil, fmt.Errorf("write a build secret: %w", err)
 		}
-		args, secrets = append(args, "--secret", "id="+v.Name+",src="+file), append(secrets, v.Value)
+		vars, secrets = append(vars, autobuild.Var{Name: v.Name, File: file, Secret: true}), append(secrets, v.Value)
 	}
-	if len(secrets) > 0 {
+	return vars, secrets, nil
+}
+
+// dockerfileArgs는 Dockerfile 빌드에 변수를 주는 인자다. 일반 변수는 빌드 인자로, 비밀값은 빌드 비밀값으로 준다.
+func dockerfileArgs(vars []autobuild.Var) []string {
+	var args []string
+	secret := false
+	for _, v := range vars {
+		if v.Secret {
+			args, secret = append(args, "--secret", "id="+v.Name+",src="+v.File), true
+		} else {
+			args = append(args, "--build-arg", v.Name+"="+v.Value)
+		}
+	}
+	if secret {
 		// Docker는 비밀값이 바뀌어도 캐시를 다시 쓴다.
 		args = append(args, "--no-cache")
 	}
-	return args, secrets, nil
+	return args
 }
 
 // gitProtocols는 등록 때 허용한 전송 방식만 쓰게 하는 git 설정이다.
@@ -296,7 +321,36 @@ type command struct {
 }
 
 func (b *Builder) runCommand(ctx context.Context, c command, timeout time.Duration, what, dir, name string, args ...string) error {
-	log := c.log
+	if c.log != nil {
+		// 조용한 명령(git --quiet 등)도 로그에 보이게 머리 줄을 쓴다.
+		_, _ = c.log.Write([]byte(logHeader + what + "\n"))
+	}
+	r, err := b.exec(ctx, c, timeout, dir, name, args...)
+	switch {
+	case ctx.Err() != nil && (err != nil || r.Failed || r.TimedOut):
+		return fmt.Errorf("%s interrupted: %w", what, ctx.Err())
+	case err != nil:
+		return fmt.Errorf("%s: %w", what, err) // 명령을 시작하지 못했다(git이나 docker가 없음)
+	case r.TimedOut:
+		f := deploy.Failf("%s timed out after %s", what, timeout)
+		if what == "docker build" {
+			f.Code, f.Detail = deploy.BuildTimeout, &deploy.ReasonDetail{TimeoutSeconds: int(timeout.Seconds())}
+		}
+		return f
+	case !r.Failed:
+		return nil
+	case what == "docker build":
+		return deploy.BuildFailure(r.Raw, r.Summary)
+	}
+	f := deploy.Failf("%s failed: %s", what, r.Summary)
+	if what == "fetch repository" && strings.Contains(r.Raw, "Remote branch ") && strings.Contains(r.Raw, " not found") {
+		f.Code = deploy.BranchMissing
+	}
+	return f
+}
+
+// exec는 명령을 제한 시간 안에서 실행한다. 0이 아닌 종료 코드와 시간 초과는 결과로, 시작하지 못한 것은 오류로 돌려준다.
+func (b *Builder) exec(ctx context.Context, c command, timeout time.Duration, dir, name string, args ...string) (autobuild.Result, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, name, args...) // #nosec G702 -- 실행 파일과 옵션은 코드에서 정하고, 값은 셸 없이 별도 인자로 넘긴다.
@@ -310,43 +364,27 @@ func (b *Builder) runCommand(ctx context.Context, c command, timeout time.Durati
 	for _, value := range c.secrets {
 		secrets.Add(value)
 	}
-	output := &commandOutput{summary: deploy.NewLogStream(secrets, nil), log: log}
-	if log != nil {
-		// 조용한 명령(git --quiet 등)도 로그에 보이게 머리 줄을 쓴다.
-		_, _ = log.Write([]byte(logHeader + what + "\n"))
-	}
+	output := &commandOutput{summary: deploy.NewLogStream(secrets, nil), log: c.log}
 	cmd.Stdout = output
 	cmd.Stderr = output
 	cmd.WaitDelay = 5 * time.Second
 
 	err := cmd.Run()
 	output.finish()
-	switch {
-	case err == nil:
-		return nil
-	case ctx.Err() != nil:
-		return fmt.Errorf("%s interrupted: %w", what, ctx.Err())
-	case runCtx.Err() != nil:
-		f := deploy.Failf("%s timed out after %s", what, timeout)
-		if what == "docker build" {
-			f.Code, f.Detail = deploy.BuildTimeout, &deploy.ReasonDetail{TimeoutSeconds: int(timeout.Seconds())}
-		}
-		return f
+	r := autobuild.Result{Raw: output.tail.String(), Summary: output.summary.Summary()}
+	if err == nil {
+		return r, nil
+	}
+	if runCtx.Err() != nil {
+		r.TimedOut = true
+		return r, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		tail, summary := output.tail.String(), output.summary.Summary()
-		if what == "docker build" {
-			return deploy.BuildFailure(tail, summary)
-		}
-		missing := what == "fetch repository" && strings.Contains(tail, "Remote branch ") && strings.Contains(tail, " not found")
-		f := deploy.Failf("%s failed: %s", what, summary)
-		if missing {
-			f.Code = deploy.BranchMissing
-		}
-		return f
+		r.Failed = true
+		return r, nil
 	}
-	return fmt.Errorf("%s: %w", what, err) // 명령을 시작하지 못했다(git이나 docker가 없음)
+	return r, err
 }
 
 // commandOutput은 명령의 출력을 분류용 원문 끝부분, 가린 실패 요약, 빌드 로그에 함께 쓴다.

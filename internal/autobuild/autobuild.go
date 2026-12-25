@@ -1,0 +1,322 @@
+// Package autobuild는 Dockerfile이 없는 저장소의 언어를 감지해 이미지를 만든다(Railpack).
+// 에이전트의 빌더와 외부 빌더의 처리기(liftoff-buildlog)가 같은 절차를 쓰고, docker를 실행하는 방법만 Runner로 넘긴다.
+package autobuild
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sena-1212/liftoff/internal/deploy"
+)
+
+// Image는 감지와 이미지 만들기에 쓰는 Railpack이다. 올리는 방법은 docs/operations.md에 있다.
+const Image = "ghcr.io/railwayapp/railpack-frontend:v0.46.2@sha256:89ecf01c32063c9b554e775e6dd47e35bc27f8645edb00350d6ed1caf0585a0a"
+
+//go:embed detect.Dockerfile
+var detectDockerfile string
+
+const (
+	// Liftoff가 정해 받아 오는 것을 받지 못했을 때 다시 시도하는 횟수와, 첫 실패부터의 시간.
+	maxAttempts = 5
+	retryWindow = 2 * time.Minute
+	// 취소된 뒤에도 중간 이미지를 지우는 시간.
+	cleanupTimeout = time.Minute
+	// 다시 만들지 않아도 되는 감지 파일 하나의 상한.
+	maxDetectFile = 8 << 20
+)
+
+// firstDelay는 첫 재시도까지의 시간이다. 그 뒤로 두 배씩 는다.
+var firstDelay = 2 * time.Second
+
+// Runner는 빌더가 docker를 실행하고 빌드 로그를 쓰는 방법이다.
+type Runner interface {
+	// Docker는 docker에 args를 주어 timeout 안에서 실행한다. logged면 출력을 빌드 로그에도 쓴다.
+	// 명령이 실패하거나 시간을 넘긴 것은 결과로, 실행하지 못했거나 취소된 것은 오류로 돌려준다.
+	Docker(ctx context.Context, logged bool, timeout time.Duration, args ...string) (Result, error)
+	// Log는 글을 가려 빌드 로그에 쓰고 가린 글의 끝부분을 돌려준다.
+	Log(text string) string
+}
+
+// Result는 docker 명령의 결과다. Raw는 분류에 쓰는 원문의 끝부분, Summary는 가린 끝부분이다.
+type Result struct {
+	Failed, TimedOut bool
+	Raw, Summary     string
+}
+
+// Var는 앱의 환경 변수다. 비밀값은 값 대신 값을 담은 파일(File)을 준다.
+type Var struct {
+	Name, Value, File string
+	Secret            bool
+}
+
+// Options는 빌드 하나의 설정이다.
+type Options struct {
+	// 저장소를 받은 폴더와, 이 빌드만 쓰는 아직 없는 폴더.
+	Source, Dir string
+	// 감지부터 라벨 붙이기까지 모두 합친 제한 시간.
+	Timeout time.Duration
+	Vars    []Var
+	// 이미지에 줄 docker build의 인자(--tag, --label, --iidfile).
+	ImageArgs []string
+	// 라벨을 붙이기 전 이미지의 이름. 끝나면 지운다.
+	Intermediate string
+	// 앱마다 다른 캐시 폴더의 이름. 다른 앱이 알아낼 수 없어야 한다.
+	CacheKey string
+	// 이 앱의 마지막 자동 빌드가 쓴 언어 버전.
+	Previous map[string]string
+}
+
+type build struct {
+	Options
+	runner   Runner
+	deadline time.Time
+	secrets  []string // 모든 변수를 주는 --secret 인자
+}
+
+// Build는 이미지를 만들고, 쓴 언어 버전을 돌려준다. 실패와 시간 초과는 deploy.Failure다.
+func Build(ctx context.Context, runner Runner, opts Options) (map[string]string, error) {
+	b := &build{Options: opts, runner: runner, deadline: time.Now().Add(opts.Timeout)}
+	if err := b.prepare(); err != nil {
+		return nil, fmt.Errorf("prepare the automatic build: %w", err)
+	}
+	info, err := b.detect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		// 취소된 빌드도 이미지를 남겼을 수 있다.
+		_, _ = runner.Docker(context.WithoutCancel(ctx), false, cleanupTimeout, "image", "rm", "--force", b.Intermediate)
+	}()
+	if err := b.image(ctx); err != nil {
+		return nil, err
+	}
+	if err := b.label(ctx); err != nil {
+		return nil, err
+	}
+	return info.languages(), nil
+}
+
+func (b *build) path(names ...string) string {
+	return filepath.Join(append([]string{b.Dir}, names...)...)
+}
+
+// prepare는 감지용 Dockerfile과 Railpack의 인자, 변수의 값을 소스 밖에 쓴다.
+func (b *build) prepare() error {
+	for _, dir := range []string{"", "detect", "args", "label", "vars"} {
+		if err := os.Mkdir(b.path(dir), 0o700); err != nil {
+			return err
+		}
+	}
+	var args []string
+	for i, v := range b.Vars {
+		file := v.File
+		if !v.Secret {
+			file = b.path("vars", strconv.Itoa(i))
+			if err := os.WriteFile(file, []byte(v.Value), 0o600); err != nil {
+				return err
+			}
+			if v.Value != "" {
+				args = append(args, "--env", v.Name+"="+v.Value)
+			}
+		}
+		b.secrets = append(b.secrets, "--secret", "id="+v.Name+",src="+file)
+	}
+	for _, name := range slices.Sorted(maps.Keys(Languages(b.Previous))) {
+		args = append(args, "--previous", name+"@"+b.Previous[name])
+	}
+	files := map[string]string{
+		"detect/Dockerfile": detectDockerfile,
+		// 앱의 .dockerignore가 감지에 필요한 파일을 빼지 않게 한다.
+		"detect/Dockerfile.dockerignore": ".git\n",
+		"args/args":                      strings.Join(append(args, ""), "\x00"),
+		"label/Dockerfile":               "FROM " + b.Intermediate + "\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(b.path(name), []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// detect는 docker build 안에서 railpack prepare를 실행해 이미지 계획을 만든다.
+func (b *build) detect(ctx context.Context) (*buildInfo, error) {
+	b.runner.Log("==> railpack prepare")
+	var info *buildInfo
+	err := b.retry(ctx, func() (string, error) {
+		out := b.path("out")
+		if err := os.RemoveAll(out); err != nil {
+			return "", err
+		}
+		// 버전 목록은 바뀌고 실패도 캐시에 남으므로 캐시를 쓰지 않는다.
+		r, err := b.docker(ctx, false, "build", "--progress=plain", "--no-cache", "--build-arg", "RAILPACK_IMAGE="+Image,
+			"--file", b.path("detect", "Dockerfile"), "--build-context", "liftoff="+b.path("args"),
+			"--output", "type=local,dest="+out, b.Source)
+		if err != nil {
+			return "", err
+		}
+		if r.Failed {
+			return r.Summary, nil
+		}
+		d, err := readDetection(out)
+		if err != nil {
+			return "", err
+		}
+		unavailable, failure := d.verdict()
+		if unavailable {
+			return b.runner.Log(d.output), nil
+		}
+		summary := b.runner.Log(d.output)
+		if failure != nil {
+			if failure.Code == deploy.BuildFailed {
+				failure = deploy.BuildFailure("", summary)
+			}
+			return "", failure
+		}
+		info = &d.info
+		return "", nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return info, b.addSecrets()
+}
+
+// addSecrets는 모든 변수가 빌드 명령에 보이게 이미지 계획에 이름을 더한다.
+// 감지에는 비밀값의 이름도 주지 않아, 비밀값으로 넣은 RAILPACK_… 이 설정으로 쓰이지 않는다.
+func (b *build) addSecrets() error {
+	if len(b.Vars) == 0 {
+		return nil
+	}
+	data, err := readFile(b.path("out", "plan.json"))
+	if err != nil {
+		return err
+	}
+	var plan map[string]json.RawMessage
+	var names []string
+	if err := json.Unmarshal(data, &plan); err != nil {
+		return fmt.Errorf("read the build plan: %w", err)
+	}
+	if raw, ok := plan["secrets"]; ok {
+		if err := json.Unmarshal(raw, &names); err != nil {
+			return fmt.Errorf("read the build plan: %w", err)
+		}
+	}
+	for _, v := range b.Vars {
+		if !slices.Contains(names, v.Name) {
+			names = append(names, v.Name)
+		}
+	}
+	if plan["secrets"], err = json.Marshal(names); err != nil {
+		return err
+	}
+	if data, err = json.Marshal(plan); err != nil {
+		return err
+	}
+	return os.WriteFile(b.path("out", "plan.json"), data, 0o600)
+}
+
+// image는 이미지 계획대로 이미지를 만든다. 캐시 폴더는 CacheKey로 앱마다 나뉜다.
+func (b *build) image(ctx context.Context) error {
+	config, _ := readFile(filepath.Join(b.Source, "railpack.json"))
+	args := []string{"build", "--progress=plain", "--provenance=false", "--tag", b.Intermediate,
+		"--build-arg", "BUILDKIT_SYNTAX=" + Image, "--build-arg", "cache-key=" + b.CacheKey,
+		"--file", b.path("out", "plan.json")}
+	args = append(args, b.secrets...)
+	if len(b.Vars) > 0 {
+		// Docker는 비밀값이 바뀌어도 캐시를 다시 쓴다.
+		args = append(args, "--no-cache")
+	}
+	b.runner.Log("==> docker build")
+	return b.retry(ctx, func() (string, error) {
+		r, err := b.docker(ctx, true, append(args, b.Source)...)
+		if err != nil || !r.Failed {
+			return "", err
+		}
+		if imageUnavailable(r.Raw, string(config)) {
+			return r.Summary, nil
+		}
+		return "", deploy.BuildFailure(r.Raw, r.Summary)
+	})
+}
+
+// label은 Railpack이 무시하는 라벨을 이미지에 붙인다.
+func (b *build) label(ctx context.Context) error {
+	args := append([]string{"build", "--progress=plain", "--provenance=false"}, b.ImageArgs...)
+	r, err := b.docker(ctx, false, append(args, b.path("label"))...)
+	if err != nil {
+		return err
+	}
+	if r.Failed {
+		return deploy.Failf("could not label the image: %s", r.Summary).WithCode(deploy.Liftoff)
+	}
+	return nil
+}
+
+// docker는 남은 제한 시간 안에서 명령을 실행한다. 시간을 넘기면 빌드 시간 초과다.
+func (b *build) docker(ctx context.Context, logged bool, args ...string) (Result, error) {
+	remaining := time.Until(b.deadline)
+	if remaining <= 0 {
+		return Result{}, b.timeout()
+	}
+	r, err := b.runner.Docker(ctx, logged, remaining, args...)
+	if err == nil && r.TimedOut {
+		err = b.timeout()
+	}
+	return r, err
+}
+
+func (b *build) timeout() error {
+	f := deploy.Failf("docker build timed out after %s", b.Timeout).WithCode(deploy.BuildTimeout)
+	f.Detail = &deploy.ReasonDetail{TimeoutSeconds: int(b.Timeout.Seconds())}
+	return f
+}
+
+// retry는 attempt가 까닭(받지 못한 것의 출력)을 돌려주는 동안 다시 부른다. 끝내 안 되면 Liftoff의 실패다.
+func (b *build) retry(ctx context.Context, attempt func() (string, error)) error {
+	var failedAt time.Time
+	delay := firstDelay
+	for n := 1; ; n++ {
+		reason, err := attempt()
+		if err != nil || reason == "" {
+			return err
+		}
+		if failedAt.IsZero() {
+			failedAt = time.Now()
+		}
+		wait := time.Now().Add(delay)
+		if n == maxAttempts || wait.Sub(failedAt) >= retryWindow || wait.After(b.deadline) {
+			b.runner.Log(reason)
+			return deploy.Failf("could not download what the build needs: %s", reason).WithCode(deploy.Liftoff)
+		}
+		b.runner.Log(fmt.Sprintf("Could not download what the build needs. Trying again in %s.", delay))
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("automatic build interrupted: %w", ctx.Err())
+		case <-time.After(delay):
+		}
+		delay *= 2
+	}
+}
+
+// readFile은 감지 결과나 저장소의 설정을 읽는다. 저장소의 링크는 따라가지 않는다.
+func readFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxDetectFile {
+		return nil, errors.New(filepath.Base(path) + " is not a readable file")
+	}
+	return os.ReadFile(path) // #nosec G304 -- 이 빌드의 폴더 안에 있는 일반 파일이다.
+}

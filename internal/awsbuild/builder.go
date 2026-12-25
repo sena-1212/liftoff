@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	cb "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
 	"github.com/aws/smithy-go"
+	"github.com/sena-1212/liftoff/internal/autobuild"
 	"github.com/sena-1212/liftoff/internal/buildscript"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/gitref"
@@ -221,7 +222,7 @@ func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.
 		return nil, "", errors.New("the build needs LIFTOFF_PUBLIC_URL to receive the environment variables")
 	}
 	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT",
-		"LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE"}
+		"LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE", "LIFTOFF_PACKAGES"}
 	spec, err := json.Marshal(map[string]any{
 		"version": 0.2,
 		"env":     map[string]any{"shell": "bash", "exported-variables": exported},
@@ -255,6 +256,13 @@ func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.
 	}
 	if req.HasEnv {
 		env = append(env, plainEnv("LIFTOFF_ENV_URL", b.logURL+"/env"))
+	}
+	if len(req.Packages) > 0 {
+		packages, err := json.Marshal(req.Packages)
+		if err != nil {
+			return nil, "", err
+		}
+		env = append(env, plainEnv("LIFTOFF_PREVIOUS_PACKAGES", string(packages)))
 	}
 	return &codebuild.StartBuildInput{
 		ProjectName: aws.String(b.project), SourceTypeOverride: cb.SourceTypeNoSource,
@@ -450,6 +458,10 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 		switch values["LIFTOFF_RESULT"] {
 		case "succeeded":
 			if result.CommitSHA != "" && (req.CommitSHA == "" || result.CommitSHA == req.CommitSHA) {
+				var packages map[string]string
+				if raw := values["LIFTOFF_PACKAGES"]; raw != "" && json.Unmarshal([]byte(raw), &packages) == nil && packages != nil {
+					result.Packages = autobuild.Languages(packages)
+				}
 				return result, nil
 			}
 		case "failed":
@@ -481,7 +493,8 @@ func (b *Builder) readResult(build cb.Build, req deploy.BuildRequest) (deploy.Bu
 				switch code {
 				case deploy.BuildTimeout:
 					f.Code, f.Detail = code, &deploy.ReasonDetail{TimeoutSeconds: int(b.timeout.Seconds())}
-				case deploy.BranchMissing, deploy.DockerfileMissing, deploy.AccessLost, deploy.GitHubUnavailable:
+				case deploy.BranchMissing, deploy.DockerfileMissing, deploy.BuildMethodMissing, deploy.StartCommandMissing,
+					deploy.AccessLost, deploy.GitHubUnavailable, deploy.Liftoff:
 					f.Code = code
 				}
 				return result, f

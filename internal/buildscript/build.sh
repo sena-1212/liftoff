@@ -2,7 +2,7 @@
 set -e
 set -o pipefail
 export LC_ALL=C
-unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF_FAILURE_CLASSIFIED LIFTOFF_LOG_HELPER_FAILURE
+unset LIFTOFF_FAILURE_CODE LIFTOFF_COMMIT LIFTOFF_FAILURE LIFTOFF_RESULT LIFTOFF_FAILURE_CLASSIFIED LIFTOFF_LOG_HELPER_FAILURE LIFTOFF_PACKAGES
 
 # 로그 API 주소가 있으면 로그를 켠 빌드다. 처리기가 명령을 실행해 가리고 분류한다. 로그 설정은 자식 환경에서 뺀다.
 helper="" log_socket="" log_stage=source run_code=""
@@ -161,6 +161,33 @@ run_helper() {
     return 1
 }
 
+# Dockerfile이 없는 저장소를 처리기로 빌드한다(internal/autobuild). 로그를 끈 빌드는 가릴 값을 이 셸만 알아 여기서 가린다.
+auto_build() {
+    local outcome="" code="" shipped="" packages="" reason
+    local -a raw=()
+    [[ -n "$helper" ]] || raw=(--raw)
+    # 이 이미지는 빌드 머신과 함께 사라지므로 캐시 폴더의 이름은 앱 ID로 충분하다.
+    if ! "$(cat -- "${TMPDIR:-/tmp}/liftoff-build-log")/helper" auto-build --socket "$log_socket" --timeout "$LIFTOFF_BUILD_SECONDS" \
+            --result "$work/result" --source "$work/src" --dir "$work/auto" "${raw[@]}" \
+            --intermediate "liftoff-auto-build:$LIFTOFF_DEPLOYMENT_ID" --cache-key "liftoff-$LIFTOFF_APP_ID" \
+            --previous "${LIFTOFF_PREVIOUS_PACKAGES:-}" "${env_args[@]}" "${image_args[@]}" -- "${docker_hub[@]}" > /dev/null 2>&1 ||
+        ! { read -r outcome && read -r code && read -r shipped && read -r packages; } < "$work/result" 2>/dev/null; then
+        stop_logs
+        export LIFTOFF_LOG_HELPER_FAILURE=run_failed
+        fail "docker build failed"
+        return 1
+    fi
+    [[ "$shipped" == 1 ]] || stop_logs
+    if [[ "$outcome" == ok ]]; then
+        export LIFTOFF_PACKAGES="$packages"
+        return 0
+    fi
+    reason=$(tail -n +5 -- "$work/result")
+    fail "$(redact_output "$reason")" "$code"
+    export LIFTOFF_FAILURE_CLASSIFIED=1
+    return 1
+}
+
 # 자격 증명과 환경 변수를 요청할 때 쓸 이 빌드의 신원 증명을 만든다.
 prove_source_build() {
     source_proof=$(prove_to "${source_url:-$env_url}") && [[ -n "$source_proof" ]]
@@ -236,7 +263,7 @@ get_env() {
     return 1
 }
 
-# 받은 환경 변수를 docker build의 인자로 바꾼다. 일반 변수는 빌드 인자로, 비밀값은 이 빌드만 읽는 파일로 준다.
+# 받은 환경 변수를 docker build와 자동 빌드의 인자로 바꾼다. 일반 변수는 빌드 인자로, 비밀값은 이 빌드만 읽는 파일로 준다.
 # $(...)는 끝의 줄바꿈을 지우므로 값은 NUL로 나눠 읽는다.
 read_env() {
     local name secret value total count=0
@@ -338,11 +365,11 @@ check_link() {
     [[ -L "$work/src/$path" ]] || return 0
     root=$(realpath -e -- "$work/src") || exit 1
     if ! target=$(realpath -e -- "$work/src/$path" 2>/dev/null); then
-        fail "$path is a symbolic link to a missing file at commit $LIFTOFF_COMMIT"
+        fail "$path is a symbolic link to a missing file at commit $LIFTOFF_COMMIT" build_failed
         return 1
     fi
     if [[ "$target" != "$root"/* ]]; then
-        fail "$path must not be a symbolic link to a file outside the repository at commit $LIFTOFF_COMMIT"
+        fail "$path must not be a symbolic link to a file outside the repository at commit $LIFTOFF_COMMIT" build_failed
         return 1
     fi
 }
@@ -407,10 +434,6 @@ main() {
     for path in Dockerfile .dockerignore Dockerfile.dockerignore; do
         check_link "$path" || return 0
     done
-    if [[ ! -f "$work/src/Dockerfile" ]]; then
-        fail "Dockerfile not found at commit $LIFTOFF_COMMIT" dockerfile_missing
-        return
-    fi
 
     credential_access -D || return 0
     mkdir "$work/hub" "$work/registry"
@@ -425,15 +448,20 @@ main() {
     fi
 
     credential_access -I || return 0
-    run "$LIFTOFF_BUILD_SECONDS" "$LIFTOFF_BUILD_DURATION" "docker build" \
-        "${docker_hub[@]}" build --provenance=false --tag "$LIFTOFF_IMAGE" \
-        --build-arg "LIFTOFF_COMMIT_SHA=$LIFTOFF_COMMIT" \
-        --build-arg "LIFTOFF_DEPLOYMENT_ID=$LIFTOFF_DEPLOYMENT_ID" \
-        "${env_args[@]}" \
-        --label "dev.liftoff.app=$LIFTOFF_APP_NAME" \
-        --label "dev.liftoff.app-id=$LIFTOFF_APP_ID" \
-        --label "dev.liftoff.deployment-id=$LIFTOFF_DEPLOYMENT_ID" \
-        "$work/src" || return 0
+    local -a image_args=(--tag "$LIFTOFF_IMAGE"
+        --label "dev.liftoff.app=$LIFTOFF_APP_NAME"
+        --label "dev.liftoff.app-id=$LIFTOFF_APP_ID"
+        --label "dev.liftoff.deployment-id=$LIFTOFF_DEPLOYMENT_ID")
+    if [[ -e "$work/src/Dockerfile" ]]; then
+        run "$LIFTOFF_BUILD_SECONDS" "$LIFTOFF_BUILD_DURATION" "docker build" \
+            "${docker_hub[@]}" build --provenance=false "${image_args[@]}" \
+            --build-arg "LIFTOFF_COMMIT_SHA=$LIFTOFF_COMMIT" \
+            --build-arg "LIFTOFF_DEPLOYMENT_ID=$LIFTOFF_DEPLOYMENT_ID" \
+            "${env_args[@]}" \
+            "$work/src" || return 0
+    else
+        auto_build || return 0
+    fi
     rm -rf -- "$work/env"
 
     credential_access -D || return 0

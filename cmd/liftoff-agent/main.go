@@ -82,7 +82,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	token := os.Getenv("LIFTOFF_AGENT_TOKEN")
-	builder := &dockerrt.Builder{SecretEnv: map[string]string{"LIFTOFF_AGENT_TOKEN": token}}
+	builder := &dockerrt.Builder{SecretEnv: map[string]string{"LIFTOFF_AGENT_TOKEN": token}, Scope: serverURL}
 	if builder.CloneTimeout, err = envDuration("LIFTOFF_CLONE_TIMEOUT", 0); err != nil {
 		return err
 	}
@@ -125,6 +125,9 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	warnDockerCPUCapacity(ctx, logger, cli, limits.NanoCPUs)
+	if err := builder.RemoveIntermediateImages(ctx); err != nil {
+		logger.Warn("could not remove intermediate images", "error", err)
+	}
 	logger.Info("liftoff-agent started", "server", serverURL, "instance", a.InstanceID, "proxy", proxyContainer,
 		"max_commands", maxCommands, "max_builds", maxBuilds)
 	a.Run(ctx)
