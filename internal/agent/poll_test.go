@@ -233,6 +233,24 @@ func TestCommandAnsweredWhileInterruptedRuns(t *testing.T) {
 	})
 }
 
+// lockedBuffer는 에이전트가 쓰는 동안 시험이 읽는 로그다.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // auto-release 요구 5: 서버의 응답을 받은 뒤에만 연결을 로그로 남기고, 이어진 동안에는 되풀이하지 않는다.
 func TestLogsConnectionOnceServerAnswers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -243,7 +261,7 @@ func TestLogsConnectionOnceServerAnswers(t *testing.T) {
 			}
 			return held(ctx)
 		}}
-		var logs bytes.Buffer
+		var logs lockedBuffer
 		a := &Agent{Server: server, Log: slog.New(slog.NewTextHandler(&logs, nil))}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
