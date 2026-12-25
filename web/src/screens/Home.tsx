@@ -17,7 +17,7 @@ import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { DeploymentStatus } from '../components/StatusText';
-import { commitSummary, noCommit, reasonText, runningSince } from '../deploymentText';
+import { reasonText } from '../deploymentText';
 import { usePrefetchSource } from '../githubSource';
 import { appsQuery } from '../queries';
 import css from './Home.module.css';
@@ -200,6 +200,9 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
     // biome-ignore lint/a11y/useKeyWithClickEvents: 키보드로는 앱 이름 링크로 간다.
     <article className={css.card} aria-labelledby={`app-${app.name}`} onClick={openApp}>
       <div className={css.head}>
+        <span className={css.mark}>
+          <Icon name="app" />
+        </span>
         <h2 id={`app-${app.name}`}>
           <Link to={`/app/${app.name}`}>{app.name}</Link>
         </h2>
@@ -313,20 +316,20 @@ function Notice({ title, action, children }: NoticeProps) {
 }
 
 function LastDeployment({ app, last }: { app: App; last: Deployment }) {
-  // 실패했으면 무엇을 올렸는지보다 왜 실패했는지가 먼저다.
-  const what =
-    reasonText(app, last)?.title ||
-    commitSummary(last.commit_message) ||
-    last.commit_sha.slice(0, 7) ||
-    noCommit(last.status);
+  const reason = reasonText(app, last)?.title;
   return (
     <Link to={`/deployments/${last.id}`} className={css.deploy}>
       <span className={css.label}>마지막 배포</span>
       <span className={css.result}>
-        <DeploymentStatus status={last.status} since={runningSince(last)} />
+        <DeploymentStatus status={last.status} />
+        {last.commit_sha && <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>}
+        {reason && (
+          <span className={css.why} title={reason}>
+            {reason}
+          </span>
+        )}
+        <Ago at={last.created_at} />
       </span>
-      <Ago at={last.created_at} />
-      <span className={css.why}>{what}</span>
     </Link>
   );
 }

@@ -27,16 +27,10 @@ export function StatusText({ tone, isMoving, since, children }: StatusTextProps)
   );
 }
 
-interface DeploymentStatusProps {
-  status: Deployment['status'];
-  /** 있으면 이때부터 지난 시간을 붙인다. */
-  since?: string | null;
-}
-
-export function DeploymentStatus({ status, since }: DeploymentStatusProps) {
+export function DeploymentStatus({ status }: Pick<Deployment, 'status'>) {
   const { label, tone, isMoving } = deploymentStatus(status);
   return (
-    <StatusText tone={tone} isMoving={isMoving} since={since}>
+    <StatusText tone={tone} isMoving={isMoving}>
       {label}
     </StatusText>
   );

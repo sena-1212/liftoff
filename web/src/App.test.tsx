@@ -2767,7 +2767,7 @@ describe('앱 목록', () => {
     expect(live.getByText('main')).toBeTruthy();
     expect(live.getByText('서비스 중')).toBeTruthy();
     expect(live.getByText('성공')).toBeTruthy();
-    expect(live.getByText('첫 화면 문구 수정')).toBeTruthy();
+    expect(live.getByText('3f9c1ab')).toBeTruthy();
 
     const failed = await card('blog');
     expect(failed.getByText('develop')).toBeTruthy();
@@ -2783,33 +2783,49 @@ describe('앱 목록', () => {
   });
 
   test.each([
-    ['올린 변경을 메시지의 첫 줄로', {}, '타임아웃 늘리기'],
-    ['메시지가 없으면 커밋을', { commit_message: '' }, '9d1e0c7'],
+    ['성공했으면 커밋 번호를', {}, '성공9d1e0c73분 전'],
     [
-      '커밋이 정해지기 전이면 정하는 중이라고',
-      { status: 'queued', commit_message: '', commit_sha: '', started_at: null },
-      '커밋 정하는 중',
-    ],
-    [
-      '실패했으면 까닭을',
+      '실패했으면 커밋 번호 뒤에 이유를',
       { status: 'failed', reason: { code: 'build_failed' } },
-      '빌드에 실패했습니다',
+      '실패9d1e0c7빌드에 실패했습니다3분 전',
     ],
-  ] as const)('마지막 배포에는 %s 보인다', async (_, more, shown) => {
+    [
+      '진행 중이면 지난 시간 없이 커밋 번호를',
+      { status: 'running', finished_at: null },
+      '배포 중9d1e0c73분 전',
+    ],
+    [
+      '커밋이 정해지기 전이면 번호 없이 상태를',
+      { status: 'queued', commit_message: '', commit_sha: '', started_at: null },
+      '대기 중3분 전',
+    ],
+  ] as const)('마지막 배포에 %s 보인다', async (_, more, shown) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
     server.apps = [
       app('my-app', 'haneul-dev/my-app', 'main', {
         last_deployment: deployment({
           commit_sha: '9d1e0c7aa1',
-          commit_message: '타임아웃 늘리기\n\n자세한 설명',
+          commit_message: '타임아웃 늘리기',
+          created_at: ago(200),
+          started_at: ago(190),
           ...more,
         }),
       }),
     ];
     open();
-    const last = within((await card('my-app')).getByRole('link', { name: /^마지막 배포/ }));
-    for (const each of ['타임아웃 늘리기', '9d1e0c7', '커밋 정하는 중', '빌드에 실패했습니다']) {
-      expect(last.queryByText(each) !== null).toBe(each === shown);
-    }
+    const last = (await card('my-app')).getByRole('link', { name: /^마지막 배포/ });
+    expect(last.textContent).toBe(`마지막 배포${shown}`);
+  });
+
+  test('이유는 줄여 보일 수 있어 마우스를 올리면 전체가 나온다', async () => {
+    server.apps = [
+      app('my-app', 'haneul-dev/my-app', 'main', { last_deployment: failed('start_failed') }),
+    ];
+    open();
+    await card('my-app');
+    const reason = screen.getByText('컨테이너를 시작하지 못했습니다');
+    expect(reason.title).toBe('컨테이너를 시작하지 못했습니다');
   });
 
   test('마지막 배포의 시각은 얼마나 지났는지로 보이고, 화면을 열어 두면 따라 바뀐다', async () => {
@@ -5735,7 +5751,6 @@ describe('진행 중인 배포의 지난 시간', () => {
     });
 
   test.each([
-    ['앱 목록', () => '/', 1],
     ['배포 이력', () => '/deployments', 1],
     ['배포 상세', (id: number) => `/deployments/${id}`, 2],
   ])('%s에서 1초마다 늘고, 스크린 리더는 읽지 않는다', async (_, path, count) => {
