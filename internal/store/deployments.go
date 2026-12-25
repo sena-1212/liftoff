@@ -43,6 +43,8 @@ type Deployment struct {
 	StartedAt          *time.Time
 	FinishedAt         *time.Time
 	LogsPrunedAt       *time.Time
+	// HasEnv는 환경 변수를 쓰는 배포인지다. 앱과 함께 읽은 마지막 배포에만 채운다.
+	HasEnv bool
 }
 
 const deploymentColumns = `id, origin, app_id, commit_sha, coalesce(commit_message,''), kind, status, delivery_id, coalesce(reason_code,''),reason_detail,
@@ -68,7 +70,7 @@ type Push struct {
 func (s *Store) SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appID int64) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE deployments SET status = 'skipped', reason_code = 'superseded', finished_at = coalesce($2::timestamptz, now()), waiting_reason = NULL
-		WHERE app_id = $1 AND kind IN `+sqlSupersededKinds+` AND status = 'queued'`, appID, s.Now())
+		WHERE app_id = $1 AND kind IN `+SQLSupersededKinds+` AND status = 'queued'`, appID, s.Now())
 	return err
 }
 
@@ -115,9 +117,11 @@ func (s *Store) CreateAutoDeployments(ctx context.Context, push Push) ([]Deploym
 	created := make([]Deployment, 0, len(targets))
 	for _, app := range targets {
 		if push.RepoID != 0 {
+			// 대기 중인 환경 변수 변경의 커밋은 시작할 때 바뀔 수 있어 이 push를 대신하지 못한다.
 			var active bool
 			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM deployments WHERE app_id=$1
-                AND commit_sha=$2 AND status IN ('queued','running','verifying'))`, app.ID, push.CommitSHA).Scan(&active)
+                AND commit_sha=$2 AND status IN ('queued','running','verifying')
+                AND NOT (kind='env_change' AND status='queued'))`, app.ID, push.CommitSHA).Scan(&active)
 			if err != nil {
 				return nil, err
 			}

@@ -67,6 +67,25 @@ var deployKinds = map[string]func(f *runnerFixture) (app store.App, request func
 			return *id
 		}
 	},
+	"env change":              envChange(true),
+	"env change with a build": envChange(false),
+}
+
+// envChange는 변수를 저장하고 배포한 뒤 다른 값을 한 번 더 저장한다. 비밀값만 바꾸면 빌드하지 않는다.
+func envChange(secret bool) func(f *runnerFixture) (store.App, func() int64) {
+	return func(f *runnerFixture) (store.App, func() int64) {
+		app, owner, first := f.ownerApp()
+		f.eventually("the first deployment serves", func() bool { return f.servingID(app) == first })
+		f.waitReleased(app)
+		return app, func() int64 {
+			f.saveEnv(app, owner, "KEY", "one", secret)
+			id, _, err := f.agent.q.RequestEnvDeploy(f.t.Context(), app.ID)
+			f.accepted(id, err)
+			f.eventually("the environment change starts", func() bool { return f.status(id) != "queued" })
+			f.saveEnv(app, owner, "KEY", "two", secret)
+			return id
+		}
+	}
 }
 
 // served는 앱을 한 번 배포해 서비스 중으로 만들고 그 배포의 ID를 돌려준다.
@@ -215,10 +234,13 @@ func TestRunnerContinuesInterruptedDeployment(t *testing.T) {
 					reached, release := f.hold(at.kind, at.granted)
 					id := request()
 					f.reach(point, reached)
-					before := f.deployment(id)
+					before, env := f.deployment(id), f.fixedEnv(id)
 					builds := len(f.agent.commandsOf(queue.CommandBuild, app.Name))
 					interrupt(f, release)
 					f.succeeds(app, before, previous)
+					if got := f.fixedEnv(id); got != env {
+						t.Errorf("finished with the variables %q, want %q fixed at the start", got, env)
+					}
 					if got := len(f.agent.commandsOf(queue.CommandBuild, app.Name)); got != builds {
 						t.Errorf("built %d times, want %d", got, builds)
 					}

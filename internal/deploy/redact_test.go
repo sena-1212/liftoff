@@ -56,6 +56,26 @@ func TestKnownSecrets(t *testing.T) {
 	}
 }
 
+// 환경 변수 spec 기준 23: 셸이 따옴표 없이 출력하면 값 앞뒤의 공백이 빠진다. 그 값도 가린다.
+func TestSecretsPrintedWithoutSurroundingSpace(t *testing.T) {
+	var secrets deploy.Secrets
+	secrets.Add(" \tpadded-value \n")
+	secrets.Add("{\n  indented-line-1\n  indented-line-2  \n}")
+	secrets.Add("  tiny  ")
+	const (
+		in   = "a padded-value b\n[ padded-value ]\nindented-line-1 indented-line-2\ntiny\n"
+		want = "a [redacted] b\n[ [redacted] ]\n[redacted] [redacted]\ntiny\n"
+	)
+	var got strings.Builder
+	log := deploy.NewLogStream(secrets, func(line string) { got.WriteString(line + "\n") })
+	if _, err := log.Write([]byte(in)); err != nil {
+		t.Fatal(err)
+	}
+	if got.String() != want {
+		t.Errorf("log = %q, want %q", got.String(), want)
+	}
+}
+
 // 등록한 값 사이에 NUL이나 잘못된 UTF-8이 끼어도, 지운 뒤 다시 붙은 값은 가린다.
 func TestKnownSecretsSplitByRemovedBytes(t *testing.T) {
 	var secrets deploy.Secrets

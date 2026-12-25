@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sena-1212/liftoff/internal/appenv"
+	"github.com/sena-1212/liftoff/internal/secretbox"
 	"github.com/sena-1212/liftoff/internal/webhook"
 )
 
@@ -98,11 +100,13 @@ const AppNameReservation = 7 * 24 * time.Hour
 const SQLAppDeployable = `(a.taken_down_at IS NULL AND a.deleted_at IS NULL)`
 
 const (
-	// SQLNeedsBuild는 배포 d가 빌드해야 하는지다. 이미지가 있는 롤백과 복원만 빌드하지 않는다.
-	SQLNeedsBuild = `NOT (d.kind IN ` + SQLImageKinds + ` AND COALESCE(d.image, '') <> '')`
+	// sqlHasImage는 배포 d에 빌드 없이 띄울 이미지가 적혀 있는지다.
+	sqlHasImage = `(d.kind IN ` + SQLImageKinds + ` AND COALESCE(d.image, '') <> '')`
+	// SQLNeedsBuild는 앱 a의 배포 d가 빌드해야 하는지다. 환경 변수 변경은 시작할 때 SQLEnvBase의 이미지를 쓸 수 있는지 본다.
+	SQLNeedsBuild = `(CASE WHEN d.kind = 'env_change' AND d.status = 'queued' THEN NOT ` + SQLEnvBaseImageFits + ` ELSE NOT ` + sqlHasImage + ` END)`
 	// SQLResumable은 중단되면 이어받을 배포 d인지다. 앱 a의 차례를 누가 쥐고 있는지는 보지 않는다.
 	// verifying은 이 기능이 없던 서버가 빌드 중에 멈추며 남긴 것이다.
-	SQLResumable = `(d.status IN ('running', 'verifying') AND d.completed_stage IS NULL AND ` + SQLNeedsBuild + ` AND ` + SQLAppDeployable + `)`
+	SQLResumable = `(d.status IN ('running', 'verifying') AND d.completed_stage IS NULL AND NOT ` + sqlHasImage + ` AND ` + SQLAppDeployable + `)`
 	// SQLContinuable은 빌드 뒤에 중단돼 진행 중으로 되돌린 배포 d인지다. 다음 시도나 배포 자리를 기다린다.
 	SQLContinuable = `(d.status = 'running' AND d.retry_at IS NOT NULL AND NOT ` + SQLResumable + ` AND ` + SQLAppDeployable + `)`
 	// SQLBuildAttempt는 배포 d의 지금 빌드 시도를 구별하는 세대다. 버린 시도면 NULL이다.
@@ -215,6 +219,10 @@ type UserApp struct {
 	Takedown       *Takedown
 	// CountsTowardLimit은 앱 수 상한에 드는지다. 삭제 중인 앱은 주소가 응답하지 않는 것을 확인할 때까지 든다.
 	CountsTowardLimit bool
+	// EnvUnapplied는 서비스 중인 버전에 적용되지 않은 환경 변수의 변경이 있는지다.
+	EnvUnapplied bool
+	// EnvDeploying은 지금 저장된 환경 변수를 쓰는 배포가 대기 중이거나 진행 중인지다.
+	EnvDeploying bool
 }
 
 // AdminApp은 관리자가 보는 사용자 앱이다.
@@ -236,10 +244,10 @@ const (
 	userAppSelect = `SELECT a.id,a.owner_id,a.name,a.repo_url,a.repo_key,a.branch,a.health_path,a.port,
  a.github_repo_id,a.github_installation_id,a.repo_full_name,COALESCE(a.access_lost_reason,''),
  ` + sqlServing + `,
- ` + sqlAppState + `,` + sqlCountsTowardLimit + `,
+ ` + sqlAppState + `,` + sqlCountsTowardLimit + `,` + SQLEnvUnapplied + `,` + sqlEnvDeploying + `,
  a.taken_down_at,COALESCE(a.takedown_reason,''),COALESCE(tb.github_login,''),o.github_login,a.removal_version,
  d.id,d.status,d.commit_sha,d.created_at,coalesce(d.kind,''),d.origin,d.source_deployment_id,
- coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.reason_detail,d.waiting_reason,d.logs_pruned_at,
+ coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.reason_detail,d.waiting_reason,d.logs_pruned_at,d.env_version_id IS NOT NULL,
  v.id,coalesce(v.commit_sha,''),coalesce(v.commit_message,''),v.finished_at
  FROM apps a JOIN users o ON o.id=a.owner_id LEFT JOIN users tb ON tb.id=a.taken_down_by
  LEFT JOIN deployments v ON v.id=a.serving_deployment_id
@@ -261,8 +269,8 @@ func (s *Store) scanUserApp(row pgx.Row) (AdminApp, error) {
 		servingID     *int64
 	)
 	err := row.Scan(&a.ID, &a.OwnerID, &a.Name, &a.RepoURL, &a.RepoKey, &a.Branch, &a.HealthPath, &a.Port,
-		&a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &a.State, &a.CountsTowardLimit,
-		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &last.Kind, &last.Origin, &last.SourceDeploymentID, &last.CommitMessage, &last.StartedAt, &last.FinishedAt, &last.ReasonCode, &last.ReasonDetail, &last.WaitingReason, &last.LogsPrunedAt,
+		&a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &a.State, &a.CountsTowardLimit, &a.EnvUnapplied, &a.EnvDeploying,
+		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &last.Kind, &last.Origin, &last.SourceDeploymentID, &last.CommitMessage, &last.StartedAt, &last.FinishedAt, &last.ReasonCode, &last.ReasonDetail, &last.WaitingReason, &last.LogsPrunedAt, &last.HasEnv,
 		&servingID, &serving.CommitSHA, &serving.CommitMessage, &serving.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AdminApp{}, ErrNotFound
@@ -298,6 +306,11 @@ func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit 
 }
 
 func (s *Store) CreateUserAppWithLimits(ctx context.Context, a UserApp, sha, message string, defaults LimitDefaults) (UserApp, error) {
+	return s.CreateUserAppWithEnv(ctx, a, sha, message, defaults, nil, appenv.Change{})
+}
+
+// CreateUserAppWithEnv는 CreateUserApp과 같고, 첫 배포부터 쓸 환경 변수를 함께 저장한다. 넣을 수 없는 변수가 있으면 *appenv.Error다.
+func (s *Store) CreateUserAppWithEnv(ctx context.Context, a UserApp, sha, message string, defaults LimitDefaults, box *secretbox.Box, env appenv.Change) (UserApp, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return UserApp{}, err
@@ -327,13 +340,22 @@ func (s *Store) CreateUserAppWithLimits(ctx context.Context, a UserApp, sha, mes
 	if err != nil {
 		return UserApp{}, err
 	}
+	if len(env.Set) > 0 {
+		v, err := appenv.Apply(box, a.ID, appenv.Version{}, env)
+		if err != nil {
+			return UserApp{}, err
+		}
+		if err := s.setAppEnv(ctx, tx, a.ID, v); err != nil {
+			return UserApp{}, err
+		}
+	}
 	d, err := scanDeployment(tx.QueryRow(ctx, `INSERT INTO deployments(origin, app_id,commit_sha,kind,status,commit_message)
  VALUES ('app_create', $1,$2,'deploy_latest','queued',nullif($3,'')) RETURNING `+deploymentColumns, a.ID, sha, message))
 	if err != nil {
 		return UserApp{}, err
 	}
 	a.Last = &d
-	a.State, a.CountsTowardLimit = AppActive, true
+	a.State, a.CountsTowardLimit, a.EnvDeploying = AppActive, true, true
 	if err := Notify(ctx, tx, SignalWork); err != nil {
 		return UserApp{}, err
 	}

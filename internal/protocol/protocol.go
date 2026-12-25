@@ -127,9 +127,21 @@ type LogTokenResponse struct {
 	Token string `json:"token"`
 }
 
-// 저장소 자격 증명 요청을 거절한 까닭(응답의 error.code).
+// EnvRequest는 명령의 배포가 고정한 환경 변수를 요청한다.
+type EnvRequest struct {
+	InstanceID string `json:"instance_id"`
+}
+
+// EnvResponse는 배포가 고정한 환경 변수 전체다. 에이전트와 빌더는 쓰는 동안만 갖는다.
+type EnvResponse struct {
+	Vars []deploy.EnvVar `json:"vars"`
+}
+
+// 저장소 자격 증명이나 환경 변수의 요청을 거절한 까닭(응답의 error.code).
 const (
 	CodeBuildNotRunning   = "build_not_running"
+	CodeCommandNotRunning = "command_not_running"
+	CodeEnvUnreadable     = "env_unreadable" // 서버가 값을 풀 수 없다. 다시 시도해도 같다.
 	CodeAccessLost        = string(deploy.AccessLost)
 	CodeGitHubUnavailable = string(deploy.GitHubUnavailable) // 다시 시도할 수 있다.
 )
@@ -155,6 +167,36 @@ const (
 	// 일시 중지하거나 삭제하는 앱을 머신에서 치운다. 허락이 필요하다.
 	KindRetire = "retire"
 )
+
+// 환경 변수가 있는 build, start 명령을 에이전트에 넘길 때만 쓰는 이름이다. 이 이름을 모르는 옛 에이전트는 변수 없이 실행하지 않고 실패로 답한다.
+const (
+	kindBuildEnv = "build_env"
+	kindStartEnv = "start_env"
+)
+
+// NewCommandMessage는 에이전트에 넘길 명령을 만든다. 환경 변수가 있는 명령이면 종류 이름을 바꾼다.
+func NewCommandMessage(id, kind string, payload json.RawMessage) CommandMessage {
+	m := CommandMessage{ID: id, Kind: kind, Payload: payload}
+	if kind != KindBuild && kind != KindStart {
+		return m
+	}
+	var env struct{ HasEnv bool }
+	if json.Unmarshal(payload, &env) == nil && env.HasEnv {
+		m.Kind = map[string]string{KindBuild: kindBuildEnv, KindStart: kindStartEnv}[kind]
+	}
+	return m
+}
+
+// Received는 받은 명령의 종류를 원래 이름으로 되돌린다.
+func (m CommandMessage) Received() CommandMessage {
+	switch m.Kind {
+	case kindBuildEnv:
+		m.Kind = KindBuild
+	case kindStartEnv:
+		m.Kind = KindStart
+	}
+	return m
+}
 
 // 컨테이너 상태. DB와 토큰 API에 그대로 남는다.
 const (

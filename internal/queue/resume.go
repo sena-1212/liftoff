@@ -117,9 +117,10 @@ func (q *Queue) claimResume(ctx context.Context, tx pgx.Tx) (_ *Turn, clean bool
 	if err := tx.QueryRow(ctx, `SELECT d.retry_at IS NOT NULL, `+store.SQLContinuable+`, coalesce(d.completed_stage,''),
  CASE WHEN `+store.SQLContinuable+` THEN coalesce(d.image,'') ELSE '' END,
  coalesce(CASE WHEN `+store.SQLContinuable+` THEN d.build_generation ELSE `+store.SQLBuildAttempt+` END,$2), coalesce(d.external_build_id,''),
- d.commit_sha, d.kind, a.repo_url, a.branch, coalesce(d.deploy_timeout_seconds,0), coalesce(d.stop_timeout_seconds,0)
+ d.commit_sha, d.kind, a.repo_url, a.branch, coalesce(d.deploy_timeout_seconds,0), coalesce(d.stop_timeout_seconds,0),
+ d.env_version_id IS NOT NULL, coalesce(d.port,a.port)
  FROM deployments d JOIN apps a ON a.id=d.app_id WHERE d.id=$1`, id, turn.Generation).Scan(&retry, &built, &completed, &job.Image, &job.BuildGeneration, &resume.BuildID,
-		&job.CommitSHA, &job.Kind, &job.RepoURL, &job.Branch, &deploySeconds, &stopSeconds); err != nil {
+		&job.CommitSHA, &job.Kind, &job.RepoURL, &job.Branch, &deploySeconds, &stopSeconds, &job.HasEnv, &job.Port); err != nil {
 		return nil, false, err
 	}
 	job.DeployTimeout = time.Duration(deploySeconds) * time.Second

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -105,6 +106,7 @@ type Turn struct {
 	// 차례를 잡았을 때 서비스 중인 기록과 컨테이너. 없으면 0과 빈 목록이다.
 	ServingID            int64
 	ServingContainers    []string
+	ServingPort          int // 서비스 중인 기록이 고정한 포트
 	ServingDeployTimeout time.Duration
 	// ServingStopTimeout은 서비스 중인 기록이 고정한 종료 대기다. 0이면 정하지 않았다.
 	ServingStopTimeout time.Duration
@@ -154,8 +156,8 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 		var container *string
 		var deploySeconds, stopSeconds int
 		if err := tx.QueryRow(ctx, `
-			SELECT container, COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0)
-			FROM deployments WHERE id = $1`, *servingID).Scan(&container, &deploySeconds, &stopSeconds); err != nil {
+			SELECT container, COALESCE(port, $2), COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0)
+			FROM deployments WHERE id = $1`, *servingID, turn.Port).Scan(&container, &turn.ServingPort, &deploySeconds, &stopSeconds); err != nil {
 			return Turn{}, err
 		}
 		turn.ServingDeployTimeout = time.Duration(deploySeconds) * time.Second
@@ -169,13 +171,16 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha, message string) (*Job, error) {
 	job := turn.Job()
 	var limited bool
+	var base struct{ sha, message, image string }
 	err := tx.QueryRow(ctx, `
-		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE d.image END,
-		       a.repo_url, a.branch, coalesce(d.origin <> 'token',false)
+		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE coalesce(d.image, '') END,
+		       a.repo_url, a.branch, coalesce(d.origin <> 'token',false),
+		       coalesce(base.commit_sha, ''), coalesce(base.commit_message, ''), CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE coalesce(base.image, '') END
 		FROM deployments d JOIN apps a ON a.id = d.app_id
+		LEFT JOIN deployments base ON base.id = `+store.SQLEnvBase+`
 		WHERE d.app_id = $1 AND a.generation=$2 AND `+sqlDue+` AND `+store.SQLAppDeployable+`
 		ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now()).Scan(&job.DeploymentID, &job.CommitSHA, &job.Kind, &job.Image,
-		&job.RepoURL, &job.Branch, &limited)
+		&job.RepoURL, &job.Branch, &limited, &base.sha, &base.message, &base.image)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -184,6 +189,13 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	}
 	if checkedID != 0 && job.DeploymentID != checkedID {
 		return nil, nil
+	}
+	if job.Kind == store.KindEnvChange {
+		// 접수한 뒤 다른 배포가 끝났을 수 있어 지금 서비스 중이거나 재개하려던 버전으로 정한다. 없으면 넘겨받은 최신 커밋을 빌드한다.
+		job.CommitSHA, job.Image = "", base.image
+		if base.sha != "" {
+			sha, message = base.sha, base.message
+		}
 	}
 	if limited && turn.OwnerID != 0 && job.Image == "" {
 		ok, err := q.allowBuild(ctx, tx, turn, job.DeploymentID)
@@ -194,17 +206,18 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	if sha != "" {
 		job.CommitSHA = sha
 	}
-	// 헬스체크 대기와 종료 대기를 이때 고정한다. 그 뒤의 앱 수정은 이 배포에 영향이 없다.
+	// 헬스체크 대기, 종료 대기, 환경 변수, 포트를 이때 고정한다. 그 뒤의 앱 수정은 이 배포에 영향이 없다.
 	var deploySeconds, stopSeconds int
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments d
 		SET status = 'running', reason_code = NULL, started_at = coalesce($5::timestamptz, now()), generation = $2, build_generation = $2, waiting_reason = NULL,
 		    build_started_at=CASE WHEN $8 THEN coalesce($5::timestamptz,statement_timestamp()) END,agent_build = $3, commit_sha=$4, commit_message=CASE WHEN $6 THEN nullif($7,'') ELSE d.commit_message END,
-		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
+		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds,
+		    image = coalesce(nullif($9, ''), d.image), env_version_id = `+store.SQLStartEnv+`, port = `+store.SQLStartPort+`
 		FROM apps a
 		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
-		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0)`,
-		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now(), sha != "", message, job.Image == "").Scan(&deploySeconds, &stopSeconds)
+		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0), d.env_version_id IS NOT NULL, d.port`,
+		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now(), sha != "", message, job.Image == "", job.Image).Scan(&deploySeconds, &stopSeconds, &job.HasEnv, &job.Port)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
 	}
@@ -764,6 +777,9 @@ func (q *Queue) FinishDelete(ctx context.Context, turn Turn) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM commands WHERE app_id=$1 AND deployment_id IS NULL AND status IN ('finished','void')`, turn.AppID); err != nil {
 		return err
 	}
+	if err := q.st.ClearAppEnv(ctx, tx, turn.AppID, nil); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -928,7 +944,8 @@ func (q *Queue) MarkContainersRemoved(ctx context.Context, turn Turn, plan Sweep
 	return err
 }
 
-// PrunePlan은 남길 이미지(keep)와 지울 이미지(retired)를 정한다. 서비스 중·복원·끝나지 않은 기록의 이미지와 최근 retain개를 남긴다.
+// PrunePlan은 남길 이미지(keep)와 지울 이미지(retired)를 정하고, 남기지 않는 환경 변수의 버전을 비운다.
+// 서비스 중·복원·끝나지 않은 기록의 것과, 이미지와 환경 변수의 쌍으로 최근 retain개를 남긴다.
 // 지울 이미지는 롤백할 수 없다고 적는다. 롤백 접수와 같은 앱 행 잠금을 쓴다.
 func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) (keep, retired []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
@@ -943,32 +960,47 @@ func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) (keep, ret
 	}
 	rows, err := tx.Query(ctx, `
 		WITH serving AS (
-			SELECT d.image FROM apps a
+			SELECT d.image, d.env_version_id FROM apps a
 			JOIN deployments d ON d.id IN (a.serving_deployment_id, a.restore_deployment_id)
-			WHERE a.id = $1 AND d.image IS NOT NULL
+			WHERE a.id = $1
 		), previous AS (
-			SELECT d.image FROM deployments d
-			WHERE d.app_id = $1 AND d.status = 'succeeded' AND d.image IS NOT NULL
-			  AND d.image NOT IN (SELECT image FROM serving)
+			SELECT d.image, d.env_version_id FROM deployments d
+			LEFT JOIN app_env_versions e ON e.id = d.env_version_id
+			WHERE d.app_id = $1 AND d.status = 'succeeded' AND d.image IS NOT NULL AND e.cleared_at IS NULL
+			  AND NOT EXISTS (SELECT 1 FROM serving s WHERE s.image = d.image AND s.env_version_id IS NOT DISTINCT FROM d.env_version_id)
 			  AND d.image NOT IN (SELECT image FROM retired_images WHERE app_id = $1)
-			GROUP BY d.image
-			ORDER BY max(d.finished_at) DESC, d.image
+			GROUP BY d.image, d.env_version_id
+			ORDER BY max(d.finished_at) DESC, d.image, d.env_version_id
 			LIMIT $2
 		), pending AS (
-			SELECT d.image FROM deployments d
-			WHERE d.app_id = $1 AND d.status IN ('queued', 'running', 'verifying') AND d.image IS NOT NULL
+			SELECT d.image, d.env_version_id, source.env_version_id AS source_env FROM deployments d
+			LEFT JOIN deployments source ON source.id = d.source_deployment_id
+			WHERE d.app_id = $1 AND d.status IN ('queued', 'running', 'verifying')
 		)
-		SELECT image FROM serving UNION SELECT image FROM previous UNION SELECT image FROM pending
-		ORDER BY image`, turn.AppID, max(retain, 0))
+		SELECT image, env_version_id FROM serving UNION SELECT image, env_version_id FROM previous
+		UNION SELECT image, env_version_id FROM pending UNION SELECT NULL, source_env FROM pending
+		UNION SELECT NULL, env_version_id FROM apps WHERE id = $1`, turn.AppID, max(retain, 0))
 	if err != nil {
 		return nil, nil, err
 	}
-	keep, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	keep, envs := []string{}, []int64{}
+	var image *string
+	var env *int64
+	if _, err := pgx.ForEachRow(rows, []any{&image, &env}, func() error {
+		if image != nil {
+			keep = append(keep, *image)
+		}
+		if env != nil {
+			envs = append(envs, *env)
+		}
+		return nil
+	}); err != nil {
 		return nil, nil, err
 	}
-	if keep == nil {
-		keep = []string{}
+	slices.Sort(keep)
+	keep = slices.Compact(keep)
+	if err := q.st.ClearAppEnv(ctx, tx, turn.AppID, envs); err != nil {
+		return nil, nil, err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO retired_images (app_id, image)
@@ -1012,6 +1044,15 @@ type Pending struct {
 	Kind                  store.Kind
 	OwnerID, DeploymentID int64
 	Branch, ServingSHA    string
+	// EnvBaseSHA는 환경 변수 변경이 따를 커밋이다. 서비스 중이거나 재개하려던 버전이 없으면 비어 있다.
+	EnvBaseSHA string
+	// EnvUnapplied는 서비스 중인 버전에 적용되지 않은 환경 변수의 변경이 있는지다.
+	EnvUnapplied bool
+}
+
+// NeedsBranchHead는 시작하기 전에 브랜치의 최신 커밋을 읽어야 하는지다.
+func (p Pending) NeedsBranchHead() bool {
+	return p.Kind.UsesBranchHead() || p.Kind == store.KindEnvChange && p.EnvBaseSHA == ""
 }
 
 func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
@@ -1019,11 +1060,12 @@ func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
 	defer cancel()
 	p := Pending{OwnerID: turn.OwnerID}
 	err := q.pool.QueryRow(ctx, `SELECT a.id,a.github_repo_id,a.github_installation_id,a.repo_full_name,
- coalesce($3::timestamptz, clock_timestamp()),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,'')
+ coalesce($3::timestamptz, clock_timestamp()),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,''),COALESCE(base.commit_sha,''),`+store.SQLEnvUnapplied+`
  FROM apps a JOIN deployments d ON d.app_id=a.id
  LEFT JOIN deployments serving ON serving.id=a.serving_deployment_id
+ LEFT JOIN deployments base ON base.id=`+store.SQLEnvBase+`
  WHERE a.id=$1 AND a.generation=$2 AND a.turn_holder=$4 AND `+sqlDue+`
- ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now(), q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA)
+ ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now(), q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA, &p.EnvBaseSHA, &p.EnvUnapplied)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -1038,7 +1080,7 @@ type Decision struct {
 	RetryAfter   time.Duration
 }
 
-// DeferOrFinish는 확인한 기록이 아직 대기 중일 때만 미루거나 끝내고 차례를 놓는다.
+// DeferOrFinish는 확인한 기록이 아직 대기 중일 때만 미루거나 끝내고 차례를 놓는다. 건너뛸 때 적용되지 않은 환경 변수가 있으면 대기로 둔다.
 func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decision) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -1052,7 +1094,16 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 	}
 	var delay time.Duration
 	var waiting string
-	if d.RetryAfter > 0 {
+	var unapplied bool
+	if d.Skip {
+		// 확인하는 동안 환경 변수를 저장했으면 최신 커밋이 서비스 중이어도 배포한다.
+		if err := tx.QueryRow(ctx, `SELECT `+store.SQLEnvUnapplied+` FROM apps a WHERE a.id=$1`, turn.AppID).Scan(&unapplied); err != nil {
+			return err
+		}
+	}
+	if unapplied {
+		// 대기로 둔다. 다음 차례가 새 값을 보고 시작한다.
+	} else if d.RetryAfter > 0 {
 		tag, err := tx.Exec(ctx, `UPDATE deployments SET check_attempts=check_attempts+1,reason_code='wait_github'
  WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID)
 		if err != nil {

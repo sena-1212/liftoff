@@ -69,6 +69,10 @@ type BuildRequest struct {
 	NeedsSourceCredential bool `json:"NeedsSourceCredential,omitempty"`
 	// 소스를 받기 직전에 자격 증명(SourceUser의 암호)을 새로 받는다. 빈 값이면 인증 없이 받는다.
 	SourceCredential func(context.Context) (string, error) `json:"-"`
+	// 환경 변수가 있는 배포라는 표시다. 값은 명령에 넣지 않는다.
+	HasEnv bool `json:"HasEnv,omitempty"`
+	// 이미지를 만들기 직전에 환경 변수를 받는다. nil이면 변수가 없다.
+	Env func(context.Context) ([]EnvVar, error) `json:"-"`
 }
 
 // SourceUser는 자격 증명을 쓸 때 git에 주는 사용자 이름이다.
@@ -155,6 +159,9 @@ type ContainerSpec struct {
 	AppID        int64  `json:"AppID"`
 	AppName      string `json:"AppName"`
 	DeploymentID int64  `json:"DeploymentID"`
+	// HasEnv는 환경 변수가 있는 배포라는 표시다. 값(Env)은 명령에 넣지 않고 띄우기 직전에 받는다.
+	HasEnv bool     `json:"HasEnv,omitempty"`
+	Env    []EnvVar `json:"-"`
 }
 
 // Runtime은 컨테이너를 띄우고 지운다.

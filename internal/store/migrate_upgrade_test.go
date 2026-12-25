@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -749,5 +750,80 @@ func TestMigrateStateReport(t *testing.T) {
 	}
 	if got := columns(); !slices.Equal(got, original) || indexed() {
 		t.Fatalf("columns after migrating down = %v, index on machine_id %t; want %v and no index", got, indexed(), original)
+	}
+}
+
+// 0033~0037은 앱과 배포가 있는 DB에 더하기만 하고, 이전 버전이 앱과 배포를 만드는 문장은 그대로 된다. 되돌리면 열이 모두 전과 같고,
+// 이전 버전이 모르는 환경 변수 변경은 다시 배포로, 커밋이 없는 대기 기록은 건너뜀으로 남는다.
+func TestMigrateEnv(t *testing.T) {
+	st, _ := storetest.NewEmpty(t)
+	ctx := t.Context()
+	columns := func() []string {
+		t.Helper()
+		rows, _ := st.Pool().Query(ctx, `SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '')
+			FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY 1`)
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	insert := func(app, kind, status, sha string) error {
+		_, err := st.Pool().Exec(ctx, `WITH a AS (INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id)
+			VALUES ($1, '/r', '/r', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default')) RETURNING id)
+			INSERT INTO deployments (app_id, commit_sha, kind, status) SELECT id, $4, $2, $3 FROM a`, app, kind, status, sha)
+		return err
+	}
+	if err := st.MigrateTo(ctx, 32); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert("v32", "restore", "queued", "a"); err != nil {
+		t.Fatal(err)
+	}
+	original := columns()
+	for version := int64(33); version <= 37; version++ {
+		if err := st.MigrateTo(ctx, version); err != nil {
+			t.Fatal(err)
+		}
+		if err := insert(fmt.Sprintf("v%d", version), "auto", "queued", "a"); err != nil {
+			t.Fatalf("the previous version cannot add an app and a deployment at %d: %v", version, err)
+		}
+	}
+	after := columns()
+	for _, column := range original {
+		if !slices.Contains(after, column) {
+			t.Errorf("the upgrade changed %s", column)
+		}
+	}
+	var valid, empty bool
+	if err := st.Pool().QueryRow(ctx, `SELECT (SELECT convalidated FROM pg_constraint WHERE conname = 'deployments_kind_check' AND conrelid = 'deployments'::regclass),
+		NOT EXISTS (SELECT FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.env_version_id IS NOT NULL OR d.port IS NOT NULL OR a.env_version_id IS NOT NULL)`).Scan(&valid, &empty); err != nil || !valid || !empty {
+		t.Fatalf("kind constraint valid = %v, existing rows without variables = %v, %v", valid, empty, err)
+	}
+	if err := insert("unknown", "surprise", "queued", "a"); err == nil {
+		t.Error("the database accepts an unknown kind")
+	}
+	for app, record := range map[string][2]string{"waiting": {"queued", ""}, "pinned": {"queued", "a"}, "done": {"succeeded", "a"}} {
+		if err := insert(app, "env_change", record[0], record[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 32); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	if got := columns(); !slices.Equal(got, original) {
+		t.Fatalf("columns after migrating down = %v, want %v", got, original)
+	}
+	rows, _ := st.Pool().Query(ctx, `SELECT a.name || ' ' || d.kind || ' ' || d.status FROM deployments d JOIN apps a ON a.id = d.app_id WHERE a.name !~ '^v' ORDER BY 1`)
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if want := []string{"done redeploy succeeded", "pinned redeploy queued", "waiting redeploy skipped"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("environment changes after migrating down = %v, %v; want %v", got, err, want)
 	}
 }

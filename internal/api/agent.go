@@ -80,7 +80,7 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := protocol.PollResponse{Cancel: canceled, Commands: make([]protocol.CommandMessage, 0, len(commands)), DBTime: seenAt}
 	for _, c := range commands {
-		resp.Commands = append(resp.Commands, protocol.CommandMessage{ID: c.ID, Kind: string(c.Kind), Payload: c.Payload})
+		resp.Commands = append(resp.Commands, protocol.NewCommandMessage(c.ID, string(c.Kind), c.Payload))
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

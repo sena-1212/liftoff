@@ -17,7 +17,7 @@ func TestEveryKindHasTraits(t *testing.T) {
 		WHERE conname = 'deployments_kind_check'`).Scan(&check); err != nil {
 		t.Fatal(err)
 	}
-	all, image, superseded := store.KindLists()
+	all, image, superseded, sourceEnv := store.KindLists()
 	for _, c := range []struct {
 		name      string
 		got, want []string
@@ -25,6 +25,7 @@ func TestEveryKindHasTraits(t *testing.T) {
 		{"kinds the database accepts", quoted(check), all},
 		{"kinds that reuse an image", quoted(store.SQLImageKinds), image},
 		{"kinds superseded by a push", quoted(store.SQLSupersededKinds), superseded},
+		{"kinds that use the variables of their source", quoted(store.SQLSourceEnvKinds), sourceEnv},
 	} {
 		slices.Sort(c.got)
 		slices.Sort(c.want)
@@ -50,6 +51,7 @@ func TestKindsBeforeStart(t *testing.T) {
 		store.KindRedeploy:     {true, false},
 		store.KindRollback:     {true, false},
 		store.KindRestore:      {false, false},
+		store.KindEnvChange:    {true, false}, // 서비스 중인 버전이 없을 때만 최신 커밋을 고른다
 		"unknown":              {true, false}, // 새 서버가 만든 종류여도 확인을 건너뛰지 않는다
 	} {
 		if kind.NeedsAccessCheck() != want.accessCheck || kind.UsesBranchHead() != want.branchHead {

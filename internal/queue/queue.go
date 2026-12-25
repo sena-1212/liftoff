@@ -111,6 +111,8 @@ type Job struct {
 	CommitSHA       string
 	HealthPath      string
 	Port            int
+	// HasEnv는 이 배포가 고정한 환경 변수가 있는지다.
+	HasEnv bool
 	// DeployTimeout과 StopTimeout은 시작할 때 고정한 헬스체크 대기와 종료 대기다. 0이면 에이전트의 설정을 쓴다.
 	DeployTimeout time.Duration
 	StopTimeout   time.Duration

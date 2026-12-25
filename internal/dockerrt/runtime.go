@@ -67,6 +67,12 @@ func (r *Runtime) Start(ctx context.Context, spec deploy.ContainerSpec) error {
 	if spec.Port > 0 {
 		env = []string{"PORT=" + strconv.Itoa(spec.Port)}
 	}
+	for _, v := range spec.Env {
+		// PORT는 배포가 고정한 포트로 한 번만 준다.
+		if v.Name != "PORT" || spec.Port <= 0 {
+			env = append(env, v.Name+"="+v.Value)
+		}
+	}
 	var securityOpt []string
 	if !r.AllowPrivilegeEscalation {
 		securityOpt = []string{"no-new-privileges"}

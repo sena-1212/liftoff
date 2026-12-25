@@ -7,9 +7,9 @@
 //
 //	명령을 실행하고 가린 출력을 스풀에 쓴다. 결과 파일의 줄: 결과(ok|failed|timeout), 사유 코드, 로그를 끝까지 넘겼는지(1|0), 가린 요약.
 //
-// secret --socket S --user U
+// secret --socket S [--user U]
 //
-//	표준 입력의 값을 가릴 값에 더한다.
+//	표준 입력의 값을 가릴 값에 더한다. 로그인 암호면 그 사용자를 --user로 준다.
 //
 // flush --socket S
 //

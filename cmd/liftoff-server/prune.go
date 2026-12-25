@@ -13,9 +13,10 @@ const pruneInterval = 24 * time.Hour
 type pruner interface {
 	PruneDeliveries(ctx context.Context, olderThan time.Duration) (deleted int64, ran bool, err error)
 	PruneSessions(ctx context.Context) (deleted int64, err error)
+	PruneDeletedEnv(ctx context.Context) (cleared int64, err error)
 }
 
-// pruneDaily는 오래된 웹훅 전달 ID와 끝난 세션을 하루마다 지운다. 실패하면 다음 차례에 다시 한다.
+// pruneDaily는 오래된 웹훅 전달 ID와 끝난 세션, 삭제한 앱의 환경 변수를 하루마다 지운다. 실패하면 다음 차례에 다시 한다.
 func pruneDaily(ctx context.Context, log *slog.Logger, st pruner) {
 	ticker := time.NewTicker(pruneInterval)
 	defer ticker.Stop()
@@ -37,6 +38,15 @@ func pruneDaily(ctx context.Context, log *slog.Logger, st pruner) {
 			log.Warn("pruning sessions failed", "error", err)
 		default:
 			log.Info("sessions pruned", "deleted", sessions)
+		}
+		cleared, err := st.PruneDeletedEnv(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Warn("clearing variables of deleted apps failed", "error", err)
+		case cleared > 0:
+			log.Info("variables of deleted apps cleared", "versions", cleared)
 		}
 		select {
 		case <-ctx.Done():

@@ -32,8 +32,12 @@ type Secrets struct {
 	values map[string]string
 }
 
+// Add는 value를 가릴 값에 더한다. 셸이 출력하며 앞뒤 공백을 떼기도 하므로 공백을 뗀 값도 더한다.
 func (s *Secrets) Add(value string) {
 	s.add(value, "[redacted]")
+	if trimmed := strings.TrimSpace(value); trimmed != value {
+		s.add(trimmed, "[redacted]")
+	}
 }
 
 func (s *Secrets) add(value, replacement string) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sena-1212/liftoff/internal/appenv"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/github"
 	"github.com/sena-1212/liftoff/internal/store"
@@ -43,6 +44,19 @@ type userAppResponse struct {
 		Reason       string `json:"reason,omitempty"`
 		ReconnectURL string `json:"reconnect_url,omitempty"`
 	} `json:"access"`
+}
+
+// ownerAppResponse는 주인에게만 주는 앱 응답이다.
+type ownerAppResponse struct {
+	userAppResponse
+	// EnvUnapplied는 서비스 중인 버전에 적용되지 않은 환경 변수의 변경이 있는지다.
+	EnvUnapplied bool `json:"env_unapplied"`
+	// EnvDeploying은 지금 저장된 환경 변수를 쓰는 배포가 대기 중이거나 진행 중인지다.
+	EnvDeploying bool `json:"env_deploying"`
+}
+
+func (s *Server) ownerApp(a store.UserApp) ownerAppResponse {
+	return ownerAppResponse{userAppResponse: s.userApp(a), EnvUnapplied: a.EnvUnapplied, EnvDeploying: a.EnvDeploying}
 }
 
 type lastDeployment struct {
@@ -90,10 +104,10 @@ func (s *Server) listUserApps(w http.ResponseWriter, r *http.Request, u store.Us
 		s.internalError(w, r, err)
 		return
 	}
-	out := make([]userAppResponse, len(apps))
+	out := make([]ownerAppResponse, len(apps))
 	count := 0
 	for i, a := range apps {
-		out[i] = s.userApp(a)
+		out[i] = s.ownerApp(a)
 		if a.CountsTowardLimit {
 			count++
 		}
@@ -112,16 +126,18 @@ func (s *Server) getUserApp(w http.ResponseWriter, r *http.Request, u store.User
 		return
 	}
 	writeJSON(w, 200, struct {
-		userAppResponse
+		ownerAppResponse
 		Usage   store.AppUsage `json:"usage"`
 		Enabled bool           `json:"deploy_latest_enabled"`
-	}{s.userApp(apps[0]), usage, s.DeployLatestEnabled})
+	}{s.ownerApp(apps[0]), usage, s.DeployLatestEnabled})
 }
 
 type userAppRequest struct {
 	Name, Owner, Repo, Branch string
 	Port                      int
 	HealthPath                string `json:"health_path"`
+	// Env는 첫 배포부터 쓸 환경 변수다.
+	Env []envSet
 }
 
 func validHealthPath(path string) bool {
@@ -150,6 +166,12 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		return
 	case !validBranch(in.Branch):
 		writeError(w, 404, "branch_not_found", "no such branch")
+		return
+	}
+	env := appenv.Change{Set: envSets(in.Env)}
+	// GitHub에 묻기 전에 거절할 변수를 알린다. 저장할 때 앱에 묶어 다시 암호화한다.
+	if _, err := appenv.Apply(s.Secrets, 0, appenv.Version{}, env); err != nil {
+		s.writeActionError(w, r, err)
 		return
 	}
 	if err := s.store.AvailableBuildBudget(r.Context(), u.ID, s.Limits); err != nil {
@@ -197,10 +219,10 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		return
 	}
 	addr := "https://github.com/" + repo.FullName
-	a, err := s.store.CreateUserAppWithLimits(r.Context(), store.UserApp{
+	a, err := s.store.CreateUserAppWithEnv(r.Context(), store.UserApp{
 		NewApp:  store.NewApp{Name: in.Name, RepoURL: addr, RepoKey: webhook.RepoKey(addr), Branch: in.Branch, HealthPath: in.HealthPath, Port: in.Port},
 		OwnerID: u.ID, RepoID: repo.ID, FullName: repo.FullName, InstallationID: installation,
-	}, sha, message, s.Limits)
+	}, sha, message, s.Limits, s.Secrets, env)
 	switch {
 	case errors.Is(err, store.ErrAppNameTaken):
 		writeError(w, 409, "name_taken", "app name is already in use")
@@ -209,7 +231,7 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 	case err != nil:
 		s.writeActionError(w, r, err)
 	default:
-		writeJSON(w, 201, s.userApp(a))
+		writeJSON(w, 201, s.ownerApp(a))
 	}
 }
 
@@ -237,5 +259,5 @@ func (s *Server) deleteUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		s.writeActionError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, s.userApp(updated.UserApp))
+	writeJSON(w, http.StatusAccepted, s.ownerApp(updated.UserApp))
 }

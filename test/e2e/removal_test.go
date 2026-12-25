@@ -6,10 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ import (
 )
 
 // GitHub만 시험 저장소로 바꾸고 실제 Gate와 API, 별도 프로세스의 에이전트를 쓴다.
-func removalSystem(t *testing.T, repo *gitRepo, head *atomic.Value) (s *system, admin, owner string) {
+func removalSystem(t *testing.T, repo *gitRepo, head *atomic.Value, proxy ...*ownProxy) (s *system, admin, owner string) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "url."+repo.dir+".insteadOf")
@@ -59,8 +60,17 @@ func removalSystem(t *testing.T, repo *gitRepo, head *atomic.Value) (s *system, 
 	ctx := t.Context()
 	st, dsn := storetest.New(t)
 	s = &system{t: t, st: st, dsn: dsn, operatorToken: defaultOperatorToken, holdDir: t.TempDir(), opts: systemOptions{deployTimeout: "15s", drainTimeout: "2s"}}
+	if len(proxy) > 0 {
+		s.opts.proxy = proxy[0]
+	}
 	t.Cleanup(s.cleanupApps)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s.serverLog = filepath.Join(t.TempDir(), "server.log")
+	logFile, err := os.Create(s.serverLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { logFile.Close() })
+	log := slog.New(slog.NewTextHandler(logFile, nil))
 	q := queue.New(st, "worker")
 	server := api.New(st, q, []byte(webhookSecret), s.operatorToken, log)
 	server.WebURL = "http://localhost:5173"

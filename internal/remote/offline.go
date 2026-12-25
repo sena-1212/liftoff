@@ -34,7 +34,7 @@ type trackedBuild struct {
 }
 
 func (b *trackedBuild) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
-	req.NeedsSourceCredential = b.job.OwnerID != 0
+	req.NeedsSourceCredential, req.HasEnv = b.job.OwnerID != 0, b.job.HasEnv
 	var result deploy.BuildResult
 	var err error
 	if external, ok := b.builder.(deploy.ExternalBuilder); ok {
