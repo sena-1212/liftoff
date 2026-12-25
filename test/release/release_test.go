@@ -15,6 +15,7 @@ const (
 	oldCommit  = "1111111111111111111111111111111111111111"
 	newCommit  = "2222222222222222222222222222222222222222"
 	repository = "asia-docker.pkg.dev/project/repo/liftoff-server"
+	agentImage = "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/liftoff-agent"
 )
 
 var (
@@ -24,9 +25,10 @@ var (
 
 // cloud는 testdata/fake.sh가 읽고 쓰는 상태다. 이전 버전이 출시된 상태로 시작한다.
 type cloud struct {
-	t   *testing.T
-	dir string
-	bin string
+	t         *testing.T
+	dir       string
+	bin       string
+	component string
 }
 
 // newCloud는 health의 순서대로 켜진 서버 VM a, b, …를 둔다. 값은 ok이거나 bad다.
@@ -40,12 +42,12 @@ func newCloud(t *testing.T, health ...string) *cloud {
 			t.Skip(err)
 		}
 	}
-	c := &cloud{t: t, dir: t.TempDir(), bin: t.TempDir()}
+	c := &cloud{t: t, dir: t.TempDir(), bin: t.TempDir(), component: "server"}
 	fake, err := filepath.Abs("testdata/fake.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"gcloud", "gh", "curl", "sudo", "docker", "sleep"} {
+	for _, name := range []string{"gcloud", "aws", "gh", "curl", "sudo", "docker", "systemctl", "sleep"} {
 		if err := os.Symlink(fake, filepath.Join(c.bin, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -68,6 +70,15 @@ func newCloud(t *testing.T, health ...string) *cloud {
 	c.write("tag/"+oldCommit, oldDigest)
 	c.write("tag/"+newCommit, newDigest)
 	c.write("tag/production", oldDigest)
+	return c
+}
+
+// newAgentCloud는 켜진 앱 VM a, b를 둔다.
+func newAgentCloud(t *testing.T) *cloud {
+	t.Helper()
+	c := newCloud(t, "ok", "ok")
+	c.component = "agent"
+	c.write("clock", "0")
 	return c
 }
 
@@ -105,13 +116,17 @@ func (c *cloud) read(name string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// release는 commit의 서버를 출시하고, 이번 실행에서 한 일을 순서대로 돌려준다.
+// release는 commit의 서버나 에이전트를 출시하고, 이번 실행에서 한 일을 순서대로 돌려준다.
 func (c *cloud) release(commit string, wantSuccess bool) []string {
 	c.t.Helper()
 	c.write("log", "")
+	image := repository
+	if c.component == "agent" {
+		image = agentImage
+	}
 	cmd := exec.Command("bash", "../../.github/scripts/release.sh")
 	cmd.Env = append(os.Environ(), "PATH="+c.bin+":"+os.Getenv("PATH"), "FAKE_STATE="+c.dir,
-		"COMPONENT=server", "COMMIT="+commit, "REPOSITORY="+repository,
+		"COMPONENT="+c.component, "COMMIT="+commit, "REPOSITORY="+image, "AWS_REGION=ap-southeast-2",
 		"GH_TOKEN=token", "GH_REPO=owner/repo", "RUN_ID=1", "RUN_ATTEMPT=1", "SERVER_URL=https://github.example",
 		"GITHUB_STEP_SUMMARY="+filepath.Join(c.dir, "summary"))
 	out, err := cmd.CombinedOutput()
@@ -140,6 +155,15 @@ func (c *cloud) wantRestarts(steps []string, vms ...string) {
 	if !slices.Equal(got, vms) {
 		c.t.Fatalf("restarted %v, want %v (steps %v)", got, vms, steps)
 	}
+}
+
+func (c *cloud) seconds(name string) int {
+	c.t.Helper()
+	n, err := strconv.Atoi(c.read(name))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return n
 }
 
 func (c *cloud) want(values map[string]string) {
@@ -327,4 +351,45 @@ func TestServersOutsideLoadBalancerAreReleasedToo(t *testing.T) {
 	c.write("bad-digest", newDigest)
 	c.wantRestarts(c.release(newCommit, false), "b")
 	c.want(map[string]string{"vm/a/version": oldDigest, "vm/c/version": oldDigest})
+}
+
+// 에이전트도 한 대씩 바꾼다. 새 컨테이너가 15초 동안 그대로 떠 있는 것을 본 뒤에 다음 앱 VM을 바꾼다.
+func TestAgentsAreReplacedOneByOne(t *testing.T) {
+	c := newAgentCloud(t)
+	steps := c.release(newCommit, true)
+	c.wantRestarts(steps, "a", "b")
+	order := []int{slices.Index(steps, "pull a"), slices.Index(steps, "pull b"), slices.Index(steps, "value"), slices.Index(steps, "restart a")}
+	if order[0] < 0 || !slices.IsSorted(order) {
+		t.Fatalf("steps = %v, want both pulls, the stored value, then the restarts", steps)
+	}
+	if first, second, end := c.seconds("vm/a/started"), c.seconds("vm/b/started"), c.seconds("clock"); second-first < 15 || end-second < 15 {
+		t.Fatalf("agents restarted at %ds and %ds and the release ended at %ds, want each watched for 15s", first, second, end)
+	}
+	c.want(map[string]string{"vm/a/version": newDigest, "vm/b/version": newDigest, "value": newDigest,
+		"tag/production": newDigest, "tag/previous": oldDigest})
+}
+
+// 새 에이전트가 뜨지 못하거나 떴다가 죽으면 출시는 실패하고 나머지 앱 VM은 그대로다. 이전 커밋으로 실행하면 모두 돌아온다.
+func TestAgentReleaseStopsAtFirstFailure(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"never starts":                       {"vm/a/lives": "0"},
+		"dies and comes back as a new one":   {"vm/a/lives": "3"},
+		"dies just before the end":           {"vm/a/lives": "14"},
+		"restarts inside the same container": {"vm/a/lives": "3", "vm/a/same-id": ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newAgentCloud(t)
+			for file, content := range files {
+				c.write(file, content)
+			}
+			c.wantRestarts(c.release(newCommit, false), "a")
+			c.want(map[string]string{"vm/b/version": oldDigest, "value": newDigest, "tag/production": oldDigest})
+
+			if err := os.Remove(filepath.Join(c.dir, "vm/a/lives")); err != nil {
+				t.Fatal(err)
+			}
+			c.wantRestarts(c.release(oldCommit, true), "a", "b")
+			c.want(map[string]string{"vm/a/version": oldDigest, "vm/b/version": oldDigest, "value": oldDigest, "tag/production": oldDigest})
+		})
+	}
 }
