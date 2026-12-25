@@ -352,32 +352,73 @@ describe('눈덩이', () => {
     expect(balls()).toEqual([]);
   });
 
-  test('버튼을 누르는 손가락이 조금 흔들려도 버튼은 눌린다', async () => {
+  // iOS Safari는 45px까지 흔들려도 탭으로 보고 click을 보낸다.
+  test.each([
+    ['조금 흔들려도 버튼은 눌린다', [12], true],
+    ['45px까지 흔들려도 버튼은 눌린다', [20, 45], true],
+    ['분명히 옆으로 밀면 버튼은 눌리지 않는다', [20, 45, 60], false],
+    ['옆으로 밀었다가 되돌아와도 버튼은 눌리지 않는다', [20, 60, 20, 2], false],
+  ])('눈 쌓인 버튼의 윗부분에서 손가락이 %s', async (_, offsets, isPressed) => {
+    const button = new DOMRect(400, 600, 114, 48);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.matches('a[data-snow]') && this.textContent === '시작하기') return button;
+      return this.hasAttribute('data-snow')
+        ? new DOMRect(0, -5000, 400, 48)
+        : new DOMRect(0, 0, 1000, 3000);
+    });
     const router = await openSnowy();
     const [link] = screen.getAllByRole('link', { name: '시작하기' });
     if (!link) throw new Error('no link');
-    fireEvent.pointerDown(link, at(450, 600, TOUCH));
-    fireEvent.pointerMove(link, at(462, 601, TOUCH));
-    fireEvent.pointerUp(link, at(462, 601, TOUCH));
-    fireEvent.click(link);
-    await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
-  });
-
-  test.each([
-    ['위아래로 밀어 브라우저가 스크롤하면', 300, 304],
-    ['화면 끝에서 밀면', 5, 400],
-  ])('손가락을 %s 구르지 않는다', async (_, from, to) => {
-    await openSnowy();
-    fireEvent.pointerDown(card(), at(from, SURFACE - 4, TOUCH));
-    for (let i = 1; i <= 20; i++) {
-      const y = from === 300 ? SURFACE - 4 - i * 6 : SURFACE - 4;
-      fireEvent.pointerMove(card(), at(from + ((to - from) * i) / 20, y, TOUCH));
+    const pressed = vi.fn();
+    link.addEventListener('click', pressed);
+    const y = button.y + 6;
+    fireEvent.pointerDown(link, at(430, y, TOUCH));
+    for (const offset of offsets) {
+      fireEvent.pointerMove(link, at(430 + offset, y, TOUCH));
       advance(1 / 60);
     }
-    fireEvent.pointerCancel(card(), at(to, 0, TOUCH));
+    // 눈이 있는 자리라 눈덩이도 잡혔다.
+    expect(balls()).not.toEqual([]);
+    fireEvent.pointerUp(link, at(430 + (offsets.at(-1) ?? 0), y, TOUCH));
+    fireEvent.click(link);
+    expect(pressed).toHaveBeenCalledTimes(isPressed ? 1 : 0);
+    const path = isPressed ? '/login' : '/';
+    await waitFor(() => expect(router.state.location.pathname).toBe(path));
+  });
+
+  test('손가락을 위아래로 밀어 브라우저가 스크롤하면 구르지 않는다', async () => {
+    await openSnowy();
+    fireEvent.pointerDown(card(), at(300, SURFACE - 4, TOUCH));
+    for (let i = 1; i <= 20; i++) {
+      fireEvent.pointerMove(card(), at(300 + i / 5, SURFACE - 4 - i * 6, TOUCH));
+      advance(1 / 60);
+    }
+    fireEvent.pointerCancel(card(), at(304, 0, TOUCH));
     advance(1);
     expect(balls()).toEqual([]);
   });
+
+  test.each([
+    ['왼쪽 끝', 15, 1, 0],
+    ['왼쪽 끝보다 안쪽', 60, 1, 1],
+    ['오른쪽 끝', 985, -1, 0],
+    ['오른쪽 끝보다 안쪽', 940, -1, 1],
+  ])(
+    '바닥의 눈을 창의 %s(x %i)에서 가운데로 밀 때, 뒤로 가기 자리에서만 구르지 않는다',
+    async (_, from, way, count) => {
+      await openSnowy();
+      // 바닥의 눈은 창의 왼쪽 끝부터 오른쪽 끝까지 쌓인다.
+      const y = 700 - 4;
+      fireEvent.pointerDown(document.body, at(from, y, TOUCH));
+      for (let i = 1; i <= 20; i++) {
+        fireEvent.pointerMove(document.body, at(from + way * i * 10, y, TOUCH));
+        advance(1 / 60);
+      }
+      expect(balls()).toHaveLength(count);
+    },
+  );
 
   test('세로 스크롤과 확대는 브라우저에 맡기고, 확대했거나 눈이 그치면 모두 돌려준다', async () => {
     const viewport = Object.assign(new EventTarget(), { scale: 1 });

@@ -1,13 +1,13 @@
-import { onlineManager } from '@tanstack/react-query';
+import { onlineManager, useQuery } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { type ComponentType, useEffect, useState } from 'react';
-import { createMemoryRouter, type RouteObject } from 'react-router';
+import { createMemoryRouter, Outlet, type RouteObject } from 'react-router';
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import html from '../index.html?raw';
 import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
 import type { AppState, DeploymentStage, DeploymentStatus, Repository, StageStatus } from './api';
-import { createQueryClient, refetchOnWindowReturn } from './queries';
+import { createQueryClient, meQuery, refetchOnWindowReturn } from './queries';
 import {
   adminApp,
   app,
@@ -39,6 +39,17 @@ function open(path = '/', from = routes) {
   queryClient.setDefaultOptions({ ...defaults, queries: { ...defaults.queries, retryDelay: 0 } });
   render(<App router={router} queryClient={queryClient} />);
   return router;
+}
+
+/** 화면이 바뀌지 않을 때도 내 정보의 응답이 화면에 반영된 것을 알린다. */
+function WithAnswer() {
+  const { isSuccess } = useQuery(meQuery);
+  return (
+    <>
+      {isSuccess && <output>응답을 읽음</output>}
+      <Outlet />
+    </>
+  );
 }
 
 const heading = (name: string | RegExp) => screen.findByRole('heading', { level: 1, name });
@@ -267,14 +278,14 @@ describe('상태별 화면', () => {
   test('소개 화면에서 로그인 전으로 다시 연결되어도 화면과 초점은 그대로다', async () => {
     server.fail('GET /api/me', 500);
     refetchOnWindowReturn();
-    open();
+    open('/', [{ element: <WithAnswer />, children: routes }]);
     await landing();
+    expect(screen.queryByText('응답을 읽음')).toBeNull();
     const signIn = screen.getByRole('link', { name: 'Sign in' });
     signIn.focus();
     server.override.clear();
-    const before = server.requests.length;
     comeBack();
-    await waitFor(() => expect(server.requests.length).toBeGreaterThan(before));
+    await screen.findByText('응답을 읽음');
     await landing();
     expect(document.activeElement).toBe(signIn);
   });

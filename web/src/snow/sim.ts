@@ -380,11 +380,6 @@ export class Roller {
     this.#random = options.random ?? Math.random;
   }
 
-  /** 손이 눈덩이를 굴리고 있다. */
-  get isHolding() {
-    return this.#held !== undefined;
-  }
-
   /** 손이 (x, y)로 왔다. slack은 눈의 위아래로 벗어나도 되는 거리다. */
   move(x: number, y: number, slack: number) {
     const { pile } = this.#options;
