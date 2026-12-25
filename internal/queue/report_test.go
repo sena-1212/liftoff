@@ -1202,6 +1202,8 @@ func TestReportFreshensCheckedAt(t *testing.T) {
 	last := *f.clock.Now()
 
 	f.takeDown(app, admin)
+	r.report(time.Second, seen(app, next, "stopped"))
+	want("an app to pause", last)
 	f.goOffline(app)
 	r.report(time.Minute)
 	want("a paused app", last)

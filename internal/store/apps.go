@@ -64,9 +64,9 @@ const appColumns = `id, name, repo_url, repo_key, branch, health_path, port,
 	COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0), created_at,
 	container_name, container_state, ` + sqlContainerCheckedAt + `, container_restart_at`
 
-// sqlContainerCheckedAt은 적힌 컨테이너 상태를 마지막으로 확인한 시각이다. 서비스 중인 컨테이너이고 점검할 것도 잡힌 차례도 없으면,
+// sqlContainerCheckedAt은 적힌 컨테이너 상태를 마지막으로 확인한 시각이다. 서비스 중인 컨테이너이고 점검·일시 중지·삭제할 것도 잡힌 차례도 없으면,
 // 머신의 마지막 보고도 그 상태를 확인한 것이다. 그 보고가 다른 상태를 말했는데 적지 못했으면(report_skipped) 아니다.
-const sqlContainerCheckedAt = `CASE WHEN turn_holder IS NULL AND NOT check_wanted
+const sqlContainerCheckedAt = `CASE WHEN turn_holder IS NULL AND NOT check_wanted AND taken_down_at IS NULL AND deleted_at IS NULL
 		AND container_name = (SELECT d.container FROM deployments d WHERE d.id = apps.serving_deployment_id)
 	THEN greatest(container_checked_at, (SELECT m.reported_at FROM machines m WHERE m.id = apps.machine_id AND apps.id = ANY(m.report_skipped) IS NOT TRUE))
 	ELSE container_checked_at END`
