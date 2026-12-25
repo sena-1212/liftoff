@@ -217,12 +217,18 @@ export class Snowfall {
     }
   }
 
-  /** 스크롤한 만큼 눈도 밀린다. 가까운 눈일수록 화면의 글과 비슷하게 움직인다. */
-  scroll(distance: number) {
-    const span = this.height + 2 * MARGIN;
+  /**
+   * 스크롤한 만큼 눈도 밀린다. 가까운 눈일수록 화면의 글과 비슷하게 움직인다.
+   * 벗어난 눈은 바닥에 쌓인 눈의 윗면까지를 한 바퀴로 보아 반대쪽에서 서서히 나타난다.
+   */
+  scroll(distance: number, floor?: Ledge) {
     for (const flake of this.flakes) {
+      const bottom = floor ? floor.y - floor.pile.at(flake.x - floor.x) : this.height + MARGIN;
+      const span = bottom + MARGIN;
       const y = flake.y - distance * (0.2 + 0.6 * flake.depth) + MARGIN;
-      flake.y = (((y % span) + span) % span) - MARGIN;
+      const turns = Math.floor(y / span);
+      flake.y = y - turns * span - MARGIN;
+      if (turns !== 0) flake.age = Math.min(flake.age, 0);
     }
   }
 

@@ -42,9 +42,11 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
   let width = layer.clientWidth;
   let height = layer.clientHeight;
   const ground = createCanvas(css.floor);
+  let floor: Spot | undefined;
   if (ground) {
     const pile = new Pile({ width, limit: FLOOR_LIMIT, open: true });
-    spots.push({ ...ground, pile, isFloor: true, corner: 0, x: 0, y: 0, top: 0, isStale: true });
+    floor = { ...ground, pile, isFloor: true, corner: 0, x: 0, y: 0, top: 0, isStale: true };
+    spots.push(floor);
   }
   layer.append(sky.canvas, front.canvas, ...spots.map(({ canvas }) => canvas));
 
@@ -99,7 +101,7 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
       share *= 0.7;
       snowfall.count = Math.round(countFor(width, height) * share);
     }
-    if (scrolled !== seen) snowfall.scroll(scrolled - seen);
+    if (scrolled !== seen) snowfall.scroll(scrolled - seen, floor);
     seen = scrolled;
 
     const visible: Spot[] = [];

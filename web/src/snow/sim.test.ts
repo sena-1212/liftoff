@@ -197,6 +197,31 @@ describe('내리기', () => {
     }
   });
 
+  test.each([
+    ['아래', 1],
+    ['위', -1],
+  ])('%s로 스크롤해도 눈이 줄지 않고, 바닥에 한꺼번에 쌓이지 않는다', (_, direction) => {
+    const run = (distance: number) => {
+      const random = seeded(12);
+      const pile = new Pile({ width: 1440, limit: 30, open: true, random });
+      const floor = { x: 0, y: 900, pile, isFloor: true };
+      const snowfall = new Snowfall(1440, 900, 240, random);
+      for (let i = 0; i < 13 * 60; i++) {
+        if (i >= 10 * 60) snowfall.scroll(distance, floor);
+        snowfall.step(1 / 60, [floor]);
+        pile.step(1 / 60);
+      }
+      const seen = snowfall.flakes.filter(
+        ({ x, y }) => x > 0 && x < 1440 && y > 0 && y < 900,
+      ).length;
+      return { seen, depth: pile.shown.reduce((sum, h) => sum + h, 0) / pile.shown.length };
+    };
+    const still = run(0);
+    const scrolled = run(20 * direction);
+    expect(scrolled.seen).toBeGreaterThan(still.seen * 0.8);
+    expect(scrolled.depth).toBeLessThan(still.depth + 3);
+  });
+
   test('눈송이 수를 줄이면 보이던 눈이 사라지지 않고 땅에 닿은 것부터 줄어든다', () => {
     const snowfall = new Snowfall(800, 600, 100, seeded(10));
     snowfall.count = 40;
