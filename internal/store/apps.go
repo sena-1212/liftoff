@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sena-1212/liftoff/internal/appenv"
+	"github.com/sena-1212/liftoff/internal/secretbox"
 	"github.com/sena-1212/liftoff/internal/webhook"
 )
 
@@ -298,6 +300,11 @@ func (s *Store) CreateUserApp(ctx context.Context, a UserApp, sha string, limit 
 }
 
 func (s *Store) CreateUserAppWithLimits(ctx context.Context, a UserApp, sha, message string, defaults LimitDefaults) (UserApp, error) {
+	return s.CreateUserAppWithEnv(ctx, a, sha, message, defaults, nil, appenv.Change{})
+}
+
+// CreateUserAppWithEnv는 CreateUserApp과 같고, 첫 배포부터 쓸 환경 변수를 함께 저장한다. 넣을 수 없는 변수가 있으면 *appenv.Error다.
+func (s *Store) CreateUserAppWithEnv(ctx context.Context, a UserApp, sha, message string, defaults LimitDefaults, box *secretbox.Box, env appenv.Change) (UserApp, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return UserApp{}, err
@@ -326,6 +333,15 @@ func (s *Store) CreateUserAppWithLimits(ctx context.Context, a UserApp, sha, mes
 	}
 	if err != nil {
 		return UserApp{}, err
+	}
+	if len(env.Set) > 0 {
+		v, err := appenv.Apply(box, a.ID, appenv.Version{}, env)
+		if err != nil {
+			return UserApp{}, err
+		}
+		if err := s.setAppEnv(ctx, tx, a.ID, v); err != nil {
+			return UserApp{}, err
+		}
 	}
 	d, err := scanDeployment(tx.QueryRow(ctx, `INSERT INTO deployments(origin, app_id,commit_sha,kind,status,commit_message)
  VALUES ('app_create', $1,$2,'deploy_latest','queued',nullif($3,'')) RETURNING `+deploymentColumns, a.ID, sha, message))

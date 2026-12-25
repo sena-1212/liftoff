@@ -1,0 +1,104 @@
+package store
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sena-1212/liftoff/internal/appenv"
+	"github.com/sena-1212/liftoff/internal/secretbox"
+)
+
+// ErrAppDeleting은 삭제를 요청한 앱이라 바꿀 수 없다는 뜻이다.
+var ErrAppDeleting = errors.New("store: the app is being deleted")
+
+const (
+	// SQLAppEnv와 SQLAppBuildEnv는 앱 a에 저장된 변수의 전체 지문과 빌드 지문이다. 변수가 없으면 빈 문자열이다.
+	SQLAppEnv      = `coalesce((SELECT e.fingerprint FROM app_env_versions e WHERE e.id = a.env_version_id), '')`
+	SQLAppBuildEnv = `coalesce((SELECT e.build_fingerprint FROM app_env_versions e WHERE e.id = a.env_version_id), '')`
+	// SQLServingEnv와 SQLServingBuildEnv는 앱 a가 서비스 중인 배포가 쓰는 변수의 지문이다.
+	SQLServingEnv      = `coalesce((SELECT e.fingerprint FROM deployments s JOIN app_env_versions e ON e.id = s.env_version_id WHERE s.id = a.serving_deployment_id), '')`
+	SQLServingBuildEnv = `coalesce((SELECT e.build_fingerprint FROM deployments s JOIN app_env_versions e ON e.id = s.env_version_id WHERE s.id = a.serving_deployment_id), '')`
+	// SQLEnvUnapplied는 앱 a의 서비스 중인 버전에 적용되지 않은 변경이 있는지다. 서비스 중인 버전이 없으면 거짓이다.
+	SQLEnvUnapplied = `(a.serving_deployment_id IS NOT NULL AND ` + SQLAppEnv + ` <> ` + SQLServingEnv + `)`
+)
+
+// AppEnv는 주인의 앱 ID와 저장된 변수를 돌려준다. 없거나 삭제가 끝난 앱이면 ErrNotFound다.
+func (s *Store) AppEnv(ctx context.Context, owner int64, name string) (int64, appenv.Version, error) {
+	var (
+		id int64
+		v  appenv.Version
+	)
+	err := s.pool.QueryRow(ctx, `SELECT a.id, coalesce(e.vars, '[]'), coalesce(e.fingerprint, ''), coalesce(e.build_fingerprint, ''), e.port
+		FROM apps a LEFT JOIN app_env_versions e ON e.id = a.env_version_id
+		WHERE a.owner_id = $1 AND a.name = $2 AND a.delete_finished_at IS NULL`, owner, name).
+		Scan(&id, &v.Vars, &v.Fingerprint, &v.BuildFingerprint, &v.Port)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return id, v, err
+}
+
+// SaveAppEnv는 주인의 앱에 저장된 변수에 change를 합쳐 새 버전으로 저장한다. 배포는 만들지 않는다.
+// 앱이 없으면 ErrNotFound, 삭제 중이면 ErrAppDeleting, 넣을 수 없는 변수가 있으면 *appenv.Error다.
+func (s *Store) SaveAppEnv(ctx context.Context, box *secretbox.Box, owner, appID int64, name string, change appenv.Change) (appenv.Version, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return appenv.Version{}, err
+	}
+	defer tx.Rollback(ctx)
+	var (
+		versionID *int64
+		deleting  bool
+		current   appenv.Version
+	)
+	err = tx.QueryRow(ctx, `SELECT env_version_id, deleted_at IS NOT NULL FROM apps
+		WHERE id = $1 AND owner_id = $2 AND name = $3 AND delete_finished_at IS NULL FOR NO KEY UPDATE`, appID, owner, name).Scan(&versionID, &deleting)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return appenv.Version{}, ErrNotFound
+	case err != nil:
+		return appenv.Version{}, err
+	case deleting:
+		return appenv.Version{}, ErrAppDeleting
+	}
+	if versionID != nil {
+		if err := tx.QueryRow(ctx, `SELECT vars, fingerprint, build_fingerprint, port FROM app_env_versions WHERE id = $1`, *versionID).
+			Scan(&current.Vars, &current.Fingerprint, &current.BuildFingerprint, &current.Port); err != nil {
+			return appenv.Version{}, err
+		}
+	}
+	next, err := appenv.Apply(box, appID, current, change)
+	if err != nil {
+		return appenv.Version{}, err
+	}
+	if next.Fingerprint == current.Fingerprint {
+		return current, nil
+	}
+	if err := s.setAppEnv(ctx, tx, appID, next); err != nil {
+		return appenv.Version{}, err
+	}
+	if versionID != nil {
+		if _, err := tx.Exec(ctx, `UPDATE app_env_versions e SET vars = '[]', cleared_at = coalesce($3::timestamptz, now())
+			WHERE e.id = $1 AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = $2 AND d.env_version_id = e.id)`,
+			*versionID, appID, s.Now()); err != nil {
+			return appenv.Version{}, err
+		}
+	}
+	return next, tx.Commit(ctx)
+}
+
+// setAppEnv는 v를 앱에 저장된 버전으로 적는다. 변수가 없으면 버전을 만들지 않고 NULL로 둔다.
+func (s *Store) setAppEnv(ctx context.Context, tx pgx.Tx, appID int64, v appenv.Version) error {
+	if len(v.Vars) == 0 {
+		_, err := tx.Exec(ctx, `UPDATE apps SET env_version_id = NULL WHERE id = $1`, appID)
+		return err
+	}
+	_, err := tx.Exec(ctx, `WITH v AS (
+			INSERT INTO app_env_versions (app_id, vars, fingerprint, build_fingerprint, port, created_at)
+			VALUES ($1, $2, $3, $4, $5, coalesce($6::timestamptz, now())) RETURNING id)
+		UPDATE apps SET env_version_id = v.id FROM v WHERE apps.id = $1`,
+		appID, v.Vars, v.Fingerprint, v.BuildFingerprint, v.Port, s.Now())
+	return err
+}

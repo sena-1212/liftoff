@@ -66,3 +66,27 @@ func TestNewRejectsKeySize(t *testing.T) {
 		}
 	}
 }
+
+// 같은 키의 다른 서버도 같은 비교값을 낸다. 키, 값, 용도 가운데 하나라도 다르면 비교값이 다르고, 값과 용도의 경계를 옮겨도 다르다.
+func TestMAC(t *testing.T) {
+	want := newBox(t, 1).MAC("value", "row/1")
+	if got := newBox(t, 1).MAC("value", "row/1"); !bytes.Equal(got, want) {
+		t.Error("two boxes with the same key disagree")
+	}
+	for name, got := range map[string][]byte{
+		"another key":      newBox(t, 2).MAC("value", "row/1"),
+		"another value":    newBox(t, 1).MAC("other", "row/1"),
+		"another purpose":  newBox(t, 1).MAC("value", "row/2"),
+		"shifted boundary": newBox(t, 1).MAC("1value", "row/"),
+	} {
+		if bytes.Equal(got, want) {
+			t.Errorf("%s gave the same MAC", name)
+		}
+	}
+}
+
+func TestOverhead(t *testing.T) {
+	if got := len(newBox(t, 1).Seal("value", "row/1")); got != len("value")+Overhead {
+		t.Errorf("sealed length = %d, want %d", got, len("value")+Overhead)
+	}
+}
