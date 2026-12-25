@@ -520,11 +520,6 @@ func TestReadAppSource(t *testing.T) {
 			fmt.Fprint(w, `{"id":1,"full_name":"o/r"}`)
 		case "/repos/o/r/branches/feature/x":
 			fmt.Fprint(w, `{"commit":{"sha":"abc","commit":{"message":"title\r\nbody"}}}`)
-		case "/repos/o/r/contents/Dockerfile":
-			if ref := r.URL.Query().Get("ref"); ref != "abc" {
-				t.Errorf("%s: ref = %q, want the branch head abc", r.URL.Path, ref)
-			}
-			fmt.Fprint(w, `{"type":"file"}`)
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -540,11 +535,8 @@ func TestReadAppSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if message != "title" {
-		t.Fatalf("message = %q", message)
-	}
-	if err = l.Dockerfile(t.Context(), "user", repo.FullName, sha); err != nil {
-		t.Fatal(err)
+	if sha != "abc" || message != "title" {
+		t.Fatalf("branch head = %q %q, want abc and title", sha, message)
 	}
 }
 

@@ -395,22 +395,3 @@ func (l Login) BranchHead(ctx context.Context, token, fullName, branch string) (
 
 // 배포 기록에 남기는 커밋 메시지 첫 줄의 최대 글자 수.
 const maxCommitTitle = 200
-
-func (l Login) Dockerfile(ctx context.Context, token, fullName, sha string) error {
-	var result json.RawMessage
-	_, err := l.get(ctx, token, "read Dockerfile", "/repos/"+fullName+"/contents/Dockerfile?ref="+url.QueryEscape(sha), &result)
-	if err != nil {
-		return err
-	}
-	var file struct{ Type string }
-	if result[0] == '[' {
-		return ErrNotFound
-	}
-	if json.Unmarshal(result, &file) != nil || file.Type == "" {
-		return errors.New("github: invalid file")
-	}
-	if file.Type != "file" {
-		return ErrNotFound
-	}
-	return nil
-}

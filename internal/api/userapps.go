@@ -196,10 +196,6 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		if err != nil {
 			return err
 		}
-		missing = "dockerfile_missing"
-		if err = s.GitHubLogin.Dockerfile(ctx, token, repo.FullName, sha); err != nil {
-			return err
-		}
 		missing = "repository_not_found"
 		installation, err = s.GitHubApp.InstallationID(ctx, repo.FullName)
 		if err != nil {
@@ -209,11 +205,7 @@ func (s *Server) createUserApp(w http.ResponseWriter, r *http.Request, u store.U
 		return s.checkUserInstallation(ctx, token, installation)
 	})
 	if errors.Is(err, github.ErrNotFound) {
-		if missing == "dockerfile_missing" {
-			writeError(w, 400, missing, "Dockerfile is required at repository root")
-		} else {
-			writeError(w, 404, missing, "repository or branch not found")
-		}
+		writeError(w, 404, missing, "repository or branch not found")
 		return
 	}
 	if err != nil {

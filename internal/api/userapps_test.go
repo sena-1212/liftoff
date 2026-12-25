@@ -72,14 +72,8 @@ func newUserAppsFixture(t *testing.T, limit int) *userAppsFixture {
 			fmt.Fprint(w, `{"id":7,"full_name":"o/r"}`)
 		case "/repos/o/private":
 			fmt.Fprint(w, `{"id":8,"full_name":"o/private","private":true}`)
-		case "/repos/o/r/branches/main", "/repos/o/r/branches/empty", "/repos/o/private/branches/main":
+		case "/repos/o/r/branches/main", "/repos/o/private/branches/main":
 			fmt.Fprintf(w, `{"commit":{"sha":%q}}`, path.Base(r.URL.Path))
-		case "/repos/o/r/contents/Dockerfile", "/repos/o/private/contents/Dockerfile":
-			if r.URL.Query().Get("ref") == "empty" {
-				http.NotFound(w, r)
-				return
-			}
-			fmt.Fprint(w, `{"type":"file"}`)
 		case "/repos/o/r/installation", "/repos/o/private/installation":
 			fmt.Fprint(w, `{"id":3}`)
 		case "/repos/o/error":
@@ -111,7 +105,7 @@ func TestUserAppsRequireApproval(t *testing.T) {
 	pending.wantError(srv, "/api/apps", 403, "approval_required")
 }
 
-// 기준 2·20: 저장소·브랜치·Dockerfile·이름·포트·경로가 조건에 맞지 않으면 이유와 함께 거절하고 앱을 만들지 않는다.
+// 기준 2·20: 저장소·브랜치·이름·포트·경로가 조건에 맞지 않으면 이유와 함께 거절하고 앱을 만들지 않는다.
 // GitHub의 오류 본문은 응답에 나오지 않는다.
 func TestCreateUserAppRejections(t *testing.T) {
 	f := newUserAppsFixture(t, 1)
@@ -124,7 +118,7 @@ func TestCreateUserAppRejections(t *testing.T) {
 		status         int
 	}{
 		{"blog", "-a", "invalid_name", 400}, {"blog", "A", "invalid_name", 400}, {"}", `,"port":0}`, "invalid_port", 400}, {"}", `,"port":65536}`, "invalid_port", 400}, {"}", `,"health_path":"//other"}`, "invalid_health_path", 400},
-		{"main", "empty", "dockerfile_missing", 400}, {"main", "other", "branch_not_found", 404}, {`"r"`, `"unknown"`, "repository_not_found", 404}, {`"r"`, `"error"`, "github_unavailable", 503}, {`"r"`, `"limited"`, "github_rate_limited", 429},
+		{"main", "other", "branch_not_found", 404}, {`"r"`, `"unknown"`, "repository_not_found", 404}, {`"r"`, `"error"`, "github_unavailable", 503}, {`"r"`, `"limited"`, "github_rate_limited", 429},
 	} {
 		body := strings.Replace(userAppBody, tc.from, tc.to, 1)
 		got := postAppResult(t, f.user, f.a, body)
