@@ -150,7 +150,10 @@ func (s *Server) webAPI() http.Handler {
 	mux.HandleFunc("GET /api/apps/{name}", s.requireOwner(s.getUserApp))
 	mux.HandleFunc("POST /api/apps/{name}/deployments", s.requireApproved(s.userDeploy))
 	mux.HandleFunc("POST /api/apps/{name}/deployments/{id}/redeploy", s.requireApproved(s.userDeploy))
-	mux.HandleFunc("POST /api/apps", s.requireApproved(s.createUserApp))
+	mux.HandleFunc("GET /api/apps/{name}/env", s.requireLoginConfig(s.requireOwner(s.getUserEnv)))
+	mux.HandleFunc("PATCH /api/apps/{name}/env", s.requireLoginConfig(s.requireApproved(s.saveUserEnv)))
+	mux.HandleFunc("POST /api/apps/{name}/env/deployments", s.requireApproved(s.deployUserEnv))
+	mux.HandleFunc("POST /api/apps", s.requireLoginConfig(s.requireApproved(s.createUserApp)))
 	mux.HandleFunc("GET /api/github/installations", s.requireLoginConfig(s.requireApproved(s.handleListInstallations)))
 	mux.HandleFunc("GET /api/github/installations/{id}/repositories", s.requireLoginConfig(s.requireApproved(s.handleListRepositories)))
 	mux.HandleFunc("GET /api/github/repositories/{owner}/{repo}/branches", s.requireLoginConfig(s.requireApproved(s.handleListBranches)))
@@ -188,6 +191,8 @@ type errorBody struct {
 type errorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Name은 거절한 환경 변수의 이름이다.
+	Name string `json:"name,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

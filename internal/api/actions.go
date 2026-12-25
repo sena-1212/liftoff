@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/sena-1212/liftoff/internal/appenv"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 )
@@ -22,6 +23,7 @@ type DeploymentRequests interface {
 	ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool, conditions ...queue.AppCondition) (*int64, error)
 	RequestDeployLatest(ctx context.Context, appID int64, conditions ...queue.AppCondition) (int64, bool, error)
 	RequestRedeploy(ctx context.Context, appID, sourceID int64, conditions ...queue.AppCondition) (int64, bool, error)
+	RequestEnvDeploy(ctx context.Context, appID int64, conditions ...queue.AppCondition) (int64, bool, error)
 }
 
 type rollbackRequest struct {
@@ -80,7 +82,10 @@ func acceptBody(w http.ResponseWriter, err error, invalid string) bool {
 // writeActionError는 요청을 거절한 까닭을 오류 응답으로 쓴다.
 func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, err error) {
 	var exhausted *store.ErrBuildMinutesExhausted
+	var variable *appenv.Error
 	switch {
+	case errors.As(err, &variable):
+		writeEnvError(w, variable)
 	case errors.As(err, &exhausted):
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(exhausted.ResetAt.Sub(exhausted.Now).Seconds()))))
 		writeError(w, 429, "build_minutes_exhausted", "monthly build minutes exhausted")
@@ -90,7 +95,7 @@ func (s *Server) writeActionError(w http.ResponseWriter, r *http.Request, err er
 		writeError(w, 404, "app_not_found", "no such app")
 	case errors.Is(err, queue.ErrTakenDown):
 		writeError(w, 409, "app_taken_down", "an administrator took the app down")
-	case errors.Is(err, queue.ErrDeleting):
+	case errors.Is(err, queue.ErrDeleting), errors.Is(err, store.ErrAppDeleting):
 		writeError(w, 409, "app_deleting", "the app is being deleted")
 	case errors.Is(err, queue.ErrStale):
 		writeError(w, 409, "app_changed", "the app has changed")

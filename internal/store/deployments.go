@@ -43,6 +43,8 @@ type Deployment struct {
 	StartedAt          *time.Time
 	FinishedAt         *time.Time
 	LogsPrunedAt       *time.Time
+	// HasEnv는 환경 변수를 쓰는 배포인지다. 앱과 함께 읽은 마지막 배포에만 채운다.
+	HasEnv bool
 }
 
 const deploymentColumns = `id, origin, app_id, commit_sha, coalesce(commit_message,''), kind, status, delivery_id, coalesce(reason_code,''),reason_detail,

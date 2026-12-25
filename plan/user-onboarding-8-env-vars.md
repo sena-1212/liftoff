@@ -31,7 +31,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
   - 빌드: 일반 변수는 `--build-arg`, 비밀값은 소스 폴더 밖의 권한 0600 파일과 `--secret id=<이름>,src=<파일>`로 준다. 비밀값은 `docker build` 전에 로그 전송과 실패 요약 양쪽의 가림 목록에 넣고, 파일은 빌드가 끝나면 지운다. 에이전트 빌드는 비밀값이 있으면 `--no-cache`도 쓴다.
   - CodeBuild는 소스를 받은 직후에 값을 받는다(신원 증명이 15분 동안만 유효하다). 셸의 `$(...)`는 끝의 줄바꿈을 지우므로 값은 파일로 옮긴다.
   - 변수가 있는 앱인데 CodeBuild에 줄 주소(`LIFTOFF_PUBLIC_URL`)가 없으면 빌드를 시작하지 않고 Liftoff 쪽 문제로 실패한다.
-- [ ] 6. **사용자 API와 문서**
+- [x] 6. **사용자 API와 문서**
   - `GET /api/apps/{name}/env`(주인), `PATCH`(승인된 주인, 바꿀 것과 지울 것만), `POST …/env/deployments`(승인된 주인), 앱 만들기 요청의 `env`. 앱 응답에는 적용되지 않은 변경이 있는지만 더한다. 관리자 API는 바꾸지 않는다.
   - 바꾸는 요청은 지금의 앱 API처럼 `?id=`도 확인하고, 일반 변수를 비밀값으로 바꿀 때는 값을 다시 보내지 않아도 된다.
   - 저장과 배포는 요청 두 개다.
@@ -63,6 +63,10 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 배포 종류의 제약은 0036에서 `NOT VALID`로 만들고 0037에서 확인한다 — 쌓인 배포 기록을 읽는 동안 쓰기를 막지 않는다 — 틀렸을 때 비용: 없음.
 - 실행 명령이 값을 받을 때 서버가 "진행 중이 아님"이라고 답하면 실패로 알리지 않고 허락을 물어 무효로 끝낸다 — 이미지를 받는 사이 다른 서버가 이어받은 배포가 실패로 확정되지 않게 한다 — 틀렸을 때 비용: 없음(허락받지 못하면 띄우지 않는다).
 - 값을 풀 수 없거나 비운 버전이면 409 `env_unreadable`로 답한다 — 에이전트와 빌드 스크립트가 다시 묻는 상태 코드가 아니다 — 틀렸을 때 비용: 키가 다른 서버가 섞여 있으면 다른 서버에 다시 묻지 않고 실패한다.
+- 주인의 앱 응답에 `env_unapplied`와 함께 `env_deploying`(지금 저장된 값을 쓰는 배포가 대기 중이거나 진행 중인지)을 준다 — 배포 중에 다시 저장하면 화면이 "적용 전" 안내를 다시 보여야 한다. 배포 하나가 아니라 앱에 두면 진행 중과 대기 중이 함께 있어도 한 값으로 답한다 — 틀렸을 때 비용: 어느 배포가 새 값을 쓰는지는 따로 알 수 없어 필드를 더해야 한다.
+- 변수를 쓴 배포가 실패하면 관리자 응답에서 이유의 세부값(빌드 출력, 포트)을 빼고 코드만 준다 — spec 요구 7이 관리자에게 이름도 값도 보이지 않게 하는데 Dockerfile이 출력한 값과 `PORT`가 거기 들어간다 — 틀렸을 때 비용: 관리자는 그 배포의 실패 세부값을 API로 볼 수 없다(지금 화면은 쓰지 않는다).
+- 저장 요청의 답은 저장된 변수 전체다(보기와 같은 모양) — 다른 화면에서 저장한 것도 합쳐진 결과를 다시 묻지 않고 보일 수 있다 — 틀렸을 때 비용: 없음.
+- 풀 수 없는 일반 변수는 이름만 돌려준다 — 키가 바뀐 뒤에도 주인이 무엇을 다시 넣어야 하는지 볼 수 있다 — 틀렸을 때 비용: 화면이 값이 없는 일반 변수를 다뤄야 한다.
 
 ## 확인한 결과
 - 1단계: `go test -race -tags liftoff_test ./internal/appenv ./internal/store` 통과(기준 8, 11, 15, 17, 18, 21의 저장 부분).
@@ -71,3 +75,4 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 4단계: `go test -race -tags liftoff_test ./internal/queue ./internal/store ./cmd/liftoff-server`와 러너의 정리·롤백·삭제 시험 통과. `TestEnvRetentionAndRollback`(기준 14, 25), `TestEnvOfPausedAndDeletedApps`(기준 25).
 - 5단계: `go test -race -tags liftoff_test`로 `internal/{protocol,agent,dockerrt,deploy,buildscript,awsbuild,logship,api,remote}`, `cmd/liftoff-buildlog` 통과(remote 114개, api 154개, awsbuild 65개), `scripts/check.sh` 통과. `internal/api/deployenv_test.go`(기준 12, 24, 26, 27), `internal/agent/env_test.go`(기준 12, 23, 26, 27), `internal/dockerrt/env_test.go`와 `internal/awsbuild/script_env_test.go`(기준 5, 13, 17, 23, 26, 27), `TestDeploymentWithoutEnvFails`(기준 26, 27). CodeBuild의 빌드 스크립트를 실제 `docker build`로 한 번 돌려, 적은 변수만 보이고 이미지의 파일과 기록에 비밀값이 없는 것을 봤다.
 - 재개 재시도 중의 "저장하고 배포"(고친 기준 14): `go test -race -tags liftoff_test`로 `internal/queue`(200개), `internal/store`, `internal/appaccess` 통과, `scripts/check.sh` 통과. `TestEnvChangeAfterRestore`, `TestEnvChangeBeforeRestoreRetry`(비밀값과 일반 변수, 성공과 실패), `TestEnvChangeWhenRestoreRetryRunsFirst`, `TestEnvChangeAfterNewRestore`.
+- 6단계: `go test -race -tags liftoff_test`로 `internal/api`(160개), `internal/store` 통과, `scripts/check.sh` 통과. `internal/api/userenv_test.go`: `TestUserEnvSaveAndRead`(기준 2, 11, 18, 20), `TestUserEnvRejections`(기준 15), `TestUserEnvAccess`(기준 21, 22, 29), `TestUserEnvDeployment`(기준 2, 8, 9), `TestAdminResponsesHaveNoEnv`(기준 20), `TestCreateUserAppWithEnv`(기준 1, 15).

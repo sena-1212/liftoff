@@ -219,6 +219,10 @@ type UserApp struct {
 	Takedown       *Takedown
 	// CountsTowardLimit은 앱 수 상한에 드는지다. 삭제 중인 앱은 주소가 응답하지 않는 것을 확인할 때까지 든다.
 	CountsTowardLimit bool
+	// EnvUnapplied는 서비스 중인 버전에 적용되지 않은 환경 변수의 변경이 있는지다.
+	EnvUnapplied bool
+	// EnvDeploying은 지금 저장된 환경 변수를 쓰는 배포가 대기 중이거나 진행 중인지다.
+	EnvDeploying bool
 }
 
 // AdminApp은 관리자가 보는 사용자 앱이다.
@@ -240,10 +244,10 @@ const (
 	userAppSelect = `SELECT a.id,a.owner_id,a.name,a.repo_url,a.repo_key,a.branch,a.health_path,a.port,
  a.github_repo_id,a.github_installation_id,a.repo_full_name,COALESCE(a.access_lost_reason,''),
  ` + sqlServing + `,
- ` + sqlAppState + `,` + sqlCountsTowardLimit + `,
+ ` + sqlAppState + `,` + sqlCountsTowardLimit + `,` + SQLEnvUnapplied + `,` + sqlEnvDeploying + `,
  a.taken_down_at,COALESCE(a.takedown_reason,''),COALESCE(tb.github_login,''),o.github_login,a.removal_version,
  d.id,d.status,d.commit_sha,d.created_at,coalesce(d.kind,''),d.origin,d.source_deployment_id,
- coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.reason_detail,d.waiting_reason,d.logs_pruned_at,
+ coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.reason_detail,d.waiting_reason,d.logs_pruned_at,d.env_version_id IS NOT NULL,
  v.id,coalesce(v.commit_sha,''),coalesce(v.commit_message,''),v.finished_at
  FROM apps a JOIN users o ON o.id=a.owner_id LEFT JOIN users tb ON tb.id=a.taken_down_by
  LEFT JOIN deployments v ON v.id=a.serving_deployment_id
@@ -265,8 +269,8 @@ func (s *Store) scanUserApp(row pgx.Row) (AdminApp, error) {
 		servingID     *int64
 	)
 	err := row.Scan(&a.ID, &a.OwnerID, &a.Name, &a.RepoURL, &a.RepoKey, &a.Branch, &a.HealthPath, &a.Port,
-		&a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &a.State, &a.CountsTowardLimit,
-		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &last.Kind, &last.Origin, &last.SourceDeploymentID, &last.CommitMessage, &last.StartedAt, &last.FinishedAt, &last.ReasonCode, &last.ReasonDetail, &last.WaitingReason, &last.LogsPrunedAt,
+		&a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &a.State, &a.CountsTowardLimit, &a.EnvUnapplied, &a.EnvDeploying,
+		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &last.Kind, &last.Origin, &last.SourceDeploymentID, &last.CommitMessage, &last.StartedAt, &last.FinishedAt, &last.ReasonCode, &last.ReasonDetail, &last.WaitingReason, &last.LogsPrunedAt, &last.HasEnv,
 		&servingID, &serving.CommitSHA, &serving.CommitMessage, &serving.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AdminApp{}, ErrNotFound
@@ -351,7 +355,7 @@ func (s *Store) CreateUserAppWithEnv(ctx context.Context, a UserApp, sha, messag
 		return UserApp{}, err
 	}
 	a.Last = &d
-	a.State, a.CountsTowardLimit = AppActive, true
+	a.State, a.CountsTowardLimit, a.EnvDeploying = AppActive, true, true
 	if err := Notify(ctx, tx, SignalWork); err != nil {
 		return UserApp{}, err
 	}

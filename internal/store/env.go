@@ -29,6 +29,9 @@ const (
 	// SQLStartEnv는 앱 a의 배포 d가 시작할 때 고정할 환경 변수의 버전이다.
 	SQLStartEnv = `(CASE WHEN d.kind IN ` + sqlSourceEnvKinds + ` THEN (SELECT s.env_version_id FROM deployments s WHERE s.id = d.source_deployment_id)
 	     ELSE a.env_version_id END)`
+	// sqlEnvDeploying은 앱 a에 지금 저장된 변수를 쓰는 배포가 대기 중이거나 진행 중인지다.
+	sqlEnvDeploying = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.status IN ('queued', 'running', 'verifying')
+	     AND coalesce((SELECT e.fingerprint FROM app_env_versions e WHERE e.id = CASE WHEN d.status = 'queued' THEN ` + SQLStartEnv + ` ELSE d.env_version_id END), '') = ` + SQLAppEnv + `)`
 	// SQLStartPort는 그때 고정할 포트다. PORT 변수가 없으면 앱을 만들 때 정한 포트다.
 	SQLStartPort = `coalesce((SELECT e.port FROM app_env_versions e WHERE e.id = ` + SQLStartEnv + `), a.port)`
 )

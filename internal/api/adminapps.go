@@ -25,6 +25,10 @@ type adminAppResponse struct {
 func (s *Server) adminApp(a store.AdminApp) adminAppResponse {
 	out := adminAppResponse{userAppResponse: s.userApp(a.UserApp), Version: a.Version}
 	out.Owner.ID, out.Owner.Login = a.OwnerID, a.OwnerLogin
+	if a.Last != nil && a.Last.HasEnv && out.Last.Reason != nil {
+		// 빌드 출력과 포트에 환경 변수의 이름이나 값이 들어 있을 수 있다.
+		out.Last.Reason.Detail = nil
+	}
 	if out.Takedown != nil {
 		out.Takedown.ByLogin = a.Takedown.ByLogin
 	}
