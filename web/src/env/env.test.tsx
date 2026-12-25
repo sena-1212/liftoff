@@ -38,6 +38,15 @@ function open(path: string) {
   render(<App router={router} queryClient={queryClient} />);
   return { router, queryClient };
 }
+/** 보낸 변경과 그 뒤의 다시 읽기가 모두 끝나 화면에 반영될 때까지 기다린다. */
+const settled = async ({ queryClient }: Pick<ReturnType<typeof open>, 'queryClient'>) => {
+  await waitFor(
+    () => expect([queryClient.isMutating(), queryClient.isFetching()]).toEqual([0, 0]),
+    { timeout: 3000 },
+  );
+  // 끝난 결과는 다음 차례에 화면에 알려진다.
+  await act(() => new Promise((done) => setTimeout(done)));
+};
 const openTab = (tab: 'secrets' | 'variables') => open(`/app/my-app/${tab}`);
 
 const SECRET = 'whsec-9f3a71c2';
@@ -440,32 +449,32 @@ describe('1. 앱을 만들 때 이름이 이미 쓰이면', () => {
     return opened;
   };
   /** 만들기 화면에 남아 이유를 보이고, 적은 변수도 그대로다. */
-  const staysWith = async (router: ReturnType<typeof open>['router'], variables: string[]) => {
+  const staysWith = async (opened: ReturnType<typeof open>, variables: string[]) => {
     await findText(TAKEN);
-    await act(() => new Promise((done) => setTimeout(done, 50)));
-    expect(router.state.location.pathname).toBe('/apps/new');
+    await settled(opened);
+    expect(opened.router.state.location.pathname).toBe('/apps/new');
     expect(page().getByText(TAKEN)).toBeTruthy();
     expect(listed(await kind('Variables'))).toEqual(variables);
   };
 
   test('예전에 만든 같은 설정의 앱이면 화면에 남아 알리고, 적은 변수를 버리지 않는다', async () => {
     store();
-    const { router } = await openWith('a');
+    const opened = await openWith('a');
     await click('배포하기');
-    await staysWith(router, ['MODEa']);
+    await staysWith(opened, ['MODEa']);
     expect(saved()).toEqual({});
   });
 
   test('응답을 놓친 요청이 뒤늦게 저장됐어도, 변수를 고쳐 보냈으면 만들어진 것으로 보지 않는다', async () => {
     loseOnce();
-    const { router } = await openWith('old');
+    const opened = await openWith('old');
     await click('배포하기');
     await click('확인하기');
     await click('다시 만들기');
     const made = store([{ name: 'MODE', value: 'old', secret: false }]);
     await add('Variables', 'MODE', 'new');
     await click('배포하기');
-    await staysWith(router, ['MODEnew']);
+    await staysWith(opened, ['MODEnew']);
     expect(server.env.get(made.id)?.[0]?.value).toBe('old');
   });
 
@@ -496,7 +505,7 @@ describe('1. 앱을 만들 때 이름이 이미 쓰이면', () => {
 
   test('내용이 다른 요청을 두 번 놓쳤으면, 어느 것이 저장됐는지 몰라 만들어진 것으로 보지 않는다', async () => {
     loseOnce();
-    const { router } = await openWith('old');
+    const opened = await openWith('old');
     await click('배포하기');
     await click('확인하기');
     await click('다시 만들기');
@@ -506,7 +515,46 @@ describe('1. 앱을 만들 때 이름이 이미 쓰이면', () => {
     await button('확인하기');
     store([{ name: 'MODE', value: 'old', secret: false }]);
     await click('확인하기');
-    await staysWith(router, ['MODEnew']);
+    await staysWith(opened, ['MODEnew']);
+  });
+
+  test.each(['이름이 이미 쓰인다고 하면', '또 놓쳐 확인하면'])(
+    '응답을 놓친 뒤 변수를 모두 지우고 다시 만들다 %s, 지운 변수가 든 앱을 만들어진 것으로 보지 않는다',
+    async (how) => {
+      loseOnce();
+      const opened = await openWith('old');
+      await click('배포하기');
+      await click('확인하기');
+      await click('다시 만들기');
+      await remove('MODE');
+      if (how === '또 놓쳐 확인하면') loseOnce();
+      const made = store([{ name: 'MODE', value: 'old', secret: false }]);
+      await click('배포하기');
+      if (how === '또 놓쳐 확인하면') await click('확인하기');
+      await staysWith(opened, []);
+      // 그대로 다시 눌러도 같다.
+      await click('배포하기');
+      await staysWith(opened, []);
+      expect(server.env.get(made.id)?.[0]?.value).toBe('old');
+    },
+  );
+
+  test('다른 이름으로도 놓친 뒤 처음 이름으로 돌아와도, 지운 변수가 든 앱을 만들어진 것으로 보지 않는다', async () => {
+    loseOnce();
+    const opened = await openWith('old');
+    await click('배포하기');
+    await click('확인하기');
+    await click('다시 만들기');
+    await remove('MODE');
+    await type('앱 이름', 'shop-2');
+    loseOnce();
+    await click('배포하기');
+    await click('확인하기');
+    await click('다시 만들기');
+    await type('앱 이름', 'shop');
+    store([{ name: 'MODE', value: 'old', secret: false }]);
+    await click('배포하기');
+    await staysWith(opened, []);
   });
 });
 
@@ -951,7 +999,7 @@ describe('18. 한 화면에서 이어서 바꾸기', () => {
   test.each([0, 50])(
     '앞의 저장이 끝나기 전(%dms)에 다른 줄을 저장해도 둘 다 저장된 값이 보인다',
     async (gap) => {
-      openTab('variables');
+      const opened = openTab('variables');
       const [first, second] = [await openRow('AAA'), await openRow('BBB')];
       change(first, 'a2');
       change(second, 'b2');
@@ -960,7 +1008,7 @@ describe('18. 한 화면에서 이어서 바꾸기', () => {
       await pause(gap);
       save(second);
       await waitFor(() => expect(sentTo(PATCH)).toBe(2), { timeout: 3000 });
-      await pause(500);
+      await settled(opened);
       expect(saved()).toEqual({ AAA: 'a2', BBB: 'b2' });
       expect(findSaved('AAA')?.textContent).toContain('a2');
       expect(findSaved('BBB')?.textContent).toContain('b2');
@@ -968,14 +1016,14 @@ describe('18. 한 화면에서 이어서 바꾸기', () => {
   );
 
   test('앞의 저장이 끝나기 전에 다른 줄을 삭제하면 목록에서도 사라진다', async () => {
-    openTab('variables');
+    const opened = openTab('variables');
     const first = await openRow('AAA');
     change(first, 'a2');
     slow(100);
     save(first);
     await remove('BBB');
     await waitFor(() => expect(sentTo(PATCH)).toBe(2), { timeout: 3000 });
-    await pause(500);
+    await settled(opened);
     expect(saved()).toEqual({ AAA: 'a2' });
     expect(findSaved('BBB')).toBeUndefined();
     expect(findSaved('AAA')?.textContent).toContain('a2');
@@ -999,7 +1047,7 @@ describe('18. 한 화면에서 이어서 바꾸기', () => {
   });
 
   test.each(['저장', '삭제'])('다른 줄을 %s해도 추가하려고 적은 것은 남는다', async (how) => {
-    openTab('variables');
+    const opened = openTab('variables');
     await click('Variable 추가');
     await fill('NEW_KEY', 'typed');
     const row = await openRow('AAA');
@@ -1012,20 +1060,20 @@ describe('18. 한 화면에서 이어서 바꾸기', () => {
       await remove('AAA');
       await isGone('AAA');
     }
-    await pause(50);
+    await settled(opened);
     expect((page().getByLabelText('이름') as HTMLInputElement).value).toBe('NEW_KEY');
     expect((page().getAllByLabelText('값')[0] as HTMLTextAreaElement).value).toBe('typed');
   });
 
   test('저장하는 동안 다른 줄에 적고 있으면, 저장이 끝나도 초점을 빼앗지 않는다', async () => {
-    openTab('variables');
+    const opened = openTab('variables');
     const [first, second] = [await openRow('AAA'), await openRow('BBB')];
     change(first, 'a2');
     slow(50);
     save(first);
     second.getByLabelText('값').focus();
     await waitFor(() => expect(findSaved('AAA')?.ariaExpanded).toBe('false'));
-    await pause(50);
+    await settled(opened);
     expect(document.activeElement).toBe(second.getByLabelText('값'));
   });
 

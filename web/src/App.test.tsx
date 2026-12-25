@@ -2224,6 +2224,51 @@ describe('저장소 선택', () => {
       expect(input.ariaInvalid).not.toBe('true');
     });
 
+    describe('칸이 틀렸으면 그 칸으로 초점을 옮긴다', () => {
+      const isFocused = (name: string) =>
+        waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name })));
+
+      test.each([
+        [400, 'invalid_name', '앱 이름'],
+        [409, 'name_taken', '앱 이름'],
+        [400, 'invalid_port', '포트'],
+        [400, 'invalid_health_path', '준비 확인 경로'],
+      ])('%i %s: 고급 설정이 접혀 있어도 %s 칸으로 간다', async (status, code, field) => {
+        server.fail('POST /api/apps', status, code);
+        open('/apps/new');
+        await pick('my-app');
+        await create();
+        await isFocused(field);
+      });
+
+      test('보내기 전에 막은 포트도, 다시 누를 때마다 포트 칸으로 간다', async () => {
+        open('/apps/new');
+        await pick('my-app');
+        await click(/^고급 설정/);
+        await type('포트', '80a');
+        await click(/^고급 설정/);
+        for (let i = 0; i < 2; i++) {
+          (await button('배포하기')).focus();
+          await create();
+          await isFocused('포트');
+        }
+        expect(server.posted).toEqual([]);
+      });
+
+      test('"확인하기" 뒤에 이름이 다른 앱의 것이면 앱 이름 칸으로 간다', async () => {
+        server.apps.push(app('my-app', 'haneul-dev/blog'));
+        server.override.set('POST /api/apps', () => {
+          throw new TypeError('Failed to fetch');
+        });
+        open('/apps/new');
+        await pick('my-app');
+        await create();
+        await click('확인하기');
+        await screen.findByText('이미 사용 중인 이름입니다.');
+        await isFocused('앱 이름');
+      });
+    });
+
     test.each(['80a', '0', '65536', '99999999999999999999', ''])(
       '포트가 1~65535 정수가 아니면(%s) 보내지 않고 포트 칸에 이유를 보인다',
       async (value) => {

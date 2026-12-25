@@ -716,20 +716,28 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const [isAdvancedOpen, setAdvancedOpen] = useState(false);
   const [isPortValid, setPortValid] = useState(true);
   const [env, setEnv] = useState(NO_ENV);
-  /** 응답을 받지 못한 요청. 만들어진 앱이 그 요청의 것인지 알 수 없으면 `content`를 비운다. */
-  const missed = useRef<{ name: string; content: string }>(undefined);
+  /** 응답을 받지 못한 요청을 앱 이름마다 둔다. 만들어진 앱이 그 요청의 것인지 알 수 없으면 `content`를 비운다. */
+  const missed = useRef(new Map<string, { content: string; hasEnv: boolean }>()).current;
   const miss = (sent: NewAppRequest) => {
     const content = contentOf(sent);
-    const isMixed = missed.current?.name === sent.name && missed.current.content !== content;
-    missed.current = { name: sent.name, content: isMixed ? '' : content };
+    const before = missed.get(sent.name);
+    missed.set(sent.name, {
+      content: before && before.content !== content ? '' : content,
+      hasEnv: before?.hasEnv || sent.env !== undefined,
+    });
   };
   /** 이름이 이미 쓰인다. 비교하려고 들고 있던 비밀값도 지운다. */
-  const giveUp = () => {
-    if (missed.current) missed.current.content = '';
+  const giveUp = ({ name }: NewAppRequest) => {
+    const before = missed.get(name);
+    if (before) missed.set(name, { ...before, content: '' });
   };
-  // 서버가 앱의 환경 변수는 알려 주지 않는다. 놓친 요청과 내용이 다르면 적은 변수가 버려지지 않게 다른 앱으로 본다.
-  const isOther = (sent: NewAppRequest) =>
-    sent.env !== undefined && missed.current?.content !== contentOf(sent);
+  // 서버가 앱의 환경 변수는 알려 주지 않는다. 변수를 보낸 적이 있으면 놓친 요청과 내용이 같을 때만 그 앱으로 본다.
+  const isOther = (sent: NewAppRequest) => {
+    const before = missed.get(sent.name);
+    return (
+      (sent.env !== undefined || before?.hasEnv === true) && before?.content !== contentOf(sent)
+    );
+  };
   const form = useRef<HTMLFormElement>(null);
   const animatedLayout = useAnimatedLayout({ containerRef: form });
 
@@ -762,6 +770,21 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   // 응답을 받지 못했으면 만들어졌는지 확인하기 전에는 다시 보내지 못한다.
   const isUnsure = create.isError && isOutcomeUnknown(create.error);
   const isLocked = isSending || isUnsure;
+
+  // 틀린 칸이 화면 밖에 있거나 접혀 있어도 이유가 보이게 초점을 옮긴다. 칸이 막혀 있으면 풀린 뒤에 옮긴다.
+  const inputs = useRef<Partial<Record<Field, HTMLInputElement | null>>>({});
+  const [wrongField, setWrongField] = useState<Field>();
+  useEffect(() => {
+    if (!wrongField || isLocked) return;
+    // `focus()`는 칸이 배포 버튼 뒤에 있어도 보이는 것으로 여겨 스크롤하지 않는다.
+    inputs.current[wrongField]?.focus({ preventScroll: true });
+    inputs.current[wrongField]?.scrollIntoView({ block: 'nearest' });
+    setWrongField(undefined);
+  }, [wrongField, isLocked]);
+  const showWrong = (which: Field) => {
+    if (which !== 'name') setAdvancedOpen(true);
+    setWrongField(which);
+  };
 
   const error = create.error;
   const code = error instanceof ApiError ? error.code : undefined;
@@ -798,7 +821,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
     const portNumber = /^\d{1,5}$/.test(port.trim()) ? Number(port) : 0;
     if (portNumber < 1 || portNumber > 65_535) {
       setPortValid(false);
-      setAdvancedOpen(true);
+      showWrong('port');
       return;
     }
     const nextEnv = addAll(env);
@@ -824,18 +847,19 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
           if (failed instanceof ApiError && failed.envName) {
             setEnv(takeBack(nextEnv, explainSave(failed)));
           }
-          if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
-            setAdvancedOpen(true);
+          if (failedCode && Object.hasOwn(FIELD_ERRORS, failedCode)) {
+            const [which] = FIELD_ERRORS[failedCode] ?? [];
+            if (which) showWrong(which);
           }
           // 응답을 놓친 요청이 뒤늦게 저장됐으면 이름이 이미 쓰이는 것으로 온다. 놓친 적이 없으면 예전에 만든 앱이다.
           if (failedCode === 'name_taken') {
-            if (isOther(sent)) return giveUp();
+            if (isOther(sent)) return giveUp(sent);
             check.mutate(
               { sent, isOther: false },
               {
                 onSuccess: ({ result, deploymentId }) => {
-                  if (result !== 'created') return giveUp();
-                  leave(missed.current?.name === sent.name ? deploymentId : undefined);
+                  if (result !== 'created') return giveUp(sent);
+                  leave(missed.has(sent.name) ? deploymentId : undefined);
                 },
               },
             );
@@ -855,8 +879,9 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         onSuccess: ({ result, deploymentId }) => {
           if (result === 'created') leave(deploymentId);
           else if (result === 'other') {
-            giveUp();
+            giveUp(sent);
             create.reset();
+            showWrong('name');
           }
         },
       },
@@ -897,6 +922,9 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
           {canCreate && (
             <TextInput
               label="앱 이름"
+              ref={(input) => {
+                inputs.current.name = input;
+              }}
               isDisabled={isLocked}
               labelTooltip="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 쓸 수 있습니다."
               width="100%"
@@ -942,11 +970,15 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                   chevronPosition="end"
                   isOpen={isAdvancedOpen}
                   onOpenChange={setAdvancedOpen}
-                  animatedLayout={animatedLayout}
+                  // 틀린 칸을 보이려고 펼칠 때는 바로 펼친다. 움직이는 동안에는 칸의 자리를 잘못 잰다.
+                  animatedLayout={wrongField ? undefined : animatedLayout}
                 >
                   <div className={css.advancedFields}>
                     <TextInput
                       label="포트"
+                      ref={(input) => {
+                        inputs.current.port = input;
+                      }}
                       labelTooltip="앱은 이 포트에서 요청을 받아야 합니다. PORT 환경 변수로도 전달됩니다."
                       isDisabled={isLocked}
                       width="100%"
@@ -959,6 +991,9 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                     />
                     <TextInput
                       label="준비 확인 경로"
+                      ref={(input) => {
+                        inputs.current.path = input;
+                      }}
                       labelTooltip="이 경로가 정상 응답하면 주소를 새 버전으로 바꿉니다."
                       isDisabled={isLocked}
                       width="100%"

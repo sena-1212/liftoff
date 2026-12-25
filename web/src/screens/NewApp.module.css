@@ -281,6 +281,12 @@
   padding: var(--spacing-1) var(--inset) var(--spacing-5);
 }
 
+/* 틀린 칸으로 초점을 옮기면 위의 이름과 아래의 이유가 배포 버튼에 가리지 않고 함께 보이게 한다. */
+.basics input,
+.advancedFields input {
+  scroll-margin-block: 100px 120px;
+}
+
 .submit {
   --inset: var(--spacing-5);
 
