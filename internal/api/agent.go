@@ -21,7 +21,7 @@ type AgentCommands interface {
 	MaxHold() time.Duration
 	Subscribe(store.Signal) (<-chan struct{}, func())
 	ListenLost() <-chan struct{}
-	// Report가 낡은 보고여서 쓰지 않았으면 false다.
+	// Report가 낡은 보고여서 쓰지 않았으면 false다. 잠긴 앱을 건너뛰었으면 queue.ErrAppsBusy다.
 	Report(ctx context.Context, machineID int64, report protocol.StateReport) (bool, error)
 	Grant(ctx context.Context, machineID int64, commandID, instanceID, handle string, info json.RawMessage) (bool, error)
 	FinishCommand(ctx context.Context, machineID int64, commandID, instanceID, outcome, reason string, result json.RawMessage) (bool, error)
@@ -134,7 +134,7 @@ func (s *Server) poll(ctx context.Context, machine int64, req protocol.PollReque
 	}
 }
 
-// handleAgentReport는 머신의 앱 전체 상태를 받는다. 낡은 보고도 다시 보내지 않게 성공으로 답한다.
+// handleAgentReport는 머신의 앱 전체 상태를 받는다. 낡은 보고도 다시 보내지 않게 성공으로 답하고, 건너뛴 앱이 있으면 곧 다시 보고하게 409로 답한다.
 func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(store.PollContext(r.Context()))
 	machine, ok := s.machineID(w, r)
@@ -150,6 +150,10 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accepted, err := s.commands.Report(r.Context(), machine, req)
+	if errors.Is(err, queue.ErrAppsBusy) {
+		writeError(w, http.StatusConflict, "apps_busy", err.Error())
+		return
+	}
 	if err != nil {
 		s.internalError(w, r, err)
 		return

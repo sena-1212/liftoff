@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -84,7 +85,7 @@ func TestStateReportRequests(t *testing.T) {
 }
 
 // 기준 7: 폴링의 답에 담긴 DB 시각을 실은 보고는 어느 서버에 와도 쓰인다. 낡은 보고는 어느 서버에 와도 성공으로 답하지만 아무것도 바꾸지 않는다.
-// 기준 10: 토큰 API의 확인 시각은 정상 앱이면 보고를 따라가고, 점검할 앱이면 따라가지 않는다.
+// 기준 10: 토큰 API의 확인 시각은 정상 앱이면 보고를 따라가고, 점검할 앱이나 잠겨서 건너뛴 앱이면 따라가지 않는다.
 func TestStateReportReachesAnyServer(t *testing.T) {
 	f := newPollFixture(t)
 	poll := func(s *pollServer, instance string) time.Time {
@@ -152,13 +153,32 @@ func TestStateReportReachesAnyServer(t *testing.T) {
 		}
 	}
 
-	send("the route is gone", f.b, report(7, "agent-1", since))
-	if !f.checkWanted() || f.machineReport() != 7 {
+	// 다른 일이 앱을 잠그고 있으면 곧 다시 보고하라고 답하고, 옛 상태를 방금 확인한 것으로 보이지 않는다.
+	tx, err := f.st.Pool().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(t.Context(), `SELECT 1 FROM apps WHERE id = $1 FOR NO KEY UPDATE`, f.app.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := f.sendReport(f.b, f.token, encoded(t, report(7, "agent-1", since))); status != http.StatusConflict {
+		t.Fatalf("a report with a locked app: %d %v, want 409", status, body)
+	}
+	if f.checkWanted() || f.machineReport() != 7 || !checkedAt().Equal(second) {
+		t.Errorf("report %d, checked at %s; want the skipped app to keep %s", f.machineReport(), checkedAt(), second)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	send("the route is gone", f.b, report(8, "agent-1", since))
+	if !f.checkWanted() || f.machineReport() != 8 {
 		t.Fatal("the app without a route is not marked")
 	}
 	marked := checkedAt()
-	send("still gone", f.a, report(8, "agent-1", poll(f.a, "agent-1")))
-	if f.machineReport() != 8 || !checkedAt().Equal(marked) || !marked.Equal(first) {
+	send("still gone", f.a, report(9, "agent-1", poll(f.a, "agent-1")))
+	if f.machineReport() != 9 || !checkedAt().Equal(marked) || !marked.Equal(first) {
 		t.Errorf("checked at %s then %s, want an app to check to keep the time its state was recorded (%s)", marked, checkedAt(), first)
 	}
 }

@@ -338,7 +338,7 @@ func TestHTTPServerReport(t *testing.T) {
 	if err := report(limit - rest + 1); !errors.Is(err, ErrReportTooLarge) || len(sizes) != 2 {
 		t.Fatalf("a report over 1MiB: %v, sizes %v, want it not sent", err, sizes)
 	}
-	for code, ok := range map[int]bool{http.StatusNotFound: true, http.StatusInternalServerError: false, http.StatusUnauthorized: false, http.StatusServiceUnavailable: false} {
+	for code, ok := range map[int]bool{http.StatusNotFound: true, http.StatusInternalServerError: false, http.StatusUnauthorized: false, http.StatusConflict: false, http.StatusServiceUnavailable: false} {
 		status = code
 		if err := report(1); (err == nil) != ok {
 			t.Errorf("status %d: %v, want success %t", code, err, ok)

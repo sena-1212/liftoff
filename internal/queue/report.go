@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,8 +18,12 @@ import (
 // reportWindow는 보고 간격의 몇 배 동안 새 보고가 없어도 최근에 보고한 것으로 보는지다. 한 번 빠져도 끊긴 것으로 보지 않는다.
 const reportWindow = 2.5
 
+// ErrAppsBusy는 바꿀 앱을 다른 일이 잠그고 있어 건너뛰었다는 뜻이다. 나머지는 적었고, 곧 다시 보고하면 맞춰진다.
+var ErrAppsBusy = errors.New("some apps of the report are busy")
+
 // Report는 머신의 상태를 DB의 기대 상태와 비교해, 서비스 중인 컨테이너의 상태를 적고 점검할 앱을 표시한다.
 // 보고는 신호로만 쓴다. 고치는 것은 차례를 잡은 서버가 다시 조회한 뒤에 한다. 낡은 보고면 아무것도 바꾸지 않고 false다.
+// 건너뛴 앱이 있으면 ErrAppsBusy이고, 그 앱의 옛 상태가 방금 확인한 것으로 보이지 않게 확인 시각(reported_at)은 그대로 둔다.
 func (q *Queue) Report(ctx context.Context, machineID int64, r protocol.StateReport) (bool, error) {
 	if r.Since.IsZero() {
 		return false, nil
@@ -34,23 +39,30 @@ func (q *Queue) Report(ctx context.Context, machineID int64, r protocol.StateRep
 	if err != nil {
 		return false, err
 	}
+	busy := false
 	if len(changes) > 0 {
 		// 배포 시작처럼 앱을 머신보다 먼저 잠근다.
-		if err := q.applyReport(ctx, tx, machineID, r, changes); err != nil {
+		if busy, err = q.applyReport(ctx, tx, machineID, r, changes); err != nil {
 			return false, err
 		}
 	}
 	window := min(time.Duration(reportWindow*float64(max(r.Interval, 0))), q.CheckInterval)
 	tag, err := tx.Exec(ctx, `
 		UPDATE machines
-		SET report_instance_id = $2, report_seq = $3, reported_at = coalesce($5::timestamptz, now()), report_window = $4::float8,
+		SET report_instance_id = $2, report_seq = $3, reported_at = CASE WHEN $6 THEN reported_at ELSE coalesce($5::timestamptz, now()) END, report_window = $4::float8,
 		    reports_until = coalesce($5::timestamptz, now()) + make_interval(secs => $4::float8)
 		WHERE id = $1 AND agent_instance_id = $2 AND (report_instance_id IS DISTINCT FROM $2 OR report_seq < $3)`,
-		machineID, r.InstanceID, r.Seq, window.Seconds(), q.st.Now())
+		machineID, r.InstanceID, r.Seq, window.Seconds(), q.st.Now(), busy)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
-	return true, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	if busy {
+		return true, ErrAppsBusy
+	}
+	return true, nil
 }
 
 // reportChange는 보고에 따라 바꿀 앱 하나다. container가 비어 있으면 상태를 적지 않는다.
@@ -60,29 +72,36 @@ type reportChange struct {
 	wanted           bool // 점검할 앱으로 새로 표시한다
 }
 
-// applyReport는 바꿀 앱을 잠그고 다시 비교해 적는다. 잠겨 있는 앱과 보고가 낡은 앱은 건너뛴다.
-func (q *Queue) applyReport(ctx context.Context, tx pgx.Tx, machineID int64, r protocol.StateReport, changes []reportChange) error {
+// applyReport는 바꿀 앱을 잠그고 다시 비교해 적는다. 잠겨 있는 앱과 보고가 낡은 앱은 건너뛴다. busy는 잠겨서 건너뛴 앱이 있는지다.
+func (q *Queue) applyReport(ctx context.Context, tx pgx.Tx, machineID int64, r protocol.StateReport, changes []reportChange) (busy bool, err error) {
 	ids := make([]int64, len(changes))
 	for i, c := range changes {
 		ids[i] = c.appID
 	}
 	rows, err := tx.Query(ctx, sqlCurrentApps+` FOR NO KEY UPDATE OF a SKIP LOCKED`, ids, r.Since)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if ids, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
-		return err
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return false, err
 	}
-	// 잠그기 전에 읽은 것은 옛 모습일 수 있어 새 문장으로 다시 본다.
+	// 잠그기 전에 읽은 것은 옛 모습일 수 있어 새 문장으로 다시 본다. 보고가 낡지 않았는데 잠그지 못한 앱은 다른 일이 잠근 것이다.
 	rows, err = tx.Query(ctx, sqlCurrentApps, ids, r.Since)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if ids, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil || len(ids) == 0 {
-		return err
+	current, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return false, err
 	}
-	if changes, err = q.compareReport(ctx, tx, machineID, r, ids); err != nil {
-		return err
+	usable := slices.DeleteFunc(slices.Clone(current), func(id int64) bool { return !slices.Contains(locked, id) })
+	busy = len(usable) < len(current)
+	if len(usable) == 0 {
+		return busy, nil
+	}
+	if changes, err = q.compareReport(ctx, tx, machineID, r, usable); err != nil {
+		return false, err
 	}
 	var (
 		appIDs             []int64
@@ -100,12 +119,12 @@ func (q *Queue) applyReport(ctx context.Context, tx pgx.Tx, machineID int64, r p
 		    check_wanted = a.check_wanted OR r.wanted
 		FROM unnest($1::bigint[], $2::text[], $3::text[], $4::boolean[]) r(id, container, state, wanted)
 		WHERE a.id = r.id`, appIDs, containers, states, wanted, q.st.Now()); err != nil {
-		return err
+		return false, err
 	}
 	if slices.Contains(wanted, true) {
-		return store.Notify(ctx, tx, store.SignalWork)
+		return busy, store.Notify(ctx, tx, store.SignalWork)
 	}
-	return nil
+	return busy, nil
 }
 
 // sqlReportCurrent는 $2 뒤에 읽기 시작한 보고가 앱 a의 지금 상태를 말하는지다. 차례가 잡혀 있거나, 확정할 것이 있거나,

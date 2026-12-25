@@ -69,6 +69,16 @@ func (r *reporter) report(after time.Duration, apps ...protocol.AppState) {
 	}
 }
 
+// busy는 after가 지난 뒤 잠긴 앱이 든 상태를 보고한다. 나머지에는 쓰이지만 곧 다시 보고하라고 답해야 한다.
+func (r *reporter) busy(after time.Duration, apps ...protocol.AppState) {
+	r.f.t.Helper()
+	r.f.clock.Advance(after)
+	r.poll()
+	if accepted, err := r.q.Report(r.f.t.Context(), r.f.machine(), r.next(apps...)); !accepted || !errors.Is(err, queue.ErrAppsBusy) {
+		r.f.t.Fatalf("a report with a locked app = %t, %v; want it used and ErrAppsBusy", accepted, err)
+	}
+}
+
 // running은 app의 기록 id가 서비스 중인 정상 상태다.
 func running(app store.App, id int64) protocol.AppState {
 	return seen(app, id, protocol.ContainerRunning)
@@ -751,7 +761,7 @@ func TestReportSkipsLockedApp(t *testing.T) {
 	r := f.reporter()
 	_, release := f.lockApp(locked)
 	defer release()
-	r.report(0, running(locked, a.ID), running(free, b.ID))
+	r.busy(0, running(locked, a.ID), running(free, b.ID))
 	if got := f.container(free).State; got != "running" {
 		t.Errorf("recorded %q for the free app, want running", got)
 	}
@@ -763,6 +773,39 @@ func TestReportSkipsLockedApp(t *testing.T) {
 	if got := f.container(locked).State; got != "running" {
 		t.Errorf("recorded %q for the app after its lock was released", got)
 	}
+}
+
+// 요구 6·7과 기준 10: 멈춘 앱을 잠겨서 건너뛴 보고는 옛 상태를 방금 확인한 것으로 보이게 하지 않지만, 머신은 보고하는 것으로 본다.
+// 바뀐 것이 없는 앱은 잠겨 있어도 건너뛴 것이 아니다. 잠금이 풀린 뒤의 보고가 상태와 점검을 맞춘다.
+func TestReportOfLockedAppDoesNotFreshenIt(t *testing.T) {
+	f := newTimedFixture(t)
+	f.q.RestartEnabled = true
+	app := f.app("blog")
+	dep := f.serve(app)
+	f.checked()
+	r := f.reporter()
+	r.report(0, running(app, dep.ID))
+	_, release := f.lockApp(app)
+	defer release()
+	r.report(10*time.Second, running(app, dep.ID))
+	healthy := f.container(app)
+	if !healthy.CheckedAt.Equal(*f.clock.Now()) {
+		t.Errorf("a healthy locked app was checked at %s, want %s", healthy.CheckedAt, *f.clock.Now())
+	}
+
+	r.busy(10*time.Second, seen(app, dep.ID, "stopped"))
+	if got := f.container(app); got != healthy {
+		t.Errorf("the skipped app shows %+v, want %+v", got, healthy)
+	}
+	if !f.query(`SELECT reports_until > $1 AND report_seq = $2 FROM machines WHERE id = $3`, f.clock.Now().Add(20*time.Second), r.seq, f.machine()) {
+		t.Error("the machine does not count as reporting")
+	}
+	release()
+	r.report(2*time.Second, seen(app, dep.ID, "stopped"))
+	if got := f.container(app).State; got != "stopped" {
+		t.Errorf("recorded %q after the lock was released, want stopped", got)
+	}
+	f.wantCheck(app, queue.PurposeCheck)
 }
 
 // 기준 11: 보고와 다른 일이 서버 두 대에서 겹쳐도 교착이 없고, 둘 다 제 결과를 남긴다. 머신 행을 잡아 두고 둘을 차례로 줄 세워
@@ -789,15 +832,21 @@ func TestReportsDoNotDeadlock(t *testing.T) {
 		}
 	}
 	for name, prepare := range map[string]func(s racing) (race func() error, check func(reportFirst, accepted bool)){ // 머신 행을 쓰지 않는 일은 이름 뒤에 *를 붙인다
-		// 번호가 큰 보고가 먼저 들어가면 작은 쪽은 버린다(요구 5). 작은 쪽이 앱을 잠근 동안 온 큰 쪽은 그 앱을 건너뛰고(요구 6),
-		// 다음 보고가 맞춘다.
+		// 번호가 큰 보고가 먼저 들어가면 작은 쪽은 버린다(요구 5). 작은 쪽이 앱을 잠근 동안 온 큰 쪽은 그 앱을 건너뛰고 곧 다시
+		// 보고하라고 답하며(요구 6), 다음 보고가 맞춘다.
 		"another report": func(s racing) (func() error, func(bool, bool)) {
 			later := s.r.next(seen(s.app, s.dep, "paused"))
-			var laterAccepted bool
+			var laterAccepted, busy bool
 			return func() (err error) {
 					laterAccepted, err = s.other.Report(s.f.t.Context(), s.f.machine(), later)
+					if busy = errors.Is(err, queue.ErrAppsBusy); busy {
+						return nil
+					}
 					return err
 				}, func(reportFirst, accepted bool) {
+					if busy != reportFirst {
+						s.f.t.Errorf("the later report was told to report again: %t, want %t", busy, reportFirst)
+					}
 					if accepted != reportFirst || !laterAccepted {
 						s.f.t.Errorf("accepted = %t and %t for the later number, want %t and true", accepted, laterAccepted, reportFirst)
 					}

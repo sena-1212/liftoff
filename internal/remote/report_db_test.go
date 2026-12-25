@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -90,6 +91,9 @@ func (s *stateReports) send() error {
 		}
 	})
 	ok, err := s.f.agent.q.Report(context.Background(), s.f.agent.machine, report)
+	if errors.Is(err, queue.ErrAppsBusy) {
+		return nil // 다음 보고가 맞춘다
+	}
 	if ok {
 		s.applied = report.Since
 	}
