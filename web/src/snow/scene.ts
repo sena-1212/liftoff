@@ -13,8 +13,8 @@ import {
 
 const FLOOR_LIMIT = 38;
 /** 눈덩이가 가장 커졌을 때의 반지름. */
-const CARD_BALL = 24;
-const FLOOR_BALL = 32;
+const CARD_BALL = 31;
+const FLOOR_BALL = 42;
 /** 한 곳에 남을 수 있는 눈덩이 수. */
 const MOST_BALLS = 10;
 /** 눈덩이 그림의 한 변. 울퉁불퉁한 가장자리까지 들어간다. */
@@ -89,7 +89,7 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
     // 카드 위의 글까지 가장 가까운 곳이 20px이다.
     const pile = new Pile({ width, limit: Math.min(19, 6 + height * 0.11) });
     const corner = Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
-    const largest = Math.min(CARD_BALL, 6 + height * 0.16);
+    const largest = Math.min(CARD_BALL, 8 + height * 0.21);
     const roller = new Roller({ pile, largest, most: MOST_BALLS, corner });
     const place = { x: 0, y: 0, top: 0, height, corner };
     spots.push({ ...drawn, element, pile, roller, ...place, isStale: true, ...unseen });
@@ -235,7 +235,7 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
       if (spot.y > -BELOW && spot.y - spot.pile.limit <= height) visible.push(spot);
       // 화면 밖에도 눈은 내린다. 스크롤해 내려가면 이미 쌓인 눈이 보인다.
       else if (Math.random() < spot.pile.width * 0.011 * seconds) {
-        spot.pile.land(Math.random() * spot.pile.width, 32);
+        spot.roller.land(Math.random() * spot.pile.width, 32);
       }
     }
     snowfall.step(seconds, visible);
@@ -601,7 +601,7 @@ function createTexture() {
   context.translate(size / 2, size / 2);
   context.scale(2, 2);
   context.lineCap = 'round';
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < 35; i++) {
     const from = i * 2.4;
     context.beginPath();
     context.arc(0, 0, 3 + i * 1.25, from, from + 0.8 + 0.5 * Math.sin(i * 1.7));
@@ -610,10 +610,10 @@ function createTexture() {
     context.stroke();
   }
   context.fillStyle = 'rgb(126 154 190 / 0.2)';
-  for (let i = 0; i < 1100; i++) {
+  for (let i = 0; i < 1650; i++) {
     // 해바라기 씨처럼 고르게 놓고, 결이 진 쪽으로 갈수록 촘촘하게 남긴다.
     const angle = i * 2.39996 + 0.6 * Math.sin(i * 12.9);
-    const radius = Math.sqrt(i / 1100) * (BALL_BOX / 2);
+    const radius = Math.sqrt(i / 1650) * (BALL_BOX / 2);
     if (Math.sin(angle + radius / 11) < Math.sin(i * 5.3) * 0.9) continue;
     const dot = 0.45 + 0.45 * Math.abs(Math.sin(i * 7.1));
     context.fillRect(Math.cos(angle) * radius, Math.sin(angle) * radius, dot, dot);
