@@ -5554,6 +5554,7 @@ describe('배포 상세', () => {
     const path = within(screen.getByRole('navigation', { name: '경로' }));
     expect(path.getByRole('link', { name: '배포 이력' }).getAttribute('href')).toBe('/deployments');
     expect(path.getByText('my-app')).toBeTruthy();
+    expect(path.queryByRole('link', { current: 'page' })).toBeNull();
     expect(titleLine().getByText('성공')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'my-app' }).getAttribute('href')).toBe('/app/my-app');
     expect(screen.getByRole('link', { name: /^abcdef1/ }).getAttribute('href')).toBe(

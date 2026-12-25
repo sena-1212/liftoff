@@ -123,11 +123,11 @@ function Path({ app }: { app?: string }) {
   return (
     <div className={css.path}>
       <Breadcrumbs variant="supporting" label="경로">
-        <BreadcrumbItem as={Link} href="/deployments">
+        <BreadcrumbItem as={Link} href="/deployments" isCurrent={false}>
           배포 이력
         </BreadcrumbItem>
         {app && (
-          <BreadcrumbItem as={Link} href={`/app/${app}`}>
+          <BreadcrumbItem as={Link} href={`/app/${app}`} isCurrent={false}>
             {app}
           </BreadcrumbItem>
         )}
