@@ -397,19 +397,62 @@ func TestLoginReturnsOnlyToWebURL(t *testing.T) {
 	}
 }
 
-// 로그인은 시작할 때 고른 화면으로 돌아간다. 첫 화면과 저장소 고르기 화면뿐이고, 모르는 값이면 첫 화면이다.
+// 로그인은 보던 화면의 주소로 검색 조건까지 돌아간다. 다른 사이트나 API의 주소, 형식이 틀린 주소면 첫 화면이다.
 // 실패하면 같은 화면에 이유를 붙인다. 완료 주소에 적힌 to는 쓰지 않는다.
 func TestLoginReturnsToChosenScreen(t *testing.T) {
 	srv, gh, _ := newWebServer(t, nil)
+	to := func(address string) string { return "?to=" + url.QueryEscape(address) }
 	for _, c := range []struct{ query, want string }{
 		{"", "/"},
 		{"?to=", "/"},
 		{"?to=new-app", "/apps/new"},
-		{"?to=/apps/new", "/"},
 		{"?to=new-app.evil", "/"},
+		// 화면의 주소
+		{"?to=/", "/"},
+		{"?to=/apps/new", "/apps/new"},
+		{"?to=/app/api", "/app/api"},
+		{"?to=/deployments/42", "/deployments/42"},
+		{to("/deployments?app=7&status=failed"), "/deployments?app=7&status=failed"},
+		{to("/deployments?app=a.b%26c%3Bd%20%22e%22"), "/deployments?app=a.b%26c%3Bd+%22e%22"},
+		{to("/app/%ED%95%9C"), "/app/%ED%95%9C"},
+		{to("/deployments?next=https://evil.test/"), "/deployments?next=https%3A%2F%2Fevil.test%2F"},
+		// 다른 사이트
 		{"?to=https://evil.test/", "/"},
 		{"?to=//evil.test", "/"},
+		{to("///evil.test"), "/"},
+		{to(`/\evil.test`), "/"},
+		{to(`\\evil.test`), "/"},
+		{to("/%5Cevil.test"), "/"},
+		{to("/%2Fevil.test"), "/"},
+		{to("/\t/evil.test"), "/"},
+		{to("/..//evil.test"), "/"},
+		{to("@evil.test/"), "/"},
+		{to(".evil.test/"), "/"},
+		{to(":443@evil.test/"), "/"},
+		{to("javascript:alert(1)"), "/"},
+		// API
+		{to("/api"), "/"},
+		{to("/api/auth/github/login?to=/apps/new"), "/"},
+		{to("/%61pi/auth/github/login"), "/"},
+		{to("/app/../api/auth/github/login"), "/"},
+		{to("/app/%2E%2E/api/auth/github/login"), "/"},
+		{to("//api/auth/github/login"), "/"},
+		{to("/./api/auth/github/login"), "/"},
+		// 틀린 형식
+		{to("apps/new"), "/"},
+		{to("?status=failed"), "/"},
+		{to("/app/%zz"), "/"},
+		{to("/deployments?app=%zz"), "/"},
+		{to("/app/a;b"), "/"},
+		{to("/app/a\r\nSet-Cookie: a=b"), "/"},
+		{to("/app/" + strings.Repeat("a", 5000)), "/"},
 	} {
+		failed := func(reason string) string {
+			if strings.Contains(c.want, "?") {
+				return testWebURL + c.want + "&login_error=" + reason
+			}
+			return testWebURL + c.want + "?login_error=" + reason
+		}
 		start := func(b *browser) (code, state string) {
 			resp := b.send(srv, "GET", "/api/auth/github/login"+c.query, nil)
 			return gh.authorize(t, resp.header.Get("Location"), account(101, "octo"))
@@ -420,19 +463,26 @@ func TestLoginReturnsToChosenScreen(t *testing.T) {
 			t.Errorf("login%s: Location %q, cookies %v, want %s", c.query, resp.header.Get("Location"), done.cookies, c.want)
 		}
 		_, state = start(cancelled)
-		if resp := cancelled.send(srv, "GET", loginCallbackPath+"?error=access_denied&state="+state, nil); resp.header.Get("Location") != testWebURL+c.want+"?login_error=cancelled" {
+		if resp := cancelled.send(srv, "GET", loginCallbackPath+"?error=access_denied&state="+state, nil); resp.header.Get("Location") != failed("cancelled") {
 			t.Errorf("cancelled login%s: Location %q, want %s", c.query, resp.header.Get("Location"), c.want)
 		}
 		code, _ = start(mismatched)
-		if resp := mismatched.send(srv, "GET", loginCallbackPath+"?state=other&code="+code, nil); resp.header.Get("Location") != testWebURL+c.want+"?login_error=expired" {
+		if resp := mismatched.send(srv, "GET", loginCallbackPath+"?state=other&code="+code, nil); resp.header.Get("Location") != failed("expired") {
 			t.Errorf("mismatched login%s: Location %q, want %s", c.query, resp.header.Get("Location"), c.want)
 		}
 	}
-	// 쿠키를 고쳐도 정해 둔 화면으로만 간다.
-	b := newBrowser(t)
-	b.cookies[prodLoginCookie] = "state.verifier.https://evil.test/"
-	if resp := b.send(srv, "GET", loginCallbackPath+"?error=access_denied&state=state", nil); resp.header.Get("Location") != testWebURL+"/?login_error=cancelled" {
-		t.Errorf("changed cookie: Location %q", resp.header.Get("Location"))
+	// 쿠키를 고쳐도 화면으로만 간다. 이전 버전의 서버가 만든 쿠키(new-app)도 받는다.
+	for cookie, want := range map[string]string{
+		"https://evil.test/":     "/",
+		"//evil.test":            "/",
+		"/api/auth/github/login": "/",
+		"new-app":                "/apps/new",
+	} {
+		b := newBrowser(t)
+		b.cookies[prodLoginCookie] = "state.verifier." + cookie
+		if resp := b.send(srv, "GET", loginCallbackPath+"?error=access_denied&state=state", nil); resp.header.Get("Location") != testWebURL+want+"?login_error=cancelled" {
+			t.Errorf("cookie with %q: Location %q, want %s", cookie, resp.header.Get("Location"), want)
+		}
 	}
 }
 

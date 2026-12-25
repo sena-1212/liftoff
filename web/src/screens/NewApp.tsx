@@ -58,13 +58,8 @@ const OTHER_LOGIN_ERROR = 'GitHub에 연결하지 못했습니다. 잠시 후 �
 
 /** `/apps/new`. 승인된 사용자만 볼 수 있다. */
 export function NewApp() {
-  const [params] = useSearchParams();
-  // 로그인이 실패해 돌아왔으면 이유를 로그인 화면으로 넘긴다.
-  const login = new URLSearchParams({ to: 'new-app' });
-  const error = params.get('login_error');
-  if (error !== null) login.set('login_error', error);
   return (
-    <SignedIn allow="approved" loginPath={`/login?${login}`}>
+    <SignedIn allow="approved">
       {/* 앞사람이 고른 계정과 저장소가 남지 않게 한다. */}
       {(me) => <Source key={me.login} me={me} />}
     </SignedIn>

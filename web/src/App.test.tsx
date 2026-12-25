@@ -368,6 +368,86 @@ describe('테마', () => {
   });
 });
 
+describe('로그인한 뒤 돌아갈 곳', () => {
+  /** 로그인 버튼이 서버에 넘기는 돌아갈 주소. */
+  const passed = async () => {
+    const url = new URL((await loginLink()).getAttribute('href') ?? '', window.location.origin);
+    expect(url.pathname).toBe('/api/auth/github/login');
+    return url.searchParams.get('to');
+  };
+
+  test.each([
+    '/apps/new',
+    '/apps/new?setup_action=request',
+    '/app/my-app',
+    '/deployments',
+    '/deployments?app=7&status=failed',
+    '/deployments/42',
+    '/admin/users?status=approved',
+    '/admin/apps?filter=taken_down',
+  ])('로그인하지 않고 %s를 열면 로그인 뒤 그 주소로 돌아온다', async (address) => {
+    const router = open(address);
+    expect(await passed()).toBe(address);
+    expect(router.state.location.pathname).toBe('/login');
+    expect(router.state.historyAction).toBe('REPLACE');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test.each(['/apps/new', '/app/my-app', '/deployments?app=7&status=failed'])(
+    '%s로 돌아온 로그인이 실패했으면 이유를 알리고, 다시 해도 그 주소로 돌아온다',
+    async (address) => {
+      open(`${address}${address.includes('?') ? '&' : '?'}login_error=cancelled`);
+      expect((await screen.findByRole('alert')).textContent).toContain('로그인을 취소했습니다.');
+      expect(await passed()).toBe(address);
+    },
+  );
+
+  test('이미 로그인했으면 보던 주소로 바로 보낸다', async () => {
+    server.me = me('approved');
+    const router = open(`/login?to=${encodeURIComponent('/deployments?status=failed')}`);
+    await heading('배포 이력');
+    expect(router.state.location).toMatchObject({
+      pathname: '/deployments',
+      search: '?status=failed',
+    });
+  });
+
+  test('이전 화면이 쓰던 값(new-app)이면 저장소 고르기 화면으로 간다', async () => {
+    open('/login?to=new-app');
+    expect(await passed()).toBe('/apps/new');
+    cleanup();
+    server.me = me('approved');
+    const router = open('/login?to=new-app');
+    await heading('저장소 가져오기');
+    expect(router.state.location.pathname).toBe('/apps/new');
+  });
+
+  test.each([
+    'https://evil.example',
+    '//evil.example',
+    '///evil.example',
+    '/\\evil.example',
+    '\\\\evil.example',
+    '/\t/evil.example',
+    '/..//evil.example',
+    'javascript:alert(1)',
+    '/api/auth/github/login',
+    '/app/../api/auth/github/login',
+    'apps/new',
+    '//',
+    '',
+  ])('다른 사이트나 API의 주소, 틀린 주소(%j)면 첫 화면으로 간다', async (address) => {
+    const login = `/login?to=${encodeURIComponent(address)}`;
+    open(login);
+    expect(await passed()).toBeNull();
+    cleanup();
+    server.me = me('approved');
+    const router = open(login);
+    await heading('앱');
+    expect(router.state.location).toMatchObject({ pathname: '/', search: '' });
+  });
+});
+
 describe('로그인 오류', () => {
   test.each([
     ['cancelled', '로그인을 취소했습니다.'],
@@ -1120,19 +1200,16 @@ describe('저장소 선택', () => {
   });
 
   test.each([
-    ['승인 대기', me('pending'), '/', '', '가입 상태'],
-    ['승인 취소', me('revoked'), '/', '', '앱'],
-    ['로그인 전', null, '/login', '?to=new-app', 'Liftoff에 로그인'],
-  ])(
-    '%s이면 다른 화면으로 보내고 GitHub 목록을 요청하지 않는다',
-    async (_, who, path, query, title) => {
-      server.me = who;
-      const router = open('/apps/new?installation_id=1&setup_action=install');
-      await heading(title);
-      expect(router.state.location).toMatchObject({ pathname: path, search: query });
-      expect(server.requests.some((each) => each.includes('/api/github/'))).toBe(false);
-    },
-  );
+    ['승인 대기', me('pending'), '/', '가입 상태'],
+    ['승인 취소', me('revoked'), '/', '앱'],
+    ['로그인 전', null, '/login', 'Liftoff에 로그인'],
+  ])('%s이면 다른 화면으로 보내고 GitHub 목록을 요청하지 않는다', async (_, who, path, title) => {
+    server.me = who;
+    const router = open('/apps/new?installation_id=1&setup_action=install');
+    await heading(title);
+    expect(router.state.location.pathname).toBe(path);
+    expect(server.requests.some((each) => each.includes('/api/github/'))).toBe(false);
+  });
 
   test('저장소 가져오기 버튼에 마우스를 올리면 계정과 저장소 목록을 한 번만 미리 읽는다', async () => {
     open();
@@ -1232,31 +1309,6 @@ describe('저장소 선택', () => {
     now += 2_000;
     fireEvent.focus(start);
     await waitFor(() => expect(count(INSTALLATIONS)).toBe(2));
-  });
-
-  test('로그인 화면은 로그인한 뒤 돌아올 곳을 넘기고, 이미 로그인했으면 바로 보낸다', async () => {
-    server.me = null;
-    open('/login?to=new-app');
-    expect((await loginLink()).getAttribute('href')).toBe(RECONNECT);
-    cleanup();
-    server.me = me('approved');
-    const router = open('/login?to=new-app');
-    await heading('저장소 가져오기');
-    expect(router.state.location.pathname).toBe('/apps/new');
-  });
-
-  test('로그인 화면은 모르는 돌아올 곳을 쓰지 않는다', async () => {
-    server.me = null;
-    open('/login?to=https://evil.example');
-    expect((await loginLink()).getAttribute('href')).toBe('/api/auth/github/login');
-  });
-
-  test('로그인 전에 온 로그인 오류는 로그인 화면에서 알린다', async () => {
-    server.me = null;
-    const router = open('/apps/new?login_error=cancelled');
-    expect((await alert('로그인을 취소했습니다.'))?.role).toBe('alert');
-    expect(router.state.location.search).toBe('?to=new-app&login_error=cancelled');
-    expect((await loginLink()).getAttribute('href')).toBe(RECONNECT);
   });
 
   test.each([
