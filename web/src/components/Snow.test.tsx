@@ -152,3 +152,47 @@ test('보지 않는 탭에서는 멈추고, 돌아오면 이어서 내린다', a
   document.dispatchEvent(new Event('visibilitychange'));
   expect(isDrawing()).toBe(true);
 });
+
+test.each([
+  ['카드가 화면 가운데로 바로 들어올 때', 900],
+  ['카드보다 그 위의 눈이 먼저 들어올 때', 498],
+])('%s: 화면 밖에서 쌓인 눈이 들어오는 순간부터 보인다', async (_, distance) => {
+  today('2026-12-25T12:00:00');
+  // 그릴 때마다 캔버스에 마지막으로 그린 눈의 가장 높은 곳(위가 0)을 적는다.
+  const tops = new Map<HTMLCanvasElement, number>();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    const drawing: Record<string, unknown> = {
+      clearRect: () => tops.set(this, Number.POSITIVE_INFINITY),
+      quadraticCurveTo: (_: number, y: number) => tops.set(this, Math.min(tops.get(this) ?? y, y)),
+    };
+    return new Proxy(drawing, {
+      get: (target, name: string) => target[name] ?? (() => ({ addColorStop: () => undefined })),
+      set: () => true,
+    }) as never;
+  });
+  let scrolled = 0;
+  vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => scrolled);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(700);
+  // 첫 화면의 예시 카드만 화면 아래에 있다.
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return this.tagName === 'FIGURE'
+      ? new DOMRect(0, 1200 - scrolled, 400, 100)
+      : new DOMRect(0, -scrolled, 1000, 48);
+  });
+  await open();
+  await waitFor(() => expect(canvases()).toBeGreaterThan(0));
+  advance(400);
+
+  const outside = new Map(tops);
+  scrolled = distance;
+  window.dispatchEvent(new Event('scroll'));
+  advance(1 / 60);
+  const entered = new Map(tops);
+  advance(1);
+  const rises = [...outside].map(([canvas, top]) => top - (entered.get(canvas) ?? top));
+  expect(rises.filter((rise) => rise > 5)).toHaveLength(screen.getAllByRole('figure').length);
+  for (const [canvas, top] of entered) expect(tops.get(canvas)).toBeCloseTo(top, 0);
+});

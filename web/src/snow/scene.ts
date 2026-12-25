@@ -17,6 +17,9 @@ interface Spot extends Ledge {
   paint?: CanvasGradient;
   /** 크기가 바뀌어 캔버스를 다시 맞춰야 한다. 화면에 가까워질 때 맞춘다. */
   isStale: boolean;
+  /** 마지막으로 그린 뒤 눈의 모양이 바뀌었다. */
+  hasChanged: boolean;
+  isVisible: boolean;
 }
 
 /**
@@ -31,13 +34,14 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
   const { signal } = stopping;
 
   const spots: Spot[] = [];
+  const unseen = { hasChanged: false, isVisible: false };
   for (const element of page.querySelectorAll<HTMLElement>('[data-snow]')) {
     const drawn = createCanvas(css.pile);
     if (!drawn) continue;
     const { width, height } = element.getBoundingClientRect();
     const pile = new Pile({ width, limit: Math.min(15, 5 + height * 0.08) });
     const corner = Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
-    spots.push({ ...drawn, element, pile, corner, x: 0, y: 0, top: 0, isStale: true });
+    spots.push({ ...drawn, element, pile, corner, x: 0, y: 0, top: 0, isStale: true, ...unseen });
   }
   let width = layer.clientWidth;
   let height = layer.clientHeight;
@@ -45,7 +49,17 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
   let floor: Spot | undefined;
   if (ground) {
     const pile = new Pile({ width, limit: FLOOR_LIMIT, open: true });
-    floor = { ...ground, pile, isFloor: true, corner: 0, x: 0, y: 0, top: 0, isStale: true };
+    floor = {
+      ...ground,
+      pile,
+      isFloor: true,
+      corner: 0,
+      x: 0,
+      y: 0,
+      top: 0,
+      isStale: true,
+      ...unseen,
+    };
     spots.push(floor);
   }
   layer.append(sky.canvas, front.canvas, ...spots.map(({ canvas }) => canvas));
@@ -111,7 +125,7 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
         refresh(spot);
         spot.isStale = false;
       }
-      if (spot.y > -BELOW && spot.y <= height) visible.push(spot);
+      if (spot.y > -BELOW && spot.y - spot.pile.limit <= height) visible.push(spot);
       // 화면 밖에도 눈은 내린다. 스크롤해 내려가면 이미 쌓인 눈이 보인다.
       else if (Math.random() < spot.pile.width * 0.011 * seconds) {
         spot.pile.land(Math.random() * spot.pile.width, 19);
@@ -121,10 +135,14 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
     grains.step(seconds);
     turn++;
     spots.forEach((spot, i) => {
-      const hasChanged = spot.pile.step(seconds);
-      // 쌓이는 변화는 아주 느려 네 프레임에 한 번, 털릴 때는 매번 그린다.
-      if (hasChanged && visible.includes(spot) && (hasGrains || (turn + i) % 4 === 0)) {
+      if (spot.pile.step(seconds)) spot.hasChanged = true;
+      const wasVisible = spot.isVisible;
+      spot.isVisible = visible.includes(spot);
+      if (!spot.hasChanged || !spot.isVisible) return;
+      // 쌓이는 변화는 아주 느려 네 프레임에 한 번, 화면에 들어올 때와 털릴 때는 바로 그린다.
+      if (!wasVisible || hasGrains || (turn + i) % 4 === 0) {
         drawPile(spot);
+        spot.hasChanged = false;
       }
     });
     drawSky(sky, snowfall, sprites);
