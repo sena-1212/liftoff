@@ -667,7 +667,7 @@ describe('내 정보 확인과 로그인한 사람', () => {
     };
     server.branches = { 'haneul-dev/my-app': { branches: ['main'] } };
     open('/apps/new');
-    fireEvent.click(await screen.findByRole('button', { name: /^my-app/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'my-app' }));
     await screen.findByRole('textbox', { name: '앱 이름' });
     server.me = other;
     server.override.set('GET /api/github/installations', () => new Promise(() => undefined));
@@ -1162,18 +1162,9 @@ describe('저장소 선택', () => {
 
   const count = (request: string) => server.requests.filter((each) => each === request).length;
   /** 저장소 목록의 줄. 하나를 고르면 목록이 접혀 없다. */
-  const rows = () => {
-    const list = screen.queryByRole('list', { name: '저장소' });
-    return list ? within(list).getAllByRole<HTMLButtonElement>('button') : [];
-  };
-  const row = (name: string) => rows().find((each) => within(each).queryByText(name));
-  const repo = (name: string) =>
-    waitFor(() => {
-      const found = row(name);
-      if (!found) throw new Error(`${name} 저장소가 목록에 없습니다`);
-      return found;
-    });
-  const pick = async (name: string) => fireEvent.click(await repo(name));
+  const rows = () => screen.queryAllByRole<HTMLInputElement>('radio');
+  const repo = (name: string | RegExp) => screen.findByRole<HTMLInputElement>('radio', { name });
+  const pick = async (name: string | RegExp) => fireEvent.click(await repo(name));
   const reopen = () => click('저장소 변경');
   /** 앱을 만들면 가는, 첫 배포의 상세. */
   const firstDeployment = async (router?: ReturnType<typeof open>) => {
@@ -1446,8 +1437,7 @@ describe('저장소 선택', () => {
     open('/apps/new');
     await repo('blog');
     expect(rows()).toHaveLength(3);
-    expect(within(await repo('secret')).getByText('비공개')).toBeTruthy();
-    expect(within(await repo('blog')).queryByText('비공개')).toBeNull();
+    await repo(/^secret\s*비공개$/);
     expect((await link('GitHub에서 권한 설정')).getAttribute('href')).toBe(INSTALL_URL);
   });
 
@@ -1499,7 +1489,7 @@ describe('저장소 선택', () => {
 
   test('저장소를 고르면 목록이 접히고, 무엇을 배포하는지 비공개 표시와 함께 보이고, 그대로 배포한다', async () => {
     open('/apps/new');
-    await pick('secret');
+    await pick(/^secret/);
     const chosen = (await screen.findByText('haneul-dev/secret')).parentElement as HTMLElement;
     expect(within(chosen).getByText('비공개')).toBeTruthy();
     expect(rows()).toEqual([]);
@@ -1514,7 +1504,7 @@ describe('저장소 선택', () => {
   });
 
   describe('저장소 변경을 누르면', () => {
-    const names = () => rows().map((each) => each.querySelector('span span')?.textContent);
+    const listed = () => rows().map((each) => each.value);
     const text = (name: string) => screen.getByRole<HTMLInputElement>('textbox', { name });
 
     test('검색어·정렬·쪽이 그대로인 목록이 나오고, 고른 줄로 초점이 간다', async () => {
@@ -1530,18 +1520,18 @@ describe('저장소 선택', () => {
       fireEvent.click(await screen.findByRole('combobox', { name: /^정렬/ }));
       fireEvent.click(await screen.findByRole('option', { name: '최근 업데이트순', hidden: true }));
       await click('3 페이지로 이동');
-      const before = ['repo-5', 'repo-4', 'repo-3', 'repo-2', 'repo-1'];
-      await waitFor(() => expect(names()).toEqual(before));
+      const before = ['5', '4', '3', '2', '1'];
+      await waitFor(() => expect(listed()).toEqual(before));
       await pick('repo-3');
       await screen.findByText('haneul-dev/repo-3');
       await reopen();
-      await waitFor(() => expect(names()).toEqual(before));
+      await waitFor(() => expect(listed()).toEqual(before));
       expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('repo');
       expect(screen.getByRole('combobox', { name: /^정렬/ }).textContent).toContain(
         '최근 업데이트순',
       );
-      expect(document.activeElement).toBe(row('repo-3'));
-      expect(rows().filter((each) => each.ariaCurrent === 'true')).toEqual([row('repo-3')]);
+      expect(document.activeElement).toBe(await repo('repo-3'));
+      expect(rows().filter((each) => each.checked)).toEqual([await repo('repo-3')]);
       // 목록을 보는 동안에는 보이지 않는 설정으로 배포할 수 없다.
       expect(screen.queryByRole('button', { name: '배포하기' })).toBeNull();
     });
@@ -1569,9 +1559,60 @@ describe('저장소 선택', () => {
     });
   });
 
+  describe('키보드로 저장소를 고를 때', () => {
+    const press = (key: string) =>
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key });
+    const isFolded = () => screen.queryByRole('button', { name: '저장소 변경' }) !== null;
+
+    test('화살표는 끝에서 처음으로 이어지며 초점만 옮기고, 골라지거나 접히지 않는다', async () => {
+      open('/apps/new');
+      (await repo('blog')).focus();
+      const visited = [];
+      for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowLeft']) {
+        // 브라우저가 라디오를 바로 고르는 기본 동작도 막아야 한다.
+        expect(press(key)).toBe(false);
+        visited.push(rows().indexOf(document.activeElement as HTMLInputElement));
+      }
+      expect(visited).toEqual([1, 2, 0, 2, 1]);
+      expect(rows().some((each) => each.checked)).toBe(false);
+      expect(isFolded()).toBe(false);
+      expect(server.requests.some((each) => each.includes('/branches'))).toBe(false);
+    });
+
+    test.each([
+      ['Enter', 'Enter'],
+      ['Space', ' '],
+    ])(
+      '%s를 누르면 옮긴 줄의 저장소를 고르고 접으며, 고른 줄에서 다시 눌러도 접힌다',
+      async (_, key) => {
+        open('/apps/new');
+        (await repo('blog')).focus();
+        press('ArrowDown');
+        press(key);
+        await button('저장소 변경');
+        expect(screen.getByText('haneul-dev/my-app')).toBeTruthy();
+        expect(rows()).toEqual([]);
+        await reopen();
+        press(key);
+        await button('저장소 변경');
+        expect(rows()).toEqual([]);
+      },
+    );
+
+    test('다시 폈을 때 화살표로 둘러봐도 고른 저장소의 표시는 그대로다', async () => {
+      open('/apps/new');
+      await pick('my-app');
+      await reopen();
+      press('ArrowDown');
+      expect((await repo(/^secret/)) === document.activeElement).toBe(true);
+      expect((await repo('my-app')).checked).toBe(true);
+      expect(isFolded()).toBe(false);
+    });
+  });
+
   test('고른 뒤 저장소를 다시 읽지 못하면 접힌 채로도 알리고, 고른 것과 적던 이름은 남는다', async () => {
     open('/apps/new');
-    await pick('secret');
+    await pick(/^secret/);
     fireEvent.change(await screen.findByRole('textbox', { name: '앱 이름' }), {
       target: { value: 'my-secret' },
     });
@@ -1605,7 +1646,7 @@ describe('저장소 선택', () => {
         pushed_at: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString(),
       }));
     const at = (page: number) => REPOSITORIES.replace('page=1', `page=${page}`);
-    const listed = () => rows().map((each) => each.querySelector('span span')?.textContent);
+    const listed = () => rows().map((each) => each.value);
     const goTo = (page: number) => click(`${page} 페이지로 이동`);
     const loaded = (count: string) =>
       screen.findByText(`저장소 1,500개 중 ${count}개를 불러왔습니다.`);
@@ -1641,7 +1682,7 @@ describe('저장소 선택', () => {
       server.branches[`haneul-dev/${name(TOTAL)}`] = { branches: ['main'] };
       open('/apps/new');
       await isDone();
-      expect(listed()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(name));
+      expect(listed()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
       await goTo(150);
       await pick(name(TOTAL));
       await screen.findByText('haneul-dev/repo-1500');
@@ -1651,8 +1692,8 @@ describe('저장소 선택', () => {
       await goTo(1);
       await repo(name(1));
       await search('REPO-1500');
-      await waitFor(() => expect(listed()).toEqual([name(1500)]));
-      expect(rows()[0]?.ariaCurrent).toBe('true');
+      await waitFor(() => expect(listed()).toEqual(['1500']));
+      expect(rows()[0]?.checked).toBe(true);
     });
 
     test('최근 업데이트순은 전체에서 정렬하고, 검색과 정렬을 바꾸면 1페이지로 간다', async () => {
@@ -1661,11 +1702,11 @@ describe('저장소 선택', () => {
       await goTo(150);
       await repo(name(TOTAL));
       await chooseOrder('최근 업데이트순');
-      await waitFor(() => expect(listed().slice(0, 2)).toEqual([name(1500), name(1499)]));
+      await waitFor(() => expect(listed().slice(0, 2)).toEqual(['1500', '1499']));
       await goTo(150);
       await repo(name(1));
       await search('repo-00');
-      await waitFor(() => expect(listed().slice(0, 2)).toEqual([name(99), name(98)]));
+      await waitFor(() => expect(listed().slice(0, 2)).toEqual(['99', '98']));
     });
 
     test('읽는 동안에도 읽은 것은 찾아 고르고, 없다는 안내는 다 읽은 뒤에만 보인다', async () => {
@@ -1680,7 +1721,7 @@ describe('저장소 선택', () => {
       await screen.findByText('불러오는 중');
       expect(screen.queryByText('검색 결과가 없습니다')).toBeNull();
       release();
-      await waitFor(() => expect(listed()).toEqual([name(1)]));
+      await waitFor(() => expect(listed()).toEqual(['1']));
       await search('없는-이름');
       await screen.findByRole('heading', { name: '검색 결과가 없습니다' });
     });
@@ -1738,7 +1779,7 @@ describe('저장소 선택', () => {
       await isDone();
       expect([count(at(1)), count(at(2)), count(at(16))]).toEqual([before[0], before[1], 2]);
       await search('zz-new');
-      await waitFor(() => expect(listed()).toEqual(['zz-new']));
+      await waitFor(() => expect(listed()).toEqual(['9001']));
     });
 
     test('개수가 바뀌어 다시 읽다가 실패하면 새로 읽은 것만 불러온 개수로 센다', async () => {
@@ -1813,18 +1854,14 @@ describe('저장소 선택', () => {
     test('계정을 바꾸면 앞 계정의 남은 쪽을 요청하지 않고 1페이지부터 보인다', async () => {
       server.installations.push(installation(2, 'moon-labs'));
       server.repositories[2] = {
-        repositories: many(30).map((each) => ({
-          ...each,
-          id: each.id + 5000,
-          name: `m-${each.name}`,
-        })),
+        repositories: many(30).map((each) => ({ ...each, id: each.id + 5000 })),
       };
       const release = hold(2, 3, 4, 5, 6);
       open('/apps/new');
       await loaded('100');
       await goTo(5);
       await chooseAccount('moon-labs');
-      await waitFor(() => expect(listed()[0]).toBe('m-repo-0001'));
+      await waitFor(() => expect(listed()[0]).toBe('5001'));
       release();
       await act(async () => {});
       expect(server.requests.some((each) => each === at(7))).toBe(false);
@@ -1854,7 +1891,7 @@ describe('저장소 선택', () => {
       const expected = [...(server.repositories[1]?.repositories ?? [])]
         .sort((a, b) => (a.name < b.name ? -1 : 1))
         .slice((last - 1) * 10)
-        .map((each) => each.name);
+        .map(({ id }) => String(id));
       expect(listed()).toEqual(expected);
     });
 
@@ -2061,7 +2098,7 @@ describe('저장소 선택', () => {
 
     test('비공개 저장소도 공개 저장소처럼 브랜치를 고르고 앱을 만든다', async () => {
       open('/apps/new');
-      await pick('secret');
+      await pick(/^secret/);
       fireEvent.click(await branch());
       fireEvent.click(await screen.findByRole('option', { name: 'develop' }));
       await waitFor(async () => expect((await branch()).textContent).toContain('develop'));
@@ -2421,7 +2458,7 @@ describe('저장소 선택', () => {
       await chooseAccount('moonlight-labs');
       await repo('site');
       expect(rows()).toHaveLength(1);
-      expect(rows()[0]?.ariaCurrent).toBeNull();
+      expect(rows()[0]?.checked).toBe(false);
       expect(screen.queryByRole('button', { name: /^브랜치/ })).toBeNull();
       expect(screen.queryByText('선택한 저장소에 접근할 수 없습니다')).toBeNull();
     });
@@ -2452,7 +2489,7 @@ describe('저장소 선택', () => {
       delete server.repositories[1];
       comeBack();
       await repo('site');
-      expect(row('blog')).toBeUndefined();
+      expect(screen.queryByRole('radio', { name: 'blog' })).toBeNull();
     });
   });
 
@@ -4164,7 +4201,7 @@ describe('배포 요청', () => {
     open('/apps/new');
     await screen.findByText('빌드 시간을 모두 써서 앱을 만들 수 없습니다');
     expect(screen.getByText(`${shownResetTime(RESET_AT)}에 초기화됩니다.`)).toBeTruthy();
-    expect(screen.queryByRole('list', { name: '저장소' })).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('button', { name: '배포하기' })).toBeNull();
   });
 
@@ -4175,7 +4212,7 @@ describe('배포 요청', () => {
     };
     server.branches = { 'haneul-dev/my-app': { branches: ['main'] } };
     open('/apps/new');
-    fireEvent.click(await screen.findByRole('button', { name: /^my-app/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'my-app' }));
     const submit = await button('배포하기');
     exhaust();
     fireEvent.click(submit);

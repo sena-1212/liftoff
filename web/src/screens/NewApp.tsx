@@ -3,12 +3,14 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { useAnimatedLayout } from '@astryxdesign/core/hooks';
+import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { type UseQueryResult, useIsMutating, useQuery } from '@tanstack/react-query';
 import {
   type FormEvent,
+  type KeyboardEvent,
   type ReactNode,
   type RefObject,
   useEffect,
@@ -455,7 +457,7 @@ function RepositoryPicker({
   useEffect(() => {
     if (chosen || !isReopening.current) return;
     isReopening.current = false;
-    const row = region.current?.querySelector<HTMLElement>('[aria-current]');
+    const row = region.current?.querySelector<HTMLElement>('input:checked');
     (row ?? region.current)?.focus();
   }, [chosen]);
 
@@ -546,26 +548,35 @@ function RepositoryPicker({
       {!shown || (shown.length === 0 && !isComplete) ? (
         !error && <LoadingRows />
       ) : shown.length > 0 ? (
-        <ul className={css.list} aria-label="저장소">
-          {shown.map((repository) => (
-            <li key={repository.id}>
-              <button
-                type="button"
+        <div className={css.list}>
+          <RadioList
+            label="저장소"
+            isLabelHidden
+            size="sm"
+            value={String(value ?? '')}
+            onChange={(id) => onChange(Number(id))}
+            onKeyDown={browse}
+            isDisabled={isDisabled}
+          >
+            {shown.map((repository) => (
+              <RadioListItem
+                key={repository.id}
                 className={css.row}
-                disabled={isDisabled}
-                aria-current={repository.id === value ? 'true' : undefined}
-                onClick={() => onChange(repository.id)}
-              >
-                <RepositoryName repository={repository} name={repository.name} />
-                {repository.pushed_at && (
-                  <time dateTime={repository.pushed_at}>
-                    {relativeTime(repository.pushed_at, query.dataUpdatedAt)}
-                  </time>
-                )}
-              </button>
-            </li>
-          ))}
-        </ul>
+                value={String(repository.id)}
+                label={<RepositoryName repository={repository} name={repository.name} />}
+                endContent={
+                  repository.pushed_at && (
+                    <time dateTime={repository.pushed_at}>
+                      {relativeTime(repository.pushed_at, query.dataUpdatedAt)}
+                    </time>
+                  )
+                }
+                // 이미 고른 저장소를 다시 누르면 onChange가 오지 않는다.
+                onClick={() => repository.id === value && onChange(repository.id)}
+              />
+            ))}
+          </RadioList>
+        </div>
       ) : (
         <div role="status">
           <EmptyState title={word ? '검색 결과가 없습니다' : '표시할 저장소가 없습니다'} />
@@ -583,6 +594,24 @@ function RepositoryPicker({
       )}
     </div>
   );
+}
+
+const STEPS: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
+
+/** 고르면 목록이 접히므로 화살표는 초점만 옮기고, Space나 Enter로 고른다. */
+function browse(event: KeyboardEvent<HTMLElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const radios = [...event.currentTarget.querySelectorAll<HTMLInputElement>('input')];
+  const at = radios.indexOf(event.target as HTMLInputElement);
+  if (at < 0) return;
+  const step = STEPS[event.key];
+  if (step) {
+    event.preventDefault();
+    radios.at((at + step) % radios.length)?.focus();
+  } else if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    radios[at]?.click();
+  }
 }
 
 function RepositoryName({ repository, name }: { repository: Repository; name: string }) {
