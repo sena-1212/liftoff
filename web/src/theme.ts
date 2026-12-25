@@ -33,6 +33,12 @@ export const liftoffTheme = defineTheme({
     },
     'dropdown-menu-radio': { base: { display: 'none' } },
     button: {
+      // 라이트에서는 채운 파랑이 너무 강해 테두리와 글자에만 쓴다. 다크는 색을 채운다.
+      'variant:primary': {
+        backgroundColor: 'light-dark(#ffffff, #8ab4f8)',
+        border: '1px solid var(--color-accent)',
+        color: 'light-dark(#006aff, #0b1a33)',
+      },
       'variant:destructive': {
         backgroundColor: 'var(--color-error)',
         color: 'var(--color-on-error)',
