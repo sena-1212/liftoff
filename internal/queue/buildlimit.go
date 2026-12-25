@@ -80,6 +80,8 @@ const sqlInterruptedBuilds = ` FROM deployments d JOIN apps a ON a.id=d.app_id
 
 // InterruptedBuilds는 배포가 취소됐거나 실패해 멈춰야 할 외부 빌드의 ID다.
 func (q *Queue) InterruptedBuilds(ctx context.Context) (map[int64]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
 	rows, err := q.pool.Query(ctx, `SELECT d.id,d.external_build_id`+sqlInterruptedBuilds)
 	if err != nil {
 		return nil, err

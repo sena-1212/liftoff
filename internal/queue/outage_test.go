@@ -336,6 +336,7 @@ func TestDBCallsReturnWhenTheConnectionStalls(t *testing.T) {
 		}},
 		{"PrunePlan", func() error { _, _, err := f.q.PrunePlan(ctx, turn, 5); return err }},
 		{"MarkPruned", func() error { return f.q.MarkPruned(ctx, turn) }},
+		{"InterruptedBuilds", func() error { _, err := f.q.InterruptedBuilds(ctx); return err }},
 	}
 	// 호출이 많으므로 함께 시작하고 한 기한 안에 모두 돌아오는지 본다.
 	results := make([]chan error, len(calls))
