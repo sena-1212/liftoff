@@ -1,5 +1,4 @@
 .panel {
-  max-width: 720px;
   margin-top: var(--spacing-6);
   border: 1px solid var(--lift-edge);
   border-radius: var(--radius-container);
@@ -81,12 +80,13 @@
 
 .details {
   display: grid;
+  --label: 120px;
   gap: var(--spacing-3);
 }
 
 .details > div {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
+  grid-template-columns: var(--label) minmax(0, 1fr);
 }
 
 .details dt {
@@ -100,16 +100,23 @@
   font-variant-numeric: tabular-nums;
 }
 
-.footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-2) var(--spacing-3);
+/* 시각의 자릿수가 바뀌어도 아이콘이 움직이지 않게 가장 긴 시각의 너비를 둔다. */
+.details .checked {
+  display: grid;
+  grid-template-columns: minmax(0, 11em) auto 1fr;
+  gap: 0;
 }
 
-.footer p {
+/* 줄 높이는 위의 GitHub 계정과 같게 두고, 그림의 끝을 안쪽 여백에 맞춘다. */
+.checked [data-action] {
+  margin: -6px -8px -6px 0;
+}
+
+.checked p {
+  margin-inline-start: var(--spacing-4);
   color: var(--color-text-secondary);
   font-size: 13px;
+  line-height: 20px;
 }
 
 @media (max-width: 767px) {
@@ -123,5 +130,22 @@
 
   .steps li + li::after {
     width: 16px;
+  }
+
+  /* 결과가 나올 줄을 미리 잡아 둔다. */
+  .panel > .details {
+    padding-bottom: var(--spacing-2);
+    --label: 96px;
+  }
+
+  .details .checked {
+    grid-template-columns: minmax(0, 11em) auto;
+  }
+
+  .checked p {
+    grid-column: 1 / -1;
+    min-height: 20px;
+    margin-block-start: var(--spacing-1);
+    margin-inline-start: calc(-1 * var(--label));
   }
 }

@@ -16,6 +16,6 @@
   font-weight: 600;
 }
 
-.empty button {
+.empty :is(button, a) {
   margin-top: var(--spacing-3);
 }

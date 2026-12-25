@@ -26,7 +26,7 @@ const STATUS_FILTER: Record<DeploymentFilterStatus, { label: string; tone: Tone 
   succeeded: { label: '성공', tone: 'ok' },
   failed: { label: '실패', tone: 'error' },
   skipped: { label: '건너뜀', tone: 'off' },
-  canceled: { label: '취소', tone: 'off' },
+  canceled: { label: '취소됨', tone: 'off' },
 };
 
 function Dot({ tone }: { tone?: string }) {
@@ -133,7 +133,6 @@ function readFailure(list: UseQueryResult, apps: UseQueryResult<Apps>) {
   return {
     status: 'error',
     title: '앱 목록을 불러오지 못했습니다',
-    description: '잠시 후 다시 시도해 주세요.',
   } as const;
 }
 
@@ -182,7 +181,7 @@ function List({ filter, apps, canCreate, onReset }: ListProps) {
           {isFiltered ? (
             <EmptyState
               title="조건에 맞는 배포가 없습니다"
-              action={<Button label="필터 초기화" onClick={onReset} />}
+              action={<Button label="필터 초기화" size="sm" onClick={onReset} />}
             />
           ) : (
             <EmptyState

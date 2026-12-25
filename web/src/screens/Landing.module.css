@@ -199,7 +199,7 @@
   background: var(--color-accent);
 }
 
-.rows li[data-state="대기"]::before {
+.rows li[data-state="대기 중"]::before {
   background: var(--color-border-emphasized);
 }
 

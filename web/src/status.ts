@@ -38,12 +38,12 @@ export const deploymentStatus = (status: DeploymentStatus): ProgressView =>
   find(DEPLOYMENT, status);
 
 const STAGE: Record<StageStatus, StatusView> = {
-  waiting: { label: '대기', tone: 'off' },
+  waiting: { label: '대기 중', tone: 'off' },
   running: { label: '진행 중', tone: 'waiting', isMoving: true },
   verifying: { label: '확인 중', tone: 'waiting', isMoving: true },
   succeeded: { label: '성공', tone: 'ok' },
   failed: { label: '실패', tone: 'error' },
-  canceled: { label: '취소', tone: 'off' },
+  canceled: { label: '취소됨', tone: 'off' },
   skipped: { label: '건너뜀', tone: 'off' },
 };
 

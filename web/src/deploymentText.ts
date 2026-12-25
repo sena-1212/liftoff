@@ -13,7 +13,7 @@ import type {
 import { deploymentStatus } from './status';
 
 export const TRIGGER: Record<DeploymentTrigger, string> = {
-  push: 'push',
+  push: '자동 배포',
   app_create: '첫 배포',
   deploy_latest: '최신 커밋 배포',
   redeploy: '다시 배포',
@@ -193,13 +193,13 @@ function duration(seconds: number): string {
 const REASONS: Record<string, (source: Source) => ReasonText> = {
   dockerfile_missing: () => ({
     title: 'Dockerfile이 없습니다',
-    body: '저장소 루트에 Dockerfile을 추가한 뒤 push해 주세요.',
+    body: '저장소 루트에 Dockerfile을 추가한 뒤 푸시해 주세요.',
   }),
   build_failed: ({ detail }) => ({
     title: '빌드에 실패했습니다',
     body: detail.output
-      ? '아래 빌드 로그에서 원인을 확인하고, 고친 뒤 push해 주세요.'
-      : '코드와 Dockerfile을 확인하고, 고친 뒤 push해 주세요.',
+      ? '아래 빌드 로그에서 원인을 확인하고, 고친 뒤 푸시해 주세요.'
+      : '코드와 Dockerfile을 확인하고, 고친 뒤 푸시해 주세요.',
     output: detail.output,
   }),
   build_timeout: ({ detail }) => ({
@@ -208,10 +208,10 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
       detail.timeout_seconds
         ? `빌드는 ${duration(detail.timeout_seconds)} 안에 끝나야 합니다. `
         : ''
-    }빌드 시간이 줄도록 Dockerfile을 고친 뒤 push해 주세요.`,
+    }빌드 시간이 줄도록 Dockerfile을 고친 뒤 푸시해 주세요.`,
   }),
   start_failed: () => ({
-    title: '컨테이너를 시작하지 못했습니다',
+    title: '앱을 시작하지 못했습니다',
     body: 'Dockerfile의 CMD 또는 ENTRYPOINT에 적은 시작 명령을 확인해 주세요.',
   }),
   health_failed: ({ app, detail, context }) => ({
@@ -223,19 +223,20 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
         : app.serving
           ? context?.serving
             ? undefined
-            : '서비스 중이던 버전은 계속 응답합니다.'
+            : '이전 버전은 계속 서비스 중입니다.'
           : app.serving_version
             ? undefined
             : '앱은 아직 서비스되지 않습니다.',
     checks: [
-      `앱이 0.0.0.0의 ${detail.port ?? app.port} 포트(PORT 환경 변수)에서 요청을 받는지`,
-      `준비 확인 경로(${detail.path ?? app.health_path})가 2xx로 응답하는지`,
+      `앱이 ${detail.port ?? app.port} 포트(PORT 환경 변수)에서 요청을 받는지`,
+      '앱이 localhost가 아닌 0.0.0.0 주소로 실행되는지',
+      `준비 확인 경로(${detail.path ?? app.health_path})가 200번대로 정상 응답하는지`,
       '앱이 시작 중에 종료되지 않는지',
     ],
   }),
   branch_missing: ({ app }) => ({
     title: '브랜치를 찾을 수 없습니다',
-    body: `GitHub에 ${app.branch} 브랜치가 있는지 확인해 주세요. 브랜치를 다시 push하면 배포합니다.`,
+    body: `GitHub에 ${app.branch} 브랜치가 있는지 확인해 주세요. 브랜치를 다시 푸시하면 배포합니다.`,
   }),
   owner_not_approved: () => ({
     title: '승인이 취소되어 배포하지 않았습니다',
@@ -247,7 +248,7 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
   }),
   owner_access_lost: () => ({
     title: '저장소 권한이 없어 배포하지 않았습니다',
-    body: '앱을 만든 GitHub 계정에 이 저장소를 읽을 권한이 없습니다. 권한을 되찾으면 다음 push부터 배포합니다.',
+    body: '앱을 만든 GitHub 계정에 이 저장소를 읽을 권한이 없습니다. 권한을 되찾으면 다음 푸시부터 배포합니다.',
   }),
   // 비공개 저장소를 지원하기 전의 배포 기록에만 있다.
   repo_private: () => ({

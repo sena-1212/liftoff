@@ -187,7 +187,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
             <div className={css.failure}>
               <EmptyState
                 title="앱을 찾을 수 없습니다"
-                action={<Button label="앱 목록으로" as={Link} href="/" />}
+                action={<Button label="앱 목록으로" size="sm" as={Link} href="/" />}
               />
             </div>
           ) : app.errorUpdatedAt > 0 ? (
@@ -302,7 +302,7 @@ function Recent({ app, updatedAt, canRedeploy, isSending, onRedeploy }: RecentPr
         {last && canRedeploy && last.id >= newest && (
           <div className={css.menu}>
             <MoreMenu
-              label="마지막 배포 메뉴"
+              label="최근 배포 메뉴"
               size="sm"
               alignment="end"
               items={[
@@ -415,7 +415,7 @@ function AccessLost({ app, isBlocked }: { app: Detail; isBlocked: boolean }) {
     <Banner
       status="warning"
       title="저장소 연결이 끊겨 배포가 중지되었습니다"
-      description={`${why ?? ''} 다시 연결하면 다음 push부터 배포합니다.`.trim()}
+      description={`${why ?? ''} 다시 연결하면 다음 푸시부터 배포합니다.`.trim()}
       endContent={reconnect && <Button label="다시 연결" size="sm" href={reconnect} />}
     />
   );

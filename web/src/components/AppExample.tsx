@@ -20,12 +20,12 @@ export function AppExample({ owner }: { owner: string }) {
       <FlowGroup title="App">
         <FlowCard icon={<Icon name="app" />} title="my-app">
           <FlowRow icon={<Icon name="pulse" />} label="상태">
-            <StatusText tone="ok">실행 중</StatusText>
+            <StatusText tone="ok">서비스 중</StatusText>
           </FlowRow>
           <FlowRow icon={<Icon name="commit" />} label="버전">
             3f9c1ab
           </FlowRow>
-          <FlowRow icon={<Icon name="clock" />} label="마지막 배포">
+          <FlowRow icon={<Icon name="clock" />} label="최근 배포">
             12분 전
           </FlowRow>
         </FlowCard>

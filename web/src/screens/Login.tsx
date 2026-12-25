@@ -69,13 +69,7 @@ function LoginForm() {
           </>
         }
         title="Liftoff에 로그인"
-        body="GitHub 저장소를 연결해 앱을 배포합니다."
-        footer={
-          <>
-            <p>처음 로그인하면 가입되고, 관리자가 승인하면 쓸 수 있습니다.</p>
-            <p>로그인할 때는 저장소에 접근하지 않습니다.</p>
-          </>
-        }
+        footer={<p>처음 로그인하면 가입되고, 관리자가 승인하면 쓸 수 있습니다.</p>}
       >
         <title>로그인 | Liftoff</title>
         {error && (

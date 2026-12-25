@@ -4,7 +4,7 @@ import css from './EntryPage.module.css';
 interface EntryPageProps {
   mark: ReactNode;
   title: string;
-  body: string;
+  body?: string;
   footer?: ReactNode;
   children: ReactNode;
 }
@@ -16,7 +16,7 @@ export function EntryPage({ mark, title, body, footer, children }: EntryPageProp
       <div className={css.box}>
         <div className={css.mark}>{mark}</div>
         <h1 tabIndex={-1}>{title}</h1>
-        <p>{body}</p>
+        {body && <p>{body}</p>}
         <div className={css.action}>{children}</div>
       </div>
       {footer && <div className={css.footer}>{footer}</div>}

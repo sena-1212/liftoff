@@ -38,12 +38,6 @@
   }
 }
 
-/* 글자마다 gap이 붙어 "상태 · 42초"가 벌어지지 않게 한다. */
-.status > [aria-hidden] {
-  margin-inline-start: -2px;
-  font-variant-numeric: tabular-nums;
-}
-
 .status[data-tone="ok"] {
   color: var(--color-text-green);
 }

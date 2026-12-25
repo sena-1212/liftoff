@@ -1105,7 +1105,7 @@ function BranchPicker({
           <Banner
             status="info"
             title="브랜치가 없습니다"
-            description={`${fullName} 저장소에 코드를 push한 뒤 다시 선택해 주세요.`}
+            description={`${fullName} 저장소에 코드를 푸시한 뒤 다시 선택해 주세요.`}
           />
         </div>
       ) : (

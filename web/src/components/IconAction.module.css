@@ -1,0 +1,11 @@
+.action {
+  color: var(--lift-icon);
+}
+
+.action:is(:hover, :focus-visible):not([aria-disabled="true"]) {
+  color: var(--color-text-primary);
+}
+
+.action[data-action="delete"]:is(:hover, :focus-visible):not([aria-disabled="true"]) {
+  color: var(--color-error);
+}

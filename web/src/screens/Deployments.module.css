@@ -248,6 +248,12 @@
     border-top: 1px solid var(--color-border);
   }
 
+  /* 불러온 줄과 같은 높이. */
+  .table .loading {
+    align-content: start;
+    min-height: 130px;
+  }
+
   .table td {
     height: auto;
     padding: 0;

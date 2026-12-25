@@ -1,17 +1,16 @@
 import { Avatar } from '@astryxdesign/core/Avatar';
-import { Button } from '@astryxdesign/core/Button';
 import { useQuery } from '@tanstack/react-query';
 import { type Ref, useState } from 'react';
 import type { Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
+import { IconAction } from '../components/IconAction';
 import { USER_STATUS, UserStatus } from '../components/StatusText';
+import { formatTime } from '../deploymentText';
 import { meQuery } from '../queries';
 import css from './Waiting.module.css';
 
 const BODY = '관리자 승인 후 이용할 수 있습니다.';
 const UNCHANGED = '아직 승인되지 않았습니다.';
-
-const clock = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'medium' });
 
 interface WaitingProps {
   me: Me;
@@ -60,13 +59,13 @@ export function Waiting({ me, titleRef }: WaitingProps) {
           </div>
           <div>
             <dt>마지막 확인</dt>
-            <dd>{clock.format(dataUpdatedAt)}</dd>
+            <dd className={css.checked}>
+              <span>{formatTime(new Date(dataUpdatedAt).toISOString())}</span>
+              <IconAction action="refresh" tip="above" isLoading={checking} onClick={check} />
+              <p role="status">{result}</p>
+            </dd>
           </div>
         </dl>
-        <div className={css.footer}>
-          <Button label="새로고침" size="sm" isLoading={checking} onClick={check} />
-          <p role="status">{result}</p>
-        </div>
       </section>
     </AppFrame>
   );

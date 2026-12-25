@@ -51,6 +51,7 @@ const PATHS = {
   moon: <path d="M13.4 9.6A5.8 5.8 0 0 1 6.4 2.6a5.8 5.8 0 1 0 7 7Z" />,
   plus: <path d="M8 3.4v9.2M3.4 8h9.2" />,
   pulse: <path d="M1.5 8.5h2.8l1.9-5 3.4 9 1.9-4h3" />,
+  refresh: <path d="M14 8a6 6 0 1 1-6-6c1.68 0 3.3.67 4.5 1.83L14 5.33M14 2v3.33h-3.33" />,
   search: (
     <>
       <circle cx="7" cy="7" r="4.6" />
