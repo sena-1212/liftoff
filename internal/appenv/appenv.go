@@ -38,14 +38,14 @@ var (
 type Code string
 
 const (
-	InvalidName   Code = "invalid_env_name"
-	ReservedName  Code = "reserved_env_name"
-	InvalidValue  Code = "invalid_env_value"
-	InvalidPort   Code = "invalid_env_port"
-	SecretPort    Code = "secret_env_port"
-	ValueRequired Code = "env_value_required"
-	SecretToPlain Code = "env_secret_to_plain"
-	TooLarge      Code = "env_too_large"
+	InvalidName       Code = "invalid_env_name"
+	ReservedName      Code = "reserved_env_name"
+	InvalidValue      Code = "invalid_env_value"
+	InvalidPort       Code = "invalid_env_port"
+	PortMustBePlain   Code = "secret_env_port"
+	ValueRequired     Code = "env_value_required"
+	CannotBecomePlain Code = "env_secret_to_plain"
+	TooLarge          Code = "env_too_large"
 )
 
 // Error는 거절한 변수의 이름과 까닭이다. 값은 넣지 않는다. 전체 크기가 넘쳤으면 Name이 비어 있다.
@@ -120,9 +120,9 @@ func Apply(box *secretbox.Box, appID int64, current Version, change Change) (Ver
 		case strings.HasPrefix(set.Name, reservedPrefix):
 			return reject(ReservedName)
 		case set.Name == PortName && secret:
-			return reject(SecretPort)
+			return reject(PortMustBePlain)
 		case exists && old.Secret && !secret:
-			return reject(SecretToPlain)
+			return reject(CannotBecomePlain)
 		case set.Value == nil && !exists:
 			return reject(ValueRequired)
 		case set.Value != nil && strings.ContainsRune(*set.Value, 0):

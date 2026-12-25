@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
 	"fmt"
@@ -174,7 +175,40 @@ func search(args []string) int {
 	return 0
 }
 
+// recordEnv는 `record-env 파일`로 지금 보이는 환경 변수와 /run/secrets의 파일을 JSON으로 파일에 남기고, 비밀값 파일의 내용을 출력한다.
+// 비밀값은 해시만 남긴다. Dockerfile의 RUN에서 무엇이 보이는지와, 출력한 비밀값이 가려지는지 시험할 때 쓴다.
+func recordEnv(out string) error {
+	seen := map[string]map[string]string{"env": {}, "secrets": {}}
+	for _, v := range os.Environ() {
+		name, value, _ := strings.Cut(v, "=")
+		seen["env"][name] = value
+	}
+	files, err := filepath.Glob("/run/secrets/*")
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		seen["secrets"][filepath.Base(file)] = fmt.Sprintf("%x", sha256.Sum256(data))
+		fmt.Printf("build secret %s: %s\n", filepath.Base(file), data)
+	}
+	data, err := json.Marshal(seen)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(out, data, 0o644)
+}
+
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "record-env" {
+		if err := recordEnv(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) > 3 && os.Args[1] == "search" {
 		os.Exit(search(os.Args[2:]))
 	}
@@ -194,6 +228,8 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	// 새 환경 변수로 뜬 버전이 준비 확인에 실패하게 한다.
+	cfg.HealthFail = cfg.HealthFail || os.Getenv("SAMPLE_HEALTH_FAIL") != ""
 	started := time.Now()
 	info := map[string]string{
 		"sha":        os.Getenv("LIFTOFF_COMMIT_SHA"),
@@ -252,6 +288,18 @@ func main() {
 			time.Sleep(time.Duration(ms) * time.Millisecond)
 		}
 		json.NewEncoder(w).Encode(map[string]string{"sha": info["sha"], "deployment": info["deployment"], "end": "done"})
+	})
+	// /env는 실행 중인 앱의 환경 변수이고, /build-env/이름은 빌드에서 record-env가 남긴 /이름.json이다.
+	mux.HandleFunc("/env", func(w http.ResponseWriter, r *http.Request) {
+		env := map[string]string{}
+		for _, v := range os.Environ() {
+			name, value, _ := strings.Cut(v, "=")
+			env[name] = value
+		}
+		json.NewEncoder(w).Encode(env)
+	})
+	mux.HandleFunc("/build-env/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, "/"+filepath.Base(r.URL.Path)+".json")
 	})
 	// /crash 는 프로세스를 비정상 종료시킨다.
 	mux.HandleFunc("/crash", func(w http.ResponseWriter, r *http.Request) {

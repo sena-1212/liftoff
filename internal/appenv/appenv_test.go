@@ -65,10 +65,10 @@ func TestApplyChecksInput(t *testing.T) {
 		"port with a sign":        {plain("PORT", "+80"), appenv.InvalidPort},
 		"port with a space":       {plain("PORT", "80 "), appenv.InvalidPort},
 		"empty port":              {plain("PORT", ""), appenv.InvalidPort},
-		"secret port":             {secret("PORT", "80"), appenv.SecretPort},
+		"secret port":             {secret("PORT", "80"), appenv.PortMustBePlain},
 		"new name without value":  {appenv.Set{Name: "NEW", Secret: &yes}, appenv.ValueRequired},
-		"secret to plain":         {appenv.Set{Name: "KEPT", Secret: new(bool)}, appenv.SecretToPlain},
-		"secret to plain, value":  {plain("KEPT", "v"), appenv.SecretToPlain},
+		"secret to plain":         {appenv.Set{Name: "KEPT", Secret: new(bool)}, appenv.CannotBecomePlain},
+		"secret to plain, value":  {plain("KEPT", "v"), appenv.CannotBecomePlain},
 		"one byte over the limit": {plain("A", strings.Repeat("x", 65536-len("KEPTv")-len("A")+1)), appenv.TooLarge},
 	} {
 		_, err := appenv.Apply(box, appID, current, set(plain("GOOD", "v"), c.set))

@@ -44,14 +44,14 @@ func envSets(in []envSet) []appenv.Set {
 
 // envMessages는 변수를 넣을 수 없는 까닭의 설명이다.
 var envMessages = map[appenv.Code]string{
-	appenv.InvalidName:   "a variable name has letters, digits and underscores, and does not start with a digit",
-	appenv.ReservedName:  "names that start with LIFTOFF_ are reserved",
-	appenv.InvalidValue:  "a value cannot contain NUL",
-	appenv.InvalidPort:   "PORT must be a number between 1 and 65535",
-	appenv.SecretPort:    "PORT cannot be a secret",
-	appenv.ValueRequired: "a new variable needs a value",
-	appenv.SecretToPlain: "a secret cannot become a plain variable; remove it and add it again",
-	appenv.TooLarge:      "names and values of an app can take up to 65536 bytes in total",
+	appenv.InvalidName:       "a variable name has letters, digits and underscores, and does not start with a digit",
+	appenv.ReservedName:      "names that start with LIFTOFF_ are reserved",
+	appenv.InvalidValue:      "a value cannot contain NUL",
+	appenv.InvalidPort:       "PORT must be a number between 1 and 65535",
+	appenv.PortMustBePlain:   "PORT cannot be a secret",
+	appenv.ValueRequired:     "a new variable needs a value",
+	appenv.CannotBecomePlain: "a secret cannot become a plain variable; remove it and add it again",
+	appenv.TooLarge:          "names and values of an app can take up to 65536 bytes in total",
 }
 
 // writeEnvError는 넣을 수 없는 변수의 이름과 까닭으로 답한다.

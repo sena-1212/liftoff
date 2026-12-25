@@ -138,6 +138,7 @@ type system struct {
 	starts    int // 서버를 띄운 횟수. 로그 이름에 쓴다
 	apps      []string
 	deliverN  int
+	serverLog string // removalSystem이 시험 안에서 띄운 서버의 로그 파일
 
 	// operatorToken은 서버를 띄울 때 LIFTOFF_OPERATOR_TOKEN으로 주고, api()·history()가 보내는 운영 토큰이다.
 	operatorToken string

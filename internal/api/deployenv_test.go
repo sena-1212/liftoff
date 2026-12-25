@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sena-1212/liftoff/internal/appenv"
 	"github.com/sena-1212/liftoff/internal/deploy"
 	"github.com/sena-1212/liftoff/internal/queue"
@@ -222,7 +224,7 @@ func TestDeploymentEnvAuthorization(t *testing.T) {
 	wantNoVars(t, "a build that was not granted", status, resp, 409, "command_not_running")
 }
 
-// 기준 12·24: 다른 서버가 배포를 이어받아도 하던 빌드는 값을 받는다. 이어받은 뒤의 실행 명령은 새 서버의 것이 아니므로 받지 못한다.
+// 기준 12·23·24: 다른 서버가 배포를 이어받아도 하던 빌드는 값을 받는다. 이어받은 뒤의 실행 명령은 새 서버의 것이 아니므로 받지 못한다.
 func TestDeploymentEnvAcrossTakeover(t *testing.T) {
 	eachEnvWork(t, func(t *testing.T, f *sourceFixture, start func(queue.Job) envWork) {
 		app := f.createApp("blog", 41)
@@ -236,12 +238,35 @@ func TestDeploymentEnvAcrossTakeover(t *testing.T) {
 		}
 		f.takeOver()
 		status, resp := work.ask(f, f.b)
+		f.wantNotRecorded("fixed-one")
 		if kind == "start" {
 			wantNoVars(t, "the start of the previous server", status, resp, 409, "command_not_running")
 			return
 		}
 		wantVars(t, "after the takeover", status, resp, "API_KEY=fixed-one:true")
 	})
+}
+
+// wantNotRecorded는 value가 두 서버의 로그와 DB의 모든 표에 평문으로 없는지 본다.
+func (f *logFixture) wantNotRecorded(value string) {
+	f.t.Helper()
+	if strings.Contains(f.a.logs.String()+f.b.logs.String(), value) {
+		f.t.Error("the value is in the server logs")
+	}
+	rows, err := f.a.store.Pool().Query(f.t.Context(), `SELECT table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema = current_schema()`)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Contains(tables, "app_env_versions") {
+		f.t.Fatalf("tables = %q, %v", tables, err)
+	}
+	for _, table := range tables {
+		var found bool
+		if err := f.a.store.Pool().QueryRow(f.t.Context(), `SELECT EXISTS (SELECT 1 FROM `+pgx.Identifier{table}.Sanitize()+` AS row WHERE strpos(row::text, $1) > 0)`, value).Scan(&found); err != nil || found {
+			f.t.Errorf("the value is in %s: %v (%v)", table, found, err)
+		}
+	}
 }
 
 // 기준 26: 키가 달라 풀 수 없거나 비운 버전이면 다시 묻지 않는 오류로 답하고, 응답과 로그에 이름과 값이 없다.
