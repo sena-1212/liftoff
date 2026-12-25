@@ -2,9 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"strconv"
 	"strings"
@@ -110,20 +107,14 @@ func sqlWithoutOutput(column string) string {
 	return `CASE WHEN strpos(` + column + `, 'failed: ') > 0 THEN left(` + column + `, strpos(` + column + `, 'failed: ') + 5) ELSE ` + column + ` END`
 }
 
-func hashLogToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
-
 // StartBuildLog는 빌드 로그를 시작하고 외부 빌더가 쓸 토큰을 돌려준다. DB에는 토큰의 해시만 둔다.
 // 더 새 세대면 앞의 조각을 지우고, 같은 세대면 토큰만 바꾼다. 이미 더 새 세대가 있으면 빈 토큰이다.
 func (s *Store) StartBuildLog(ctx context.Context, tx pgx.Tx, deploymentID, generation int64) (string, error) {
-	var random [32]byte
-	if _, err := rand.Read(random[:]); err != nil {
+	token, err := newToken()
+	if err != nil {
 		return "", err
 	}
-	token := hex.EncodeToString(random[:])
-	hash := hashLogToken(token)
+	hash := HashToken(token)
 	tag, err := tx.Exec(ctx, `INSERT INTO build_logs (deployment_id, generation, token_hash) VALUES ($1, $2, $3)
 		ON CONFLICT (deployment_id) DO NOTHING`, deploymentID, generation, hash)
 	if err != nil {
@@ -166,7 +157,7 @@ func (s *Store) AppendBuildLogByToken(ctx context.Context, token string, a LogAp
 	// 빌드 출력에 나온 토큰은 저장하지 않는다.
 	var secrets deploy.Secrets
 	secrets.Add(token)
-	return s.appendBuildLog(ctx, `l.token_hash = $1`, a, secrets, hashLogToken(token))
+	return s.appendBuildLog(ctx, `l.token_hash = $1`, a, secrets, HashToken(token))
 }
 
 func (s *Store) appendBuildLog(ctx context.Context, match string, a LogAppend, secrets deploy.Secrets, args ...any) (bool, error) {
