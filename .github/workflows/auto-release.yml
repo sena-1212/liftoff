@@ -1,0 +1,104 @@
+# main에 머지한 버전을 서버, 에이전트, 화면 순서로 운영에 출시한다(docs/operations.md). main-ci가 게시를 마치면 시작한다.
+# 입력이 없다. 언제 실행하든 main-ci가 마지막으로 게시한 버전을 보고 아직 출시하지 않은 것만 한다.
+# 끄고 켜기: gh workflow disable auto-release.yml, gh workflow enable auto-release.yml
+name: auto-release
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+# 출시는 한 번에 하나만 돈다(release, web-release와 같은 group). 기다린 실행은 차례가 왔을 때의 최신 버전을 보므로, 밀린 것은 할 일이 없다.
+concurrency:
+  group: release
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  target:
+    name: target
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    outputs:
+      image_commit: ${{ steps.target.outputs.image_commit }}
+      web_commit: ${{ steps.target.outputs.web_commit }}
+      attempt: ${{ github.run_attempt }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      SERVER_URL: ${{ github.server_url }}
+    steps:
+      # 기다리는 동안 머지된 커밋까지 보도록 시작한 커밋이 아니라 지금의 main을 받는다.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+      - id: target
+        run: .github/scripts/release-target.sh
+      - name: Notify
+        if: failure()
+        run: |
+          .github/scripts/notify-failure.sh "자동 출시 실패" "- 결과: 출시할 버전을 고르지 못했다. 운영은 그대로다."
+
+  server:
+    name: server
+    needs: target
+    # 실패한 job만 다시 실행하면 target은 앞 시도의 출력을 그대로 쓴다. 그 사이 나간 새 버전을 옛 버전으로 덮지 않게 건너뛴다.
+    if: needs.target.outputs.attempt == github.run_attempt
+    uses: ./.github/workflows/release-component.yml
+    with:
+      component: server
+      commit: ${{ needs.target.outputs.image_commit }}
+      auto: true
+    permissions: &release-permissions
+      contents: read
+      id-token: write
+      deployments: write
+      issues: write
+    secrets: &release-secrets
+      PUBLISH_GCP_REPOSITORY: ${{ secrets.PUBLISH_GCP_REPOSITORY }}
+      PUBLISH_AWS_REPOSITORY: ${{ secrets.PUBLISH_AWS_REPOSITORY }}
+      RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      RELEASE_GCP_SERVICE_ACCOUNT: ${{ secrets.RELEASE_GCP_SERVICE_ACCOUNT }}
+      RELEASE_AWS_ROLE_ARN: ${{ secrets.RELEASE_AWS_ROLE_ARN }}
+
+  # 앞 단계가 이 커밋의 버전으로 운영 중일 때만 다음 단계를 한다.
+  # 앞 단계 안에는 건너뛰는 job(after-failure)이 있어, 기본 조건에 맡기지 않고 결과를 직접 본다(main-ci의 publish와 같다).
+  agent:
+    name: agent
+    needs: [target, server]
+    if: >-
+      ${{ !cancelled() && needs.server.result == 'success'
+        && needs.target.outputs.attempt == github.run_attempt
+        && contains(fromJSON('["released", "current"]'), needs.server.outputs.outcome) }}
+    uses: ./.github/workflows/release-component.yml
+    with:
+      component: agent
+      commit: ${{ needs.target.outputs.image_commit }}
+      auto: true
+    permissions: *release-permissions
+    secrets: *release-secrets
+
+  web:
+    name: web
+    needs: [target, agent]
+    if: >-
+      ${{ !cancelled() && needs.agent.result == 'success'
+        && needs.target.outputs.attempt == github.run_attempt
+        && contains(fromJSON('["released", "current"]'), needs.agent.outputs.outcome) }}
+    uses: ./.github/workflows/web-release-run.yml
+    with:
+      commit: ${{ needs.target.outputs.web_commit }}
+      auto: true
+    permissions: *release-permissions
+    secrets:
+      PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      PUBLISH_WEB_SERVICE_ACCOUNT: ${{ secrets.PUBLISH_WEB_SERVICE_ACCOUNT }}
+      PUBLISH_WEB_BUCKET: ${{ secrets.PUBLISH_WEB_BUCKET }}

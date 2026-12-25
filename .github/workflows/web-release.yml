@@ -1,4 +1,5 @@
-# main-ci가 올려 둔 화면 가운데 하나를 골라 공개한다. 이전 커밋을 고르면 되돌리기다(docs/operations.md).
+# main-ci가 올려 둔 화면 가운데 하나를 손으로 골라 공개한다. 이전 커밋을 고르면 되돌리기다(docs/operations.md).
+# main에 머지한 화면은 auto-release.yml이 자동으로 공개한다.
 name: web-release
 
 on:
@@ -11,60 +12,24 @@ on:
 
 permissions: {}
 
+# release.yml과 같은 group이다.
 concurrency:
-  group: web-release
+  group: release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   release:
     name: release
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    uses: ./.github/workflows/web-release-run.yml
+    with:
+      commit: ${{ inputs.commit }}
     permissions:
+      contents: read
       id-token: write
-    env:
-      SERVICE_ACCOUNT: ${{ secrets.PUBLISH_WEB_SERVICE_ACCOUNT }}
-    steps:
-      - name: Check branch and commit SHA
-        env:
-          COMMIT: ${{ inputs.commit }}
-        run: |
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::main에서 실행한다."
-            exit 1
-          fi
-          if [[ ! $COMMIT =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::커밋 SHA 40자리를 넣는다."
-            exit 1
-          fi
-      - name: Mask GCP project ID
-        run: |
-          set -euo pipefail
-          project=${SERVICE_ACCOUNT#*@}
-          echo "::add-mask::${project%%.*}"
-      - id: gcp
-        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
-        with:
-          workload_identity_provider: ${{ secrets.PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ env.SERVICE_ACCOUNT }}
-          token_format: access_token
-          create_credentials_file: false
-          export_environment_variables: false
-      - name: Release
-        env:
-          CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
-          BUCKET: ${{ secrets.PUBLISH_WEB_BUCKET }}
-          COMMIT: ${{ inputs.commit }}
-          WEB_URL: https://app.mainship.cloud
-        run: |
-          set -euo pipefail
-          release=gs://$BUCKET/releases/$COMMIT
-          # 올라가지 않은 커밋이면 여기서 실패하고 공개 중인 화면은 그대로다.
-          gcloud storage ls "$release/index.html"
-
-          gcloud storage ls "$release/" | grep -v '/index\.html$' |
-            gcloud storage cp --read-paths-from-stdin "gs://$BUCKET/"
-          gcloud storage cp "$release/index.html" "gs://$BUCKET/"
-
-          # Cloudflare가 HTML에 방문 통계 스크립트를 넣을 수 있어 화면 대신 커밋만 비교한다.
-          test "$(curl -fsS --retry 3 "$WEB_URL/version.txt")" = "$COMMIT"
+      deployments: write
+      issues: write
+    secrets:
+      PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.PUBLISH_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      PUBLISH_WEB_SERVICE_ACCOUNT: ${{ secrets.PUBLISH_WEB_SERVICE_ACCOUNT }}
+      PUBLISH_WEB_BUCKET: ${{ secrets.PUBLISH_WEB_BUCKET }}

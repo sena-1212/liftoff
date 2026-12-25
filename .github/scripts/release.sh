@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# 커밋 태그 이미지의 다이제스트를 운영 버전으로 올리고 켜진 VM에 반영한다. release.yml이 부른다.
+# 커밋 태그 이미지의 다이제스트를 운영 버전으로 올리고 켜진 VM에 반영한다. release-component.yml이 부른다.
 # 이전 커밋으로 실행하면 롤백이다. 클라우드 로그인은 호출하는 쪽이 먼저 한다.
+#
+# 사용법: release.sh           출시한다. 운영 버전 값을 바꾼 뒤 실패하면 production 태그의 버전으로 되돌린다.
+#         release.sh recover   출시가 중간에 끊겼으면 되돌린다. 스스로 끝낸 출시에는 아무것도 하지 않는다.
+#         release.sh rollback  production 태그의 버전으로 되돌린다. 위의 둘이 부른다.
 #
 # 필수 환경 변수:
 #   COMPONENT   server | agent
 #   COMMIT      커밋 SHA 40자리
 #   REPOSITORY  서버: <호스트>/<프로젝트>/<저장소>/<이미지>(Artifact Registry), 에이전트: <호스트>/<저장소>(ECR)
-#   GH_TOKEN, GH_REPO, RUN_ID, SERVER_URL  GitHub Deployment 기록용
+#   GH_TOKEN, GH_REPO, RUN_ID, SERVER_URL, ACTOR, AUTO  release-lib.sh
 # 에이전트는 AWS_REGION도 필요하다.
+# 출력(GITHUB_OUTPUT): outcome=released|current|attempted|off. AUTO=true일 때만 뒤의 셋이 나오고, 그때는 아무것도 바꾸지 않았다.
 set -euo pipefail
 shopt -s inherit_errexit
 
-: "${COMPONENT:?}" "${COMMIT:?}" "${REPOSITORY:?}" "${GH_REPO:?}" "${RUN_ID:?}"
+: "${COMPONENT:?}" "${COMMIT:?}" "${REPOSITORY:?}"
+mode=${1:-release}
 
 if [[ ! $COMMIT =~ ^[0-9a-f]{40}$ ]]; then
   echo "::error::커밋 SHA 40자리를 넣는다."
@@ -33,72 +39,48 @@ AGENT_PARAMETER=/liftoff/agent/image-digest
 SERVER_PARAMETER=liftoff-server-image
 SERVER_BACKEND=liftoff-server # 로드 밸런서의 백엔드 서비스. liftoff-infra와 같은 이름을 쓴다.
 environment=production-$COMPONENT
-deployment_id=
+# shellcheck source=release-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/release-lib.sh"
+
 finished=false
+interrupted=false
+changed=false  # 운영 버전 값을 바꾸기 시작했다. 여기서 실패하면 되돌린다.
+verified=false # 모든 VM이 새 버전으로 정상이다. 여기서부터는 실패해도 되돌리지 않는다.
+verified_note="모든 VM이 새 버전으로 정상." # 이 문구로 시작하는 상태 설명은 recover에도 그것을 알린다.
 # 실패 때 Deployment 설명에 남길, 지금까지 바뀐 것.
 fail_note="저장소 값·태그 그대로."
 work=$(mktemp -d)
-
-log() { echo "== $*"; }
-
-# 일시 오류를 세 번까지 다시 시도하고, 모두 실패하면 마지막 종료 코드를 돌려준다.
-retry() {
-  local n status
-  for n in 1 2 3; do
-    "$@" && return 0 || status=$?
-    [ "$n" -eq 3 ] || sleep $((n * 3))
-  done
-  return "$status"
-}
 
 # <새 목록(줄 단위)> <기존 목록(줄 단위)>에 없는 줄만 낸다.
 added_lines() {
   comm -13 <(sort <<<"$2" | sed '/^$/d') <(sort <<<"$1" | sed '/^$/d')
 }
 
-# --- GitHub Deployment ---------------------------------------------------------------------------
-
-set_status() { # <state> <설명>
-  jq -n --arg state "$1" --arg desc "$2" --arg url "$SERVER_URL/$GH_REPO/actions/runs/$RUN_ID" \
-    --arg env "$environment" \
-    '{state: $state, description: $desc[:140], log_url: $url, environment: $env, auto_inactive: true}' |
-    gh api -X POST "repos/$GH_REPO/deployments/$deployment_id/statuses" --input - >/dev/null
+# 되돌리고 결과를 fail_note에 남긴다. set -e가 살아 있는 새 프로세스로 돌려 중간 실패를 놓치지 않는다.
+roll_back() {
+  local status=0
+  bash "${BASH_SOURCE[0]}" rollback || status=$?
+  case $status in
+    0) fail_note="이전 버전으로 되돌림." ;;
+    3) fail_note="되돌릴 이전 버전이 없음. 저장소 값은 이 커밋의 버전." ;;
+    *) fail_note="되돌리기도 실패. VM 상태를 직접 확인한다." ;;
+  esac
+  log "$fail_note"
 }
 
-# 어느 단계에서 실패하든 만들어 둔 Deployment에는 실패가 남는다.
+# 어느 단계에서 실패하든 만들어 둔 Deployment에는 실패가 남는다. 신호로 끊기면 남은 시간이 짧아 recover에 맡긴다.
 on_exit() {
   status=$?
   trap - EXIT
-  if [ -n "$deployment_id" ] && [ "$finished" != true ]; then
-    set_status failure "출시 실패. $fail_note" || echo "::warning::Deployment 상태를 실패로 두지 못했다."
+  if [ "$mode" = release ] && [ -n "$deployment_id" ] && [ "$finished" != true ] && [ "$interrupted" != true ]; then
+    if [ "$changed" = true ] && [ "$verified" != true ]; then roll_back; fi
+    retry set_status failure "출시 실패. $fail_note" || echo "::warning::Deployment 상태를 실패로 두지 못했다."
   fi
   rm -rf "$work"
   exit "$status"
 }
 trap on_exit EXIT
-
-approvers=
-
-create_deployment() {
-  # approvals API는 실행의 모든 시도를 합쳐 주고 시도별 조회가 없다. 다시 실행(run_attempt > 1)이면 앞 시도의 승인을
-  # 구분할 수 없으므로 거절하고 새로 실행하게 한다.
-  if [ "${RUN_ATTEMPT:-1}" != 1 ]; then
-    echo "::error::다시 실행한 시도는 앞 시도의 승인을 구분할 수 없어 출시하지 않는다. 새로 실행한다."
-    return 1
-  fi
-  approvers=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/approvals" --jq \
-    '[.[] | select(.state == "approved" and any(.environments[]; .name == "production")) | .user.login] | unique | join(", ")')
-  if [ -z "$approvers" ]; then
-    echo "::error::production 승인 기록이 없다. 운영을 바꾸지 않고 실패한다."
-    return 1
-  fi
-  deployment_id=$(jq -n --arg ref "$COMMIT" --arg env "$environment" --arg desc "승인: $approvers" \
-    --arg digest "$digest" --arg component "$COMPONENT" \
-    '{ref: $ref, environment: $env, description: $desc[:140], auto_merge: false, required_contexts: [], production_environment: true,
-      payload: {component: $component, digest: $digest}}' |
-    gh api -X POST "repos/$GH_REPO/deployments" --input - --jq .id)
-  set_status in_progress "승인: $approvers"
-}
+trap 'interrupted=true; exit 143' INT TERM HUP
 
 # --- 레지스트리 ----------------------------------------------------------------------------------
 
@@ -204,11 +186,12 @@ server_find_vms() {
   [ -z "$out" ] || mapfile -t server_vms <<<"$out"
 }
 
+# 러너마다 새 키가 서비스 계정의 OS Login 프로필에 등록된다. 만료가 없으면 쌓여서 한도에 닿으면 접속하지 못한다.
 server_ssh() { # <VM 줄> <원격 명령>
   local name zone
   read -r name zone _ <<<"$1"
   gcloud compute ssh "$name" --project "$server_project" --zone "$zone" --tunnel-through-iap \
-    --quiet --strict-host-key-checking=no --command "$2"
+    --ssh-key-expire-after=1h --quiet --strict-host-key-checking=no --command "$2"
 }
 
 server_pull() {
@@ -221,7 +204,7 @@ server_pull() {
 
 server_set_value() {
   # 버전 ID는 영문 소문자로 시작하고 중복되지 않아야 한다.
-  gcloud parametermanager parameters versions create "r$(date -u +%Y%m%d%H%M%S)-${COMMIT:0:12}" \
+  gcloud parametermanager parameters versions create "r$(date -u +%Y%m%d%H%M%S)-${COMMIT:0:12}-$mode" \
     --parameter="$SERVER_PARAMETER" --location=global --project "$server_project" \
     --payload-data="$digest" >/dev/null
 }
@@ -298,6 +281,21 @@ server_replace() { # <있어야 할 서버 수> <VM 줄>...
     server_ssh "$vm" "sudo /etc/liftoff/restart-server.sh $digest"
     [[ $vm == *" -" ]] || server_wait_lb "$vm"
   done
+}
+
+# 켜진 서버가 한 대뿐인데 정상이고, 있어야 할 서버는 더 많으면 재시작할 수 없다. 값을 바꾸기 전에 실패한다.
+server_check_spare() {
+  local vm status=0 balanced=()
+  [ -n "$server_groups" ] && [ "$(jq length <<<"$server_groups")" -gt 1 ] || return 0
+  for vm in "${server_vms[@]}"; do [[ $vm == *" -" ]] || balanced+=("$vm"); done
+  [ ${#balanced[@]} -eq 1 ] || return 0
+  retry server_healthy "${balanced[0]}" || status=$?
+  case $status in
+    0) echo "::error::${balanced[0]%% *} 말고 켜진 서버가 없어 출시하지 않는다." ;;
+    2) echo "::error::로드 밸런서의 상태를 읽지 못해 출시하지 않는다." ;;
+    *) return 0 ;;
+  esac
+  return 1
 }
 
 # 로드 밸런서에 든 서버부터 바꾼다. 한쪽 VM이 꺼졌거나 만들어지는 중이어도 남은 서버를 한 대뿐인 것으로 보지 않게, 있어야 할 서버 수는
@@ -380,8 +378,20 @@ EOF
 }
 
 # 새 이미지의 컨테이너가 뜨기를 2분까지 기다리고, 그 컨테이너가 15초 동안 그대로 떠 있는지 본다. 죽은 에이전트는 systemd가 새 컨테이너로,
-# Docker 재시작 정책이라면 같은 컨테이너로 다시 띄우므로 ID와 재시작 횟수를 함께 본다.
+# Docker 재시작 정책이라면 같은 컨테이너로 다시 띄우므로 ID와 재시작 횟수를 함께 본다. 출시할 때는 그 뒤 1분 안에 에이전트가 서버의
+# 응답을 받았다는 로그("connected to server", internal/agent)를 남기는지도 본다. 되돌릴 때는 이 로그가 없는 버전일 수 있어 보지 않는다.
 agent_restart_script() {
+  local connected='exit 0'
+  if [ "$mode" = release ]; then
+    # shellcheck disable=SC2016 # VM의 셸이 푼다.
+    connected='for _ in $(seq 30); do
+      logs=$(docker logs liftoff-agent 2>&1 || true)
+      if [[ $logs == *"connected to server"* ]] && [ "$(running)" = "$started" ]; then exit 0; fi
+      sleep 2
+    done
+    echo "새 에이전트가 서버의 응답을 받지 못했다." >&2
+    exit 1'
+  fi
   cat <<EOF
 set -euo pipefail
 shopt -s inherit_errexit
@@ -397,7 +407,7 @@ for _ in \$(seq 60); do
         exit 1
       fi
     done
-    exit 0
+    $connected
   fi
   sleep 2
 done
@@ -417,7 +427,59 @@ agent_restart() {
   done
 }
 
-# --- 흐름 ---------------------------------------------------------------------------------------
+set_value() {
+  if [ "$COMPONENT" = server ]; then
+    server_set_value
+  else
+    aws ssm put-parameter --name "$AGENT_PARAMETER" --type String --overwrite --value "$digest" >/dev/null
+  fi
+}
+
+# --- 되돌리기 ------------------------------------------------------------------------------------
+
+# 되돌릴 버전이 없으면 3으로 끝난다.
+if [ "$mode" = rollback ]; then
+  digest=$(retry tag_digest production)
+  failed=$(retry tag_digest "$COMMIT")
+  if [ -z "$digest" ] || [ "$digest" = "$failed" ]; then exit 3; fi
+  log "되돌리기: $digest"
+  retry set_value
+  if [ "$COMPONENT" = server ]; then
+    server_find_vms
+    if [ ${#server_vms[@]} -gt 0 ]; then server_restart; fi
+  else
+    agent_find_vms
+    agent_restart
+  fi
+  exit 0
+fi
+
+# 출시한 실행이 상태를 끝맺지 못했을 때만 일한다.
+if [ "$mode" = recover ]; then
+  find_deployment
+  case $deployment_state in
+    queued) ;;
+    in_progress)
+      # shellcheck disable=SC2154 # find_deployment가 정한다.
+      if [[ $deployment_description == "$verified_note"* ]]; then
+        retry set_status failure "출시가 끊김. $verified_note 태그는 확인하지 못함. 같은 커밋으로 다시 실행하면 맞춰진다."
+        exit 0
+      fi
+      current=$(retry tag_digest production)
+      digest=$(retry tag_digest "$COMMIT")
+      if [ "$current" = "$digest" ]; then
+        fail_note="production 태그가 이미 이 버전이라 되돌리지 않음."
+      else
+        roll_back
+      fi
+      ;;
+    *) exit 0 ;;
+  esac
+  retry set_status failure "출시가 끊김. $fail_note"
+  exit 0
+fi
+
+# --- 출시 ---------------------------------------------------------------------------------------
 
 # 1. 커밋 태그 이미지의 다이제스트. 없으면 아무것도 바꾸지 않고 실패한다.
 digest=$(tag_digest "$COMMIT")
@@ -426,50 +488,63 @@ if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 log "다이제스트: $digest"
-{
-  echo "- 구성 요소: \`$COMPONENT\`"
-  echo "- 커밋: \`$COMMIT\`"
-  echo "- 다이제스트: \`$digest\`"
-} >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+summary "구성 요소: \`$COMPONENT\`"
+summary "커밋: \`$COMMIT\`"
+summary "다이제스트: \`$digest\`"
 
-# 2. Deployment를 만들고 진행 중으로 둔다. 이 뒤의 모든 실패는 Deployment에 실패로 남는다.
-create_deployment
-
-# 옮기기 전 태그 값을 상태 설명·로그·요약에 남긴다. 일부만 옮겨진 채 실패해도 운영팀이 원래 값으로 되돌릴 수 있다.
 old_production=$(tag_digest production)
 old_previous=$(tag_digest previous)
-log "태그 지금 값: production=${old_production:-없음} previous=${old_previous:-없음}"
-echo "- 옮기기 전 태그: production \`${old_production:-없음}\`, previous \`${old_previous:-없음}\`" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
-set_status in_progress "태그 전 production=${old_production:7:12} previous=${old_previous:7:12} | 승인: $approvers"
 
-# 3. 켜진 VM을 찾고 모두에서 이미지를 먼저 받는다. 하나라도 실패하면 아무것도 바꾸지 않는다.
-# 대상이 0대여도 실패가 아니다. 저장소 값만 바꾸면 꺼진 VM은 켜질 때 새 버전으로 뜬다.
+skip() { # <outcome> <까닭>
+  log "$2"
+  summary "출시하지 않음: $2"
+  output outcome "$1"
+  exit 0
+}
+
+find_vms() {
+  if [ "$COMPONENT" = server ]; then server_find_vms; else agent_find_vms; fi
+}
+
+# 2. 자동 출시는 할 일이 있고 해도 되는지 먼저 본다.
+if [ "${AUTO:-false}" = true ]; then
+  [ "$old_production" != "$digest" ] || skip current "이미 운영 중인 버전이다."
+  if attempted; then skip attempted "한 번 시도한 버전이라 자동으로 다시 출시하지 않는다. 손으로 출시하거나 고친 커밋을 머지한다."; fi
+  find_vms
+  [ $((${#server_vms[@]} + ${#agent_ids[@]})) -gt 0 ] || skip off "켜진 VM이 없다. 켠 뒤 auto-release를 손으로 실행한다."
+fi
+
+# 3. Deployment를 만든다. 이 뒤의 모든 실패는 Deployment에 실패로 남는다.
+# 옮기기 전 태그 값을 로그·요약에 남긴다. 일부만 옮겨진 채 실패해도 운영팀이 원래 값으로 되돌릴 수 있다.
+create_deployment "$(jq -n --arg digest "$digest" --arg component "$COMPONENT" '{component: $component, digest: $digest}')"
+log "태그 지금 값: production=${old_production:-없음} previous=${old_previous:-없음}"
+summary "옮기기 전 태그: production \`${old_production:-없음}\`, previous \`${old_previous:-없음}\`"
+
+# 4. 켜진 VM을 찾고 모두에서 이미지를 먼저 받는다. 하나라도 실패하면 아무것도 바꾸지 않는다.
+# 손으로 실행한 출시는 대상이 0대여도 실패가 아니다. 저장소 값만 바꾸면 꺼진 VM은 켜질 때 새 버전으로 뜬다.
+find_vms
 if [ "$COMPONENT" = server ]; then
-  server_find_vms
+  server_check_spare
   if [ ${#server_vms[@]} -gt 0 ]; then server_pull; fi
 else
-  agent_find_vms
   if [ ${#agent_ids[@]} -gt 0 ]; then agent_run "받기" "$(agent_pull_script)" "${agent_ids[@]}"; fi
 fi
 log "대상 VM $((${#server_vms[@]} + ${#agent_ids[@]}))대"
 
-# 4. 이 이미지에 바뀌지 않는 release 태그를 더한다. production·previous는 위치 표시라 옮겨지므로, 지난 출시는
+# 5. 이 이미지에 바뀌지 않는 release 태그를 더한다. production·previous는 위치 표시라 옮겨지므로, 지난 출시는
 # 이 태그로 보존한다(레지스트리 정리 규칙이 release- 태그 이미지를 모두 남긴다). 실패하면 운영을 바꾸기 전에 실패한다.
 release_tag=release-$(date -u +%Y%m%dT%H%M%SZ)
 log "보존 태그: $release_tag"
 retry set_tag "$release_tag" "$digest"
-echo "- 보존 태그: \`$release_tag\`" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+summary "보존 태그: \`$release_tag\`"
 
-# 5. 저장소 값을 바꾼다.
+# 6. 저장소 값을 바꾼다. 그 전에 시작을 기록해, 끊겨도 recover와 다음 자동 출시가 안다.
+retry set_status in_progress "태그 전 production=${old_production:7:12} previous=${old_previous:7:12} | $started_by"
 log "저장소 값 변경"
-fail_note="저장소 값은 새 다이제스트로 바뀜. 태그 그대로. 이전 커밋으로 다시 실행하면 되돌린다."
-if [ "$COMPONENT" = server ]; then
-  server_set_value
-else
-  aws ssm put-parameter --name "$AGENT_PARAMETER" --type String --overwrite --value "$digest" >/dev/null
-fi
+changed=true
+set_value
 
-# 6. 값을 바꾼 뒤 한 번 더 조회해, 처음 조회 뒤 새로 켜진 VM도 받기·재시작·확인 대상에 넣는다.
+# 7. 값을 바꾼 뒤 한 번 더 조회해, 처음 조회 뒤 새로 켜진 VM도 받기·재시작·확인 대상에 넣는다.
 if [ "$COMPONENT" = server ]; then
   before=$(printf '%s\n' "${server_vms[@]}")
   server_find_vms
@@ -488,19 +563,23 @@ else
   if [ ${#added[@]} -gt 0 ]; then agent_run "받기(새 VM)" "$(agent_pull_script)" "${added[@]}"; fi
   agent_restart
 fi
+verified=true
+retry set_status in_progress "$verified_note 태그를 옮기는 중 | $started_by" || true
 
-# 7. 성공했을 때만 태그를 옮긴다. previous = 지금 production이 가리키는 이미지(새 다이제스트와 다를 때만), production = 새 다이제스트.
+# 8. 성공했을 때만 태그를 옮긴다. previous = 지금 production이 가리키는 이미지(새 다이제스트와 다를 때만), production = 새 다이제스트.
 # 일부만 옮겨지면 Deployment 설명에 그 사실과 원래 값을 남긴다.
+fail_note="VM과 저장소 값은 새 버전, 태그 그대로. 같은 커밋으로 다시 실행하면 맞춰진다."
 if [ -n "$old_production" ] && [ "$old_production" != "$digest" ]; then
   retry set_tag previous "$old_production"
-  fail_note="previous 태그만 옮겨짐(원래 ${old_previous:0:19}). production은 그대로. 같은 커밋으로 다시 실행하면 맞춰진다."
+  fail_note="VM과 저장소 값은 새 버전, previous 태그만 옮겨짐(원래 ${old_previous:7:12}), production은 그대로. 같은 커밋으로 다시 실행하면 맞춰진다."
 fi
 retry set_tag production "$digest"
 
-# 8. 성공을 기록한다. 기록만 실패하면 실행을 실패로 끝내고 반영은 끝났음을 남긴다.
-fail_note="반영 완료·기록 미확정. VM·저장소 값·태그는 새 다이제스트. 같은 커밋으로 새로 승인받아 실행하면 기록이 맞춰진다."
-if retry set_status success "승인: $approvers"; then
+# 9. 성공을 기록한다. 기록만 실패하면 실행을 실패로 끝내고 반영은 끝났음을 남긴다.
+fail_note="반영 완료·기록 미확정. VM·저장소 값·태그는 새 다이제스트. 같은 커밋으로 다시 실행하면 기록이 맞춰진다."
+if retry set_status success "$started_by"; then
   finished=true
+  output outcome released
   log "출시 완료"
   exit 0
 fi
