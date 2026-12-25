@@ -1,0 +1,30 @@
+.sky,
+.front,
+.floor {
+  position: fixed;
+  left: 0;
+}
+
+/* 글과 카드의 뒤, 화면 배경의 앞. */
+.sky {
+  z-index: -1;
+  top: 0;
+}
+
+.front {
+  z-index: 2;
+  top: 0;
+  visibility: hidden;
+}
+
+.pile {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+}
+
+.floor {
+  z-index: 1;
+  bottom: 0;
+}

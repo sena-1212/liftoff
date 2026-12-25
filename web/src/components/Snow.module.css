@@ -1,0 +1,9 @@
+/* 크기는 눈이 내리는 화면의 크기다. 휴대폰의 주소창이 접혀도 바뀌지 않는다. */
+.layer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 100lvh;
+  pointer-events: none;
+}
