@@ -64,6 +64,15 @@ func (s *system) wantPage(app, path, want string) {
 	}
 }
 
+// buildSlots는 에이전트의 빌드 자리만큼만 시험을 함께 돌려, autoBuildWait가 줄 선 시간이 아니라 빌드 시간을 재게 한다.
+type buildSlots chan struct{}
+
+// take는 자리를 얻고 돌려주는 함수를 준다.
+func (b buildSlots) take() func() {
+	b <- struct{}{}
+	return func() { <-b }
+}
+
 // buildLog는 그 배포의 빌드 로그다.
 func (s *system) buildLog(id int64) (log string) {
 	s.t.Helper()
@@ -108,6 +117,7 @@ func lastLines(text string, n int) string {
 // 바로 열어도 앱이 나온다. 로그에 감지한 언어와 버전, 실행한 명령이 있다.
 func TestAutoBuildLanguages(t *testing.T) {
 	s := newSystem(t, systemOptions{deployTimeout: "60s", maxBuilds: "3"})
+	slots := make(buildSlots, 3)
 	for _, c := range []struct {
 		name, body, path string
 		log              []string
@@ -130,6 +140,7 @@ func TestAutoBuildLanguages(t *testing.T) {
 		}
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			defer slots.take()()
 			s := s.forSubtest(t)
 			repo := newRepo(t)
 			repo.copyExample(c.name)

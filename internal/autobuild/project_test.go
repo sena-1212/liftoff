@@ -43,7 +43,7 @@ func TestProjectSettings(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		writeFiles(t, dir, tc.files)
-		if got := projectSettings(dir, tc.previous); !maps.Equal(got, tc.want) {
+		if got := projectSettings(dir, tc.previous, jdkNeeds{}); !maps.Equal(got, tc.want) {
 			t.Errorf("%s: settings = %v, want %v", name, got, tc.want)
 		}
 	}

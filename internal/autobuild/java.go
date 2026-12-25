@@ -1,6 +1,7 @@
 package autobuild
 
 import (
+	"cmp"
 	_ "embed"
 	"io/fs"
 	"path/filepath"
@@ -21,12 +22,30 @@ var startJARScript string
 const noExecutableJAR = "No executable JAR found: "
 
 var (
-	gradleJDK     = regexp.MustCompile(`(?:JavaLanguageVersion\.of|jvmToolchain)\(\s*["']?(\d+)`)
-	mavenJDK      = regexp.MustCompile(`<(?:java\.version|maven\.compiler\.release)>\s*(\d+)\s*<`)
+	// 정확히 그 JDK가 있어야 하는 표기(toolchain).
+	gradleToolchain = regexp.MustCompile(`(?:JavaLanguageVersion\.of|jvmToolchain)\(\s*["']?(\d+)`)
+	// 그 버전 이상이면 되는 표기.
+	mavenRelease  = regexp.MustCompile(`<(?:java\.version|maven\.compiler\.(?:release|source|target))>\s*(?:1\.)?(\d+)\s*<`)
+	gradleRelease = regexp.MustCompile(`(?:(?:source|target)Compatibility|options\.release|jvmTarget)[\s=.(]*(?:set\()?(?:JavaVersion\.VERSION_|JavaVersion\.toVersion\(|JvmTarget\.JVM_)?["']?(?:1[._])?(\d+)`)
+	// 빌드가 실패하며 알려 주는 JDK. 앞은 Gradle이 찾지 못한 toolchain, 뒤는 javac와 start-jar.sh가 요구하는 최소 버전이다.
+	missingToolchain = regexp.MustCompile(`languageVersion=(\d+)`)
+	missingRelease   = regexp.MustCompile(`(?:release version|invalid (?:source|target) release:) (\d+)`)
+
+	versionLine   = regexp.MustCompile(`(?m)^\s*"?(?:java|java\.runtime\.version)"?\s*[= ](.*)$`)
+	versionNumber = regexp.MustCompile(`(?:^|[-=" ])(?:1\.)?(\d+)`)
 	gradleVersion = regexp.MustCompile(`(?m)^\s*distributionUrl\s*=.*gradle-(\d+)(?:\.(\d+))?`)
 	// Railpack이 스스로 정한 시작 명령. 사용자가 정한 것은 건드리지 않는다.
 	defaultJavaStart = regexp.MustCompile(`^java\s+(-D\S+=\$PORT )?\s*\$JAVA_OPTS -jar\s+(-D\S+=\$PORT )?\s*(?:target/\*jar|\$\(ls -1 \*/build/libs/\*jar \| grep -v plain\))$`)
 )
+
+// jdkFiles는 개발자가 쓸 JDK를 적어 두는 파일이다. system.properties(Heroku)가 아닌 것은 mise도 읽는다.
+var jdkFiles = []string{"mise.toml", ".mise.toml", ".tool-versions", ".java-version", ".sdkmanrc", "system.properties"}
+
+// jdkNeeds는 프로젝트가 요구하는 JDK다. exact는 새것부터이고, 0은 없음이다.
+type jdkNeeds struct {
+	exact []int
+	min   int
+}
 
 // jdks는 프로젝트를 빌드할 때 쓸 JDK다. 0이면 Railpack이 정한 것을 쓴다.
 type jdks struct {
@@ -35,33 +54,100 @@ type jdks struct {
 	gradle int   // main으로 Gradle을 돌릴 수 없을 때 대신 돌린다. others에 들어 있다
 }
 
-func projectJDKs(source string) jdks {
-	if !exists(source, "gradlew") {
-		declared := declaredJDKs(source, mavenJDK, func(name string) bool { return name == "pom.xml" })
-		if len(declared) == 0 || declared[0] <= defaultJDK {
-			return jdks{}
+// projectJDKs는 버전 파일, 빌드 파일, 앞선 실패(told)가 요구한 것 가운데 가장 새 JDK로 컴파일하고 실행하게 한다. 새 JDK는 옛 코드를 실행한다.
+// 최소 버전만 있고 기본 JDK로 되면 기본 JDK를 쓴다. previous는 마지막으로 성공한 빌드의 JDK다.
+func projectJDKs(source, previous string, told jdkNeeds) jdks {
+	gradle := exists(source, "gradlew")
+	needs := declaredJDKs(source, gradle)
+	needs.min = max(needs.min, told.min)
+	for _, v := range told.exact {
+		if !slices.Contains(needs.exact, v) {
+			needs.exact = append(needs.exact, v)
 		}
-		return jdks{main: declared[0]}
 	}
-	declared := declaredJDKs(source, gradleJDK, func(name string) bool {
-		return strings.HasSuffix(name, ".gradle") || strings.HasSuffix(name, ".gradle.kts")
-	})
-	oldest, newest := gradleRunsOn(source)
+	oldest, newest := 0, defaultJDK
+	if gradle {
+		oldest, newest = gradleRunsOn(source)
+	}
 	runner := min(newest, defaultJDK)
-	if len(declared) == 0 {
-		if runner == defaultJDK {
-			return jdks{}
-		}
-		return jdks{main: runner}
+
+	j := jdks{}
+	used := majorVersion(previous)
+	chosen := max(fileJDK(source), slices.Max(append(needs.exact, 0)))
+	switch {
+	case chosen != 0:
+		j.main = max(chosen, needs.min)
+	case needs.min > max(defaultJDK, used):
+		j.main = needs.min
+	case used == 0 && runner != defaultJDK:
+		j.main = runner
 	}
-	j := jdks{main: declared[0], others: declared[1:]}
-	if j.main < oldest || j.main > newest {
+	for _, v := range needs.exact {
+		if v != j.main {
+			j.others = append(j.others, v)
+		}
+	}
+	if used = cmp.Or(j.main, used, defaultJDK); gradle && (used < oldest || used > newest) {
 		j.gradle = runner
 		if !slices.Contains(j.others, runner) {
 			j.others = append(j.others, runner)
 		}
 	}
 	return j
+}
+
+func isJava(source string) bool {
+	return exists(source, "gradlew") || exists(source, "pom.xml")
+}
+
+// fileJDK는 버전 파일에 적힌 JDK다. 없으면 0이다.
+func fileJDK(source string) int {
+	for _, name := range jdkFiles {
+		data, _ := readFile(filepath.Join(source, name))
+		text := strings.TrimSpace(string(data))
+		if name != ".java-version" {
+			m := versionLine.FindStringSubmatch(text)
+			if m == nil {
+				continue
+			}
+			text = strings.TrimSpace(m[1])
+		}
+		if v := majorVersion(text); v != 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func majorVersion(text string) int {
+	return firstNumber(versionNumber, text)
+}
+
+func firstNumber(pattern *regexp.Regexp, text string) int {
+	m := pattern.FindStringSubmatch(text)
+	if m == nil {
+		return 0
+	}
+	v, _ := strconv.Atoi(m[1])
+	return v
+}
+
+// learnJDK는 실패한 빌드의 출력에서 요구하는 JDK를 읽어, 다시 빌드하면 달라지는지 돌려준다.
+// 속성이나 버전 카탈로그, 부모 pom에 적은 것은 도구만 안다. 성공하면 다음 빌드는 이어 쓰는 버전으로 바로 된다.
+func (b *build) learnJDK(output string) bool {
+	if b.hasSetting(jdkVersion) || !isJava(b.Source) {
+		return false
+	}
+	told := jdkNeeds{exact: slices.Clone(b.told.exact), min: max(b.told.min, firstNumber(missingRelease, output))}
+	if v := firstNumber(missingToolchain, output); v != 0 && !slices.Contains(told.exact, v) {
+		told.exact = append(told.exact, v)
+	}
+	before, after := projectJDKs(b.Source, b.Previous["java"], b.told), projectJDKs(b.Source, b.Previous["java"], told)
+	if before.main == after.main && slices.Equal(before.others, after.others) {
+		return false
+	}
+	b.told = told
+	return true
 }
 
 // gradleRunsOn은 저장소의 Gradle이 돌 수 있는 JDK의 범위다(Gradle 문서의 호환표에서 LTS만).
@@ -97,33 +183,43 @@ func gradleRunsOn(source string) (oldest, newest int) {
 	return oldest, 8
 }
 
-// declaredJDKs는 모든 모듈의 빌드 파일에 적힌 JDK를 새것부터 돌려준다.
-func declaredJDKs(source string, pattern *regexp.Regexp, isBuildFile func(string) bool) []int {
-	var versions []int
+// declaredJDKs는 모든 모듈의 빌드 파일에 숫자로 적힌 JDK다.
+func declaredJDKs(source string, gradle bool) (needs jdkNeeds) {
 	_ = filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // 읽을 수 없는 폴더는 건너뛴다.
 		}
+		name := entry.Name()
 		if entry.IsDir() {
-			if path != source && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules") {
+			if path != source && (strings.HasPrefix(name, ".") || name == "node_modules") {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !isBuildFile(entry.Name()) {
+		release := mavenRelease
+		if gradle {
+			release = gradleRelease
+		}
+		if gradle != (strings.HasSuffix(name, ".gradle") || strings.HasSuffix(name, ".gradle.kts")) || !gradle && name != "pom.xml" {
 			return nil
 		}
 		data, _ := readFile(path)
-		for _, m := range pattern.FindAllSubmatch(data, -1) {
-			if v, err := strconv.Atoi(string(m[1])); err == nil && !slices.Contains(versions, v) {
-				versions = append(versions, v)
+		for _, m := range release.FindAllSubmatch(data, -1) {
+			v, _ := strconv.Atoi(string(m[1]))
+			needs.min = max(needs.min, v)
+		}
+		if gradle {
+			for _, m := range gradleToolchain.FindAllSubmatch(data, -1) {
+				if v, _ := strconv.Atoi(string(m[1])); !slices.Contains(needs.exact, v) {
+					needs.exact = append(needs.exact, v)
+				}
 			}
 		}
 		return nil
 	})
-	slices.Sort(versions)
-	slices.Reverse(versions)
-	return versions
+	slices.Sort(needs.exact)
+	slices.Reverse(needs.exact)
+	return needs
 }
 
 // fixJavaPlan은 모든 모듈의 JAR를 이미지에 넣어 그 가운데 실행할 것을 고르게 하고, Gradle을 따로 정한 JDK로 돌린다.
@@ -141,10 +237,15 @@ func (b *build) fixJavaPlan(plan map[string]any) {
 			}
 		}
 	}
-	if !b.hasSetting(jdkVersion) {
-		if j := projectJDKs(b.Source); len(j.others) > 0 {
-			useJDKs(planStep(plan, "packages:mise"), step, j)
-		}
+	j := projectJDKs(b.Source, b.Previous["java"], b.told)
+	main := strconv.Itoa(j.main)
+	if i := slices.IndexFunc(b.Vars, func(v Var) bool { return v.Name == jdkVersion }); b.hasSetting(jdkVersion) {
+		main = b.Vars[i].Value
+	} else if len(j.others) > 0 {
+		useJDKs(planStep(plan, "packages:mise"), step, j)
+	}
+	if fileJDK(b.Source) != 0 {
+		overrideJDKFile(plan, main)
 	}
 	start, _ := deployment["startCommand"].(string)
 	m := defaultJavaStart.FindStringSubmatch(start)
@@ -163,21 +264,31 @@ func (b *build) fixJavaPlan(plan map[string]any) {
 		map[string]any{"cmd": "sh /liftoff/start-jar.sh", "customName": "find the start JAR"})
 }
 
-// useJDKs는 JDK를 함께 설치하고, 빌드 명령의 Gradle이 그것을 쓰게 한다. 실행 이미지에는 main만 들어간다.
-func useJDKs(install, build map[string]any, j jdks) {
-	assets, _ := install["assets"].(map[string]any)
-	config, _ := assets["generated-mise-toml"].(string)
-	fixed := miseJava.ReplaceAllStringFunc(config, func(line string) string {
-		line = strings.Replace(line, `"`, `["`, 1)
-		for _, v := range j.others {
-			line += `, "` + strconv.Itoa(v) + `"`
+// overrideJDKFile은 mise가 저장소의 버전 파일보다 고른 JDK를 쓰게 한다. 단계의 변수는 실행할 때도 남는다.
+func overrideJDKFile(plan map[string]any, version string) {
+	for _, name := range []string{"packages:mise", "build", "packages:mise:runtime"} {
+		if step := planStep(plan, name); step != nil {
+			variables, _ := step["variables"].(map[string]any)
+			if variables == nil {
+				variables = map[string]any{}
+				step["variables"] = variables
+			}
+			variables["MISE_JAVA_VERSION"] = version
 		}
-		return line + "]"
-	})
-	if fixed == config {
+	}
+}
+
+// useJDKs는 JDK를 더 설치하고, 빌드 명령의 Gradle이 그것을 쓰게 한다. 실행 이미지에는 들어가지 않는다.
+func useJDKs(install, build map[string]any, j jdks) {
+	if install == nil {
 		return
 	}
-	assets["generated-mise-toml"] = fixed
+	cmd := "mise install"
+	for _, v := range j.others {
+		cmd += " java@" + strconv.Itoa(v)
+	}
+	installs, _ := install["commands"].([]any)
+	install["commands"] = append(installs, map[string]any{"cmd": cmd})
 	// Gradle은 asdf의 폴더에서 toolchain을 찾고, mise는 같은 구조로 설치한다.
 	env := "env ASDF_DATA_DIR=/mise "
 	if j.gradle != 0 {
@@ -192,8 +303,6 @@ func useJDKs(install, build map[string]any, j jdks) {
 		}
 	}
 }
-
-var miseJava = regexp.MustCompile(`(?m)^\s*java = "[^"\n]*"`)
 
 func planStep(plan map[string]any, name string) map[string]any {
 	steps, _ := plan["steps"].([]any)

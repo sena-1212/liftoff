@@ -15,13 +15,16 @@ const (
 )
 
 // projectSettings는 저장소의 파일에서 읽어 Railpack에 줄 설정이다. 앱의 일반 변수로 정한 설정은 부르는 쪽이 뺀다.
-func projectSettings(source string, previous map[string]string) map[string]string {
+func projectSettings(source string, previous map[string]string, told jdkNeeds) map[string]string {
 	settings := map[string]string{}
 	if exists(source, "Cargo.toml") {
 		// Railpack은 버전을 적지 않으면 edition이 나온 때의 Rust를 골라 요즘 패키지를 빌드하지 못한다. 적은 버전은 이 값보다 먼저다.
 		settings[rustVersion] = cmp.Or(previous["rust"], "latest")
 	}
-	if v := projectJDKs(source).main; v != 0 {
+	if !isJava(source) {
+		return settings
+	}
+	if v := projectJDKs(source, previous["java"], told).main; v != 0 {
 		settings[jdkVersion] = strconv.Itoa(v)
 	}
 	return settings
