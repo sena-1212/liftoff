@@ -22,6 +22,11 @@ const (
 	SQLServingBuildEnv = `coalesce((SELECT e.build_fingerprint FROM deployments s JOIN app_env_versions e ON e.id = s.env_version_id WHERE s.id = a.serving_deployment_id), '')`
 	// SQLEnvUnapplied는 앱 a의 서비스 중인 버전에 적용되지 않은 변경이 있는지다. 서비스 중인 버전이 없으면 거짓이다.
 	SQLEnvUnapplied = `(a.serving_deployment_id IS NOT NULL AND ` + SQLAppEnv + ` <> ` + SQLServingEnv + `)`
+	// SQLStartEnv는 앱 a의 배포 d가 시작할 때 고정할 환경 변수의 버전이다.
+	SQLStartEnv = `(CASE WHEN d.kind IN ` + sqlSourceEnvKinds + ` THEN (SELECT s.env_version_id FROM deployments s WHERE s.id = d.source_deployment_id)
+	     ELSE a.env_version_id END)`
+	// SQLStartPort는 그때 고정할 포트다. PORT 변수가 없으면 앱을 만들 때 정한 포트다.
+	SQLStartPort = `coalesce((SELECT e.port FROM app_env_versions e WHERE e.id = ` + SQLStartEnv + `), a.port)`
 )
 
 // AppEnv는 주인의 앱 ID와 저장된 변수를 돌려준다. 없거나 삭제가 끝난 앱이면 ErrNotFound다.

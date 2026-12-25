@@ -684,7 +684,7 @@ func (r *Runner) checkProxy(ctx context.Context, log *slog.Logger, turn queue.Tu
 			Host:          deploy.AppHost(turn.AppName, r.AppDomain),
 			Containers:    serving,
 			Added:         serving,
-			Port:          turn.Port,
+			Port:          turn.ServingPort,
 			HealthPath:    turn.HealthPath,
 			DeployTimeout: turn.ServingDeployTimeout,
 		})

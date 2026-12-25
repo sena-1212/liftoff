@@ -105,6 +105,7 @@ type Turn struct {
 	// 차례를 잡았을 때 서비스 중인 기록과 컨테이너. 없으면 0과 빈 목록이다.
 	ServingID            int64
 	ServingContainers    []string
+	ServingPort          int // 서비스 중인 기록이 고정한 포트
 	ServingDeployTimeout time.Duration
 	// ServingStopTimeout은 서비스 중인 기록이 고정한 종료 대기다. 0이면 정하지 않았다.
 	ServingStopTimeout time.Duration
@@ -154,8 +155,8 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 		var container *string
 		var deploySeconds, stopSeconds int
 		if err := tx.QueryRow(ctx, `
-			SELECT container, COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0)
-			FROM deployments WHERE id = $1`, *servingID).Scan(&container, &deploySeconds, &stopSeconds); err != nil {
+			SELECT container, COALESCE(port, $2), COALESCE(deploy_timeout_seconds, 0), COALESCE(stop_timeout_seconds, 0)
+			FROM deployments WHERE id = $1`, *servingID, turn.Port).Scan(&container, &turn.ServingPort, &deploySeconds, &stopSeconds); err != nil {
 			return Turn{}, err
 		}
 		turn.ServingDeployTimeout = time.Duration(deploySeconds) * time.Second
@@ -194,17 +195,18 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	if sha != "" {
 		job.CommitSHA = sha
 	}
-	// 헬스체크 대기와 종료 대기를 이때 고정한다. 그 뒤의 앱 수정은 이 배포에 영향이 없다.
+	// 헬스체크 대기, 종료 대기, 환경 변수, 포트를 이때 고정한다. 그 뒤의 앱 수정은 이 배포에 영향이 없다.
 	var deploySeconds, stopSeconds int
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments d
 		SET status = 'running', reason_code = NULL, started_at = coalesce($5::timestamptz, now()), generation = $2, build_generation = $2, waiting_reason = NULL,
 		    build_started_at=CASE WHEN $8 THEN coalesce($5::timestamptz,statement_timestamp()) END,agent_build = $3, commit_sha=$4, commit_message=CASE WHEN $6 THEN nullif($7,'') ELSE d.commit_message END,
-		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds
+		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds,
+		    env_version_id = `+store.SQLStartEnv+`, port = `+store.SQLStartPort+`
 		FROM apps a
 		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
-		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0)`,
-		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now(), sha != "", message, job.Image == "").Scan(&deploySeconds, &stopSeconds)
+		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0), d.env_version_id IS NOT NULL, d.port`,
+		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now(), sha != "", message, job.Image == "").Scan(&deploySeconds, &stopSeconds, &job.HasEnv, &job.Port)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
 	}

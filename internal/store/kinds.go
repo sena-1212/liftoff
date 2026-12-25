@@ -20,6 +20,8 @@ type kindTraits struct {
 	superseded bool
 	// usesBranchHead는 시작할 때 브랜치의 최신 커밋을 고른다는 뜻이다. 아니면 접수할 때 고른 커밋을 쓴다.
 	usesBranchHead bool
+	// usesSourceEnv는 지금 저장된 환경 변수 대신 원본 배포가 고정한 버전을 쓴다는 뜻이다.
+	usesSourceEnv bool
 	// skipsAccessCheck는 시작하기 전에 주인의 승인과 저장소 접근을 확인하지 않는다는 뜻이다.
 	skipsAccessCheck bool
 }
@@ -28,14 +30,16 @@ var kinds = map[Kind]kindTraits{
 	KindAuto:         {superseded: true, usesBranchHead: true},
 	KindDeployLatest: {superseded: true, usesBranchHead: true},
 	KindRedeploy:     {superseded: true},
-	KindRollback:     {reusesImage: true},
-	KindRestore:      {reusesImage: true, skipsAccessCheck: true},
+	KindRollback:     {reusesImage: true, usesSourceEnv: true},
+	KindRestore:      {reusesImage: true, usesSourceEnv: true, skipsAccessCheck: true},
 }
 
 // 부분 색인을 쓰려면 SQL에 값이 글자로 있어야 한다. 아래 목록이 kinds와 같은지는 시험이 본다.
 const (
 	// SQLImageKinds는 reusesImage인 종류다.
 	SQLImageKinds = `('rollback', 'restore')`
+	// sqlSourceEnvKinds는 usesSourceEnv인 종류다.
+	sqlSourceEnvKinds = `('rollback', 'restore')`
 	// sqlSupersededKinds는 superseded인 종류다.
 	sqlSupersededKinds = `('auto', 'deploy_latest', 'redeploy')`
 )

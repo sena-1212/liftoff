@@ -10,7 +10,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
   - 비교값: 일반 변수는 암호화 키로 만든 HMAC(이름과 값), 비밀값은 넣을 때마다 새 난수다. HMAC은 `secretbox`에 더한 함수가 같은 키에서 갈라 낸 키로 만든다. 지문은 비교값을 이름순으로 모은 해시라, 값을 풀지 않고 SQL에서 비교한다.
   - `apps.env_version_id`는 저장된 버전, `deployments.env_version_id`와 `deployments.port`는 배포가 고정한 값이다. 버전이 NULL이면 변수가 없고, 지문은 변수가 0개인 버전과 같게 본다. 값을 지울 때는 변수 목록(이름, 암호문, 비교값)을 비우고 비운 시각을 적어, 변수가 없던 버전과 구별한다. 아래에서 "비운다"는 이것이다.
   - 저장은 앱 행을 잠그고 지금 버전에 바뀐 변수만 합친다. 배포가 쓴 적 없는 직전 버전은 바로 비운다.
-- [ ] 2. **배포에 고정(`startNext`)**
+- [x] 2. **배포에 고정(`startNext`)**
   - 헬스체크 대기를 고정하는 자리에서 버전과 포트를 함께 적는다. 롤백과 재개는 원본 배포의 버전을, 나머지는 `apps`의 버전을 쓴다. 이어받기와 다시 띄우기는 배포에 적힌 것을 쓴다.
   - 프록시 재등록은 서비스 중인 배포의 포트를 쓴다. 이 기능 전의 배포는 포트가 NULL이므로 `apps.port`를 쓴다.
 - [ ] 3. **새 배포 종류 `env_change`**
@@ -62,3 +62,4 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 
 ## 확인한 결과
 - 1단계: `go test -race -tags liftoff_test ./internal/appenv ./internal/store` 통과(기준 8, 11, 15, 17, 18, 21의 저장 부분).
+- 2단계: `go test -race -tags liftoff_test ./internal/queue ./internal/remote ./internal/store` 통과. `TestDeploymentsKeepTheirEnv`, `TestRunnerRegistersServingPort`(기준 7, 12, 14의 고정 부분).

@@ -17,7 +17,7 @@ func TestEveryKindHasTraits(t *testing.T) {
 		WHERE conname = 'deployments_kind_check'`).Scan(&check); err != nil {
 		t.Fatal(err)
 	}
-	all, image, superseded := store.KindLists()
+	all, image, superseded, sourceEnv := store.KindLists()
 	for _, c := range []struct {
 		name      string
 		got, want []string
@@ -25,6 +25,7 @@ func TestEveryKindHasTraits(t *testing.T) {
 		{"kinds the database accepts", quoted(check), all},
 		{"kinds that reuse an image", quoted(store.SQLImageKinds), image},
 		{"kinds superseded by a push", quoted(store.SQLSupersededKinds), superseded},
+		{"kinds that use the variables of their source", quoted(store.SQLSourceEnvKinds), sourceEnv},
 	} {
 		slices.Sort(c.got)
 		slices.Sort(c.want)
