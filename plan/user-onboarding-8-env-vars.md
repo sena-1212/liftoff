@@ -79,4 +79,4 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 실제 에이전트·Docker·프록시: `make e2e RUN='^TestUserAppEnv$'` 통과(59초, 기준 1, 3, 5, 6, 7, 10, 17, 23). 이어받은 뒤의 DB와 로그는 `TestDeploymentEnvAcrossTakeover`가 본다(기준 23).
 - 이전 서버로 되돌리기(기준 28): 이전 서버의 실제 코드(main `c28ad23`)를 따로 받아 새 스키마 DB에서 한 번 돌렸다. 이전 서버 프로그램이 뜨고, 변수가 없는 앱이 배포되고, 대기 중(비밀값, 일반 변수)과 진행 중(이미지로 실행, 빌드)인 `env_change`를 모두 끝낸 뒤 다음 push를 배포했다.
 - 망가뜨려 보기: 배포에 고정한 버전 대신 저장된 버전을 주면 `TestDeploymentEnvWhileRunning`이, 관리자 응답에 실패 세부값을 그대로 두면 `TestAdminResponsesHaveNoEnv`가, 빌드 출력의 비밀값을 가리지 않으면 `TestBuildLogHidesSecretEnv`가 실패했다.
-- `make lint` 0건, `make test` 모두 통과.
+- `make lint` 0건, `make test` 모두 통과, `make e2e` 전체 60개를 두 묶음으로 나눠 함께 돌려 46개 통과, 14개는 따로 켜야 도는 시험(프록시 동작 확인, 무작위 고장)이라 건너뜀, 실패 0.
