@@ -50,8 +50,6 @@ echo ---
 cat "` + resultDir + `/$1.out" 2>/dev/null`
 
 	readCallProxyScript = `cat "` + resultDir + `/$1.proxy" 2>/dev/null`
-
-	forgetScript = `rm -f "` + resultDir + `/$1.rc" "` + resultDir + `/$1.out" "` + resultDir + `/$1.rc.tmp" "` + resultDir + `/$1.proxy" "` + resultDir + `/$1.proxy.tmp"`
 )
 
 var callIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
@@ -142,17 +140,8 @@ func (s Service) containers() []string {
 	return names
 }
 
-// Remove는 앱의 서비스를 프록시에서 지운다. 이미 없으면 성공이다.
-// kamal-proxy는 없는 서비스를 지우면 오류로 끝나므로, 그 뒤에 읽은 목록으로 판단한다.
-func (d *Driver) Remove(ctx context.Context, appName string) error {
-	_, run, err := d.PrepareRemove(ctx, appName)
-	if err != nil {
-		return err
-	}
-	return run(ctx)
-}
-
-// PrepareRemove는 서버가 Observe로 종료를 확인할 수 있게 exec ID를 먼저 돌려준다.
+// PrepareRemove는 앱의 서비스를 프록시에서 지울 준비를 하고, 서버가 Observe로 종료를 확인할 수 있는 exec ID와 지우는 함수를 돌려준다.
+// 이미 없으면 성공이다. kamal-proxy는 없는 서비스를 지우면 오류로 끝나므로, 그 뒤에 읽은 목록으로 판단한다.
 func (d *Driver) PrepareRemove(ctx context.Context, appName string) (string, func(context.Context) error, error) {
 	id, err := d.prepare(ctx, []string{"kamal-proxy", "remove", appName})
 	if err != nil {
@@ -315,15 +304,6 @@ func classifyResult(rc, output string) (deploy.CallState, string) {
 	default:
 		return deploy.CallLost, ""
 	}
-}
-
-// Forget은 호출의 결과 파일을 지운다.
-func (d *Driver) Forget(ctx context.Context, callID string) error {
-	if !callIDPattern.MatchString(callID) {
-		return fmt.Errorf("invalid call id %q", callID)
-	}
-	_, _, err := d.run(ctx, "sh", "-c", forgetScript, "sh", callID)
-	return err
 }
 
 // run은 프록시 컨테이너 안에서 명령을 끝까지 실행하고 출력과 종료 코드를 돌려준다.

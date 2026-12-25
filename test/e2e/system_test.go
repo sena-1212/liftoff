@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sena-1212/liftoff/internal/kamalproxy"
 	"github.com/sena-1212/liftoff/internal/queue"
 	"github.com/sena-1212/liftoff/internal/store"
 	"github.com/sena-1212/liftoff/internal/store/storetest"
@@ -731,13 +730,10 @@ func (s *system) cleanupApps() {
 		}
 	}
 	// 결과 파일은 이 시험의 에이전트가 받은 전환·재등록 호출 것만 지운다. 같은 프록시를 쓰는 다른 실행이 아직 읽지 않은 결과를 지우지 않는다.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	driver := kamalproxy.New(dockerClient(s.t), proxy)
 	for _, r := range s.relays {
 		for _, c := range r.sent(func(c relayed) bool { return c.Kind == "switch" || c.Kind == "register" }) {
-			if err := driver.Forget(ctx, c.ID); err != nil {
-				s.t.Logf("forget switch call %s: %v", c.ID, err)
+			if out, err := tryDocker("exec", proxy, "sh", "-c", `rm -f "/tmp/liftoff/$1".*`, "sh", c.ID); err != nil {
+				s.t.Logf("remove the result files of call %s: %v: %s", c.ID, err, out)
 			}
 		}
 	}

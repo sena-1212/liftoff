@@ -24,12 +24,12 @@ func TestBuilderRunReportsTailFromBothStreams(t *testing.T) {
 			t.Setenv("LIFTOFF_TEST_CHILD_OUTPUT_BYTES", strconv.Itoa(size))
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			err := (&Builder{}).run(t.Context(), time.Minute, "test build", "", os.Args[0], "-test.run=^TestTailOutputChild$")
+			err := (&Builder{}).runTo(t.Context(), nil, time.Minute, "test build", "", os.Args[0], "-test.run=^TestTailOutputChild$")
 			runtime.ReadMemStats(&after)
 			allocated[size] = after.TotalAlloc - before.TotalAlloc
 			var failure *deploy.Failure
 			if !errors.As(err, &failure) || !strings.HasSuffix(failure.Reason, "stdout-end\nstderr-end") {
-				t.Fatalf("run() = %v, want failure with both end markers", err)
+				t.Fatalf("runTo() = %v, want failure with both end markers", err)
 			}
 			if len(failure.Reason) > len("test build failed: ...")+outputTailBytes {
 				t.Errorf("failure reason is %d bytes", len(failure.Reason))

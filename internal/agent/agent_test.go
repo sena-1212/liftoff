@@ -21,7 +21,7 @@ import (
 // execute는 폴링 없이 명령 하나를 동기 실행하는 시험용 진입점이다.
 func (a *Agent) execute(ctx context.Context, cmd protocol.CommandMessage) {
 	a.initCommands()
-	if a.Tracker.Start(cmd.ID, cmd.Kind == protocol.KindBuild) {
+	if a.tracker.start(cmd.ID, cmd.Kind == protocol.KindBuild) {
 		a.runCommand(ctx, ctx, cmd)
 	}
 }

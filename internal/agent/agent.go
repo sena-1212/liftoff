@@ -145,8 +145,6 @@ type Agent struct {
 	Log           *slog.Logger
 	testHooks
 
-	// 인스턴스별 중복 실행을 막는다. 기본값은 메모리 저장소다.
-	Tracker CommandTracker
 	// 서버의 명령 침묵 한도. 결과를 보낸 뒤에도 이만큼 ID를 기억한다.
 	CommandSilence time.Duration
 	// 명령이 없을 때 서버가 폴링을 붙잡아도 되는 시간. 서버는 침묵 한도에 맞춰 더 짧게 잡을 수 있다.
@@ -158,6 +156,7 @@ type Agent struct {
 	ReportInterval time.Duration
 	reports        reportState
 
+	tracker          *commandTracker
 	commands, builds chan struct{}
 	slots            slotWatch
 	// 받아서 아직 끝내지 않은 명령. 삭제하는 앱의 retire가 그 앱의 다른 명령을 멈출 때 쓴다.
@@ -176,8 +175,8 @@ func (a *Agent) initCommands() {
 		maxBuilds = min(DefaultMaxBuilds, maxCommands)
 	}
 	a.commands, a.builds = make(chan struct{}, maxCommands), make(chan struct{}, maxBuilds)
-	if a.Tracker == nil {
-		a.Tracker = &memoryCommands{entries: make(map[string]commandState)}
+	if a.tracker == nil {
+		a.tracker = newCommandTracker()
 	}
 	if a.CommandSilence == 0 {
 		a.CommandSilence = DefaultCommandSilence
@@ -223,7 +222,7 @@ func (a *Agent) Run(ctx context.Context) {
 		}
 		for _, cmd := range resp.Commands {
 			// 실행 자리를 기다리는 명령도 다음 폴링에서 알리도록 먼저 등록한다.
-			if a.Tracker.Start(cmd.ID, cmd.Kind == protocol.KindBuild) {
+			if a.tracker.start(cmd.ID, cmd.Kind == protocol.KindBuild) {
 				// 자리를 기다리는 명령도 retire가 멈출 수 있게 고루틴을 띄우기 전에 등록한다.
 				cmdCtx := a.work.begin(ctx, cmd)
 				wg.Go(func() { a.runCommand(ctx, cmdCtx, cmd) })
@@ -256,7 +255,7 @@ func (a *Agent) untilSlotFreed(ctx context.Context, reported protocol.Capacity) 
 
 // slotFreed는 명령이 자리를 비울 때마다 부른다. 서버가 자리가 없는 줄 알고 기다리는 폴링을 끊는다.
 func (a *Agent) slotFreed() {
-	_, commands, builds := a.Tracker.Active()
+	_, commands, builds := a.tracker.active()
 	a.slots.mu.Lock()
 	defer a.slots.mu.Unlock()
 	if a.slots.interrupt != nil &&
@@ -266,7 +265,7 @@ func (a *Agent) slotFreed() {
 }
 
 func (a *Agent) pollRequest(maxCommands, maxBuilds int) protocol.PollRequest {
-	ids, commands, builds := a.Tracker.Active()
+	ids, commands, builds := a.tracker.active()
 	if ids == nil {
 		ids = []string{}
 	} // 빈 목록도 []로 보낸다.
@@ -295,15 +294,15 @@ func (a *Agent) runCommand(lifetime, ctx context.Context, cmd protocol.CommandMe
 	// 이 명령을 기다리는 retire가 결과 전송(재시도 포함)까지 기다리지 않게 먼저 적는다.
 	a.work.end(cmd.ID)
 	if skipped {
-		a.Tracker.Forget(cmd.ID)
+		a.tracker.forget(cmd.ID)
 		a.slotFreed()
 		log.Info("command not started; nothing was done")
 		return
 	}
-	a.Tracker.Reporting(cmd.ID)
+	a.tracker.reporting(cmd.ID)
 	a.slotFreed()
 	a.report(lifetime, log, cmd.ID, result, err)
-	a.Tracker.Remember(cmd.ID, a.CommandSilence)
+	a.tracker.remember(cmd.ID, a.CommandSilence)
 }
 
 // perform은 명령을 실행한다. 빌드 자리를 기다리면서 전체 자리를 차지하지 않는다.

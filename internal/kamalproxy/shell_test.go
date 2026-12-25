@@ -211,11 +211,11 @@ func TestSwitchLifecycle(t *testing.T) {
 			if obs.CallProxy == "" || obs.CallProxy != obs.ProxyInstance {
 				t.Fatalf("after start: the call ran in %q, the proxy is %q", obs.CallProxy, obs.ProxyInstance)
 			}
-			if err := d.Forget(ctx, "call"); err != nil {
+			if err := os.RemoveAll(filepath.Join(proxy.dir, "results")); err != nil {
 				t.Fatal(err)
 			}
 			if obs, err := d.Observe(ctx, "call", handle, "app"); err != nil || obs.Call != deploy.CallMissing || obs.CallProxy != "" {
-				t.Fatalf("after forgetting: %+v, %v", obs, err)
+				t.Fatalf("without the result files: %+v, %v", obs, err)
 			}
 		})
 	}

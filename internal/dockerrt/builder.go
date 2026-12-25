@@ -243,15 +243,11 @@ func setStage(log deploy.BuildLog, stage deploy.LogStage) {
 	}
 }
 
-// run은 명령을 제한 시간 안에서 실행한다. 실패나 시간 초과는 deploy.Failure, 호출한 쪽의 중단은 일반 오류다.
-func (b *Builder) run(ctx context.Context, timeout time.Duration, what, dir, name string, args ...string) error {
-	return b.runTo(ctx, nil, timeout, what, dir, name, args...)
-}
-
 // logHeader는 빌드 로그에서 명령의 시작을 알리는 표시다. build.sh의 run과 같아야 한다.
 const logHeader = "==> "
 
-// runTo는 run과 같고, 명령의 출력을 log에도 쓴다(nil이면 쓰지 않는다). 실패 이유에는 가린 끝부분만 남긴다.
+// runTo는 명령을 제한 시간 안에서 실행하고 출력을 log에도 쓴다(nil이면 쓰지 않는다). 실패나 시간 초과는 deploy.Failure,
+// 호출한 쪽의 중단은 일반 오류다. 실패 이유에는 가린 끝부분만 남긴다.
 func (b *Builder) runTo(ctx context.Context, log deploy.BuildLog, timeout time.Duration, what, dir, name string, args ...string) error {
 	return b.runCommand(ctx, command{log: log}, timeout, what, dir, name, args...)
 }
