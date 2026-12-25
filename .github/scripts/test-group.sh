@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Go 시험을 나눈 묶음 하나를 돌린다. 네 묶음을 합치면 `make test`와 같고, 새 패키지는 other에 들어간다.
-# test-group.sh <remote-1 | remote-2 | db | other>. other에는 PostgreSQL이 없어, DB를 쓰는 패키지를 db에 넣지 않으면 실패한다.
+# Go 시험을 나눈 묶음 하나를 돌린다. 네 묶음을 합치면 `make test`와 같고, 새 패키지는 unit에 들어간다.
+# test-group.sh <unit | db | db-remote-1 | db-remote-2>. unit에는 PostgreSQL이 없어, DB를 쓰는 패키지를 db에 넣지 않으면 실패한다.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -10,14 +10,14 @@ db=(./cmd/liftoff-server ./internal/api ./internal/appaccess ./internal/queue ./
 flags=(-tags liftoff_test -race "-coverprofile=coverage-$group.out")
 
 case $group in
-  remote-1 | remote-2)
+  db-remote-1 | db-remote-2)
     # 가장 오래 걸리는 패키지라 시험 이름을 번갈아 둘로 나눈다.
     names=$(go test -tags liftoff_test -race -list . "$remote" | grep -E '^(Test|Example|Fuzz)')
-    pattern=$(awk -v rest=$((${group#remote-} % 2)) 'NR % 2 == rest' <<<"$names" | paste -sd '|')
+    pattern=$(awk -v rest=$((${group#db-remote-} % 2)) 'NR % 2 == rest' <<<"$names" | paste -sd '|')
     go test "${flags[@]}" -run "^($pattern)\$" "$remote"
     ;;
   db) go test "${flags[@]}" "${db[@]}" ;;
-  other)
+  unit)
     all=$(go list -tags liftoff_test ./...)
     listed=$(go list -tags liftoff_test "$remote" "${db[@]}")
     mapfile -t packages < <(grep -vxF -f <(printf '%s\n' "$listed") <<<"$all")

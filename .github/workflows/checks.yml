@@ -6,11 +6,11 @@ on:
   workflow_call:
     inputs:
       go:
-        description: lint·typecheck·tests·sca·sast를 돌린다.
+        description: lint·typecheck·tests·govulncheck·codeql (go)를 돌린다.
         type: boolean
         required: true
       web:
-        description: web-check·sast-web을 돌린다.
+        description: web-check·codeql (web)을 돌린다.
         type: boolean
         required: true
       docker:
@@ -68,11 +68,11 @@ jobs:
       fail-fast: false
       matrix:
         # 묶음은 .github/scripts/test-group.sh가 정한다.
-        group: [remote-1, remote-2, db, other]
+        group: [unit, db, db-remote-1, db-remote-2]
     services:
       postgres:
         # 이미지가 빈 값이면 뜨지 않는다. 같은 커밋을 다시 돌려도 같은 DB로 시험하도록 다이제스트로 고정한다.
-        image: ${{ matrix.group != 'other' && 'postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9' || '' }}
+        image: ${{ matrix.group != 'unit' && 'postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9' || '' }}
         env:
           POSTGRES_USER: liftoff
           POSTGRES_PASSWORD: liftoff
@@ -86,7 +86,7 @@ jobs:
           --health-retries 30
     env:
       # 비어 있으면 DB 시험이 건너뛰어지지 않고 실패한다(storetest).
-      LIFTOFF_TEST_DATABASE_URL: ${{ matrix.group != 'other' && 'postgres://liftoff:liftoff@127.0.0.1:5432/liftoff?sslmode=disable' || '' }}
+      LIFTOFF_TEST_DATABASE_URL: ${{ matrix.group != 'unit' && 'postgres://liftoff:liftoff@127.0.0.1:5432/liftoff?sslmode=disable' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,8 +190,8 @@ jobs:
               && format('{0}..{1}', github.event.merge_group.base_sha, github.event.merge_group.head_sha)
               || '' }}
 
-  sca:
-    name: sca
+  govulncheck:
+    name: govulncheck
     if: inputs.go
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -219,8 +219,8 @@ jobs:
           fail-on-severity: high
           comment-summary-in-pr: never
 
-  sast:
-    name: sast
+  codeql-go:
+    name: codeql (go)
     if: inputs.go
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -244,8 +244,8 @@ jobs:
           category: /language:go
 
   # Go는 직접 빌드해야 하고 화면은 빌드 없이 분석하므로 job을 나눈다.
-  sast-web:
-    name: sast-web
+  codeql-web:
+    name: codeql (web)
     if: inputs.web
     runs-on: ubuntu-latest
     timeout-minutes: 15
