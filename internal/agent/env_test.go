@@ -18,7 +18,7 @@ import (
 	"github.com/sena-1212/liftoff/internal/protocol"
 )
 
-const envSecret = "env-secret-0123456789"
+const envSecret = "env-secret-0123456789" // gitleaks:allow 가리기 시험용 가짜 값
 
 // envServer는 환경 변수 요청에 answers를 차례로 답하고, 남은 것이 없으면 마지막을 되풀이한다.
 type envServer struct {

@@ -152,7 +152,7 @@ sed 's/^/#5 0.1 /' "$dir/seen/secret-PEM"; cat "$dir/seen/secret-KOREAN"; echo; 
 		t.Fatalf("result = %q %q %q, log = %q; want a failed build with its output", got.result, got.code, got.reason, log)
 	}
 	for name, text := range map[string]string{"log": log, "reason": got.reason, "script output": got.raw} {
-		for _, value := range []string{"env-secret-0123", "ZW52LXNlY3JldC0wMTIz", "abcdefgh", "ijklmnop", "비밀값입니다"} {
+		for _, value := range []string{"env-secret-0123", "ZW52LXNlY3JldC0wMTIz", "abcdefgh", "ijklmnop", "비밀값입니다"} { // gitleaks:allow 가리기 시험용 가짜 값
 			if strings.Contains(text, value) {
 				t.Errorf("the %s has %q", name, value)
 			}
