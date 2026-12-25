@@ -14,6 +14,36 @@
   content: "";
 }
 
+/* 점과 같은 자리를 차지해 상태가 바뀌어도 글자가 밀리지 않는다. */
+.status[data-moving]::before {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  margin-inline: -2px;
+  border: 1.5px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  background: none;
+  animation: turn 800ms linear infinite;
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status[data-moving]::before {
+    animation: none;
+  }
+}
+
+/* 글자마다 gap이 붙어 "상태 · 42초"가 벌어지지 않게 한다. */
+.status > [aria-hidden] {
+  margin-inline-start: -2px;
+  font-variant-numeric: tabular-nums;
+}
+
 .status[data-tone="ok"] {
   color: var(--color-text-green);
 }

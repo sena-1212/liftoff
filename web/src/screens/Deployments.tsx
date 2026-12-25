@@ -9,6 +9,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import type { Apps, DeploymentFilter, DeploymentFilterStatus, HistoryDeployment, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { BuildUsage } from '../components/BuildUsage';
+import { Elapsed } from '../components/Elapsed';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
 import { Select } from '../components/Select';
@@ -20,6 +21,7 @@ import {
   formatTime,
   noCommit,
   relativeTime,
+  runningSince,
   TRIGGER,
 } from '../deploymentText';
 import type { Tone } from '../status';
@@ -236,6 +238,7 @@ function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }
   const message = commitSummary(deployment.commit_message);
   const short = sha.slice(0, 7);
   const took = elapsed(deployment);
+  const since = runningSince(deployment);
   const to = `/deployments/${id}`;
   // 링크와 글자 선택은 그대로 둔다.
   const openRow = ({ target, metaKey, ctrlKey, shiftKey }: MouseEvent) => {
@@ -247,7 +250,9 @@ function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }
     <tr onClick={openRow}>
       <td>
         <DeploymentStatus status={status} />
-        {took && <span className={css.took}>{took}</span>}
+        {(took || since) && (
+          <span className={css.took}>{since ? <Elapsed since={since} /> : took}</span>
+        )}
       </td>
       <td>
         <span className={css.app}>

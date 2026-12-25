@@ -1,3 +1,4 @@
+import { syncClock } from './clock';
 import type { ListPage } from './listing';
 
 export type Status = 'pending' | 'approved' | 'revoked';
@@ -58,6 +59,7 @@ async function toApiError(res: Response, request: string): Promise<ApiError> {
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const sentAt = Date.now();
   const res = await fetch(path, {
     ...init,
     headers: init.body
@@ -65,6 +67,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
       : { Accept: 'application/json' },
     signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
   });
+  syncClock(res.headers.get('Date'), sentAt, Date.now());
   if (!res.ok) throw await toApiError(res, `${init.method ?? 'GET'} ${path}`);
   return res;
 }

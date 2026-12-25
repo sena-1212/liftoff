@@ -16,6 +16,7 @@ import type {
   Usage,
   User,
 } from '../api';
+import { syncClock } from '../clock';
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 
@@ -72,7 +73,12 @@ export class FakeServer {
   bodies = new Map<string, unknown>();
   override = new Map<string, Handler>();
 
+  /** 서버 시계가 기기 시계보다 빠른 만큼(ms). */
+  clockAhead = 0;
+
   constructor() {
+    // 앞 시험에서 맞춘 시계를 0으로 되돌린다.
+    syncClock(new Date(0).toUTCString(), 1000, 0);
     vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
       const url = new URL(path, 'http://localhost');
       const key = `${init?.method ?? 'GET'} ${url.pathname}`;
@@ -86,7 +92,10 @@ export class FakeServer {
         init?.signal,
         Promise.resolve(override?.(url, init) ?? this.reply(key, url, sent)),
       );
-      return new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
+      return new Response(body === undefined ? null : JSON.stringify(body), {
+        status,
+        headers: { Date: new Date(Date.now() + this.clockAhead).toUTCString(), ...headers },
+      });
     });
   }
 

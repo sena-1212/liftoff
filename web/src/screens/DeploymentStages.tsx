@@ -207,13 +207,15 @@ function Stage({
     setSeen(status);
     if (status === 'failed') setOpen(true);
   }
-  const { label, tone } = stageStatus(status);
+  const { label, tone, isMoving } = stageStatus(status);
   const ran = status === 'succeeded' || status === 'failed' || status === 'canceled';
   const took = ran && started && finished ? between(started, finished) : null;
   const head = (
     <span className={css.summary}>
       <span className={css.name}>{stageName(name)}</span>
-      <StatusText tone={tone}>{took ? `${label} · ${took}` : label}</StatusText>
+      <StatusText tone={tone} isMoving={isMoving} since={isMoving ? started : null}>
+        {took ? `${label} · ${took}` : label}
+      </StatusText>
     </span>
   );
   return (

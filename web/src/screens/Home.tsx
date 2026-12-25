@@ -16,7 +16,7 @@ import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { DeploymentStatus } from '../components/StatusText';
-import { formatTime, reasonText } from '../deploymentText';
+import { formatTime, reasonText, runningSince } from '../deploymentText';
 import { usePrefetchSource } from '../githubSource';
 import { appsQuery } from '../queries';
 import css from './Home.module.css';
@@ -320,7 +320,7 @@ function LastDeployment({ app, last }: { app: App; last: Deployment }) {
     <Link to={`/deployments/${last.id}`} className={css.deploy}>
       <span className={css.label}>마지막 배포</span>
       <span className={css.result}>
-        <DeploymentStatus status={last.status} />
+        <DeploymentStatus status={last.status} since={runningSince(last)} />
         {last.commit_sha && <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>}
         <time dateTime={last.created_at}>{formatTime(last.created_at)}</time>
       </span>

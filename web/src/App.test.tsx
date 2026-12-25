@@ -2,7 +2,7 @@ import { onlineManager } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { type ComponentType, useEffect, useState } from 'react';
 import { createMemoryRouter, type RouteObject } from 'react-router';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import html from '../index.html?raw';
 import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
@@ -5258,6 +5258,111 @@ describe('배포 상세', () => {
     server.override.clear();
     await click('다시 시도');
     await heading('변경 1');
+  });
+});
+
+describe('진행 중인 배포의 지난 시간', () => {
+  // 가짜 시계가 화면 파일을 읽는 실제 시간을 앞질러 가지 않게 미리 읽는다.
+  beforeAll(async () => {
+    await Promise.all([import('./screens/Deployments'), import('./screens/DeploymentDetail')]);
+  });
+  beforeEach(() => {
+    server.me = me('approved');
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+  });
+
+  /** 서버 시계로 `seconds`초 전에 시작한 배포를 앱의 마지막 배포로 둔다. */
+  const start = (seconds: number, status: DeploymentStatus = 'running') => {
+    const started = new Date(NOW_MS + server.clockAhead - seconds * 1000).toISOString();
+    const last = deployment({
+      status,
+      created_at: started,
+      started_at: status === 'queued' ? null : started,
+      finished_at: null,
+    });
+    server.apps = [app('my-app', 'haneul-dev/my-app', 'main', { last_deployment: last })];
+    server.stages.set(last.id, [
+      { name: 'source', status: 'running', started_at: started, finished_at: null },
+      { name: 'build', status: 'waiting', started_at: null, finished_at: null },
+    ]);
+    return last;
+  };
+  /** 화면에 보이는 "N초"들. */
+  const seconds = () =>
+    screen.queryAllByText(/^(\d+분|\d+초|\d+분 \d+초)$/).map((each) => {
+      const [, minutes = '0', rest = '0'] =
+        /^(?:(\d+)분 ?)?(?:(\d+)초)?$/.exec(each.textContent) ?? [];
+      return Number(minutes) * 60 + Number(rest);
+    });
+
+  test.each([
+    ['앱 목록', () => '/', 1],
+    ['배포 이력', () => '/deployments', 1],
+    ['배포 상세', (id: number) => `/deployments/${id}`, 2],
+  ])('%s에서 1초마다 늘고, 스크린 리더는 읽지 않는다', async (_, path, count) => {
+    open(path(start(42).id));
+    await waitFor(() => expect(seconds()).toEqual(Array(count).fill(42)));
+    for (const each of screen.getAllByText('42초')) {
+      expect(each.closest('[aria-hidden="true"]')).toBeTruthy();
+    }
+    await advance(1000);
+    expect(seconds()).toEqual(Array(count).fill(43));
+    await advance(20_000);
+    expect(seconds()).toEqual(Array(count).fill(63));
+  });
+
+  test.each([
+    ['10분 빨라도', -600_000],
+    ['10분 늦어도', 600_000],
+  ])('기기의 시계가 %s 서버가 시작했다고 한 때부터 센다', async (_, clockAhead) => {
+    server.clockAhead = clockAhead;
+    open(`/deployments/${start(42).id}`);
+    await screen.findByRole('heading', { name: '진행 단계' });
+    // 응답의 시각이 초 단위라 1초까지는 다를 수 있다.
+    const before = seconds();
+    expect(before).toHaveLength(2);
+    for (const each of before) expect(Math.abs(each - 42)).toBeLessThanOrEqual(1);
+    await advance(3000);
+    expect(seconds()).toEqual(before.map((each) => each + 3));
+  });
+
+  test('시작 시각이 조금 앞서 있어도 0초보다 작지 않다', async () => {
+    open(`/deployments/${start(-0.9).id}`);
+    await waitFor(() => expect(seconds()).toEqual([0, 0]));
+  });
+
+  test('확인 중에도 처음 시작한 때부터 이어서 세고, 끝나면 소요 시간으로 멈춘다', async () => {
+    const last = start(42, 'verifying');
+    server.stages.clear();
+    open(`/deployments/${last.id}`);
+    await waitFor(() => expect(seconds()).toEqual([42]));
+    Object.assign(last, {
+      status: 'succeeded',
+      finished_at: new Date(NOW_MS + 3000).toISOString(),
+    });
+    await advance(5000);
+    const took = screen.getByText('소요 시간', { selector: 'dt' }).parentElement as HTMLElement;
+    expect(within(took).getByText('45초').closest('[aria-hidden]')).toBeNull();
+    await advance(5000);
+    expect(within(took).getByText('45초')).toBeTruthy();
+  });
+
+  test.each([
+    ['queued', '대기 중', false],
+    ['running', '배포 중', true],
+    ['verifying', '확인 중', true],
+  ] as const)('%s: 서버가 처리하는 동안에만 도는 표시를 보인다', async (status, label, moves) => {
+    start(42, status);
+    open('/deployments');
+    expect((await screen.findByText(label)).hasAttribute('data-moving')).toBe(moves);
+  });
+
+  test.each(['/', '/deployments'])('%s: 대기 중이면 시간을 보이지 않는다', async (path) => {
+    start(42, 'queued');
+    open(path);
+    await screen.findByText('대기 중');
+    expect(seconds()).toEqual([]);
   });
 });
 

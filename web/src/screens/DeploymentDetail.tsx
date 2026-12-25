@@ -12,6 +12,7 @@ import type { AppDetail, DeploymentDetail as Detail, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { DeploymentLog } from '../components/DeploymentLog';
 import { DeploymentReason } from '../components/DeploymentReason';
+import { Elapsed } from '../components/Elapsed';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
 import { SignedIn } from '../components/SignedIn';
@@ -23,6 +24,7 @@ import {
   formatTime,
   noCommit,
   reasonText,
+  runningSince,
   TRIGGER,
 } from '../deploymentText';
 import { appDetailQuery, useDeploy } from './appDetailQueries';
@@ -131,6 +133,7 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
   });
   const subject = commitSummary(deployment.commit_message) || sha.slice(0, 7) || noCommit(status);
   const took = elapsed(deployment);
+  const since = runningSince(deployment);
   const at = startedAt || deployment.created_at;
 
   return (
@@ -223,10 +226,10 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
               <time dateTime={at}>{formatTime(at)}</time>
             </dd>
           </div>
-          {took && (
-            <div>
+          {(took || since) && (
+            <div aria-hidden={since ? true : undefined}>
               <dt>소요 시간</dt>
-              <dd>{took}</dd>
+              <dd className={css.took}>{since ? <Elapsed since={since} /> : took}</dd>
             </div>
           )}
         </dl>

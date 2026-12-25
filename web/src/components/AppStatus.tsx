@@ -3,6 +3,10 @@ import { appStatus } from '../status';
 import { StatusText } from './StatusText';
 
 export function AppStatus({ app }: { app: Pick<App, 'state' | 'serving' | 'service_state'> }) {
-  const { label, tone } = appStatus(app);
-  return <StatusText tone={tone}>{label}</StatusText>;
+  const { label, tone, isMoving } = appStatus(app);
+  return (
+    <StatusText tone={tone} isMoving={isMoving}>
+      {label}
+    </StatusText>
+  );
 }
