@@ -1257,7 +1257,7 @@ func (r *Runner) startNext(ctx context.Context, turn queue.Turn) (*queue.Job, bo
 	if err != nil || p == nil {
 		return nil, false, err
 	}
-	if p.Kind == store.KindRestore || r.Gate == nil {
+	if !p.Kind.NeedsAccessCheck() || r.Gate == nil {
 		job, err := r.Queue.StartChecked(ctx, turn, p.DeploymentID, "", "")
 		return job, false, err
 	}

@@ -9,17 +9,6 @@ import (
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
 
-type Kind string
-
-const (
-	KindAuto         Kind = "auto"
-	KindRollback     Kind = "rollback"
-	KindRedeploy     Kind = "redeploy"
-	KindDeployLatest Kind = "deploy_latest"
-	// 재개할 때 전에 서비스하던 이미지를 빌드 없이 다시 띄운다.
-	KindRestore Kind = "restore"
-)
-
 const TakenDownSkipReason = "the app is taken down"
 
 type Status string
@@ -79,7 +68,7 @@ type Push struct {
 func (s *Store) SkipQueuedBranchDeployments(ctx context.Context, tx pgx.Tx, appID int64) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE deployments SET status = 'skipped', reason_code = 'superseded', finished_at = coalesce($2::timestamptz, now()), waiting_reason = NULL
-		WHERE app_id = $1 AND kind IN ('auto', 'deploy_latest', 'redeploy') AND status = 'queued'`, appID, s.Now())
+		WHERE app_id = $1 AND kind IN `+sqlSupersededKinds+` AND status = 'queued'`, appID, s.Now())
 	return err
 }
 

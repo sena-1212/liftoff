@@ -19,3 +19,19 @@ func (s *Store) SetListenTimes(check, limit time.Duration) {
 
 // PoolConfig는 Open이 쓰는 풀 설정을 DB 연결 없이 만든다.
 var PoolConfig = poolConfig
+
+const SQLSupersededKinds = sqlSupersededKinds
+
+// KindLists는 성질이 적힌 종류 전체와, 이미지를 다시 쓰는 종류, 새 push가 건너뛰는 종류다.
+func KindLists() (all, image, superseded []string) {
+	for kind, traits := range kinds {
+		all = append(all, string(kind))
+		if traits.reusesImage {
+			image = append(image, string(kind))
+		}
+		if traits.superseded {
+			superseded = append(superseded, string(kind))
+		}
+	}
+	return all, image, superseded
+}
