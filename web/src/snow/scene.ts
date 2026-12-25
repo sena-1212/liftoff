@@ -24,6 +24,8 @@ const MOUSE_SLACK = 8;
 const TOUCH_SLACK = 24;
 /** 손가락이 이보다 적게 움직이면 누른 것이다. */
 const TAP = 10;
+/** 버튼은 브라우저가 탭으로 봐 주는 만큼 눌린다. 가장 너그러운 iOS가 가로세로 45px이다. */
+const CLICK = 45;
 /** 휴대폰의 뒤로 가기 동작이 시작되는 화면 양 끝. */
 const SCREEN_EDGE = 24;
 /** 쌓인 눈 그림에서 윗면 선 위와 아래로 남기는 칸. */
@@ -63,6 +65,8 @@ interface Touch {
   spot?: Spot;
   ball?: Ball;
   hasMoved: boolean;
+  /** 탭으로 볼 수 없을 만큼 멀리 갔다. */
+  hasSwiped: boolean;
 }
 
 /**
@@ -350,7 +354,8 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
     touch = undefined;
     swiped = Number.NEGATIVE_INFINITY;
     if (!event.isPrimary) return;
-    touch = { id: event.pointerId, x, y, ball: findBall(x, y, 12), hasMoved: false };
+    const ball = findBall(x, y, 12);
+    touch = { id: event.pointerId, x, y, ball, hasMoved: false, hasSwiped: false };
     if (x < SCREEN_EDGE || x > width - SCREEN_EDGE) return;
     const spot = spots.find(
       (spot) =>
@@ -371,7 +376,9 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
       return;
     }
     if (touch?.id !== event.pointerId) return;
-    if (Math.hypot(x - touch.x, y - touch.y) >= TAP) touch.hasMoved = true;
+    const [dx, dy] = [Math.abs(x - touch.x), Math.abs(y - touch.y)];
+    if (Math.hypot(dx, dy) >= TAP) touch.hasMoved = true;
+    if (Math.max(dx, dy) > CLICK) touch.hasSwiped = true;
     // 옆으로 미는 동안 손가락은 위아래로도 흔들린다.
     if (touch.spot) roll(touch.spot, x, y, touch.hasMoved ? 3 * TOUCH_SLACK : TOUCH_SLACK);
   };
@@ -379,8 +386,8 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
   // 터치는 스크롤이나 밀기가 아닌 것이 분명해진 뒤에 턴다.
   const onUp = (event: PointerEvent) => {
     if (event.pointerType !== 'touch' || touch?.id !== event.pointerId) return;
-    const { hasMoved, ball, spot } = touch;
-    if (spot?.roller.isHolding) swiped = event.timeStamp;
+    const { hasMoved, hasSwiped, ball } = touch;
+    if (hasSwiped) swiped = event.timeStamp;
     touch = undefined;
     letGo();
     if (hasMoved) return;
