@@ -18,8 +18,8 @@ case $group in
     ;;
   db) go test "${flags[@]}" "${db[@]}" ;;
   other)
-    all=$(go list ./...)
-    listed=$(go list "$remote" "${db[@]}")
+    all=$(go list -tags liftoff_test ./...)
+    listed=$(go list -tags liftoff_test "$remote" "${db[@]}")
     mapfile -t packages < <(grep -vxF -f <(printf '%s\n' "$listed") <<<"$all")
     go test "${flags[@]}" "${packages[@]}"
     # 검증 앱은 다른 저장소 루트에 복사해 쓰는 별도 모듈이라 ./...에 들어가지 않는다.
