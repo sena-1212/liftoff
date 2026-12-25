@@ -40,4 +40,5 @@ Liftoff로 앱을 배포할 수 있는 사람은 서비스를 운영하는 쪽�
 | user-onboarding-6-app-status | 사용자는 자기 앱에서 서비스 중인 버전, 마지막 배포의 결과와 실패 이유를 보고 다시 배포할 수 있다. | 4 | 완료 |
 | user-onboarding-7-private-repo | 비공개 저장소도 공개 저장소와 같은 방법으로 앱을 만들고 배포한다. | 4 | 완료 |
 | user-onboarding-8-env-vars | 사용자가 앱의 환경 변수와 비밀값을 넣고 바꾸면 다음 배포부터 앱에 적용된다. 저장한 비밀값은 다른 사용자에게 보이지 않는다. | 4 | 완료 |
-| user-onboarding-9-auto-build | Dockerfile이 없는 저장소도 언어를 감지해 빌드하고 배포한다. Dockerfile이 있으면 그것을 쓴다. | 4 | 대기 |
+| user-onboarding-9-auto-build | Dockerfile이 없는 저장소도 언어를 감지해 빌드하고 배포한다. Dockerfile이 있으면 그것을 쓴다. | 4 | 진행 |
+| user-onboarding-10-build-settings | 사용자가 앱의 시작 명령, 빌드 명령, 저장소 안의 폴더를 화면에서 정하고, 앱을 만든 뒤에도 바꿀 수 있다. 비워 두면 자동으로 정한다. | 9 | 대기 |
