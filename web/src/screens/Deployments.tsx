@@ -2,6 +2,7 @@ import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { MouseEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
@@ -216,9 +217,9 @@ function List({ filter, apps, canCreate, onReset }: ListProps) {
         </tbody>
       </table>
       {!rows && (
-        <p className={css.hidden} role="status">
+        <VisuallyHidden as="p" role="status">
           불러오는 중
-        </p>
+        </VisuallyHidden>
       )}
       {typeof before === 'number' && (
         <div className={css.more}>

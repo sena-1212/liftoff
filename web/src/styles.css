@@ -5,6 +5,10 @@
   --lift-group: light-dark(#eef0f4, #1b1d21);
   --lift-icon: light-dark(#8d8f98, #7f828b);
   --lift-line: light-dark(#a3c0ec, #4a78bf);
+
+  --lift-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* 금방 끝나는 읽기는 보이지 않게 조금 늦게 나타난다. */
+  --lift-appear: appear 200ms 300ms both;
 }
 
 html {
@@ -27,4 +31,10 @@ h1 {
 
 h1:focus {
   outline: none;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
 }

@@ -32,7 +32,7 @@
   border: 1px solid var(--lift-edge);
   border-radius: var(--radius-container);
   background: var(--color-background-card);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--lift-mono);
   font-size: 12px;
   line-height: 20px;
   list-style: none;

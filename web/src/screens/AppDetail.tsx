@@ -3,6 +3,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
@@ -140,7 +141,7 @@ function Links({ app }: { app: Detail }) {
       </li>
       <li>
         <Icon name="branch" />
-        <span className={css.hidden}>브랜치</span>
+        <VisuallyHidden>브랜치</VisuallyHidden>
         {app.branch}
       </li>
     </ul>
@@ -354,9 +355,9 @@ function Time({ label, at }: { label: string; at: string }) {
 function LoadingCards() {
   return (
     <div className={`${css.screen} ${css.loading}`}>
-      <p className={css.hidden} role="status">
+      <VisuallyHidden as="p" role="status">
         불러오는 중
-      </p>
+      </VisuallyHidden>
       {[0, 1].map((i) => (
         <div key={i} className={css.card}>
           <Skeleton width={120} height={16} index={i} />

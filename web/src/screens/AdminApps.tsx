@@ -6,6 +6,7 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { Tab } from '@astryxdesign/core/TabList';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { useToast } from '@astryxdesign/core/Toast';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -107,7 +108,7 @@ function AppList({ filter }: { filter: AdminAppFilter }) {
                 <th scope="col">저장소</th>
                 <th scope="col">상태</th>
                 <th scope="col">
-                  <span className={css.hidden}>작업</span>
+                  <VisuallyHidden>작업</VisuallyHidden>
                 </th>
               </tr>
             </thead>
@@ -128,9 +129,9 @@ function AppList({ filter }: { filter: AdminAppFilter }) {
             </tbody>
           </table>
           {apps === undefined && (
-            <p className={css.hidden} role="status">
+            <VisuallyHidden as="p" role="status">
               불러오는 중
-            </p>
+            </VisuallyHidden>
           )}
         </>
       )}
@@ -224,7 +225,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
           </TextLink>
           <span className={css.branch}>
             <Icon name="branch" />
-            <span className={css.hidden}>브랜치</span>
+            <VisuallyHidden>브랜치</VisuallyHidden>
             <span className={css.branchName}>{app.branch}</span>
           </span>
         </div>

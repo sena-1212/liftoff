@@ -5,6 +5,7 @@ import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { type UseQueryResult, useIsMutating, useQuery } from '@tanstack/react-query';
 import {
   type FormEvent,
@@ -915,9 +916,9 @@ function BranchPicker({
 function LoadingRows() {
   return (
     <div className={`${css.list} ${css.loading}`}>
-      <p className={css.hidden} role="status">
+      <VisuallyHidden as="p" role="status">
         불러오는 중
-      </p>
+      </VisuallyHidden>
       {[0, 1, 2].map((i) => (
         <div key={i} className={css.row}>
           <Skeleton width={160} height={14} index={i} />

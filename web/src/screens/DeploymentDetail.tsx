@@ -4,6 +4,7 @@ import { BreadcrumbItem, Breadcrumbs } from '@astryxdesign/core/Breadcrumbs';
 import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
@@ -88,9 +89,9 @@ function Screen({ me, id }: { me: Me; id: string }) {
         </div>
       ) : (
         <div className={`${css.facts} ${css.loading}`}>
-          <p className={css.hidden} role="status">
+          <VisuallyHidden as="p" role="status">
             불러오는 중
-          </p>
+          </VisuallyHidden>
           <Skeleton width={160} height={14} />
           <Skeleton width={220} height={14} index={1} />
         </div>
@@ -205,7 +206,7 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
               )}
               <span className={css.branch}>
                 <Icon name="branch" />
-                <span className={css.hidden}>브랜치</span>
+                <VisuallyHidden>브랜치</VisuallyHidden>
                 {deployment.app.branch}
               </span>
             </dd>
