@@ -63,7 +63,7 @@ func TestBuildScriptWithoutDockerfile(t *testing.T) {
 		t.Errorf("builds = %q", builds)
 	}
 	labels := seen(t, got, "label-args")
-	for _, want := range []string{"--tag\nregistry.example.com/3-blog:7-a\n", "dev.liftoff.app=blog\n", "dev.liftoff.app-id=3\n", "dev.liftoff.deployment-id=7\n"} {
+	for _, want := range []string{"--provenance=false\n", "--tag\nregistry.example.com/3-blog:7-a\n", "dev.liftoff.app=blog\n", "dev.liftoff.app-id=3\n", "dev.liftoff.deployment-id=7\n"} {
 		if !strings.Contains(labels, want) {
 			t.Errorf("label arguments = %q, want %q", labels, want)
 		}

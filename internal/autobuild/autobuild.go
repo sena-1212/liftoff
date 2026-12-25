@@ -66,7 +66,7 @@ type Options struct {
 	// 감지부터 라벨 붙이기까지 모두 합친 제한 시간.
 	Timeout time.Duration
 	Vars    []Var
-	// 이미지에 줄 docker build의 인자(--tag, --label, --iidfile).
+	// 이미지에 줄 docker build의 인자(--tag, --label, --iidfile 등).
 	ImageArgs []string
 	// 라벨을 붙이기 전 이미지의 이름. 끝나면 지운다.
 	Intermediate string
@@ -131,6 +131,12 @@ func (b *build) prepare() error {
 		}
 		b.secrets = append(b.secrets, "--secret", "id="+v.Name+",src="+file)
 	}
+	settings := projectSettings(b.Source, Languages(b.Previous))
+	for _, name := range slices.Sorted(maps.Keys(settings)) {
+		if !slices.ContainsFunc(b.Vars, func(v Var) bool { return v.Name == name && !v.Secret && v.Value != "" }) {
+			args = append(args, "--env", name+"="+settings[name])
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(Languages(b.Previous))) {
 		args = append(args, "--previous", name+"@"+b.Previous[name])
 	}
@@ -189,41 +195,39 @@ func (b *build) detect(ctx context.Context) (*buildInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return info, b.addSecrets()
+	return info, b.editPlan()
 }
 
-// addSecrets는 모든 변수가 빌드 명령에 보이게 이미지 계획에 이름을 더한다.
+// editPlan은 모든 변수가 빌드 명령에 보이게 이미지 계획에 이름을 더하고 시작 명령을 보완한다.
 // 감지에는 비밀값의 이름도 주지 않아, 비밀값으로 넣은 RAILPACK_… 이 설정으로 쓰이지 않는다.
-func (b *build) addSecrets() error {
-	if len(b.Vars) == 0 {
-		return nil
-	}
-	data, err := readFile(b.path("out", "plan.json"))
+func (b *build) editPlan() error {
+	path := b.path("out", "plan.json")
+	data, err := readFile(path)
 	if err != nil {
 		return err
 	}
-	var plan map[string]json.RawMessage
-	var names []string
-	if err := json.Unmarshal(data, &plan); err != nil {
+	var known struct {
+		Secrets []string
+		Deploy  struct{ StartCommand string }
+	}
+	var plan map[string]any
+	if err := errors.Join(json.Unmarshal(data, &known), json.Unmarshal(data, &plan)); err != nil {
 		return fmt.Errorf("read the build plan: %w", err)
 	}
-	if raw, ok := plan["secrets"]; ok {
-		if err := json.Unmarshal(raw, &names); err != nil {
-			return fmt.Errorf("read the build plan: %w", err)
-		}
-	}
+	names := withoutSettings(known.Secrets, b.Vars)
 	for _, v := range b.Vars {
 		if !slices.Contains(names, v.Name) {
 			names = append(names, v.Name)
 		}
 	}
-	if plan["secrets"], err = json.Marshal(names); err != nil {
-		return err
+	plan["secrets"] = names
+	if deployment, ok := plan["deploy"].(map[string]any); ok && known.Deploy.StartCommand != "" {
+		deployment["startCommand"] = fixStartCommand(known.Deploy.StartCommand)
 	}
 	if data, err = json.Marshal(plan); err != nil {
 		return err
 	}
-	return os.WriteFile(b.path("out", "plan.json"), data, 0o600)
+	return os.WriteFile(path, data, 0o600)
 }
 
 // image는 이미지 계획대로 이미지를 만든다. 캐시 폴더는 CacheKey로 앱마다 나뉜다.
@@ -252,7 +256,8 @@ func (b *build) image(ctx context.Context) error {
 
 // label은 Railpack이 무시하는 라벨을 이미지에 붙인다.
 func (b *build) label(ctx context.Context) error {
-	args := append([]string{"build", "--progress=plain", "--provenance=false"}, b.ImageArgs...)
+	// --provenance=false면 containerd 저장소에서 --iidfile이 찾을 수 없는 ID를 적는다.
+	args := append([]string{"build", "--progress=plain"}, b.ImageArgs...)
 	r, err := b.docker(ctx, false, append(args, b.path("label"))...)
 	if err != nil {
 		return err

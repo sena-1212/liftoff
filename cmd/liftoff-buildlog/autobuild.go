@@ -96,6 +96,8 @@ func autoBuild(flags *flag.FlagSet, args []string, socket *string) error {
 		}
 	}
 	opts.Timeout = *timeout
+	// 레지스트리에 앱 이미지 하나만 올린다(Dockerfile 빌드와 같다).
+	opts.ImageArgs = append(opts.ImageArgs, "--provenance=false")
 	runner := &spoolRunner{socket: *socket, docker: flags.Args(), raw: *raw}
 	packages, err := autobuild.Build(context.Background(), runner, opts)
 	outcome, code, reason := logship.OutcomeOK, deploy.ReasonCode(""), ""
