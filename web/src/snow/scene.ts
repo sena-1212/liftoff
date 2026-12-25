@@ -1,25 +1,68 @@
 import css from './scene.module.css';
-import { COLUMN, Grains, type Ledge, Pace, Pile, Snowfall } from './sim';
+import {
+  type Ball,
+  COLUMN,
+  Falling,
+  Grains,
+  type Ledge,
+  Pace,
+  Pile,
+  Roller,
+  Snowfall,
+} from './sim';
 
-const FLOOR_LIMIT = 30;
+const FLOOR_LIMIT = 38;
+/** 눈덩이가 가장 커졌을 때의 반지름. */
+const CARD_BALL = 24;
+const FLOOR_BALL = 32;
+/** 한 곳에 남을 수 있는 눈덩이 수. */
+const MOST_BALLS = 10;
+/** 눈덩이 그림의 한 변. 울퉁불퉁한 가장자리까지 들어간다. */
+const BALL_BOX = 2 * FLOOR_BALL + 10;
+/** 쌓인 눈에서 이만큼 벗어나도 굴릴 수 있다. 손가락은 마우스보다 두껍다. */
+const MOUSE_SLACK = 8;
+const TOUCH_SLACK = 24;
+/** 손가락이 이보다 적게 움직이면 누른 것이다. */
+const TAP = 10;
+/** 휴대폰의 뒤로 가기 동작이 시작되는 화면 양 끝. */
+const SCREEN_EDGE = 24;
 /** 쌓인 눈 그림에서 윗면 선 위와 아래로 남기는 칸. */
 const ABOVE = 6;
 const BELOW = 16;
 
 interface Spot extends Ledge {
   element?: HTMLElement;
+  height: number;
+  corner: number;
+  roller: Roller;
   canvas: HTMLCanvasElement;
   context: CanvasRenderingContext2D;
   /** 윗면의 페이지 안 높이. 바닥은 쓰지 않는다. */
   top: number;
-  /** 모서리의 둥근 정도. */
-  corner: number;
   paint?: CanvasGradient;
   /** 크기가 바뀌어 캔버스를 다시 맞춰야 한다. 화면에 가까워질 때 맞춘다. */
   isStale: boolean;
   /** 마지막으로 그린 뒤 눈의 모양이 바뀌었다. */
   hasChanged: boolean;
   isVisible: boolean;
+  /** 털린 눈이 다 꺼질 때까지 남은 시간. */
+  settling: number;
+}
+
+/** 눈덩이 하나의 그림. 자리는 transform으로만 옮기고, 구르거나 커졌을 때만 다시 그린다. */
+interface BallView extends Drawing {
+  angle: number;
+  radius: number;
+}
+
+/** 화면을 짚은 손가락. 옆으로 밀면 굴리고, 움직이지 않고 떼면 누른 것이다. */
+interface Touch {
+  id: number;
+  x: number;
+  y: number;
+  spot?: Spot;
+  ball?: Ball;
+  hasMoved: boolean;
 }
 
 /**
@@ -34,14 +77,18 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
   const { signal } = stopping;
 
   const spots: Spot[] = [];
-  const unseen = { hasChanged: false, isVisible: false };
+  const unseen = { hasChanged: false, isVisible: false, settling: 0 };
   for (const element of page.querySelectorAll<HTMLElement>('[data-snow]')) {
     const drawn = createCanvas(css.pile);
     if (!drawn) continue;
     const { width, height } = element.getBoundingClientRect();
-    const pile = new Pile({ width, limit: Math.min(15, 5 + height * 0.08) });
+    // 카드 위의 글까지 가장 가까운 곳이 20px이다.
+    const pile = new Pile({ width, limit: Math.min(19, 6 + height * 0.11) });
     const corner = Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
-    spots.push({ ...drawn, element, pile, corner, x: 0, y: 0, top: 0, isStale: true, ...unseen });
+    const largest = Math.min(CARD_BALL, 6 + height * 0.16);
+    const roller = new Roller({ pile, largest, most: MOST_BALLS, corner });
+    const place = { x: 0, y: 0, top: 0, height, corner };
+    spots.push({ ...drawn, element, pile, roller, ...place, isStale: true, ...unseen });
   }
   let width = layer.clientWidth;
   let height = layer.clientHeight;
@@ -49,33 +96,35 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
   let floor: Spot | undefined;
   if (ground) {
     const pile = new Pile({ width, limit: FLOOR_LIMIT, open: true });
-    floor = {
-      ...ground,
+    const roller = new Roller({
       pile,
-      isFloor: true,
-      corner: 0,
-      x: 0,
-      y: 0,
-      top: 0,
-      isStale: true,
-      ...unseen,
-    };
+      largest: FLOOR_BALL,
+      most: MOST_BALLS,
+      walled: true,
+    });
+    const place = { x: 0, y: 0, top: 0, height: 0, corner: 0 };
+    floor = { ...ground, pile, roller, isFloor: true, ...place, isStale: true, ...unseen };
     spots.push(floor);
   }
   layer.append(sky.canvas, front.canvas, ...spots.map(({ canvas }) => canvas));
 
   const snowfall = new Snowfall(width, height, countFor(width, height));
   const grains = new Grains();
+  const falling = new Falling();
+  const views = new Map<Ball, BallView>();
   const pace = new Pace();
   const sprites = createSprites();
   let share = 1;
   let scrolled = window.scrollY;
   let seen = scrolled;
+  // 페이지 왼쪽 위 모서리의 자리. 스크롤해도 바뀌지 않는다.
+  let origin = { x: 0, y: 0 };
 
   // 자리와 크기는 배치가 바뀐 뒤 여기서만 읽는다. 프레임마다 읽지 않는다.
   const measure = () => {
     scrolled = window.scrollY;
-    const origin = page.getBoundingClientRect();
+    const { left, top } = page.getBoundingClientRect();
+    origin = { x: left, y: top + scrolled };
     const boxes = spots.map((spot) => spot.element?.getBoundingClientRect());
     const { clientWidth, clientHeight } = layer;
     if (clientWidth !== width || clientHeight !== height) {
@@ -89,21 +138,72 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
       if (box) {
         spot.x = box.left;
         spot.top = box.top + scrolled;
-        const x = box.left - origin.left;
-        const y = box.top - origin.top - spot.pile.limit - ABOVE;
+        spot.height = box.height;
+        const x = spot.x - origin.x;
+        const y = spot.top - origin.y - spot.pile.limit - ABOVE;
         spot.canvas.style.transform = `translate(${x}px, ${y}px)`;
       } else {
         spot.y = window.innerHeight;
       }
-      spot.pile.resize(box?.width ?? width);
+      spot.roller.resize(box?.width ?? width);
       spot.isStale = true;
     });
+  };
+
+  const showBall = (ball: Ball, x: number, y: number, isFixed = false) => {
+    let view = views.get(ball);
+    if (!view) {
+      const drawn = createCanvas(isFixed ? css.floorBall : css.ball);
+      if (!drawn) return;
+      view = { ...drawn, angle: 0, radius: 0 };
+      views.set(ball, view);
+      resizeCanvas(view, BALL_BOX, BALL_BOX, 2);
+      layer.append(view.canvas);
+    }
+    const half = BALL_BOX / 2;
+    view.canvas.style.transform = `translate(${x - half}px, ${y - (isFixed ? 0 : half)}px)`;
+    const turned = Math.abs(ball.angle - view.angle) * ball.radius;
+    if (turned < 0.25 && Math.abs(ball.radius - view.radius) < 0.05) return;
+    view.angle = ball.angle;
+    view.radius = ball.radius;
+    drawBall(view, ball, sprites);
+  };
+
+  /** 눈덩이를 굴리고 떨어뜨린다. 부딪힌 것은 그 자리에서 흩어진다. */
+  const stepBalls = (seconds: number) => {
+    for (const ball of falling.step(seconds, spots, width)) grains.shatter(ball);
+    for (const spot of spots) {
+      if (spot.roller.balls.length === 0) continue;
+      const { dropped, crashed } = spot.roller.step(seconds);
+      for (const ball of dropped) falling.add(ball, spot);
+      for (const ball of crashed)
+        grains.shatter({ ...ball, x: ball.x + spot.x, y: ball.y + spot.y });
+    }
+    const shown = new Set<Ball>();
+    for (const { x, top, roller, isFloor } of spots) {
+      for (const ball of roller.balls) {
+        shown.add(ball);
+        // 바닥의 눈덩이는 쌓인 눈처럼 창 맨 아래에 붙어 있다.
+        if (isFloor) showBall(ball, x + ball.x, ball.y + BALL_BOX / 2, true);
+        else showBall(ball, x + ball.x - origin.x, top + ball.y - origin.y);
+      }
+    }
+    for (const ball of falling.balls) {
+      shown.add(ball);
+      showBall(ball, ball.x - origin.x, ball.y + scrolled - origin.y);
+    }
+    for (const [ball, view] of views) {
+      if (shown.has(ball)) continue;
+      view.canvas.remove();
+      views.delete(ball);
+    }
   };
 
   let frame = 0;
   let last = 0;
   let turn = 0;
   let hasGrains = false;
+  let field: Field | undefined;
 
   const tick = (now: number) => {
     frame = requestAnimationFrame(tick);
@@ -115,7 +215,10 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
       share *= 0.7;
       snowfall.count = Math.round(countFor(width, height) * share);
     }
-    if (scrolled !== seen) snowfall.scroll(scrolled - seen, floor);
+    if (scrolled !== seen) {
+      snowfall.scroll(scrolled - seen, floor);
+      falling.scroll(scrolled - seen, height);
+    }
     seen = scrolled;
 
     const visible: Spot[] = [];
@@ -128,10 +231,11 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
       if (spot.y > -BELOW && spot.y - spot.pile.limit <= height) visible.push(spot);
       // 화면 밖에도 눈은 내린다. 스크롤해 내려가면 이미 쌓인 눈이 보인다.
       else if (Math.random() < spot.pile.width * 0.011 * seconds) {
-        spot.pile.land(Math.random() * spot.pile.width, 19);
+        spot.pile.land(Math.random() * spot.pile.width, 32);
       }
     }
     snowfall.step(seconds, visible);
+    stepBalls(seconds);
     grains.step(seconds);
     turn++;
     spots.forEach((spot, i) => {
@@ -139,15 +243,21 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
       const wasVisible = spot.isVisible;
       spot.isVisible = visible.includes(spot);
       if (!spot.hasChanged || !spot.isVisible) return;
-      // 쌓이는 변화는 아주 느려 네 프레임에 한 번, 화면에 들어올 때와 털릴 때는 바로 그린다.
-      if (!wasVisible || hasGrains || (turn + i) % 4 === 0) {
+      // 쌓이는 변화는 아주 느려 네 프레임에 한 번, 화면에 들어올 때와 털리거나 굴릴 때는 바로 그린다.
+      spot.settling -= seconds;
+      const isBusy = spot.settling > 0 || spot.roller.balls.some(({ vx }) => vx !== 0);
+      if (!wasVisible || isBusy || (turn + i) % 4 === 0) {
         drawPile(spot);
         spot.hasChanged = false;
       }
     });
     drawSky(sky, snowfall, sprites);
-    if (hasGrains || grains.list.length > 0) drawGrains(front, grains, sprites, width, height);
+    if (grains.list.length > 0) {
+      field = fieldFor(grains, field, width, height);
+      drawGrains(front, grains, sprites, field);
+    }
     if (hasGrains !== grains.list.length > 0) {
+      if (hasGrains) field = undefined;
       hasGrains = !hasGrains;
       front.canvas.style.visibility = hasGrains ? 'visible' : 'hidden';
     }
@@ -160,34 +270,131 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
     frame = requestAnimationFrame(tick);
   };
 
-  const press = (event: PointerEvent) => {
-    // 터치는 스크롤이 아닌 것이 분명해진 뒤에 턴다.
-    if ((event.pointerType === 'touch') !== (event.type === 'pointerup')) return;
-    const { clientX: x, clientY: y, target } = event;
-    const isTouch = event.pointerType === 'touch';
+  const surfaceOf = (spot: Spot) => (spot.isFloor ? spot.y : spot.top - scrolled);
+  /** 쌓인 눈의 윗면에서 slack 안쪽이면 true. */
+  const isNear = (spot: Spot, x: number, y: number, above: number, below: number) => {
+    const at = x - spot.x;
+    const surface = surfaceOf(spot);
+    if (at < 0 || at > spot.pile.width) return false;
+    return y > surface - spot.pile.at(at) - above && y < surface + below;
+  };
+
+  const findBall = (x: number, y: number, reach: number) => {
+    const flying = falling.find(x, y, reach);
+    if (flying) return flying;
+    for (const spot of spots) {
+      const found = spot.roller.find(x - spot.x, y - surfaceOf(spot), reach);
+      if (found) return found;
+    }
+    return undefined;
+  };
+
+  /** 아직 남아 있는 눈덩이면 흩뜨리고 true. */
+  const breakBall = (ball: Ball) => {
+    if (falling.remove(ball)) {
+      grains.shatter(ball);
+      return true;
+    }
+    const spot = spots.find(({ roller }) => roller.remove(ball));
+    if (spot) grains.shatter({ ...ball, x: ball.x + spot.x, y: ball.y + surfaceOf(spot) });
+    return spot !== undefined;
+  };
+
+  const press = ({ clientX: x, clientY: y, target }: PointerEvent, isTouch: boolean) => {
     const reach = isTouch ? 46 : 40;
     let isShaken = false;
     for (const spot of spots) {
-      const at = x - spot.x;
-      if (at < 0 || at > spot.pile.width) continue;
-      const surface = spot.isFloor ? spot.y : spot.top - scrolled;
-      const isOnSnow = y > surface - spot.pile.at(at) - 8 && y < surface + 6;
       // 버튼과 링크는 어디를 눌러도 위에 쌓인 눈이 털린다.
       const isPressed =
         spot.element?.matches('a, button') &&
         target instanceof Node &&
-        spot.element.contains(target);
-      if (!isOnSnow && !isPressed) continue;
-      resizeCanvas(front, width, height, 1.5);
-      grains.burst(x, spot.x, surface, spot.pile.shake(at, reach), spot.isFloor ? 190 : 0);
+        spot.element.contains(target) &&
+        x >= spot.x &&
+        x <= spot.x + spot.pile.width;
+      if (!isNear(spot, x, y, 8, 6) && !isPressed) continue;
+      spot.settling = 1;
+      const at = x - spot.x;
+      const fallen = spot.pile.shake(at, reach);
+      grains.burst(x, spot.x, surfaceOf(spot), fallen, spot.isFloor ? 190 : 0);
+      if (isPressed) {
+        const above = spot.roller.balls.filter((ball) => Math.abs(ball.x - at) < reach);
+        for (const ball of above) breakBall(ball);
+      }
       isShaken = true;
     }
     // 눈이 쌓이는 카드와 버튼은 그 뒤로 내리는 눈을 가린다.
     if (isShaken || (target instanceof Element && target.closest('[data-snow]'))) return;
     const flake = snowfall.pick(x, y, isTouch ? 24 : 14);
     if (!flake) return;
-    resizeCanvas(front, width, height, 1.5);
     grains.puff(flake);
+  };
+
+  const roll = (spot: Spot, x: number, y: number, slack: number) =>
+    spot.roller.move(x - spot.x, y - surfaceOf(spot), slack);
+  const letGo = () => {
+    for (const { roller } of spots) roller.leave();
+  };
+
+  let touch: Touch | undefined;
+  let swiped = Number.NEGATIVE_INFINITY;
+
+  const onDown = (event: PointerEvent) => {
+    const { clientX: x, clientY: y } = event;
+    letGo();
+    if (event.pointerType !== 'touch') {
+      const ball = findBall(x, y, 3);
+      if (!ball || !breakBall(ball)) press(event, false);
+      return;
+    }
+    // 두 손가락은 확대다.
+    touch = undefined;
+    swiped = Number.NEGATIVE_INFINITY;
+    if (!event.isPrimary) return;
+    touch = { id: event.pointerId, x, y, ball: findBall(x, y, 12), hasMoved: false };
+    if (x < SCREEN_EDGE || x > width - SCREEN_EDGE) return;
+    const spot = spots.find(
+      (spot) =>
+        isNear(spot, x, y, TOUCH_SLACK, TOUCH_SLACK) ||
+        (touch?.ball && spot.roller.balls.includes(touch.ball)),
+    );
+    if (!spot) return;
+    touch.spot = spot;
+    roll(spot, x, y, TOUCH_SLACK);
+  };
+
+  const onMove = (event: PointerEvent) => {
+    const { clientX: x, clientY: y } = event;
+    if (event.pointerType !== 'touch') {
+      // 누른 채 움직이는 것은 글자 선택이다.
+      if (event.buttons !== 0) letGo();
+      else for (const spot of spots) roll(spot, x, y, MOUSE_SLACK);
+      return;
+    }
+    if (touch?.id !== event.pointerId) return;
+    if (Math.hypot(x - touch.x, y - touch.y) >= TAP) touch.hasMoved = true;
+    // 옆으로 미는 동안 손가락은 위아래로도 흔들린다.
+    if (touch.spot) roll(touch.spot, x, y, touch.hasMoved ? 3 * TOUCH_SLACK : TOUCH_SLACK);
+  };
+
+  // 터치는 스크롤이나 밀기가 아닌 것이 분명해진 뒤에 턴다.
+  const onUp = (event: PointerEvent) => {
+    if (event.pointerType !== 'touch' || touch?.id !== event.pointerId) return;
+    const { hasMoved, ball, spot } = touch;
+    if (spot?.roller.isHolding) swiped = event.timeStamp;
+    touch = undefined;
+    letGo();
+    if (hasMoved) return;
+    if (!ball || !breakBall(ball)) press(event, true);
+  };
+  const onCancel = () => {
+    touch = undefined;
+    letGo();
+  };
+
+  // 브라우저는 세로 스크롤과 확대만 맡는다. 확대한 동안에는 옆으로도 움직여 볼 수 있어야 한다.
+  const claimTouch = () => {
+    const isZoomed = (window.visualViewport?.scale ?? 1) > 1.01;
+    page.style.touchAction = isZoomed ? '' : 'pan-y pinch-zoom';
   };
 
   // 배치가 끝난 뒤 프레임마다 많아야 한 번 불린다.
@@ -210,8 +417,23 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
     },
     { signal, passive: true },
   );
-  window.addEventListener('pointerdown', press, { signal, passive: true });
-  window.addEventListener('pointerup', press, { signal, passive: true });
+  window.addEventListener('pointerdown', onDown, { signal, passive: true });
+  window.addEventListener('pointermove', onMove, { signal, passive: true });
+  window.addEventListener('pointerup', onUp, { signal, passive: true });
+  window.addEventListener('pointercancel', onCancel, { signal, passive: true });
+  document.documentElement.addEventListener('pointerleave', letGo, { signal, passive: true });
+  // 버튼 위에서 옆으로 밀고 뗀 것은 누른 것이 아니다.
+  window.addEventListener(
+    'click',
+    (event) => {
+      if (event.timeStamp - swiped > 300) return;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    { signal, capture: true },
+  );
+  window.visualViewport?.addEventListener('resize', claimTouch, { signal });
+  claimTouch();
   document.addEventListener('visibilitychange', run, { signal });
   measure();
   run();
@@ -221,6 +443,7 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
     observer.disconnect();
     cancelAnimationFrame(frame);
     layer.replaceChildren();
+    page.style.touchAction = '';
   };
 }
 
@@ -316,7 +539,7 @@ function drawPile({ context, pile, corner, paint, isFloor }: Spot) {
   context.fill();
 }
 
-type Sprites = Record<'near' | 'mid' | 'far' | 'grain', HTMLCanvasElement>;
+type Sprites = Record<'near' | 'mid' | 'far' | 'grain' | 'texture', HTMLCanvasElement>;
 
 /** 눈송이 그림을 한 번만 그려 두고 크기를 바꿔 찍는다. */
 function createSprites(): Sprites {
@@ -357,7 +580,76 @@ function createSprites(): Sprites {
       [0.5, 'rgb(214 228 242 / 0.95)'],
       [1, 'rgb(200 218 237 / 0)'],
     ]),
+    texture: createTexture(),
   };
+}
+
+/** 눈덩이 표면의 옅은 결. 말린 눈의 겹과 군데군데 뭉친 알갱이다. */
+function createTexture() {
+  const size = BALL_BOX * 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const context = canvas.getContext('2d');
+  if (!context) return canvas;
+  context.translate(size / 2, size / 2);
+  context.scale(2, 2);
+  context.lineCap = 'round';
+  for (let i = 0; i < 28; i++) {
+    const from = i * 2.4;
+    context.beginPath();
+    context.arc(0, 0, 3 + i * 1.25, from, from + 0.8 + 0.5 * Math.sin(i * 1.7));
+    context.lineWidth = 0.9 + 0.5 * Math.sin(i * 2.3);
+    context.strokeStyle = 'rgb(132 160 194 / 0.17)';
+    context.stroke();
+  }
+  context.fillStyle = 'rgb(126 154 190 / 0.2)';
+  for (let i = 0; i < 1100; i++) {
+    // 해바라기 씨처럼 고르게 놓고, 결이 진 쪽으로 갈수록 촘촘하게 남긴다.
+    const angle = i * 2.39996 + 0.6 * Math.sin(i * 12.9);
+    const radius = Math.sqrt(i / 1100) * (BALL_BOX / 2);
+    if (Math.sin(angle + radius / 11) < Math.sin(i * 5.3) * 0.9) continue;
+    const dot = 0.45 + 0.45 * Math.abs(Math.sin(i * 7.1));
+    context.fillRect(Math.cos(angle) * radius, Math.sin(angle) * radius, dot, dot);
+  }
+  return canvas;
+}
+
+function drawBall({ context }: Drawing, { radius, angle, shape }: Ball, { texture }: Sprites) {
+  const half = BALL_BOX / 2;
+  context.clearRect(0, 0, BALL_BOX, BALL_BOX);
+  context.save();
+  context.translate(half, half);
+  context.beginPath();
+  for (let i = 0; i < 40; i++) {
+    const at = (i / 40) * Math.PI * 2;
+    const bump =
+      0.035 * Math.sin(2 * at + shape) +
+      0.025 * Math.sin(3 * at + shape * 2.3) +
+      0.014 * Math.sin(7 * at + shape * 4.1);
+    const away = radius * (1 + bump);
+    context.lineTo(Math.cos(at + angle) * away, Math.sin(at + angle) * away);
+  }
+  context.closePath();
+  // 빛은 굴러도 늘 왼쪽 위에서 온다.
+  const light = context.createRadialGradient(
+    -radius * 0.35,
+    -radius * 0.45,
+    radius * 0.2,
+    -radius * 0.2,
+    -radius * 0.25,
+    radius * 1.35,
+  );
+  light.addColorStop(0, '#ffffff');
+  light.addColorStop(0.55, '#f3f7fc');
+  light.addColorStop(1, '#c3d4e8');
+  context.fillStyle = light;
+  context.fill();
+  context.strokeStyle = 'rgb(140 168 201 / 0.55)';
+  context.stroke();
+  context.globalCompositeOperation = 'source-atop';
+  context.rotate(angle);
+  context.drawImage(texture, -half, -half, BALL_BOX, BALL_BOX);
+  context.restore();
 }
 
 function drawSky({ context }: Drawing, { flakes, width, height }: Snowfall, sprites: Sprites) {
@@ -373,18 +665,52 @@ function drawSky({ context }: Drawing, { flakes, width, height }: Snowfall, spri
   context.globalAlpha = 1;
 }
 
-function drawGrains(
-  { context }: Drawing,
-  { list }: Grains,
-  { grain, mid }: Sprites,
-  width: number,
-  height: number,
-) {
-  context.clearRect(0, 0, width, height);
+/** 흩날리는 눈을 그리는 캔버스의 자리. */
+interface Field {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 캔버스가 작을수록 싸다. 눈발이 지금 자리를 벗어날 때만 둘레에 여유를 두고 새로 잡는다. */
+function fieldFor({ list }: Grains, now: Field | undefined, width: number, height: number): Field {
+  let [left, top, right, bottom] = [width, height, 0, 0];
+  for (const { x, y } of list) {
+    left = Math.min(left, x - 5);
+    right = Math.max(right, x + 5);
+    top = Math.min(top, y - 5);
+    bottom = Math.max(bottom, y + 5);
+  }
+  [left, top] = [Math.max(0, left), Math.max(0, top)];
+  [right, bottom] = [Math.min(width, right), Math.min(height, bottom)];
+  const isInside =
+    now &&
+    left >= now.x &&
+    top >= now.y &&
+    right <= now.x + now.width &&
+    bottom <= now.y + now.height;
+  if (isInside) return now;
+  const [x, y] = [Math.max(0, Math.floor(left - 80)), Math.max(0, Math.floor(top - 40))];
+  return {
+    x,
+    y,
+    width: Math.max(1, Math.min(width, right + 80) - x),
+    height: Math.max(1, Math.min(height, bottom + 260) - y),
+  };
+}
+
+function drawGrains(drawing: Drawing, { list }: Grains, { grain, mid }: Sprites, field: Field) {
+  const { canvas, context } = drawing;
+  resizeCanvas(drawing, field.width, field.height, 1.5);
+  canvas.style.transform = `translate(${field.x}px, ${field.y}px)`;
+  context.clearRect(0, 0, field.width, field.height);
+  context.save();
+  context.translate(-field.x, -field.y);
   for (const { x, y, radius, age, life, isFlake } of list) {
     const size = radius * 2.6;
     context.globalAlpha = Math.min(1, ((life - age) / life) * 2.2);
     context.drawImage(isFlake ? mid : grain, x - size / 2, y - size / 2, size, size);
   }
-  context.globalAlpha = 1;
+  context.restore();
 }

@@ -1,6 +1,16 @@
 import { describe, expect, test } from 'vitest';
 import { isWinter } from './season';
-import { Grains, Pace, Pile, type Random, Snowfall } from './sim';
+import {
+  type Ball,
+  Falling,
+  Grains,
+  type Ledge,
+  Pace,
+  Pile,
+  type Random,
+  Roller,
+  Snowfall,
+} from './sim';
 
 /** 늘 같은 순서로 나오는 난수(mulberry32). */
 function seeded(seed: number): Random {
@@ -274,5 +284,346 @@ describe('내리기', () => {
     expect(signals(Array(600).fill(1 / 60))).toBe(0);
     expect(signals([...Array(300).fill(1 / 60), 0.4, ...Array(300).fill(1 / 60)])).toBe(0);
     expect(signals(Array(120).fill(1 / 30))).toBe(1);
+  });
+});
+
+/** 눈이 가득 쌓인 폭 1000의 카드와 그 위의 눈덩이들. */
+function snowyCard({ walled = false, most = 5, snow = 20 } = {}) {
+  const pile = covered(1000, snow);
+  const roller = new Roller({ pile, largest: 24, most, corner: 10, walled, random: seeded(20) });
+  return { pile, roller };
+}
+type Off = ReturnType<Roller['step']>;
+/** 마우스를 눈 위에서 from에서 to로 seconds 동안 옮긴다. */
+function sweep(roller: Roller, from: number, to: number, seconds = 1, y = -5, toY = y) {
+  const off: Off = { dropped: [], crashed: [] };
+  const steps = Math.round(seconds * 60);
+  for (let i = 0; i <= steps; i++) {
+    const part = i / steps;
+    roller.move(from + (to - from) * part, y + (toY - y) * part, 8);
+    const { dropped, crashed } = roller.step(1 / 60);
+    off.dropped.push(...dropped);
+    off.crashed.push(...crashed);
+  }
+  return off;
+}
+/** 마우스가 떠난 뒤 seconds가 지난다. */
+function rest(roller: Roller, seconds = 5) {
+  roller.leave();
+  const off: Off = { dropped: [], crashed: [] };
+  for (let i = 0; i < seconds * 60; i++) {
+    const { dropped, crashed } = roller.step(1 / 60);
+    off.dropped.push(...dropped);
+    off.crashed.push(...crashed);
+  }
+  return off;
+}
+function only(balls: Ball[]) {
+  const [ball, ...more] = balls;
+  if (!ball || more.length > 0) throw new Error(`${balls.length} balls`);
+  return ball;
+}
+
+describe('굴리기', () => {
+  test.each([
+    ['오른쪽', 300, 500, 1],
+    ['왼쪽', 500, 300, -1],
+  ])('%s으로 움직이면 눈덩이가 그쪽으로 구르고, 지나간 자리만 얇아진다', (_, from, to, way) => {
+    const { pile, roller } = snowyCard();
+    const before = pile.shown.slice();
+    sweep(roller, from, to);
+    const ball = only(roller.balls);
+    expect((ball.x - from) * way).toBeGreaterThan(150);
+    expect(ball.angle * way).toBeGreaterThan(0);
+    expect(pile.at(400)).toBeLessThan((before[100] ?? 0) * 0.5);
+    for (const x of [100, 200, 600, 800]) expect(pile.at(x)).toBeCloseTo(before[x / 4] ?? 0, 0);
+  });
+
+  test('모은 만큼 커지되 갈수록 천천히 커지고, 한도를 넘지 않는다', () => {
+    const { roller } = snowyCard();
+    const sizes = [100, 200, 300, 400].map((x) => {
+      sweep(roller, x, x + 100);
+      return only(roller.balls).radius;
+    });
+    const [a = 0, b = 0, c = 0, d = 0] = sizes;
+    expect(a).toBeGreaterThan(8);
+    expect(b - a).toBeGreaterThan(c - b);
+    expect(c - b).toBeGreaterThan(d - c);
+    expect(d).toBeGreaterThan(c);
+    for (let i = 0; i < 6; i++) sweep(roller, i % 2 ? 100 : 800, i % 2 ? 800 : 100);
+    expect(only(roller.balls).radius).toBeLessThanOrEqual(24);
+  });
+
+  test('구른 거리만큼 회전하고, 방향을 바꾸면 반대로 구른다', () => {
+    const { roller } = snowyCard();
+    // 다 커져 크기가 바뀌지 않는 눈덩이로 본다.
+    for (let i = 0; i < 8; i++) sweep(roller, i % 2 ? 800 : 150, i % 2 ? 150 : 800);
+    const ball = only(roller.balls);
+    const start = { x: ball.x, angle: ball.angle };
+    sweep(roller, 150, 500);
+    const middle = { x: ball.x, angle: ball.angle };
+    expect((middle.x - start.x) / ball.radius).toBeCloseTo(middle.angle - start.angle, 1);
+    sweep(roller, 500, 300);
+    expect(ball.x).toBeLessThan(middle.x - 100);
+    expect((ball.x - middle.x) / ball.radius).toBeCloseTo(ball.angle - middle.angle, 1);
+  });
+
+  test('마우스가 떠나면 천천히 멈춰 그 자리에 남고, 다시 밀면 이어서 구른다', () => {
+    const { roller } = snowyCard();
+    sweep(roller, 200, 400, 0.5);
+    const ball = only(roller.balls);
+    const [left, speed] = [ball.x, ball.vx];
+    roller.leave();
+    roller.step(1 / 60);
+    expect(ball.vx).toBeGreaterThan(speed * 0.8);
+    rest(roller);
+    expect(ball.vx).toBe(0);
+    expect(ball.x).toBeGreaterThan(left + 20);
+    const stopped = ball.x;
+    rest(roller);
+    expect(ball.x).toBe(stopped);
+    sweep(roller, stopped - 20, stopped + 150);
+    expect(only(roller.balls)).toBe(ball);
+    expect(ball.x).toBeGreaterThan(stopped + 100);
+  });
+
+  test('다른 곳에서 굴리면 새로 생겨 여러 개가 남고, 개수에는 한도가 있다', () => {
+    const { roller } = snowyCard({ most: 3 });
+    for (const x of [100, 350, 600, 850]) {
+      sweep(roller, x, x + 60);
+      rest(roller);
+    }
+    expect(roller.balls).toHaveLength(3);
+  });
+
+  test('다른 눈덩이에 닿으면 겹치지 않고 함께 밀려간다', () => {
+    const { roller } = snowyCard();
+    sweep(roller, 500, 560);
+    rest(roller);
+    const still = only(roller.balls);
+    const x = still.x;
+    sweep(roller, 150, 700, 1.5);
+    const [left, right] = roller.balls;
+    if (!left || !right) throw new Error('no pair');
+    expect(right).toBe(still);
+    expect(right.x).toBeGreaterThan(x + 50);
+    expect(right.x - left.x).toBeGreaterThan((left.radius + right.radius) * 0.85);
+  });
+
+  test('위아래로 지나가기만 하거나, 눈이 거의 없으면 생기지 않는다', () => {
+    const { roller } = snowyCard();
+    sweep(roller, 400, 403, 0.3, -40, 20);
+    sweep(roller, 400, 415, 0.3, 8, -40);
+    expect(roller.balls).toEqual([]);
+    const bare = snowyCard({ snow: 1 }).roller;
+    sweep(bare, 300, 600);
+    expect(bare.balls).toEqual([]);
+  });
+
+  test('눈에서 떨어진 곳을 지나가면 아무 일도 없다', () => {
+    const { roller, pile } = snowyCard();
+    const before = pile.shown.slice();
+    sweep(roller, 300, 600, 1, -80);
+    sweep(roller, 300, 600, 1, 60);
+    expect(roller.balls).toEqual([]);
+    expect(pile.shown).toEqual(before);
+  });
+
+  test('폭이 바뀌어도 눈덩이가 같은 비율의 자리에 남는다', () => {
+    const { roller, pile } = snowyCard();
+    sweep(roller, 400, 500);
+    rest(roller);
+    const ball = only(roller.balls);
+    const part = ball.x / 1000;
+    roller.resize(500);
+    expect(pile.width).toBe(500);
+    expect(ball.x / 500).toBeCloseTo(part);
+    expect(rest(roller)).toEqual({ dropped: [], crashed: [] });
+    expect(ball.y).toBeCloseTo(-pile.at(ball.x) - ball.radius * 0.92, 0);
+  });
+
+  test('프레임 간격이 달라도 비슷한 자리까지 구르고 비슷하게 커진다', () => {
+    const run = (hz: number) => {
+      const { roller } = snowyCard();
+      for (let i = 0; i <= hz; i++) {
+        roller.move(200 + (300 * i) / hz, -5, 8);
+        roller.step(1 / hz);
+      }
+      roller.leave();
+      for (let i = 0; i < hz * 5; i++) roller.step(1 / hz);
+      return only(roller.balls);
+    };
+    const [slow, normal, fast] = [run(30), run(60), run(144)];
+    for (const other of [slow, fast]) {
+      expect(Math.abs(other.x - normal.x)).toBeLessThan(25);
+      expect(Math.abs(other.radius - normal.radius)).toBeLessThan(1.5);
+    }
+  });
+});
+
+describe('떨어지기', () => {
+  const ledge = (x: number, y: number, width: number, height: number): Ledge => ({
+    x,
+    y,
+    height,
+    corner: 10,
+    pile: new Pile({ width, limit: 14, random: seeded(21) }),
+  });
+  const floor = (width = 1400): Ledge => ({
+    x: 0,
+    y: 900,
+    isFloor: true,
+    pile: new Pile({ width, limit: 30, open: true, random: seeded(22) }),
+  });
+  const card = () => ledge(200, 200, 600, 100);
+  /** 카드의 오른쪽 끝에 막 닿은 눈덩이. */
+  const toppling = (vx: number, radius = 15): Ball => ({
+    x: 591,
+    y: -radius,
+    vx,
+    vy: 0,
+    radius,
+    angle: 0,
+    shape: 0,
+  });
+  /** 부딪힐 때까지의 자리를 모은다. */
+  function fall(from: Ledge, ledges: Ledge[], vx = 100, width = 1400) {
+    const falling = new Falling();
+    const ball = toppling(vx);
+    falling.add(ball, from);
+    const path: { x: number; y: number }[] = [];
+    for (let i = 0; i < 300; i++) {
+      const crashed = falling.step(1 / 60, ledges, width);
+      path.push({ x: ball.x, y: ball.y });
+      if (crashed.length === 0) continue;
+      expect(crashed).toEqual([ball]);
+      expect([...falling.balls]).toEqual([]);
+      return { ball, path };
+    }
+    throw new Error('never crashed');
+  }
+
+  test('카드 끝까지 굴러간 눈덩이는 구르던 속도로 떨어져 나온다', () => {
+    const { roller } = snowyCard();
+    const { dropped, crashed } = sweep(roller, 700, 1000, 0.6);
+    const { dropped: later } = rest(roller);
+    expect(crashed).toEqual([]);
+    const ball = only([...dropped, ...later]);
+    expect(ball.vx).toBeGreaterThan(100);
+    expect(roller.balls).toEqual([]);
+    const from = ledge(100, 200, 1000, 100);
+    const falling = new Falling();
+    const speed = ball.vx;
+    falling.add(ball, from);
+    falling.step(1 / 60, [from], 1400);
+    expect(ball.vx).toBeGreaterThan(speed * 0.8);
+  });
+
+  test('카드의 모서리를 뚫지 않고 넘어 점점 빨리 떨어져, 맨 아래의 눈에서 부딪힌다', () => {
+    const from = card();
+    const { ball, path } = fall(from, [from, floor()], 20);
+    for (const { x, y } of path) if (y > 215 && y < 290) expect(x).toBeGreaterThan(800 + 13);
+    const drops = path.slice(1).map(({ y }, i) => y - (path[i]?.y ?? 0));
+    expect(drops.at(-2)).toBeGreaterThan((drops[5] ?? 0) * 3);
+    expect(ball.y + ball.radius).toBeGreaterThan(890);
+    expect(ball.y + ball.radius).toBeLessThan(912);
+  });
+
+  test.each([
+    ['윗면', () => ledge(700, 500, 400, 100), [0, 1400], [470, 502]],
+    ['옆면', () => ledge(860, 150, 300, 700), [840, 850], [0, 900]],
+  ] as const)('다른 컴포넌트의 %s에 부딪힌다', (_, other, x, y) => {
+    const from = card();
+    const { ball } = fall(from, [from, other(), floor()], 200);
+    expect(ball.x).toBeGreaterThan(x[0]);
+    expect(ball.x).toBeLessThan(x[1]);
+    expect(ball.y).toBeGreaterThan(y[0]);
+    expect(ball.y).toBeLessThan(y[1]);
+  });
+
+  test('창의 벽에 부딪힌다', () => {
+    const from = card();
+    const { ball } = fall(from, [from, floor(900)], 500, 900);
+    expect(ball.x + ball.radius).toBeGreaterThan(895);
+    expect(ball.x + ball.radius).toBeLessThan(907);
+    expect(ball.y).toBeLessThan(800);
+  });
+
+  test('떨어지는 동안 컴포넌트가 옮겨 가면 옮긴 자리에서 부딪힌다', () => {
+    const from = card();
+    const other = ledge(700, 700, 400, 100);
+    const falling = new Falling();
+    const ball = toppling(100);
+    falling.add(ball, from);
+    for (let i = 0; i < 20; i++) falling.step(1 / 60, [from, other, floor()], 1400);
+    // 아래로 스크롤하면 눈덩이도 컴포넌트도 함께 올라간다.
+    const y = ball.y;
+    falling.scroll(150, 900);
+    from.y -= 150;
+    other.y -= 150;
+    expect(ball.y).toBe(y - 150);
+    let crashed: Ball[] = [];
+    while (crashed.length === 0) crashed = falling.step(1 / 60, [from, other, floor()], 1400);
+    expect(ball.y + ball.radius).toBeGreaterThan(535);
+    expect(ball.y + ball.radius).toBeLessThan(565);
+  });
+
+  test.each([1000, -1000])('스크롤(%s)로 화면 밖에 나가면 부딪히지 않고 없어진다', (distance) => {
+    const from = card();
+    const falling = new Falling();
+    falling.add(toppling(100), from);
+    falling.scroll(distance, 900);
+    expect([...falling.balls]).toEqual([]);
+    expect(falling.step(1 / 60, [from, floor()], 1400)).toEqual([]);
+  });
+
+  test.each([
+    ['오른쪽', 1000, 1],
+    ['왼쪽', 0, -1],
+  ])('바닥에서 구르던 눈덩이는 %s 벽에 부딪힌다', (_, wall, way) => {
+    const { roller } = snowyCard({ walled: true });
+    const { dropped, crashed } = sweep(roller, wall - 250 * way, wall, 0.5);
+    const later = rest(roller);
+    expect([...dropped, ...later.dropped]).toEqual([]);
+    const ball = only([...crashed, ...later.crashed]);
+    expect(Math.abs(ball.x - wall)).toBeLessThan(ball.radius);
+    expect(roller.balls).toEqual([]);
+  });
+});
+
+describe('흩어지기', () => {
+  test('누른 자리에서 가장 가까운 눈덩이를 찾고, 뺀 것은 남지 않는다', () => {
+    const { roller } = snowyCard();
+    sweep(roller, 300, 360);
+    rest(roller);
+    const first = only(roller.balls);
+    sweep(roller, 700, 640);
+    rest(roller);
+    expect(roller.find(first.x + 3, first.y - 3, 3)).toBe(first);
+    expect(roller.find(first.x, first.y - 60, 3)).toBeUndefined();
+    expect(roller.remove(first)).toBe(true);
+    expect(roller.remove(first)).toBe(false);
+    expect(roller.balls).toHaveLength(1);
+  });
+
+  test('눈덩이는 그 자리에서 크기에 맞는 양의 눈발로 흩어져 떨어지다 사라진다', () => {
+    const pieces = [8, 16, 24].map((radius) => {
+      const grains = new Grains(seeded(23));
+      grains.shatter({ x: 300, y: 200, vx: 0, vy: 0, radius, angle: 0, shape: 0 });
+      const count = grains.list.length;
+      for (const { x, y } of grains.list) {
+        expect(Math.hypot(x - 300, y - 200)).toBeLessThanOrEqual(radius);
+      }
+      for (let i = 0; i < 45; i++) grains.step(1 / 60);
+      const middle = grains.list.reduce((sum, { y }) => sum + y, 0) / grains.list.length;
+      expect(middle).toBeGreaterThan(210);
+      for (let i = 0; i < 120; i++) grains.step(1 / 60);
+      expect(grains.list).toEqual([]);
+      return count;
+    });
+    const [small = 0, middle = 0, large = 0] = pieces;
+    expect(small).toBeGreaterThan(10);
+    expect(middle).toBeGreaterThan(small * 1.5);
+    expect(large).toBeGreaterThan(middle * 1.5);
   });
 });
