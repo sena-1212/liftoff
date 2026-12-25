@@ -46,21 +46,31 @@ export function useCreateApp() {
 export const firstDeployment = ({ last_deployment: last }: App): number | undefined =>
   last?.trigger === 'app_create' ? last.id : undefined;
 
+/** 보낸 요청의 내용. 환경 변수를 넣은 순서는 보지 않는다. */
+export const contentOf = ({ env = [], ...app }: NewApp): string =>
+  JSON.stringify([app, env.toSorted((a, b) => (a.name < b.name ? -1 : 1))]);
+
 export interface CreateCheck {
   result: 'created' | 'absent' | 'other';
   deploymentId?: number;
 }
 
-/** 만들기 응답을 받지 못했을 때, 서버에 그 이름의 내 앱이 있는지 물어 결과를 가린다. */
+interface CheckInput {
+  sent: NewApp;
+  isOther: boolean;
+}
+
+/** 만들기 응답을 받지 못했을 때, 서버에 그 이름의 내 앱이 있는지 물어 결과를 가린다. `isOther`면 있어도 다른 앱으로 본다. */
 export function useCheckCreate() {
   const client = useQueryClient();
   return useMutation({
     gcTime: 0,
-    mutationFn: async (sent: NewApp): Promise<CreateCheck> => {
+    mutationFn: async ({ sent, isOther }: CheckInput): Promise<CreateCheck> => {
       const found = await getApp(sent.name);
       if (!found) return { result: 'absent' };
       // 포트나 경로가 다르면 다른 설정으로 다시 가져오려는 것이라 만들어진 것으로 보지 않는다.
       const same =
+        !isOther &&
         found.repository.full_name.toLowerCase() === `${sent.owner}/${sent.repo}`.toLowerCase() &&
         found.branch === sent.branch &&
         found.port === sent.port &&

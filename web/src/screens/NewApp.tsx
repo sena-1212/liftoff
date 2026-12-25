@@ -25,6 +25,7 @@ import {
   type InstallationPage,
   type Me,
   NEW_APP_LOGIN_URL,
+  type NewApp as NewAppRequest,
   PAGE_SIZE,
   type Repository,
 } from '../api';
@@ -47,6 +48,7 @@ import css from './NewApp.module.css';
 import {
   branchesQuery,
   CREATE_APP_KEY,
+  contentOf,
   firstDeployment,
   isOutcomeUnknown,
   useCheckCreate,
@@ -718,8 +720,20 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   // 처음 펼칠 때 만들고, 접어도 남겨 접히는 움직임을 잇는다.
   const [hasEnvFields, setEnvFields] = useState(false);
   if (isEnvOpen && !hasEnvFields) setEnvFields(true);
-  /** 만들기 응답을 받지 못한 앱 이름. */
-  const missed = useRef<string>(undefined);
+  /** 응답을 받지 못한 요청. 만들어진 앱이 그 요청의 것인지 알 수 없으면 `content`를 비운다. */
+  const missed = useRef<{ name: string; content: string }>(undefined);
+  const miss = (sent: NewAppRequest) => {
+    const content = contentOf(sent);
+    const isMixed = missed.current?.name === sent.name && missed.current.content !== content;
+    missed.current = { name: sent.name, content: isMixed ? '' : content };
+  };
+  /** 이름이 이미 쓰인다. 비교하려고 들고 있던 비밀값도 지운다. */
+  const giveUp = () => {
+    if (missed.current) missed.current.content = '';
+  };
+  // 서버가 앱의 환경 변수는 알려 주지 않는다. 놓친 요청과 내용이 다르면 적은 변수가 버려지지 않게 다른 앱으로 본다.
+  const isOther = (sent: NewAppRequest) =>
+    sent.env !== undefined && missed.current?.content !== contentOf(sent);
   const form = useRef<HTMLFormElement>(null);
   const animatedLayout = useAnimatedLayout({ containerRef: form });
 
@@ -807,7 +821,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         onSuccess: (app) => leave(firstDeployment(app)),
         onError: (failed, sent) => {
           const failedCode = failed instanceof ApiError ? failed.code : undefined;
-          if (isOutcomeUnknown(failed)) missed.current = sent.name;
+          if (isOutcomeUnknown(failed)) miss(sent);
           if (failed instanceof ApiError && failed.envName) {
             setEnv(takeBack(nextEnv, explainSave(failed)));
             setEnvOpen(true);
@@ -817,11 +831,16 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
           }
           // 응답을 놓친 요청이 뒤늦게 저장됐으면 이름이 이미 쓰이는 것으로 온다. 놓친 적이 없으면 예전에 만든 앱이다.
           if (failedCode === 'name_taken') {
-            check.mutate(sent, {
-              onSuccess: ({ result, deploymentId }) =>
-                result === 'created' &&
-                leave(missed.current === sent.name ? deploymentId : undefined),
-            });
+            if (isOther(sent)) return giveUp();
+            check.mutate(
+              { sent, isOther: false },
+              {
+                onSuccess: ({ result, deploymentId }) => {
+                  if (result !== 'created') return giveUp();
+                  leave(missed.current?.name === sent.name ? deploymentId : undefined);
+                },
+              },
+            );
           }
         },
       },
@@ -830,13 +849,20 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
 
   // 아직 없으면 서버가 처리 중일 수 있어 모르는 채로 둔다.
   const verify = () => {
-    if (!create.variables) return;
-    check.mutate(create.variables, {
-      onSuccess: ({ result, deploymentId }) => {
-        if (result === 'created') leave(deploymentId);
-        else if (result === 'other') create.reset();
+    const sent = create.variables;
+    if (!sent) return;
+    check.mutate(
+      { sent, isOther: isOther(sent) },
+      {
+        onSuccess: ({ result, deploymentId }) => {
+          if (result === 'created') leave(deploymentId);
+          else if (result === 'other') {
+            giveUp();
+            create.reset();
+          }
+        },
       },
-    });
+    );
   };
   const retry = () => {
     create.reset();

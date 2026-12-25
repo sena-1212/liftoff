@@ -32,10 +32,12 @@ export interface EnvPanelProps {
   secret: boolean;
   /** 바꿀 수 없으면 보기만 한다. */
   canEdit: boolean;
+  /** 저장하거나 삭제했다. */
+  onChanged: () => void;
 }
 
 /** 앱 화면의 "Secrets" 탭과 "Variables" 탭. */
-export function EnvPanel({ app, secret, canEdit }: EnvPanelProps) {
+export function EnvPanel({ app, secret, canEdit, onChanged }: EnvPanelProps) {
   const env = useQuery(envQuery(app));
   const [adding, setAdding] = useState(false);
   const [changed, setChanged] = useState<string[]>([]);
@@ -59,11 +61,14 @@ export function EnvPanel({ app, secret, canEdit }: EnvPanelProps) {
     );
   }
 
-  const close = (names: string[] = []) => {
-    setAdding(false);
-    setChanged(names);
-    // 누른 버튼이 사라지므로 초점을 목록으로 옮긴다.
-    card.current?.focus({ preventScroll: true });
+  const settle: Settle = (box, { name, isCancel } = {}) => {
+    setChanged(name === undefined ? [] : [name]);
+    if (!isCancel) onChanged();
+    // 누른 버튼이 사라지면 초점을 목록으로 옮긴다. 그사이 다른 칸으로 옮겨 갔으면 그대로 둔다.
+    const active = document.activeElement;
+    if (!active || active === document.body || box?.contains(active)) {
+      card.current?.focus({ preventScroll: true });
+    }
   };
   const isEmpty = mine.length === 0;
   const isAdding = adding && canEdit;
@@ -93,7 +98,16 @@ export function EnvPanel({ app, secret, canEdit }: EnvPanelProps) {
       )}
       <section className={css.card} aria-labelledby="env" ref={card} tabIndex={-1}>
         {isAdding ? (
-          <Add app={app} vars={vars} secret={secret} mark={mark} onClose={close} />
+          <Add
+            app={app}
+            vars={vars}
+            secret={secret}
+            mark={mark}
+            onSettled={(...args) => {
+              setAdding(false);
+              settle(...args);
+            }}
+          />
         ) : (
           !isEmpty && (
             <div className={css.head}>
@@ -120,8 +134,7 @@ export function EnvPanel({ app, secret, canEdit }: EnvPanelProps) {
                 isChanged={changed.includes(each.name)}
                 animatedLayout={animatedLayout}
                 mark={mark}
-                onSaved={() => close([each.name])}
-                onDeleted={() => close()}
+                onSettled={settle}
               />
             ))}
           </ul>
@@ -141,6 +154,9 @@ export function EnvPanel({ app, secret, canEdit }: EnvPanelProps) {
     </>
   );
 }
+
+/** 칸에서 하던 일이 끝났다. `name`은 방금 저장한 변수다. */
+type Settle = (box: HTMLElement | null, how?: { name?: string; isCancel?: boolean }) => void;
 
 function useSave(app: AppDetail) {
   const save = useSaveEnv(app);
@@ -195,18 +211,20 @@ function Actions({ isSaving, isDisabled, onSave, onCancel, children }: ActionsPr
   );
 }
 
-interface AddProps extends Omit<EnvPanelProps, 'canEdit'> {
+interface AddProps extends Omit<EnvPanelProps, 'canEdit' | 'onChanged'> {
   vars: EnvVar[];
   mark: MarkUnsaved;
-  onClose: (names?: string[]) => void;
+  onSettled: Settle;
 }
 
-function Add({ app, vars, secret, mark, onClose }: AddProps) {
+function Add({ app, vars, secret, mark, onSettled }: AddProps) {
   const save = useSave(app);
   const [input, setInput] = useState(EMPTY_INPUT);
   const [errors, setErrors] = useState<InputErrors>();
   const { failure } = save;
-  useUnsaved(mark, 'add', !isBlank(input));
+  const box = useRef<HTMLDivElement>(null);
+  // 변수 이름과 겹치지 않는 열쇠를 쓴다.
+  useUnsaved(mark, '+', !isBlank(input));
 
   const send = () => {
     const wrong = checkInput(input, secret, vars);
@@ -214,7 +232,7 @@ function Add({ app, vars, secret, mark, onClose }: AddProps) {
     if (wrong) return;
     save.run(
       { set: [{ ...input, secret }] },
-      () => onClose([input.name]),
+      () => onSettled(box.current, { name: input.name }),
       `${input.name} 환경 변수를 저장했습니다.`,
       (failed) => {
         const { name, field, message } = explainSave(failed);
@@ -224,7 +242,7 @@ function Add({ app, vars, secret, mark, onClose }: AddProps) {
   };
 
   return (
-    <div className={css.add}>
+    <div className={css.add} ref={box}>
       <div className={css.title}>
         <h2 id="env">{kindOf(secret).name} 추가</h2>
         <KindTip secret={secret} />
@@ -247,24 +265,27 @@ function Add({ app, vars, secret, mark, onClose }: AddProps) {
           <Banner status="error" title={failure.message} />
         </div>
       )}
-      <Actions isSaving={save.isPending} onSave={send} onCancel={() => onClose()} />
+      <Actions
+        isSaving={save.isPending}
+        onSave={send}
+        onCancel={() => onSettled(box.current, { isCancel: true })}
+      />
     </div>
   );
 }
 
-interface RowProps extends EnvPanelProps {
+interface RowProps extends Omit<EnvPanelProps, 'onChanged'> {
   item: EnvVar;
   /** 방금 저장했다. */
   isChanged: boolean;
   animatedLayout: ReturnType<typeof useAnimatedLayout>;
   mark: MarkUnsaved;
-  onSaved: () => void;
-  onDeleted: () => void;
+  onSettled: Settle;
 }
 
 function Row(props: RowProps) {
   const { app, item, secret, canEdit, isChanged, animatedLayout } = props;
-  const { mark, onSaved, onDeleted } = props;
+  const { mark, onSettled } = props;
   const { name, value: before = '' } = item;
   const save = useSave(app);
   const remove = useSaveEnv(app);
@@ -284,6 +305,7 @@ function Row(props: RowProps) {
   /** 고치기 시작할 때의 값. */
   const [base, setBase] = useState<string>();
   const isStale = typed !== undefined && !isHidden && base !== before && typed !== before;
+  const box = useRef<HTMLLIElement>(null);
   const edit = useRef<HTMLDivElement>(null);
   const focusValue = () => edit.current?.querySelector('textarea')?.focus();
   const { failure } = save;
@@ -333,7 +355,7 @@ function Row(props: RowProps) {
       () => {
         setOpen(false);
         reset();
-        onSaved();
+        onSettled(box.current, { name });
       },
       `${name} 환경 변수를 저장했습니다.`,
       (failed) => {
@@ -353,7 +375,7 @@ function Row(props: RowProps) {
       () => {
         setDeleting(false);
         toast({ body: `${name} 환경 변수를 삭제했습니다.` });
-        onDeleted();
+        onSettled(box.current);
       },
       (failed: Error) => {
         setDeleting(false);
@@ -366,7 +388,7 @@ function Row(props: RowProps) {
     );
 
   return (
-    <li {...row}>
+    <li {...row} ref={box}>
       <Collapsible
         trigger={summary}
         isOpen={isOpen}

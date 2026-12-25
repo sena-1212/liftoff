@@ -7,6 +7,7 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { Tab } from '@astryxdesign/core/TabList';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { Link, useMatch, useNavigate, useParams } from 'react-router';
 import type { Deployment, AppDetail as Detail, Me } from '../api';
 import { Ago } from '../components/Ago';
@@ -58,7 +59,10 @@ function Screen({ me, name }: { me: Me; name: string }) {
   const app = useQuery(appDetailQuery(client, name));
   const deploy = useDeploy();
   const navigate = useNavigate();
-  const tab = (useMatch('/app/:name/:tab')?.params.tab ?? 'overview') as keyof typeof TABS;
+  // 주소는 대소문자를 가리지 않는다.
+  const path = useMatch('/app/:name/:tab')?.params.tab?.toLowerCase();
+  const tab = (path ?? 'overview') as keyof typeof TABS;
+  const [envChangedAt, setEnvChangedAt] = useState(0);
   const isEnv = tab !== 'overview';
   const detail = app.data;
   // 같은 이름으로 다시 만든 앱에 앞 앱의 요청 상태를 남기지 않는다.
@@ -70,12 +74,13 @@ function Screen({ me, name }: { me: Me; name: string }) {
   const canDeployLatest = detail && block === null && detail.deploy_latest_enabled;
   // 빌드 시간을 다 써도 Secret만 바꿨으면 배포할 수 있어, 그때는 서버가 정한다.
   const canDeployEnv = block === null || block === 'exhausted';
-  // 거절된 뒤에 다른 배포가 생겼으면 그 이유는 지난 것이다.
+  // 거절된 뒤에 다른 배포가 생겼거나 환경 변수를 또 바꿨으면 그 이유는 지난 것이다.
   const refused =
     deploy.isError &&
     deploy.variables.type === 'env' &&
     deploy.variables.app.id === detail?.id &&
-    deploy.variables.after === detail.last_deployment?.id
+    deploy.variables.after === detail.last_deployment?.id &&
+    deploy.submittedAt >= envChangedAt
       ? explainRefusal(deploy.error)
       : undefined;
   const retry = (
@@ -159,6 +164,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
                 app={detail}
                 secret={tab === 'secrets'}
                 canEdit={block !== 'revoked' && block !== 'deleting'}
+                onChanged={() => setEnvChangedAt(Date.now())}
               />
             ) : (
               <Overview

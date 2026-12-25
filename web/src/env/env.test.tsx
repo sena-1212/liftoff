@@ -342,6 +342,118 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
   });
 });
 
+describe('1. 앱을 만들 때 이름이 이미 쓰이면', () => {
+  const TAKEN = '이미 사용 중인 이름입니다.';
+  const CREATE = 'POST /api/apps';
+  beforeEach(() => {
+    server.apps = [];
+    server.installations = [installation(1, 'haneul-dev')];
+    server.repositories[1] = { repositories: [repository(10, 'haneul-dev/shop')] };
+    server.branches['haneul-dev/shop'] = { branches: ['main'] };
+  });
+  /** 화면이 만들려는 앱과 이름, 저장소, 브랜치, 포트, 경로가 같은 앱. */
+  const store = (env: { name: string; value: string; secret: boolean }[] = []) => {
+    const made = app('shop', 'haneul-dev/shop', 'main', {
+      last_deployment: deployment({ trigger: 'app_create', status: 'queued' }),
+    });
+    server.apps.push(made);
+    server.changeEnv(made.id, { set: env });
+    return made;
+  };
+  /** 요청은 서버에 닿았지만 응답을 받지 못한다. */
+  const loseOnce = () =>
+    server.override.set(CREATE, () => {
+      server.override.delete(CREATE);
+      throw new TypeError('Failed to fetch');
+    });
+  const kind = async (name: 'Secrets' | 'Variables') =>
+    within(await screen.findByRole('region', { name }));
+  const add = async (name: 'Secrets' | 'Variables', env: string, value: string) => {
+    fireEvent.click((await kind(name)).getByRole('button', { name: /추가$/ }));
+    const box = await kind(name);
+    fireEvent.change(box.getByLabelText('이름'), { target: { value: env } });
+    fireEvent.change(box.getByLabelText('값'), { target: { value } });
+    fireEvent.click(box.getByRole('button', { name: /추가$/ }));
+  };
+  const openWith = async (value: string) => {
+    const opened = open('/apps/new');
+    fireEvent.click(await screen.findByRole('radio', { name: /shop/ }));
+    await click(/^환경 변수/);
+    await add('Variables', 'MODE', value);
+    return opened;
+  };
+  /** 만들기 화면에 남아 이유를 보이고, 적은 변수도 그대로다. */
+  const staysWith = async (router: ReturnType<typeof open>['router'], variables: string[]) => {
+    await findText(TAKEN);
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(router.state.location.pathname).toBe('/apps/new');
+    expect(page().getByText(TAKEN)).toBeTruthy();
+    const items = (await kind('Variables')).queryAllByRole('listitem');
+    expect(items.map((each) => each.textContent)).toEqual(variables);
+  };
+
+  test('예전에 만든 같은 설정의 앱이면 화면에 남아 알리고, 적은 변수를 버리지 않는다', async () => {
+    store();
+    const { router } = await openWith('a');
+    await click('배포하기');
+    await staysWith(router, ['MODEa삭제']);
+    expect(saved()).toEqual({});
+  });
+
+  test('응답을 놓친 요청이 뒤늦게 저장됐어도, 변수를 고쳐 보냈으면 만들어진 것으로 보지 않는다', async () => {
+    loseOnce();
+    const { router } = await openWith('old');
+    await click('배포하기');
+    await click('확인하기');
+    await click('다시 만들기');
+    const made = store([{ name: 'MODE', value: 'old', secret: false }]);
+    await add('Variables', 'MODE', 'new');
+    await click('배포하기');
+    await staysWith(router, ['MODEnew삭제']);
+    expect(server.env.get(made.id)?.[0]?.value).toBe('old');
+  });
+
+  test('응답을 놓친 요청이 뒤늦게 저장됐고 같은 내용을 다시 보냈으면, 그 배포로 간다', async () => {
+    loseOnce();
+    const { router } = await openWith('old');
+    await click('배포하기');
+    await click('확인하기');
+    await click('다시 만들기');
+    const made = store([{ name: 'MODE', value: 'old', secret: false }]);
+    await click('배포하기');
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/deployments/${made.last_deployment?.id}`),
+    );
+  });
+
+  test('응답을 놓친 뒤 확인하면 만들어진 앱의 배포로 간다', async () => {
+    loseOnce();
+    const { router } = await openWith('old');
+    await click('배포하기');
+    await button('확인하기');
+    const made = store([{ name: 'MODE', value: 'old', secret: false }]);
+    await click('확인하기');
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/deployments/${made.last_deployment?.id}`),
+    );
+  });
+
+  test('내용이 다른 요청을 두 번 놓쳤으면, 어느 것이 저장됐는지 몰라 만들어진 것으로 보지 않는다', async () => {
+    loseOnce();
+    const { router } = await openWith('old');
+    await click('배포하기');
+    await click('확인하기');
+    await click('다시 만들기');
+    await add('Variables', 'MODE', 'new');
+    loseOnce();
+    await click('배포하기');
+    await button('확인하기');
+    store([{ name: 'MODE', value: 'old', secret: false }]);
+    await click('확인하기');
+    await staysWith(router, ['MODEnew삭제']);
+  });
+});
+
 describe('8. 적용되지 않은 변경', () => {
   test('그 값으로 배포에 성공할 때까지 보이고, 실패해도 계속 보인다', async () => {
     server.setEnv(target, [{ name: 'MODE', value: 'a', secret: false }]);
@@ -461,6 +573,43 @@ describe('9. 배포를 시작할 수 없을 때', () => {
     await click('지금 배포');
     await findText(DEPLOYING);
     expect(page().queryByText(NOT_DEPLOYED)).toBeNull();
+  });
+
+  test.each(['저장', '삭제'])(
+    '거절된 뒤 변수를 새로 %s하면 지난 이유는 사라지고, 적용되지 않은 변경만 알린다',
+    async (how) => {
+      server.setEnv(target, [{ name: 'OLD', value: 'a', secret: false }]);
+      server.usage = { ...server.usage, used_minutes: server.usage.limit_minutes };
+      await addAndDeploy();
+      await findText(NOT_DEPLOYED);
+      const row = await openRow('OLD');
+      if (how === '저장') {
+        fireEvent.change(row.getByLabelText('값'), { target: { value: 'b' } });
+        fireEvent.click(row.getByRole('button', { name: '저장' }));
+        await waitFor(() => expect(saved().OLD).toBe('b'));
+      } else {
+        fireEvent.click(row.getByRole('button', { name: '삭제' }));
+        const dialog = await screen.findByRole('alertdialog');
+        fireEvent.click(within(dialog).getByRole('button', { name: '삭제' }));
+        await isGone('OLD');
+      }
+      await waitFor(() => expect(page().queryByText(NOT_DEPLOYED)).toBeNull());
+      await findText(PENDING);
+      // 다시 거절되면 새 이유를 보인다.
+      await click('지금 배포');
+      await findText(NOT_DEPLOYED);
+    },
+  );
+
+  test('저장이 거절되면 바뀐 것이 없으므로 지난 이유가 남는다', async () => {
+    server.usage = { ...server.usage, used_minutes: server.usage.limit_minutes };
+    await addAndDeploy();
+    await findText(NOT_DEPLOYED);
+    server.fail(PATCH, 500);
+    fireEvent.change((await openRow('MODE')).getByLabelText('값'), { target: { value: 'c' } });
+    await click('저장');
+    await findText('저장하지 못했습니다. 다시 시도해 주세요.');
+    expect(page().getByText(NOT_DEPLOYED)).toBeTruthy();
   });
 
   test('관리자가 일시 중지한 앱은 이유를 보이고, 저장만 할 수 있다', async () => {
@@ -723,6 +872,167 @@ describe('18. 두 화면에서 함께 바꾸기', () => {
     );
     await isGone('MODE');
     expect(saved()).toEqual({ MODE: 'b' });
+  });
+});
+
+describe('18. 한 화면에서 이어서 바꾸기', () => {
+  beforeEach(() =>
+    server.setEnv(target, [
+      { name: 'AAA', value: 'a', secret: false },
+      { name: 'BBB', value: 'b', secret: false },
+    ]),
+  );
+  const pause = (ms: number) => act(() => new Promise((done) => setTimeout(done, ms)));
+  /** 서버가 처리한 답이 늦게 닿는다. */
+  const slow = (ms: number) => {
+    const send = globalThis.fetch;
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      const reply = await send(...args);
+      await new Promise((done) => setTimeout(done, ms));
+      return reply;
+    });
+  };
+  type Row = Awaited<ReturnType<typeof openRow>>;
+  const change = (row: Row, value: string) =>
+    fireEvent.change(row.getByLabelText('값'), { target: { value } });
+  const save = (row: Row) => fireEvent.click(row.getByRole('button', { name: '저장' }));
+  const remove = async (row: Row) => {
+    fireEvent.click(row.getByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '삭제' }));
+  };
+
+  test.each([0, 50])(
+    '앞의 저장이 끝나기 전(%dms)에 다른 줄을 저장해도 둘 다 저장된 값이 보인다',
+    async (gap) => {
+      openTab('variables');
+      const [first, second] = [await openRow('AAA'), await openRow('BBB')];
+      change(first, 'a2');
+      change(second, 'b2');
+      slow(100);
+      save(first);
+      await pause(gap);
+      save(second);
+      await waitFor(() => expect(sentTo(PATCH)).toBe(2), { timeout: 3000 });
+      await pause(500);
+      expect(saved()).toEqual({ AAA: 'a2', BBB: 'b2' });
+      expect(findSaved('AAA')?.textContent).toContain('a2');
+      expect(findSaved('BBB')?.textContent).toContain('b2');
+    },
+  );
+
+  test('앞의 저장이 끝나기 전에 다른 줄을 삭제하면 목록에서도 사라진다', async () => {
+    openTab('variables');
+    const [first, second] = [await openRow('AAA'), await openRow('BBB')];
+    change(first, 'a2');
+    slow(100);
+    save(first);
+    await remove(second);
+    await waitFor(() => expect(sentTo(PATCH)).toBe(2), { timeout: 3000 });
+    await pause(500);
+    expect(saved()).toEqual({ AAA: 'a2' });
+    expect(findSaved('BBB')).toBeUndefined();
+    expect(findSaved('AAA')?.textContent).toContain('a2');
+  });
+
+  test('앞의 저장이 실패해도 뒤의 저장은 보내진다', async () => {
+    openTab('variables');
+    const [first, second] = [await openRow('AAA'), await openRow('BBB')];
+    change(first, 'a2');
+    change(second, 'b2');
+    server.override.set(PATCH, () => {
+      server.override.delete(PATCH);
+      return { status: 500, body: { error: { code: 'internal', message: '' } } };
+    });
+    slow(50);
+    save(first);
+    save(second);
+    await first.findByText('저장하지 못했습니다. 다시 시도해 주세요.');
+    await waitFor(() => expect(saved()).toEqual({ AAA: 'a', BBB: 'b2' }));
+    expect((first.getByLabelText('값') as HTMLTextAreaElement).value).toBe('a2');
+  });
+
+  test.each(['저장', '삭제'])('다른 줄을 %s해도 추가하려고 적은 것은 남는다', async (how) => {
+    openTab('variables');
+    await click('Variable 추가');
+    await fill('NEW_KEY', 'typed');
+    const row = await openRow('AAA');
+    if (how === '저장') {
+      change(row, 'a2');
+      save(row);
+      await waitFor(() => expect(saved().AAA).toBe('a2'));
+      await waitFor(() => expect(findSaved('AAA')?.ariaExpanded).toBe('false'));
+    } else {
+      await remove(row);
+      await isGone('AAA');
+    }
+    await pause(50);
+    expect((page().getByLabelText('이름') as HTMLInputElement).value).toBe('NEW_KEY');
+    expect((page().getAllByLabelText('값')[0] as HTMLTextAreaElement).value).toBe('typed');
+  });
+
+  test('저장하는 동안 다른 줄에 적고 있으면, 저장이 끝나도 초점을 빼앗지 않는다', async () => {
+    openTab('variables');
+    const [first, second] = [await openRow('AAA'), await openRow('BBB')];
+    change(first, 'a2');
+    slow(50);
+    save(first);
+    second.getByLabelText('값').focus();
+    await waitFor(() => expect(findSaved('AAA')?.ariaExpanded).toBe('false'));
+    await pause(50);
+    expect(document.activeElement).toBe(second.getByLabelText('값'));
+  });
+
+  test('추가한 것을 저장하는 동안 다른 줄에 적고 있으면, 추가 칸만 닫히고 초점은 남는다', async () => {
+    openTab('variables');
+    const row = await openRow('BBB');
+    await click('Variable 추가');
+    await type('이름', 'NEW_KEY');
+    slow(50);
+    fireEvent.click(screen.getAllByRole('button', { name: '저장' })[0] as HTMLElement);
+    row.getByLabelText('값').focus();
+    await savedRow('NEW_KEY');
+    await waitFor(() => expect(page().queryByLabelText('이름')).toBeNull());
+    expect(document.activeElement).toBe(row.getByLabelText('값'));
+  });
+
+  test('저장한 칸에 초점이 있었으면 목록으로 옮겨 키보드로 이어 갈 수 있다', async () => {
+    openTab('variables');
+    const row = await openRow('AAA');
+    change(row, 'a2');
+    row.getByRole('button', { name: '저장' }).focus();
+    save(row);
+    await waitFor(() => expect(findSaved('AAA')?.ariaExpanded).toBe('false'));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Variables' })),
+    );
+  });
+
+  test('add라는 변수의 줄을 고쳤다가 취소해도, 추가하려고 적은 것이 있으면 나갈 때 묻는다', async () => {
+    server.setEnv(target, [{ name: 'add', value: 'a', secret: false }]);
+    openTab('variables');
+    await click('Variable 추가');
+    await fill('NEW_KEY', 'typed');
+    const row = await openRow('add');
+    change(row, 'b');
+    fireEvent.click(row.getByRole('button', { name: '취소' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+  });
+});
+
+describe('탭의 주소', () => {
+  test.each([
+    ['Secrets', 'Secrets'],
+    ['VARIABLES', 'Variables'],
+  ])('/app/my-app/%s도 소문자 주소와 같은 탭을 보인다', async (path, label) => {
+    server.setEnv(target, [
+      { name: 'API_KEY', value: SECRET, secret: true },
+      { name: 'MODE', value: 'a', secret: false },
+    ]);
+    open(`/app/my-app/${path}`);
+    expect((await screen.findByRole('tab', { name: label })).ariaSelected).toBe('true');
+    await savedRow(label === 'Secrets' ? 'API_KEY' : 'MODE');
   });
 });
 

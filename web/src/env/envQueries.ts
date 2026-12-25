@@ -18,6 +18,8 @@ export const envQuery = (app: Target) =>
 export function useSaveEnv(app: Target) {
   const client = useQueryClient();
   return useMutation({
+    // 응답이 엇갈려 예전 값이 남지 않게, 같은 앱의 변경은 차례로 보낸다.
+    scope: { id: `env-${app.id}` },
     // 보낸 비밀값이 끝난 요청의 기록에 남지 않게 한다.
     gcTime: 0,
     mutationFn: (change: EnvChange) => saveEnv(app, change),
