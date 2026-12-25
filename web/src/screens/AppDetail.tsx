@@ -207,6 +207,9 @@ function Recent({ app, updatedAt, canRedeploy, isSending, onRedeploy }: RecentPr
   const list = useQuery(recentQuery(app.id));
   const last = app.last_deployment;
   const read = list.data?.deployments;
+  // 다시 읽는 동안 isError가 꺼지므로 실패한 적이 있는지로 본다.
+  const failed = !read && list.errorUpdatedAt > 0;
+  const isLoading = list.isPending && !failed;
   const newest = read?.[0]?.id ?? 0;
   // 두 조회의 시점이 엇갈리거나 이력을 읽지 못해도 마지막 배포는 보인다.
   const all = last && last.id > newest ? [{ ...last, serving: false }, ...(read ?? [])] : read;
@@ -245,7 +248,7 @@ function Recent({ app, updatedAt, canRedeploy, isSending, onRedeploy }: RecentPr
           </div>
         )}
       </div>
-      {version && !serving && !list.isPending && (
+      {version && !serving && !isLoading && (
         <div className={css.serving}>
           {app.service_state === 'checking' ? (
             <StatusText tone="waiting">서비스 상태를 확인하는 중</StatusText>
@@ -267,9 +270,9 @@ function Recent({ app, updatedAt, canRedeploy, isSending, onRedeploy }: RecentPr
                 />
               </li>
             ))}
-            {list.isPending && <LoadingRows />}
+            {isLoading && <LoadingRows />}
           </ul>
-          {list.isError && !read && (
+          {failed && (
             <p className={css.none}>이전 배포를 불러오지 못했습니다. 잠시 후 다시 확인합니다.</p>
           )}
           <Link to={`/deployments?app=${app.id}`} className={css.history}>

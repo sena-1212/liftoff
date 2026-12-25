@@ -4006,6 +4006,21 @@ describe('앱 화면', () => {
       expect((await servingLine()).getByRole('link', { name: /^1111111/ })).toBeTruthy();
     });
 
+    test('이력을 읽지 못한 뒤 다시 읽는 동안에도 알림과 서비스 중인 버전이 그대로 보인다', async () => {
+      vi.useFakeTimers();
+      const before = version(1);
+      server.fail('GET /api/deployments', 500);
+      openRecent([before, version(2, { status: 'failed' })], before);
+      await screen.findByText(/^이전 배포를 불러오지 못했습니다/);
+      const reads = recentReads().length;
+      server.override.set('GET /api/deployments', () => new Promise(() => {}));
+      await advance(30_000);
+      expect(recentReads().length).toBeGreaterThan(reads);
+      expect(screen.getByText(/^이전 배포를 불러오지 못했습니다/)).toBeTruthy();
+      expect(await shown()).toEqual([['변경 2', false]]);
+      expect((await servingLine()).getByRole('link', { name: /^1111111/ })).toBeTruthy();
+    });
+
     test('화면을 보고 있을 때만 다시 읽는다', async () => {
       vi.useFakeTimers();
       openRecent([version(1)], null);
