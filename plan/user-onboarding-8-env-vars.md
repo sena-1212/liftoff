@@ -67,6 +67,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 변수를 쓴 배포가 실패하면 관리자 응답에서 이유의 세부값(빌드 출력, 포트)을 빼고 코드만 준다 — spec 요구 7이 관리자에게 이름도 값도 보이지 않게 하는데 Dockerfile이 출력한 값과 `PORT`가 거기 들어간다 — 틀렸을 때 비용: 관리자는 그 배포의 실패 세부값을 API로 볼 수 없다(지금 화면은 쓰지 않는다).
 - 저장 요청의 답은 저장된 변수 전체다(보기와 같은 모양) — 다른 화면에서 저장한 것도 합쳐진 결과를 다시 묻지 않고 보일 수 있다 — 틀렸을 때 비용: 없음.
 - 풀 수 없는 일반 변수는 이름만 돌려준다 — 키가 바뀐 뒤에도 주인이 무엇을 다시 넣어야 하는지 볼 수 있다 — 틀렸을 때 비용: 화면이 값이 없는 일반 변수를 다뤄야 한다.
+- 비밀값은 앞뒤 공백을 뗀 값도 로그에서 가린다 — 셸이 따옴표 없이 출력하면 공백이 빠진 값이 남는다 — 틀렸을 때 비용: 공백을 뗀 값과 같은 글자가 로그에 있으면 함께 가려진다.
 
 ## 확인한 결과
 - 1단계: `go test -race -tags liftoff_test ./internal/appenv ./internal/store` 통과(기준 8, 11, 15, 17, 18, 21의 저장 부분).
@@ -80,3 +81,4 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 이전 서버로 되돌리기(기준 28): 이전 서버의 실제 코드(main `c28ad23`)를 따로 받아 새 스키마 DB에서 한 번 돌렸다. 이전 서버 프로그램이 뜨고, 변수가 없는 앱이 배포되고, 대기 중(비밀값, 일반 변수)과 진행 중(이미지로 실행, 빌드)인 `env_change`를 모두 끝낸 뒤 다음 push를 배포했다.
 - 망가뜨려 보기: 배포에 고정한 버전 대신 저장된 버전을 주면 `TestDeploymentEnvWhileRunning`이, 관리자 응답에 실패 세부값을 그대로 두면 `TestAdminResponsesHaveNoEnv`가, 빌드 출력의 비밀값을 가리지 않으면 `TestBuildLogHidesSecretEnv`가 실패했다.
 - `make lint` 0건, `make test` 모두 통과, `make e2e` 전체 60개를 두 묶음으로 나눠 함께 돌려 46개 통과, 14개는 따로 켜야 도는 시험(프록시 동작 확인, 무작위 고장)이라 건너뜀, 실패 0.
+- 리뷰 반영: `go test -race -tags liftoff_test`로 `internal/{deploy,agent,dockerrt,awsbuild,logship,buildscript}`, `cmd/liftoff-buildlog` 통과. `TestSecretsPrintedWithoutSurroundingSpace`(기준 23)는 고치기 전에 실패했다.
