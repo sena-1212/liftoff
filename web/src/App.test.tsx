@@ -5449,7 +5449,7 @@ describe('이미 읽은 값을 먼저 보이기', () => {
     const row = await screen.findByRole('link', { name: '변경 1' });
     server.fail(`GET /api/deployments/${id}`, 404, 'deployment_not_found');
     fireEvent.click(row);
-    await screen.findByText('배포를 찾을 수 없습니다');
+    await screen.findByText('배포 이력을 찾을 수 없습니다');
     expect(screen.queryByText('변경 1')).toBeNull();
   });
 
@@ -5822,7 +5822,7 @@ describe('배포 상세', () => {
 
   test.each(['999999', 'abc'])('없거나 남의 배포(%s)는 찾을 수 없다고 알린다', async (id) => {
     const router = open(`/deployments/${id}`);
-    await screen.findByText('배포를 찾을 수 없습니다');
+    await screen.findByText('배포 이력을 찾을 수 없습니다');
     fireEvent.click(screen.getByRole('link', { name: '배포 이력으로' }));
     await heading('배포 이력');
     expect(router.state.location.pathname).toBe('/deployments');

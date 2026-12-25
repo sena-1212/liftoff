@@ -93,7 +93,7 @@ function Screen({ me, id }: { me: Me; id: string }) {
       {isMissing ? (
         <div className={css.notice}>
           <EmptyState
-            title="배포를 찾을 수 없습니다"
+            title="배포 이력을 찾을 수 없습니다"
             action={<Button label="배포 이력으로" size="sm" as={Link} href="/deployments" />}
           />
         </div>
