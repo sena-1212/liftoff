@@ -45,6 +45,7 @@ jobs:
       contents: read
       id-token: write
       deployments: write
+      issues: write
     steps:
       - name: Check branch
         if: github.ref != 'refs/heads/main'
@@ -71,10 +72,17 @@ jobs:
           create_credentials_file: false
           export_environment_variables: false
       - name: Release
+        id: release
         env: &release-env
           CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/release-web.sh
+      - name: Close issue
+        if: steps.release.outputs.outcome == 'released'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/failure-issue.sh close release web
 
   # 취소·시간 초과로 끊긴 공개를 되돌리고 실패를 알린다. always()라 취소한 실행에서도 돈다.
   after-failure:
@@ -100,4 +108,4 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/notify-failure.sh release web
+        run: .github/scripts/failure-issue.sh open release web

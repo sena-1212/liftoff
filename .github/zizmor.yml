@@ -1,0 +1,9 @@
+rules:
+  # 두 워크플로 모두 PR의 코드를 checkout하거나 실행하지 않는다.
+  dangerous-triggers:
+    ignore:
+      - main-ci-after-merge.yml
+      - pr-review.yml
+  # Dependabot 기본값(3일)을 쓴다. zizmor의 기준은 7일이다.
+  dependabot-cooldown:
+    disable: true

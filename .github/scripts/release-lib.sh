@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# release.sh와 release-web.sh가 함께 쓰는 GitHub Deployment 기록과 재시도. source로 읽는다.
-# Deployment의 상태가 출시가 어디까지 갔는지 알려 준다: queued는 아직 운영을 바꾸지 않음, in_progress는 바꾸기 시작함.
-# 부르는 쪽이 environment(Deployment의 환경 이름)를 먼저 정한다.
-# 필요한 환경 변수: COMMIT, GH_TOKEN, GH_REPO, RUN_ID, RUN_ATTEMPT, SERVER_URL, ACTOR(실행한 사람), AUTO(true면 자동 출시)
+# 출시 스크립트가 source로 읽는 재시도와 Deployment 기록. 부르는 쪽이 environment(Deployment의 환경 이름)를 먼저 정한다.
+# Deployment 상태가 queued면 아직 운영을 바꾸지 않은 것이고, in_progress면 바꾸기 시작한 것이다.
 
 : "${environment:?}"
 deployment_id=

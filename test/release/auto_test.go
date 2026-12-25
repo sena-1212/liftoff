@@ -106,7 +106,7 @@ func newPipeline(t *testing.T) *pipeline {
 	return p
 }
 
-// step은 구성 요소 하나의 출시 job과 그 뒤의 after-failure job을 돌리고 outcome을 낸다. 실패하면 failed다.
+// step은 구성 요소 하나의 출시 job(성공하면 이슈 닫기까지)과 그 뒤의 after-failure job을 돌리고 outcome을 낸다. 실패하면 failed다.
 func (p *pipeline) step(component, commit string, auto bool) string {
 	p.t.Helper()
 	c, script := p.server, "release.sh"
@@ -120,12 +120,18 @@ func (p *pipeline) step(component, commit string, auto bool) string {
 	out, err := c.run(script, commit, env)
 	p.t.Logf("%s %s: %v\n%s", component, commit[:4], err, out)
 	if err == nil {
-		return strings.TrimPrefix(c.read("output"), "outcome=")
+		outcome := strings.TrimPrefix(c.read("output"), "outcome=")
+		if outcome == "released" {
+			if out, err := c.run("failure-issue.sh", commit, env, "close", "release", component); err != nil {
+				p.t.Fatalf("close issue: %v\n%s", err, out)
+			}
+		}
+		return outcome
 	}
 	if out, err := c.run(script, commit, env, "recover"); err != nil {
 		p.t.Logf("recover: %v\n%s", err, out)
 	}
-	if out, err := c.run("notify-failure.sh", commit, env, "release", component); err != nil {
+	if out, err := c.run("failure-issue.sh", commit, env, "open", "release", component); err != nil {
 		p.t.Fatalf("notify: %v\n%s", err, out)
 	}
 	return "failed"
@@ -191,8 +197,8 @@ func (p *pipeline) wantIssue(title, commit, result string) {
 	p.t.Helper()
 	issues := p.github.issues()
 	url := "https://github.example/owner/repo/actions/runs/" + strconv.Itoa(p.github.run)
-	if len(issues) != 1 || issues[0].Title != title {
-		p.t.Fatalf("issues = %+v, want one titled %q", issues, title)
+	if len(issues) != 1 || issues[0].Title != title || issues[0].State != "open" {
+		p.t.Fatalf("issues = %+v, want one open issue titled %q", issues, title)
 	}
 	for _, part := range []string{commit, result, url} {
 		if !strings.Contains(issues[0].Body, part) {
@@ -436,7 +442,7 @@ func TestRerunReportsItsOwnResult(t *testing.T) {
 
 	p.server.remove("tag/" + newCommit)
 	env := []string{"RUN_ATTEMPT=2"}
-	for _, step := range [][]string{{"release.sh"}, {"release.sh", "recover"}, {"notify-failure.sh", "release", "server"}} {
+	for _, step := range [][]string{{"release.sh"}, {"release.sh", "recover"}, {"failure-issue.sh", "open", "release", "server"}} {
 		if out, err := p.server.run(step[0], newCommit, env, step[1:]...); (err == nil) != (len(step) > 1) {
 			t.Fatalf("%v: %v\n%s", step, err, out)
 		}
@@ -526,7 +532,7 @@ func TestFailureNotice(t *testing.T) {
 	notify := func(run int, title string) {
 		t.Helper()
 		c.github.run = run
-		if out, err := c.run("notify-failure.sh", newCommit, nil, title, "- 커밋: "+newCommit); err != nil {
+		if out, err := c.run("failure-issue.sh", newCommit, nil, "open", title, "- 커밋: "+newCommit); err != nil {
 			t.Fatalf("notify: %v\n%s", err, out)
 		}
 	}
@@ -547,6 +553,56 @@ func TestFailureNotice(t *testing.T) {
 	notify(4, "main-ci 실패")
 	if issues = c.github.issues(); len(issues) != 3 {
 		t.Fatalf("issues = %+v, want a new issue after the first was closed", issues)
+	}
+}
+
+// 기준 16: 다시 성공하면 그 종류의 이슈만 실행 주소를 남기고 닫는다. 닫을 이슈가 없으면 아무것도 만들지 않는다.
+func TestIssueClosesAfterSuccess(t *testing.T) {
+	t.Parallel()
+	c := newCloud(t)
+	run := func(id int, args ...string) {
+		t.Helper()
+		c.github.run = id
+		if out, err := c.run("failure-issue.sh", newCommit, nil, args...); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+	}
+	run(1, "close", "main-ci 실패")
+	if issues := c.github.issues(); len(issues) != 0 {
+		t.Fatalf("issues = %+v, want none", issues)
+	}
+	run(2, "open", "main-ci 주간 검사 실패", "- 커밋: "+newCommit)
+	run(3, "open", "main-ci 실패", "- 커밋: "+newCommit)
+	run(4, "close", "main-ci 실패")
+	issues := c.github.issues()
+	if len(issues) != 2 {
+		t.Fatalf("issues = %+v, want two", issues)
+	}
+	closed, other := issues[0], issues[1]
+	if closed.State != "closed" || len(closed.Comments) != 1 || !strings.Contains(closed.Comments[0], "/runs/4") {
+		t.Fatalf("issue = %+v, want it closed with a comment of run 4", closed)
+	}
+	if other.State != "open" || len(other.Comments) != 0 {
+		t.Fatalf("issue = %+v, want the other kind untouched", other)
+	}
+}
+
+// 기준 16: 출시 실패 이슈는 그 구성 요소가 다시 출시될 때 닫힌다. 다른 구성 요소의 출시나 건너뛴 출시로는 닫히지 않는다.
+func TestReleaseIssueClosesOnceReleased(t *testing.T) {
+	t.Parallel()
+	p := newPipeline(t)
+	p.server.write("bad-digest", newDigest)
+	p.wantOutcomes(p.auto(newCommit, newCommit), "failed")
+	p.wantOutcomes(p.auto(newCommit, newCommit), "attempted")
+	if got := p.manual("web", newCommit); got != "released" {
+		t.Fatalf("web outcome = %s, want released", got)
+	}
+	if issues := p.github.issues(); len(issues) != 1 || issues[0].State != "open" {
+		t.Fatalf("issues = %+v, want the server issue still open", issues)
+	}
+	p.wantOutcomes(p.auto(fixedCommit, newCommit), "released", "released", "current")
+	if issues := p.github.issues(); len(issues) != 1 || issues[0].State != "closed" {
+		t.Fatalf("issues = %+v, want the server issue closed", issues)
 	}
 }
 

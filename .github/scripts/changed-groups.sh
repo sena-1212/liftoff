@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# 바뀐 파일로 어떤 검사·게시 묶음을 돌릴지 정해 GITHUB_OUTPUT에 쓴다.
-#   go·web·docker: 검사 묶음. web은 화면을 게시해야 할 때도 true다(게시가 web-check의 결과물을 쓴다).
-#   image·publish_web: 이미지·화면을 새로 빌드·게시할지. image_source·web_source: 이 커밋에 쓸 이미지·화면의 커밋.
-#   입력이 안 바뀌면 기준 실행(마지막 성공한 main-ci)의 publish-record가 적은 커밋을 이어받는다.
-# 확실하지 않으면(기준·기록이 없거나 깨졌거나, 조상이 아니거나 git·gh가 실패하면) 모두 true로 둔다.
-# 기록 아티팩트는 저장소 기본 보관 기간이 지나면 사라지고, 그러면 한 번 전부 게시한다(게시 쪽으로만 기운다).
-# 환경 변수: GITHUB_EVENT_NAME, SELECTIVE(main-ci dispatch 입력), GH_TOKEN(main 실행 조회).
+# 바뀐 파일로 돌릴 검사 묶음(go, web, docker)과 새로 게시할 것(image, publish_web), 이 커밋에 쓸 이미지·화면의 커밋을 정한다.
+# 확실하지 않으면(기준이나 게시 기록이 없거나 git·gh가 실패하면) 모두 검사하고 게시한다.
 set -euo pipefail
 
 head=$(git rev-parse HEAD)

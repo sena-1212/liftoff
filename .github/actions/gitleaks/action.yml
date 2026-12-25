@@ -21,18 +21,18 @@ runs:
         dir="$RUNNER_TEMP/gitleaks"
         mkdir -p "$dir"
         archive="$dir/gitleaks.tar.gz"
-        curl -fsSL --retry 3 -o "$archive" \
+        curl -fsSL --retry 3 --retry-all-errors -o "$archive" \
           "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
         echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum --check --strict -
         tar -xzf "$archive" -C "$dir" gitleaks
-        echo "$dir" >> "$GITHUB_PATH"
     - name: Scan git history
       shell: bash
       env:
         LOG_OPTS: ${{ inputs.log-opts }}
       run: |
         set -euo pipefail
-        gitleaks version
+        gitleaks="$RUNNER_TEMP/gitleaks/gitleaks"
+        "$gitleaks" version
         args=(git --redact --verbose --no-banner)
         if [[ -n "$LOG_OPTS" ]]; then
           echo "검사 범위: $LOG_OPTS"
@@ -40,4 +40,4 @@ runs:
         else
           echo "검사 범위: 전체 기록"
         fi
-        gitleaks "${args[@]}" .
+        "$gitleaks" "${args[@]}" .

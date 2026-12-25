@@ -1,4 +1,4 @@
-// Package release는 출시 스크립트(.github/scripts/의 release*.sh, notify-failure.sh)를 가짜 클라우드·GitHub 명령으로 끝까지 돌려 본다.
+// Package release는 출시 스크립트(.github/scripts/의 release*.sh, failure-issue.sh)를 가짜 클라우드·GitHub 명령으로 끝까지 돌려 본다.
 package release
 
 import (
@@ -66,8 +66,8 @@ func newCloud(t *testing.T, health ...string) *cloud {
 	}
 	c.write("vms", vms)
 	// 자식 프로세스만 읽는 파일이라, 여기서 읽어야 Go가 바뀐 것을 알고 캐시된 결과를 쓰지 않는다.
-	for _, script := range []string{scripts + "release.sh", scripts + "release-lib.sh", scripts + "release-web.sh",
-		scripts + "release-target.sh", scripts + "notify-failure.sh", "testdata/fake.sh"} {
+	for _, script := range []string{scripts + "release.sh", scripts + "release-lib.sh", scripts + "release-server.sh",
+		scripts + "release-agent.sh", scripts + "release-web.sh", scripts + "release-target.sh", scripts + "failure-issue.sh", "testdata/fake.sh"} {
 		if _, err := os.ReadFile(script); err != nil {
 			t.Fatal(err)
 		}

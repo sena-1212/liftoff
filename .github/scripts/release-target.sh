@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# 자동 출시할 이미지 커밋과 화면 커밋을 고른다. main-ci는 검사와 게시에 성공했을 때만 publish-record 아티팩트를 올리므로,
-# 그 가운데 main에서 가장 뒤 커밋의 것(같은 커밋이면 나중 것)을 쓴다. 앞 커밋의 main-ci를 나중에 다시 돌려도 그 커밋으로 돌아가지 않는다.
-# main의 최신 커밋을 전체 기록과 함께 checkout한 곳에서 부른다. 필요한 환경 변수: GH_TOKEN, GH_REPO
-# 출력(GITHUB_OUTPUT): image_commit, web_commit
+# 자동 출시할 이미지·화면 커밋을 고른다. publish-record 아티팩트가 있는(main-ci가 성공한) 커밋 가운데 main에서 가장 뒤의 것을 쓴다.
+# main을 전체 기록과 함께 checkout한 곳에서 부른다. 출력(GITHUB_OUTPUT): image_commit, web_commit
 set -euo pipefail
 shopt -s inherit_errexit
 

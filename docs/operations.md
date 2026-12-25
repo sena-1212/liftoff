@@ -17,7 +17,7 @@ main에서 검사와 두 이미지 스캔이 모두 통과하면 main-ci가 서�
   gh workflow run auto-release.yml --ref main
   ```
 
-- 출시나 main의 main-ci가 실패하면 GitHub 이슈가 열린다. 원인을 해결하면 이슈를 닫는다. 열려 있는 동안의 같은 실패는 댓글로 달린다.
+- 출시나 main의 main-ci가 실패하면 GitHub 이슈가 열린다. 열려 있는 동안의 같은 실패는 댓글로 달리고, 같은 종류가 다시 성공하면 저절로 닫힌다. 주간 검사의 이슈는 다음 주간 검사가 성공해야 닫힌다.
 - 끄고 켜기: `gh workflow disable auto-release.yml`, `gh workflow enable auto-release.yml`. 꺼도 main-ci와 손으로 하는 출시는 된다.
 - 먼저 할 일(`liftoff-infra` 적용, CSP)이 있는 PR은 그 일이 끝날 때까지 draft로 둔다. 머지하면 바로 출시되고, PR Review는 draft를 머지하지 않는다.
 

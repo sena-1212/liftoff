@@ -45,7 +45,10 @@ jobs:
       - name: Notify
         if: failure()
         run: |
-          .github/scripts/notify-failure.sh "자동 출시 실패" "- 결과: 출시할 버전을 고르지 못했다. 운영은 그대로다."
+          .github/scripts/failure-issue.sh open "자동 출시 실패" "- 결과: 출시할 버전을 고르지 못했다. 운영은 그대로다."
+      - name: Close issue
+        continue-on-error: true
+        run: .github/scripts/failure-issue.sh close "자동 출시 실패"
 
   server:
     name: server
