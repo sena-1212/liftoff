@@ -137,7 +137,9 @@ describe('상태별 화면', () => {
     server.me = me('pending');
     open();
     await status('승인 대기 관리자 승인 후 이용할 수 있습니다.');
-    expect(within(screen.getByRole('banner')).getByTitle('haneul-dev')).toBeTruthy();
+    const main = within(screen.getByRole('main'));
+    expect(main.getByText('haneul-dev')).toBeTruthy();
+    expect(main.getByText('마지막 확인').nextSibling?.textContent).toMatch(/\d:\d\d/);
     expect(currentStep()).toBe('승인');
     expect(screen.queryByRole('navigation')).toBeNull();
     await button('새로고침');
