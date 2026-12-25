@@ -190,6 +190,7 @@ function Overview({ me, deployment, app, isPartial, stale }: OverviewProps) {
       aside={
         canRedeploy && (
           <Button
+            className={css.redeploy}
             label="다시 배포"
             isLoading={deploy.isPending}
             isDisabled={isPartial}
