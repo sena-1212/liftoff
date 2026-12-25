@@ -2,6 +2,7 @@ import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import type { EnvVar } from '../api';
+import { Icon } from '../components/Icon';
 import css from './Env.module.css';
 import {
   ENV_ERRORS,
@@ -90,6 +91,16 @@ export function ValueInput({ value, error, notes = [], ...rest }: ValueInputProp
   );
 }
 
+/** 목록에 보이는 이름. Secret이면 앞에 자물쇠를 둔다. */
+export function EnvName({ name, secret }: { name: string; secret: boolean }) {
+  return (
+    <span className={css.name}>
+      {secret && <Icon name="lock" />}
+      {name}
+    </span>
+  );
+}
+
 /** 값을 한 줄로 줄여 보인다. */
 export function ValueText({ value }: { value: string }) {
   if (value === '') return <span className={css.note}>빈 값</span>;
@@ -171,16 +182,13 @@ export function EnvFields(props: EnvFieldsProps) {
         status={statusOf(wrongName, [replaces, publicNote(name, secret)])}
         statusVariant="detached"
       />
-      <div className={css.valueBox}>
-        <ValueInput
-          label="값"
-          isDisabled={isDisabled}
-          value={value}
-          onChange={(next) => onChange({ name, value: next })}
-          error={errors?.value}
-        />
-        {secret && <p className={css.note}>{verb}하면 다시 볼 수 없습니다.</p>}
-      </div>
+      <ValueInput
+        label="값"
+        isDisabled={isDisabled}
+        value={value}
+        onChange={(next) => onChange({ name, value: next })}
+        error={errors?.value}
+      />
     </div>
   );
 }

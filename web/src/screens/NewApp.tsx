@@ -3,7 +3,6 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { useAnimatedLayout } from '@astryxdesign/core/hooks';
-import { InfoTip } from '@astryxdesign/core/InfoTip';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
@@ -855,12 +854,9 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         noValidate
         aria-labelledby="app-settings"
       >
-        <div className={css.formHead}>
-          <h2 id="app-settings" ref={heading} tabIndex={-1}>
-            앱 설정
-          </h2>
-          <InfoTip label="앱 설정 정보" content="저장소 루트의 Dockerfile로 빌드합니다." />
-        </div>
+        <h2 id="app-settings" ref={heading} tabIndex={-1} className={css.formTitle}>
+          앱 설정
+        </h2>
         <div className={css.basics}>
           <BranchPicker
             repository={repository}
@@ -1033,12 +1029,6 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                 isLoading={isSending}
                 isDisabled={!branch || isUnsure}
               />
-              {branch && (
-                <InfoTip
-                  label="배포 정보"
-                  content={`${branch} 브랜치의 최신 커밋을 배포합니다. 이후 push할 때마다 자동으로 배포합니다.`}
-                />
-              )}
             </div>
           </>
         )}

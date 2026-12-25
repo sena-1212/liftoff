@@ -211,6 +211,19 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
   const list = async (name: 'Secrets' | 'Variables') =>
     (await kind(name)).queryAllByRole('listitem').map((each) => each.textContent);
 
+  test('종류마다 빌드에서 쓰는 방법을 도움말로 볼 수 있고, 자물쇠는 Secret의 이름 앞에만 있다', async () => {
+    await openForm();
+    expect(await helpOf('Secret 정보')).toMatch(
+      /Dockerfile에 RUN --mount=type=secret,id=이름을 적어/,
+    );
+    expect(await helpOf('Variable 정보')).toMatch(/Dockerfile에 ARG 이름을 적어/);
+    await add('Secrets', 'API_KEY', SECRET);
+    await add('Variables', 'MODE', 'a');
+    const icon = (await kind('Secrets')).getByText('API_KEY').querySelector('svg');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    expect((await kind('Variables')).getByText('MODE').querySelector('svg')).toBeNull();
+  });
+
   test('넣은 Secret과 Variable을 앱 만들기 요청에 함께 보낸다', async () => {
     const { router, queryClient } = await openForm();
     await add('Secrets', 'API_KEY', SECRET);
@@ -499,27 +512,48 @@ describe('9. 배포를 시작할 수 없을 때', () => {
   });
 });
 
-describe('11. Secret으로 변경', () => {
-  test('바꾸면 Secrets로 옮겨지고 값을 다시 볼 수 없다', async () => {
+describe('2. 종류를 바꾸려면 지우고 새로 넣는다', () => {
+  test('저장된 Variable에는 종류를 바꾸는 곳이 없고, 지우면 Secrets에 넣을 수 있다', async () => {
     server.setEnv(target, [{ name: 'MODE', value: 'plain-7d21', secret: false }]);
-    const { router } = openTab('variables');
-    const plain = await openRow('MODE');
-    const note = plain.getByText(/값을 다시 보거나 되돌릴 수 없습니다/);
-    expect(note.ariaHidden).toBe('true');
-    fireEvent.click(plain.getByLabelText(/Secret으로 변경/));
-    expect(note.ariaHidden).toBe('false');
-    await click('저장');
-    await isGone('MODE');
-    expect(isSecret('MODE')).toBe(true);
-    // 값을 바꾸지 않았으면 지금 값을 그대로 둔다.
-    expect(saved()).toEqual({ MODE: 'plain-7d21' });
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Secrets' }));
+    openTab('variables');
     const row = await openRow('MODE');
-    expect(router.state.location.pathname).toBe('/app/my-app/secrets');
-    expect((row.getByLabelText('새 값') as HTMLTextAreaElement).value).toBe('');
-    expect(document.body.innerHTML).not.toContain('plain-7d21');
     expect(row.queryByRole('checkbox')).toBeNull();
+    fireEvent.change(row.getByLabelText('값'), { target: { value: 'plain-8e32' } });
+    await click('저장');
+    await waitFor(() => expect(saved()).toEqual({ MODE: 'plain-8e32' }));
+    expect(isSecret('MODE')).toBe(false);
+
+    await waitFor(() => expect(findSaved('MODE')?.ariaExpanded).toBe('false'));
+    fireEvent.click((await openRow('MODE')).getByRole('button', { name: '삭제' }));
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }),
+    );
+    await isGone('MODE');
+    fireEvent.click(screen.getByRole('tab', { name: 'Secrets' }));
+    await click('Secret 추가');
+    await fill('MODE', SECRET);
+    await click('저장');
+    await savedRow('MODE');
+    expect(isSecret('MODE')).toBe(true);
+    expect(document.body.innerHTML).not.toContain(SECRET);
+  });
+});
+
+describe('5. 비밀값의 자물쇠', () => {
+  /** 이름 앞의 그림. */
+  const lockOf = (name: string) => page().getByText(name).querySelector('svg');
+
+  test('Secrets 탭의 이름 앞에만 있고, 스크린 리더는 이름만 읽는다', async () => {
+    server.setEnv(target, [
+      { name: 'API_KEY', value: SECRET, secret: true },
+      { name: 'MODE', value: 'a', secret: false },
+    ]);
+    openTab('secrets');
+    await button('API_KEY');
+    expect(lockOf('API_KEY')?.getAttribute('aria-hidden')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Variables' }));
+    await savedRow('MODE');
+    expect(lockOf('MODE')).toBeNull();
   });
 });
 
@@ -673,78 +707,76 @@ describe('18. 두 화면에서 함께 바꾸기', () => {
     await waitFor(() => expect(saved()).toEqual({ MODE: 'mine' }));
   });
 
-  test('다른 화면에서 Secret으로 바꿨으면 이유를 알리고 지금 상태를 보인다', async () => {
+  test('다른 화면에서 지우고 Secrets에 넣었으면 이유를 알리고 지금 상태를 보인다', async () => {
     openTab('variables');
     const row = await openRow('MODE');
     fireEvent.change(row.getByLabelText('값'), { target: { value: 'mine' } });
-    server.changeEnv(target.id, { set: [{ name: 'MODE', secret: true }] });
+    server.changeEnv(target.id, {
+      unset: ['MODE'],
+      set: [{ name: 'MODE', value: 'b', secret: true }],
+    });
     await click('저장');
     await waitFor(() =>
       expect(document.body.textContent).toContain(
-        '다른 화면에서 MODE 환경 변수를 Secret으로 변경했습니다.',
+        '다른 화면에서 MODE 환경 변수를 Secrets에 추가했습니다.',
       ),
     );
     await isGone('MODE');
-    expect(saved()).toEqual({ MODE: 'a' });
-  });
-
-  test('다른 화면에서 지운 변수를 값 없이 Secret으로 바꾸면 이유를 알린다', async () => {
-    openTab('variables');
-    fireEvent.click((await openRow('MODE')).getByLabelText(/Secret으로 변경/));
-    server.changeEnv(target.id, { unset: ['MODE'] });
-    await click('저장');
-    await waitFor(() =>
-      expect(document.body.textContent).toContain('다른 화면에서 MODE 환경 변수를 삭제했습니다.'),
-    );
-    expect(saved()).toEqual({});
+    expect(saved()).toEqual({ MODE: 'b' });
   });
 });
 
 describe('19. 저장하기 전의 안내', () => {
   test.each([
-    ['secrets', 'Secret', /비밀번호, API 키처럼 숨겨야 하는 값/],
-    ['variables', 'Variable', /숨기지 않아도 되는 값/],
-  ] as const)('%s: 비어 있을 때와 추가할 때 무엇을 넣는지 볼 수 있다', async (tab, name, text) => {
-    openTab(tab);
-    expect(await helpOf(`${name} 정보`)).toMatch(text);
-    await click(`${name} 추가`);
-    expect(await helpOf(`${name} 정보`)).toMatch(text);
-  });
+    [
+      'secrets',
+      'Secret',
+      [
+        /비밀번호, API 키처럼 숨겨야 하는 값/,
+        /Dockerfile에 RUN --mount=type=secret,id=이름을 적어/,
+        /‘다시 배포’를 눌러야 빌드에 반영/,
+      ],
+    ],
+    [
+      'variables',
+      'Variable',
+      [/숨기지 않아도 되는 값/, /Dockerfile에 ARG 이름을 적어/, /이미지에 남을 수 있습니다/],
+    ],
+  ] as const)(
+    '%s: 무엇을 넣는지와 빌드에서 쓰는 방법을 비어 있을 때와 추가할 때 도움말로 볼 수 있다',
+    async (tab, name, texts) => {
+      openTab(tab);
+      for (const text of texts) expect(await helpOf(`${name} 정보`)).toMatch(text);
+      await click(`${name} 추가`);
+      for (const text of texts) expect(await helpOf(`${name} 정보`)).toMatch(text);
+    },
+  );
 
-  test('Secret: 다시 볼 수 없음, Dockerfile에 적는 방법, 브라우저 이름, 앞뒤 공백을 알리고 그대로 저장한다', async () => {
+  test('Secret: 브라우저 이름과 앞뒤 공백을 알리고 그대로 저장한다', async () => {
     openTab('secrets');
     await click('Secret 추가');
     await fill('VITE_KEY', 'x \n');
-    expect(page().getByText(/저장하면 다시 볼 수 없습니다/)).toBeTruthy();
     expect(page().getByText(/누구나 볼 수 있는 값입니다/)).toBeTruthy();
     expect(page().getByText('값 뒤에 줄바꿈이 있습니다. 그대로 저장됩니다.')).toBeTruthy();
-    await click(/빌드에 쓰려면 Dockerfile에 추가/);
-    await findText(/RUN --mount=type=secret,id=VITE_KEY/);
-    expect(page().getByText(/‘다시 배포’를 눌러/)).toBeTruthy();
     await click('저장');
     await savedRow('VITE_KEY');
     expect(saved()).toEqual({ VITE_KEY: 'x \n' });
   });
 
-  test('Variable: Dockerfile에 적는 방법과 이미지에 남을 수 있음을 알린다', async () => {
+  test('Variable: 브라우저 이름을 알리고 그대로 저장한다', async () => {
     openTab('variables');
     await click('Variable 추가');
     await fill('VITE_API_URL', '/api');
     expect(page().getByText(/누구나 볼 수 있는 값입니다/)).toBeTruthy();
-    await click(/빌드에 쓰려면 Dockerfile에 추가/);
-    await findText('ARG VITE_API_URL');
-    expect(page().getByText(/이미지에 남을 수 있습니다/)).toBeTruthy();
     await click('저장');
     await savedRow('VITE_API_URL');
   });
 
-  test('저장된 Secret을 바꿀 때 다시 볼 수 없음과 다시 빌드해야 하는 경우를 알린다', async () => {
+  test('저장된 Secret을 비워 두면 빈 값이 된다고 알리고 막지 않는다', async () => {
     server.setEnv(target, [{ name: 'API_KEY', value: SECRET, secret: true }]);
     openTab('secrets');
     const row = await openRow('API_KEY');
-    expect(row.getByText(/저장된 값은 볼 수 없습니다/)).toBeTruthy();
-    expect(row.getByText(/‘다시 배포’를 눌러야 반영됩니다/)).toBeTruthy();
-    // 빈 값도 막지 않고 알린다.
+    expect((row.getByLabelText('새 값') as HTMLTextAreaElement).value).toBe('');
     expect(row.getByText(/비워 두면 빈 값으로 저장됩니다/)).toBeTruthy();
     await click('저장');
     await waitFor(() => expect(saved()).toEqual({ API_KEY: '' }));

@@ -185,12 +185,6 @@
   min-width: 0;
 }
 
-.formHead {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-1);
-}
-
 .basics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -202,7 +196,7 @@
   grid-column: 1 / -1;
 }
 
-.formHead h2 {
+.formTitle {
   outline: none;
   font-size: 16px;
   font-weight: 600;
@@ -302,9 +296,6 @@
   --inset: var(--spacing-5);
 
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-2);
 }
 
 /* 환경 변수가 많으면 배포 버튼을 화면 아래에 붙여 둔다. 격자 안에서는 붙지 않아 세로로 쌓는다. */

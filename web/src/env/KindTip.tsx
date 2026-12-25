@@ -1,8 +1,19 @@
 import { InfoTip } from '@astryxdesign/core/InfoTip';
+import css from './Env.module.css';
 import { kindOf } from './envText';
 
-/** 이 종류에 무엇을 넣는지. */
+/** 이 종류에 무엇을 넣고, 빌드에서는 어떻게 쓰는지. */
 export function KindTip({ secret }: { secret: boolean }) {
-  const { name, about } = kindOf(secret);
-  return <InfoTip label={`${name} 정보`} content={about} />;
+  const { name, about, inBuild, buildNote } = kindOf(secret);
+  return (
+    <InfoTip
+      label={`${name} 정보`}
+      content={
+        <>
+          {about} 빌드에서도 쓰려면 Dockerfile에 <code className={css.inBuild}>{inBuild}</code>을
+          적어 주세요. {buildNote}
+        </>
+      }
+    />
+  );
 }

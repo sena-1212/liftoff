@@ -42,7 +42,7 @@ const REFUSED: Record<string, string> = {
 };
 
 /** 값 칸에 보일 오류. 나머지는 이름 칸에 보인다. */
-const VALUE_CODES = ['invalid_env_value', 'invalid_env_port', 'env_value_required'];
+const VALUE_CODES = ['invalid_env_value', 'invalid_env_port'];
 
 export interface SaveFailure {
   message: string;

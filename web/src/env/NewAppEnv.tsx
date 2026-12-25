@@ -7,11 +7,11 @@ import {
   EMPTY_INPUT,
   EnvFields,
   type EnvInput,
+  EnvName,
   type InputErrors,
   isBlank,
   ValueText,
 } from './EnvFields';
-import { EnvNotes } from './EnvNotes';
 import type { SaveFailure } from './envQueries';
 import { KINDS } from './envText';
 import { KindTip } from './KindTip';
@@ -122,7 +122,6 @@ export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
                   verb="추가"
                   isDisabled={isDisabled}
                 />
-                <EnvNotes secret={secret} name={input.name} />
                 <div className={css.actions}>
                   <Button
                     label={`${kindName} 추가`}
@@ -147,7 +146,7 @@ export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
               <ul className={css.added} aria-label={`추가한 ${tab}`}>
                 {mine.map((each) => (
                   <li key={each.name}>
-                    <span className={css.name}>{each.name}</span>
+                    <EnvName name={each.name} secret={secret} />
                     {!secret && <ValueText value={each.value} />}
                     <Button
                       label={`${each.name} 삭제`}

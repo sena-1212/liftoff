@@ -1703,7 +1703,7 @@ describe('저장소 선택', () => {
       await goTo(150);
       await pick(name(TOTAL));
       await screen.findByText('haneul-dev/repo-1500');
-      await screen.findByText(/^main 브랜치의 최신 커밋을 배포/);
+      await waitFor(async () => expect((await branch()).textContent).toContain('main'));
       await reopen();
       expect(listed()).toHaveLength(10);
       await goTo(1);
@@ -2051,7 +2051,7 @@ describe('저장소 선택', () => {
       fireEvent.click(await link('저장소 가져오기'));
       await pick('my-app');
       expect(((await nameInput()) as HTMLInputElement).value).toBe('my-app');
-      expect(screen.getByText(/main 브랜치의 최신 커밋을 배포/)).toBeTruthy();
+      await waitFor(async () => expect((await branch()).textContent).toContain('main'));
       await type('앱 이름', 'my-site');
       await create();
       await firstDeployment(router);
@@ -2310,7 +2310,6 @@ describe('저장소 선택', () => {
       comeBack();
       await screen.findByText('선택한 브랜치를 찾을 수 없습니다. 다른 브랜치를 선택해 주세요.');
       expect((await branch()).textContent).not.toMatch(/develop|main/);
-      expect(screen.queryByText(/브랜치의 최신 커밋을 배포/)).toBeNull();
       await create();
       expect(server.posted).toEqual([]);
 

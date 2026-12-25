@@ -9,11 +9,15 @@ export const KINDS = {
     name: 'Secret',
     tab: 'Secrets',
     about: '비밀번호, API 키처럼 숨겨야 하는 값입니다.',
+    inBuild: 'RUN --mount=type=secret,id=이름',
+    buildNote: '값을 바꾸면 ‘다시 배포’를 눌러야 빌드에 반영됩니다.',
   },
   plain: {
     name: 'Variable',
     tab: 'Variables',
     about: '로그 수준, 주소처럼 숨기지 않아도 되는 값입니다.',
+    inBuild: 'ARG 이름',
+    buildNote: '빌드에 쓴 값은 이미지에 남을 수 있습니다.',
   },
 } as const;
 
@@ -40,7 +44,6 @@ export const ENV_ERRORS: Record<string, string> = {
   invalid_env_port: '1~65535 사이의 숫자를 입력해 주세요.',
   secret_env_port: 'PORT는 Variables에 추가해 주세요.',
   env_secret_to_plain: 'Secrets에 이미 있어 추가할 수 없습니다.',
-  env_value_required: '값을 입력해 주세요.',
   env_too_large: '이름과 값을 합쳐 64KB까지 저장할 수 있습니다.',
 };
 

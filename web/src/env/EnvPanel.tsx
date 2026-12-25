@@ -1,7 +1,6 @@
 import { AlertDialog } from '@astryxdesign/core/AlertDialog';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
-import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { useAnimatedLayout } from '@astryxdesign/core/hooks';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
@@ -16,12 +15,12 @@ import {
   checkInput,
   EMPTY_INPUT,
   EnvFields,
+  EnvName,
   type InputErrors,
   isBlank,
   ValueInput,
   ValueText,
 } from './EnvFields';
-import { EnvNotes } from './EnvNotes';
 import { envQuery, explainSave, useSaveEnv } from './envQueries';
 import { kindOf, publicNote, valueError } from './envText';
 import { KindTip } from './KindTip';
@@ -158,7 +157,7 @@ function useSave(app: AppDetail) {
       onFailed?: (error: Error) => void,
     ) => {
       if (save.isPending) return;
-      // 저장하면 줄이 다른 탭으로 옮겨져 사라질 수 있어, 사라진 뒤에도 이어지게 한다.
+      // 다른 화면에서 지웠으면 줄이 사라질 수 있어, 사라진 뒤에도 이어지게 한다.
       save.mutateAsync(change).then(
         () => {
           toast({ body: done });
@@ -243,7 +242,6 @@ function Add({ app, vars, secret, mark, onClose }: AddProps) {
         verb="저장"
         isDisabled={save.isPending}
       />
-      <EnvNotes secret={secret} name={input.name} />
       {failure && !failure.name && (
         <div role="alert">
           <Banner status="error" title={failure.message} />
@@ -265,7 +263,7 @@ interface RowProps extends EnvPanelProps {
 }
 
 function Row(props: RowProps) {
-  const { app, item, secret: wasSecret, canEdit, isChanged, animatedLayout } = props;
+  const { app, item, secret, canEdit, isChanged, animatedLayout } = props;
   const { mark, onSaved, onDeleted } = props;
   const { name, value: before = '' } = item;
   const save = useSave(app);
@@ -277,13 +275,12 @@ function Row(props: RowProps) {
   if (isOpen && !hasFields) setFields(true);
   const [isDeleting, setDeleting] = useState(false);
   const [typed, setTyped] = useState<string>();
-  const [secret, setSecret] = useState(wasSecret);
   const [error, setError] = useState<string>();
   const value = typed ?? before;
   // 지금 값을 알 수 없으면, 비워 둔 것도 빈 값으로 바꾸는 것으로 본다.
   const isHidden = item.value === undefined;
-  const isUnreadable = isHidden && !wasSecret;
-  const isDirty = isHidden || secret || value !== before;
+  const isUnreadable = isHidden && !secret;
+  const isDirty = isHidden || value !== before;
   /** 고치기 시작할 때의 값. */
   const [base, setBase] = useState<string>();
   const isStale = typed !== undefined && !isHidden && base !== before && typed !== before;
@@ -295,16 +292,16 @@ function Row(props: RowProps) {
   useEffect(() => {
     if (save.error) onError();
   }, [save.error]);
-  useUnsaved(mark, name, value !== before || secret !== wasSecret);
+  useUnsaved(mark, name, value !== before);
 
   const summary = (
     <span className={css.summary}>
-      <span className={css.name}>{name}</span>
+      <EnvName name={name} secret={secret} />
       {isUnreadable ? (
         <span className={css.note}>저장된 값을 읽을 수 없습니다</span>
       ) : (
         // 펼치면 값 칸에 있다.
-        !wasSecret && (
+        !secret && (
           <span className={css.saved} aria-hidden={isOpen || undefined}>
             <ValueText value={before} />
           </span>
@@ -324,7 +321,6 @@ function Row(props: RowProps) {
 
   const reset = () => {
     setTyped(undefined);
-    setSecret(wasSecret);
     setError(undefined);
     save.reset();
   };
@@ -332,25 +328,23 @@ function Row(props: RowProps) {
     const wrong = valueError(name, value);
     setError(wrong);
     if (wrong) return focusValue();
-    const set = { name, secret, ...((isHidden || typed !== undefined) && { value }) };
     save.run(
-      { set: [set] },
+      { set: [{ name, value, secret }] },
       () => {
         setOpen(false);
         reset();
         onSaved();
       },
-      secret === wasSecret
-        ? `${name} 환경 변수를 저장했습니다.`
-        : `${name} 환경 변수를 Secret으로 변경했습니다.`,
+      `${name} 환경 변수를 저장했습니다.`,
       (failed) => {
-        // 다른 화면에서 지웠거나 Secret으로 바꿔 이 줄이 사라진다.
-        const code = failed instanceof ApiError ? failed.code : undefined;
-        const why =
-          code === 'env_secret_to_plain'
-            ? `다른 화면에서 ${name} 환경 변수를 Secret으로 변경했습니다.`
-            : code === 'env_value_required' && `다른 화면에서 ${name} 환경 변수를 삭제했습니다.`;
-        if (why) toast({ type: 'error', isAutoHide: true, body: why });
+        // 다른 화면에서 지우고 Secrets에 넣어 이 줄이 사라진다.
+        if (failed instanceof ApiError && failed.code === 'env_secret_to_plain') {
+          toast({
+            type: 'error',
+            isAutoHide: true,
+            body: `다른 화면에서 ${name} 환경 변수를 Secrets에 추가했습니다.`,
+          });
+        }
       },
     );
   };
@@ -402,28 +396,7 @@ function Row(props: RowProps) {
             />
             {canEdit && (
               <>
-                {isHidden && (
-                  <p className={css.note}>
-                    {wasSecret && '저장된 값은 볼 수 없습니다. '}비워 두면 빈 값으로 저장됩니다.
-                  </p>
-                )}
-                {!wasSecret && name !== 'PORT' && (
-                  <div>
-                    <CheckboxInput
-                      label="Secret으로 변경"
-                      value={secret}
-                      isDisabled={save.isPending}
-                      onChange={setSecret}
-                    />
-                    {/* 고를 때 아래가 밀리지 않게 자리를 둔다. */}
-                    <p role="status" className={css.warning}>
-                      <span aria-hidden={!secret}>
-                        저장하면 값을 다시 보거나 되돌릴 수 없습니다.
-                      </span>
-                    </p>
-                  </div>
-                )}
-                <EnvNotes secret={secret} name={name} isReplacing={wasSecret} />
+                {isHidden && <p className={css.note}>비워 두면 빈 값으로 저장됩니다.</p>}
                 {failure && !failure.name && (
                   <div role="alert">
                     <Banner status="error" title={failure.message} />
