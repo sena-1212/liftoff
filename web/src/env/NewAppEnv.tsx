@@ -1,7 +1,6 @@
 import { Button } from '@astryxdesign/core/Button';
 import { useRef } from 'react';
 import { flushSync } from 'react-dom';
-import { Icon } from '../components/Icon';
 import { DeleteButton } from './DeleteButton';
 import css from './Env.module.css';
 import {
@@ -16,6 +15,7 @@ import {
 } from './EnvFields';
 import type { SaveFailure } from './envQueries';
 import { KINDS } from './envText';
+import { IconAction } from './IconAction';
 import { KindTip } from './KindTip';
 
 type Kind = keyof typeof KINDS;
@@ -49,7 +49,7 @@ function add({ added, inputs }: NewEnv, kind: Kind): NewEnv {
   };
 }
 
-/** "추가"를 누르지 않고 적어 둔 것까지 넣는다. 넣지 못한 것이 있으면 거기서 멈춘다. */
+/** "저장"을 누르지 않고 적어 둔 것까지 넣는다. 넣지 못한 것이 있으면 거기서 멈춘다. */
 export function addAll(env: NewEnv): NewEnv {
   let next: NewEnv = { added: env.added, inputs: env.inputs };
   for (const kind of KIND_KEYS) {
@@ -81,11 +81,11 @@ interface NewAppEnvProps {
 export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
   const { added, inputs, refused } = env;
   const sections = useRef<Partial<Record<Kind, HTMLElement | null>>>({});
-  /** 누른 버튼이 사라지면 그 종류의 "추가"나 이름 칸으로 초점을 옮긴다. */
+  /** 누른 버튼이 사라지면 그 종류의 `+`나 이름 칸으로 초점을 옮긴다. */
   const changeAndFocus = (next: NewEnv, kind: Kind) => {
     flushSync(() => onChange(next));
     if (next.refused) return;
-    sections.current[kind]?.querySelector<HTMLElement>('input, [data-add]')?.focus();
+    sections.current[kind]?.querySelector<HTMLElement>('input, [data-action="add"]')?.focus();
   };
   return KIND_KEYS.map((kind) => {
     const { name: kindName, tab } = KINDS[kind];
@@ -93,18 +93,6 @@ export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
     const input = inputs[kind];
     const mine = added.filter((each) => each.secret === secret);
     const set = (next: EnvInput) => onChange({ added, inputs: { ...inputs, [kind]: next } });
-    const addButton = (onClick: () => void) => (
-      <Button
-        label={`${kindName} 추가`}
-        size={input ? 'md' : 'sm'}
-        icon={<Icon name="plus" />}
-        data-add={input ? undefined : true}
-        isDisabled={isDisabled}
-        onClick={onClick}
-      >
-        추가
-      </Button>
-    );
     return (
       <section
         key={kind}
@@ -117,7 +105,14 @@ export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
         <div className={css.kindHead}>
           <h3>{tab}</h3>
           <KindTip secret={secret} />
-          {!input && addButton(() => set(EMPTY_INPUT))}
+          {!input && (
+            <IconAction
+              action="add"
+              target={kindName}
+              isDisabled={isDisabled}
+              onClick={() => set(EMPTY_INPUT)}
+            />
+          )}
         </div>
         {input && (
           <div className={css.kindInput}>
@@ -127,11 +122,16 @@ export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
               onChange={set}
               errors={refused?.kind === kind ? refused.errors : undefined}
               saved={added}
-              verb="추가"
               isDisabled={isDisabled}
             />
             <div className={css.actions}>
-              {addButton(() => changeAndFocus(add(env, kind), kind))}
+              <Button
+                label={`${kindName} 저장`}
+                isDisabled={isDisabled}
+                onClick={() => changeAndFocus(add(env, kind), kind)}
+              >
+                저장
+              </Button>
               <Button
                 label="취소"
                 variant="ghost"

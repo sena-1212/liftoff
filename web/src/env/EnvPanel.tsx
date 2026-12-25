@@ -9,7 +9,6 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ApiError, type AppDetail, type EnvChange, type EnvVar } from '../api';
 import { EmptyState } from '../components/EmptyState';
-import { Icon } from '../components/Icon';
 import { DeleteButton } from './DeleteButton';
 import css from './Env.module.css';
 import {
@@ -24,6 +23,7 @@ import {
 } from './EnvFields';
 import { envQuery, explainSave, useSaveEnv } from './envQueries';
 import { kindOf, publicNote, valueError } from './envText';
+import { IconAction } from './IconAction';
 import { KindTip } from './KindTip';
 import { type MarkUnsaved, useLeaveGuard, useUnsaved } from './leaveGuard';
 
@@ -73,17 +73,8 @@ export function EnvPanel({ app, secret, canEdit, onChanged }: EnvPanelProps) {
   };
   const isEmpty = mine.length === 0;
   const isAdding = adding && canEdit;
-  // 종류는 탭이 말하므로 눈에는 "추가"만 보인다. 목록에서는 저장이나 배포보다 조용하게 둔다.
-  const addButton = (
-    <Button
-      label={`${kind.name} 추가`}
-      variant={isEmpty ? 'primary' : 'secondary'}
-      size={isEmpty ? 'md' : 'sm'}
-      icon={<Icon name="plus" />}
-      onClick={() => setAdding(true)}
-    >
-      추가
-    </Button>
+  const addButton = canEdit && (
+    <IconAction action="add" target={kind.name} onClick={() => setAdding(true)} />
   );
 
   return (
@@ -117,18 +108,20 @@ export function EnvPanel({ app, secret, canEdit, onChanged }: EnvPanelProps) {
             }}
           />
         ) : (
-          !isEmpty && (
-            <div className={css.head}>
-              <VisuallyHidden as="h2" id="env">
-                {kind.tab}
-              </VisuallyHidden>
-              <div className={css.columns} aria-hidden="true">
-                <span>이름</span>
-                {!secret && <span>값</span>}
-              </div>
-              {canEdit && addButton}
-            </div>
-          )
+          <div className={css.head}>
+            {!isEmpty && (
+              <>
+                <VisuallyHidden as="h2" id="env">
+                  {kind.tab}
+                </VisuallyHidden>
+                <div className={css.columns} aria-hidden="true">
+                  <span>이름</span>
+                  {!secret && <span>값</span>}
+                </div>
+              </>
+            )}
+            {addButton}
+          </div>
         )}
         {!isEmpty ? (
           <ul className={css.list}>
@@ -153,7 +146,6 @@ export function EnvPanel({ app, secret, canEdit, onChanged }: EnvPanelProps) {
                 <h2 id="env">{kind.name}이 없습니다</h2>
                 <KindTip secret={secret} />
               </div>
-              {canEdit && addButton}
             </div>
           )
         )}
@@ -263,7 +255,6 @@ function Add({ app, vars, secret, mark, onSettled }: AddProps) {
         }}
         errors={errors}
         saved={vars}
-        verb="저장"
         isDisabled={save.isPending}
       />
       {failure && !failure.name && (

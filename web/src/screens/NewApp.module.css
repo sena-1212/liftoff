@@ -216,7 +216,7 @@
 }
 
 .advanced button[aria-expanded]:not([role], [aria-label]) {
-  padding: var(--spacing-4) var(--inset);
+  padding: 14px var(--inset);
   font-size: var(--font-size-base);
   line-height: 20px;
 }

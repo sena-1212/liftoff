@@ -121,8 +121,6 @@ interface EnvFieldsProps {
   errors?: InputErrors;
   /** 이미 넣은 두 종류의 변수 전체. */
   saved: EnvVar[];
-  /** 누를 버튼의 이름. */
-  verb: '저장' | '추가';
   isDisabled: boolean;
 }
 
@@ -130,7 +128,7 @@ const TYPING_PAUSE = 400;
 
 /** 변수 하나의 이름 칸과 값 칸. */
 export function EnvFields(props: EnvFieldsProps) {
-  const { secret, input, onChange, errors, saved, verb, isDisabled } = props;
+  const { secret, input, onChange, errors, saved, isDisabled } = props;
   const { name, value } = input;
   const box = useRef<HTMLDivElement>(null);
   // 이름은 적기를 멈추면 검사한다. 칸을 떠날 때 알리면 누르려던 버튼이 밀려 눌리지 않는다.
@@ -154,7 +152,7 @@ export function EnvFields(props: EnvFieldsProps) {
     old &&
     (old.value === value
       ? '현재 값과 같습니다.'
-      : `이미 있는 이름입니다. ${verb}하면 ${value === '' ? '빈 값으로' : '값이'} 바뀝니다.`);
+      : `이미 있는 이름입니다. 저장하면 ${value === '' ? '빈 값으로' : '값이'} 바뀝니다.`);
   // 앱 만들기에서 Enter로 바로 배포하지 않고 값 칸으로 간다.
   const goToValue = (event: KeyboardEvent) => {
     if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;

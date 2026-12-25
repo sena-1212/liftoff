@@ -739,7 +739,10 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
     if (!isHidden) heading.current?.focus();
   }, [isHidden]);
   // 뒤로 가면 만들기 화면이 아니라 그 앞 화면이 나오게 한다.
-  const { mark, dialog } = useLeaveGuard();
+  const { mark, dialog } = useLeaveGuard({
+    title: '앱을 만들지 않고 나갈까요?',
+    description: '입력한 내용이 사라집니다.',
+  });
   useUnsaved(mark, 'env', hasInput(env));
   const leave = (deploymentId: number | undefined) => {
     mark('env', false);
@@ -773,7 +776,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         ? { type: 'error' as const, message }
         : undefined;
 
-  // "추가"를 누르지 않고 적어 둔 것도 함께 보낸다.
+  // "저장"을 누르지 않고 적어 둔 것도 함께 보낸다.
   const envToSend = addAll(env).added;
   // `PORT`를 넣으면 고급 설정의 포트 대신 쓴다.
   const envPort = envToSend.find((each) => each.name === 'PORT')?.value;

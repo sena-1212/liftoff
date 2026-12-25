@@ -1,9 +1,6 @@
 import { AlertDialog } from '@astryxdesign/core/AlertDialog';
-import { IconButton } from '@astryxdesign/core/IconButton';
-import { Tooltip } from '@astryxdesign/core/Tooltip';
 import { useState } from 'react';
-import { Icon } from '../components/Icon';
-import css from './Env.module.css';
+import { IconAction } from './IconAction';
 
 interface DeleteButtonProps {
   /** 지울 변수의 이름. */
@@ -22,18 +19,12 @@ export function DeleteButton(props: DeleteButtonProps) {
   const [isAsking, setAsking] = useState(false);
   return (
     <>
-      {/* 위에 두면 바로 위의 "추가"나 다른 줄의 휴지통을 가린다. */}
-      <Tooltip content="삭제" placement="start">
-        <IconButton
-          label={`${name} 삭제`}
-          icon={<Icon name="trash" />}
-          variant="ghost"
-          size="sm"
-          className={css.trash}
-          isDisabled={isDisabled}
-          onClick={() => setAsking(true)}
-        />
-      </Tooltip>
+      <IconAction
+        action="delete"
+        target={name}
+        isDisabled={isDisabled}
+        onClick={() => setAsking(true)}
+      />
       <AlertDialog
         isOpen={isAsking}
         onOpenChange={setAsking}

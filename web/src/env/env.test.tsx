@@ -221,7 +221,7 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
   };
   const kind = async (name: 'Secrets' | 'Variables') =>
     within(await screen.findByRole('region', { name }));
-  /** 이름과 값을 적는다. "추가"는 누르지 않는다. */
+  /** 이름과 값을 적는다. "저장"은 누르지 않는다. */
   const write = async (name: 'Secrets' | 'Variables', env: string, value: string) => {
     fireEvent.click((await kind(name)).getByRole('button', { name: /추가$/ }));
     const box = await kind(name);
@@ -230,7 +230,7 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
   };
   const add = async (name: 'Secrets' | 'Variables', env: string, value: string) => {
     await write(name, env, value);
-    fireEvent.click((await kind(name)).getByRole('button', { name: /추가$/ }));
+    fireEvent.click((await kind(name)).getByRole('button', { name: /저장$/ }));
   };
   const list = async (name: 'Secrets' | 'Variables') => listed(await kind(name));
 
@@ -337,7 +337,7 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     expect(document.activeElement).toBe(await button('Secret 추가'));
   });
 
-  test('"추가"를 누르지 않고 적어 둔 것도 함께 보낸다', async () => {
+  test('"저장"을 누르지 않고 적어 둔 것도 함께 보낸다', async () => {
     await openForm();
     await add('Variables', 'LOG_LEVEL', 'info');
     await write('Secrets', 'API_KEY', SECRET);
@@ -364,8 +364,8 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     await openForm();
     await add('Secrets', 'API_KEY', 'old');
     await write('Secrets', 'API_KEY', SECRET);
-    await findText('이미 있는 이름입니다. 추가하면 값이 바뀝니다.');
-    fireEvent.click((await kind('Secrets')).getByRole('button', { name: /추가$/ }));
+    await findText('이미 있는 이름입니다. 저장하면 값이 바뀝니다.');
+    fireEvent.click((await kind('Secrets')).getByRole('button', { name: /저장$/ }));
     expect(await list('Secrets')).toEqual(['API_KEY']);
     await add('Variables', 'API_KEY', 'x');
     await findText('Secrets에 이미 있어 추가할 수 없습니다.');
@@ -389,12 +389,12 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
 
   test.each([
     ['적기만 하고', write],
-    ['추가하고', add],
+    ['저장하고', add],
   ])('%s 만들지 않은 채 나가면 묻는다', async (_, put) => {
     const { router } = await openForm();
     await put('Secrets', 'API_KEY', SECRET);
     act(() => void router.navigate('/'));
-    const dialog = await screen.findByRole('alertdialog');
+    const dialog = await screen.findByRole('alertdialog', { name: '앱을 만들지 않고 나갈까요?' });
     fireEvent.click(within(dialog).getByRole('button', { name: '나가기' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
   });
@@ -431,7 +431,7 @@ describe('1. 앱을 만들 때 이름이 이미 쓰이면', () => {
     const box = await kind(name);
     fireEvent.change(box.getByLabelText('이름'), { target: { value: env } });
     fireEvent.change(box.getByLabelText('값'), { target: { value } });
-    fireEvent.click(box.getByRole('button', { name: /추가$/ }));
+    fireEvent.click(box.getByRole('button', { name: /저장$/ }));
   };
   const openWith = async (value: string) => {
     const opened = open('/apps/new');
