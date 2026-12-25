@@ -1,0 +1,10 @@
+.crashed {
+  display: grid;
+  gap: var(--spacing-4);
+  justify-items: start;
+  margin-top: var(--spacing-1);
+}
+
+.crashed p {
+  color: var(--color-text-secondary);
+}

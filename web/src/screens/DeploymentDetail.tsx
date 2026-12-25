@@ -13,7 +13,7 @@ import { DeploymentLog } from '../components/DeploymentLog';
 import { DeploymentReason } from '../components/DeploymentReason';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
-import { StatusText } from '../components/StatusText';
+import { DeploymentStatus } from '../components/StatusText';
 import {
   commitSummary,
   deployBlock,
@@ -21,7 +21,6 @@ import {
   formatTime,
   noCommit,
   reasonText,
-  STATUS,
   TRIGGER,
 } from '../deploymentText';
 import { appDetailQuery, useDeploy } from './appDetailQueries';
@@ -145,7 +144,7 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
       }
       beside={
         <span className={css.state}>
-          <StatusText tone={STATUS[status].tone}>{STATUS[status].label}</StatusText>
+          <DeploymentStatus status={status} />
           {deployment.serving && <Badge variant="green" label="서비스 중" />}
         </span>
       }

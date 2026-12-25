@@ -14,8 +14,8 @@ import { BuildUsage } from '../components/BuildUsage';
 import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
-import { StatusText } from '../components/StatusText';
-import { formatTime, reasonText, STATUS } from '../deploymentText';
+import { DeploymentStatus } from '../components/StatusText';
+import { formatTime, reasonText } from '../deploymentText';
 import { usePrefetchSource } from '../githubSource';
 import { appsQuery } from '../queries';
 import css from './Home.module.css';
@@ -314,13 +314,12 @@ function Notice({ title, action, children }: NoticeProps) {
 }
 
 function LastDeployment({ app, last }: { app: App; last: Deployment }) {
-  const { label, tone } = STATUS[last.status];
   const reason = reasonText(app, last);
   return (
     <Link to={`/deployments/${last.id}`} className={css.deploy}>
       <span className={css.label}>마지막 배포</span>
       <span className={css.result}>
-        <StatusText tone={tone}>{label}</StatusText>
+        <DeploymentStatus status={last.status} />
         {last.commit_sha && <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>}
         <time dateTime={last.created_at}>{formatTime(last.created_at)}</time>
       </span>

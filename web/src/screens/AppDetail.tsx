@@ -14,7 +14,7 @@ import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
-import { StatusText } from '../components/StatusText';
+import { DeploymentStatus, StatusText } from '../components/StatusText';
 import {
   commitSummary,
   type DeployBlock,
@@ -23,7 +23,6 @@ import {
   formatTime,
   noCommit,
   reasonText,
-  STATUS,
   TRIGGER,
 } from '../deploymentText';
 import { meQuery } from '../queries';
@@ -223,7 +222,7 @@ function LastDeployment({ app, last }: { app: Detail; last: Deployment }) {
   return (
     <Link to={`/deployments/${id}`} className={css.last}>
       <span className={css.result}>
-        <StatusText tone={STATUS[status].tone}>{STATUS[status].label}</StatusText>
+        <DeploymentStatus status={status} />
         <span className={css.subject}>{message || short || noCommit(status)}</span>
       </span>
       <span className={css.meta}>

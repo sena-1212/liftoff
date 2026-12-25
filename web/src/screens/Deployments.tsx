@@ -5,31 +5,24 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { MouseEvent, ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
-import type {
-  Apps,
-  DeploymentFilter,
-  DeploymentFilterStatus,
-  DeploymentStatus,
-  HistoryDeployment,
-  Me,
-} from '../api';
+import type { Apps, DeploymentFilter, DeploymentFilterStatus, HistoryDeployment, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { BuildUsage } from '../components/BuildUsage';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
 import { Select } from '../components/Select';
-import { StatusText } from '../components/StatusText';
+import { DeploymentStatus } from '../components/StatusText';
 import {
   commitSummary,
   elapsed,
   formatTime,
   noCommit,
   relativeTime,
-  STATUS,
   TRIGGER,
 } from '../deploymentText';
 import { meQuery } from '../queries';
+import type { Tone } from '../status';
 import css from './Deployments.module.css';
 import { historyAppsQuery, historyQuery, useMoreDeployments } from './deploymentsQueries';
 
@@ -44,10 +37,7 @@ export function SignedIn({ children }: { children: (me: Me) => ReactNode }) {
   return me.data ? children(me.data) : <Loading />;
 }
 
-const STATUS_FILTER: Record<
-  DeploymentFilterStatus,
-  { label: string; tone: (typeof STATUS)[DeploymentStatus]['tone'] }
-> = {
+const STATUS_FILTER: Record<DeploymentFilterStatus, { label: string; tone: Tone }> = {
   in_progress: { label: '진행 중', tone: 'waiting' },
   succeeded: { label: '성공', tone: 'ok' },
   failed: { label: '실패', tone: 'error' },
@@ -264,7 +254,7 @@ function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }
   return (
     <tr onClick={openRow}>
       <td>
-        <StatusText tone={STATUS[status].tone}>{STATUS[status].label}</StatusText>
+        <DeploymentStatus status={status} />
         {took && <span className={css.took}>{took}</span>}
       </td>
       <td>

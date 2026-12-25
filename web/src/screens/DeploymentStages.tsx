@@ -7,7 +7,8 @@ import { DeploymentLog, isError, type LogRow, StageLog } from '../components/Dep
 import { DeploymentReason } from '../components/DeploymentReason';
 import { StatusText } from '../components/StatusText';
 import { useCopy } from '../components/useCopy';
-import { between, type ReasonText, STAGE, STAGE_STATUS } from '../deploymentText';
+import { between, type ReasonText, STAGE } from '../deploymentText';
+import { stageStatus } from '../status';
 import css from './DeploymentStages.module.css';
 import { buildLogQuery } from './deploymentsQueries';
 
@@ -198,7 +199,7 @@ function Stage({
     setSeen(status);
     if (status === 'failed') setOpen(true);
   }
-  const { label, tone } = STAGE_STATUS[status];
+  const { label, tone } = stageStatus(status);
   const ran = status === 'succeeded' || status === 'failed' || status === 'canceled';
   const took = ran && started && finished ? between(started, finished) : null;
   const head = (

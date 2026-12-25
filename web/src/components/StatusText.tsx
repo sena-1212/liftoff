@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react';
-import type { Status } from '../api';
+import type { Deployment, Status } from '../api';
+import { deploymentStatus, type Tone } from '../status';
 import css from './StatusText.module.css';
 
 interface StatusTextProps {
-  tone: 'ok' | 'waiting' | 'off' | 'error';
+  tone: Tone;
   children: ReactNode;
 }
 
@@ -13,6 +14,11 @@ export function StatusText({ tone, children }: StatusTextProps) {
       {children}
     </span>
   );
+}
+
+export function DeploymentStatus({ status }: Pick<Deployment, 'status'>) {
+  const { label, tone } = deploymentStatus(status);
+  return <StatusText tone={tone}>{label}</StatusText>;
 }
 
 export const USER_STATUS: Record<Status, string> = {

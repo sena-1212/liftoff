@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import html from '../index.html?raw';
 import themeScript from '../public/theme.js?raw';
 import { App, routes } from './App';
-import type { DeploymentStage, Repository } from './api';
+import type { AppState, DeploymentStage, DeploymentStatus, Repository, StageStatus } from './api';
 import { createQueryClient, refetchOnWindowReturn } from './queries';
 import {
   adminApp,
@@ -599,17 +599,26 @@ describe('내 정보 확인과 로그인한 사람', () => {
 });
 
 const Received = () => <h1>받은 화면</h1>;
+const Broken = () => {
+  throw new Error('broken');
+};
+
+/** 한 주소의 화면만 바꾼 라우트. */
+function replaceScreen(path: string, screen: Pick<RouteObject, 'lazy' | 'Component'>) {
+  const replace = (list: RouteObject[]): RouteObject[] =>
+    list.map((route) => {
+      if (route.path === path) return { path, ...screen } as RouteObject;
+      return route.children
+        ? ({ ...route, children: replace(route.children) } as RouteObject)
+        : route;
+    });
+  return replace(routes);
+}
 
 describe('사용자 화면의 파일', () => {
   type Lazy = () => Promise<{ Component: ComponentType }>;
   /** 사용자 화면의 파일만 `lazy`로 받게 한다. */
-  const withUsers = (lazy: Lazy): RouteObject[] =>
-    routes.map(({ children, index: _, ...layout }) => ({
-      ...layout,
-      children: children?.map((route) =>
-        route.path === '/admin/users' ? { path: route.path, lazy } : route,
-      ),
-    }));
+  const withUsers = (lazy: Lazy) => replaceScreen('/admin/users', { lazy });
   const never: Lazy = () => new Promise(() => undefined);
   const missing: Lazy = () => Promise.reject(new TypeError('dynamic import failed'));
 
@@ -5273,5 +5282,143 @@ describe('배포 상세의 단계와 로그', () => {
     fireEvent.click(header('빌드'));
     await advance(30_000);
     expect(header('빌드').getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
+describe('화면이 모르는 상태', () => {
+  // 서버를 화면보다 먼저 출시하므로 옛 화면이 새 값을 받을 수 있다.
+  const newStatus = 'preparing' as DeploymentStatus;
+  const newState = 'moving' as AppState;
+  const card = async (name: string) => within(await screen.findByRole('article', { name }));
+  const count = (request: string) => server.requests.filter((each) => each === request).length;
+
+  beforeEach(() => {
+    server.me = me('approved', true);
+  });
+
+  test('앱 목록에서는 그 항목만 알 수 없다고 보이고 다른 앱은 그대로다', async () => {
+    server.apps = [
+      app('new-status', 'haneul-dev/a', 'main', {
+        last_deployment: deployment({ status: newStatus }),
+      }),
+      app('new-state', 'haneul-dev/b', 'main', { state: newState }),
+      app('my-app', 'haneul-dev/my-app'),
+    ];
+    open();
+    const status = await card('new-status');
+    expect(status.getByText('알 수 없음').dataset.tone).toBe('off');
+    expect(status.getByText('서비스 중')).toBeTruthy();
+    const state = await card('new-state');
+    expect(state.getByText('알 수 없음').dataset.tone).toBe('off');
+    expect(state.getByText('성공')).toBeTruthy();
+    const known = await card('my-app');
+    expect(known.getByText('서비스 중')).toBeTruthy();
+    expect(known.getByText('성공')).toBeTruthy();
+  });
+
+  test.each([
+    ['배포', { last_deployment: deployment({ status: newStatus }) }],
+    ['앱', { state: newState }],
+  ])('모르는 %s 상태는 끝났는지 알 수 없어 앱 목록을 계속 다시 읽는다', async (_, more) => {
+    vi.useFakeTimers();
+    server.apps = [app('my-app', 'haneul-dev/my-app', 'main', more)];
+    open();
+    await screen.findByText('알 수 없음');
+    const before = count('GET /api/apps');
+    await advance(5_000);
+    expect(count('GET /api/apps')).toBe(before + 1);
+    server.apps = [app('my-app', 'haneul-dev/my-app')];
+    await advance(5_000);
+    await screen.findByText('성공');
+    expect(screen.queryByText('알 수 없음')).toBeNull();
+  });
+
+  test('앱 화면에서 앱과 마지막 배포의 상태만 알 수 없다고 보인다', async () => {
+    server.apps = [
+      app('my-app', 'haneul-dev/my-app', 'main', {
+        state: newState,
+        last_deployment: deployment({ status: newStatus }),
+      }),
+    ];
+    open('/app/my-app');
+    const last = await lastSection();
+    expect(last.getByText('알 수 없음').dataset.tone).toBe('off');
+    expect(last.getByText('첫 화면 문구 수정')).toBeTruthy();
+    // 제목 옆과 서비스 중인 버전에도 앱의 상태가 있다.
+    expect(screen.getAllByText('알 수 없음')).toHaveLength(3);
+  });
+
+  test('배포 이력에서는 그 행만 알 수 없다고 보인다', async () => {
+    const target = app('my-app', 'haneul-dev/my-app');
+    server.apps = [target];
+    server.record(target, deployment({ id: 0, status: newStatus, commit_message: '새 상태' }));
+    open('/deployments');
+    const row = (await screen.findByRole('link', { name: '새 상태' })).closest('tr');
+    expect(within(row as HTMLElement).getByText('알 수 없음').dataset.tone).toBe('off');
+    expect(within(screen.getByRole('table')).getByText('성공')).toBeTruthy();
+  });
+
+  test('배포 상세에서는 배포와 단계의 상태만 알 수 없다고 보이고 이유와 로그는 그대로다', async () => {
+    const last = deployment({ status: newStatus, reason: { code: 'superseded' } });
+    server.stages.set(last.id, [
+      { name: 'source', status: 'succeeded', started_at: null, finished_at: null },
+      {
+        name: 'build',
+        status: 'packing' as StageStatus,
+        started_at: null,
+        finished_at: null,
+      },
+      { name: 'deploy', status: 'waiting', started_at: null, finished_at: null },
+    ]);
+    server.log(last.id, 'build', ['build line'], { complete: true });
+    await openDetail({ last_deployment: last });
+    expect(screen.getAllByText('알 수 없음').map((each) => each.dataset.tone)).toEqual([
+      'off',
+      'off',
+    ]);
+    expect(screen.getByText('새 배포 요청이 있어 건너뛰었습니다')).toBeTruthy();
+    const build = within(await screen.findByRole('region', { name: '빌드 단계' }));
+    expect(build.getByText('알 수 없음')).toBeTruthy();
+    fireEvent.click(build.getByRole('button'));
+    await screen.findByText('build line');
+  });
+
+  test('사용자 앱 관리에서는 그 앱만 알 수 없다고 보인다', async () => {
+    server.adminApps = [
+      adminApp('new-state', 'moon-dev', { state: newState }),
+      adminApp('my-app', 'moon-dev'),
+    ];
+    open('/admin/apps');
+    expect((await screen.findByText('알 수 없음')).dataset.tone).toBe('off');
+    expect(screen.getByText('서비스 중')).toBeTruthy();
+  });
+});
+
+describe('화면에서 난 오류', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    server.me = me('approved', true);
+  });
+
+  test('머리글과 탭은 남기고 새로고침을 안내하며, 다른 탭으로 옮길 수 있다', async () => {
+    open('/', replaceScreen('/deployments', { Component: Broken }));
+    fireEvent.click(await screen.findByRole('link', { name: 'Deployments' }));
+    await heading('페이지를 표시할 수 없습니다');
+    const alert = within(screen.getByRole('alert'));
+    expect(alert.getByText('페이지를 새로고침해 주세요.')).toBeTruthy();
+    expect(alert.getByRole('button', { name: '새로고침' })).toBeTruthy();
+    expect(document.title).toBe('페이지를 표시할 수 없습니다 | Liftoff');
+    expect(await button('계정 메뉴')).toBeTruthy();
+    fireEvent.click(screen.getByRole('link', { name: 'Users' }));
+    await heading('사용자');
+    expect(screen.queryByText('페이지를 새로고침해 주세요.')).toBeNull();
+  });
+
+  test('로그인하지 않았으면 화면 전체로 안내한다', async () => {
+    server.me = null;
+    open('/login', replaceScreen('/login', { Component: Broken }));
+    await heading('페이지를 표시할 수 없습니다');
+    expect(await button('새로고침')).toBeTruthy();
+    expect(screen.queryByRole('navigation')).toBeNull();
   });
 });

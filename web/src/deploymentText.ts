@@ -8,22 +8,9 @@ import type {
   Me,
   Reason,
   StageName,
-  StageStatus,
   Usage,
 } from './api';
-
-export const STATUS: Record<
-  DeploymentStatus,
-  { label: string; tone: 'ok' | 'waiting' | 'off' | 'error' }
-> = {
-  queued: { label: '대기 중', tone: 'waiting' },
-  running: { label: '배포 중', tone: 'waiting' },
-  verifying: { label: '확인 중', tone: 'waiting' },
-  succeeded: { label: '성공', tone: 'ok' },
-  failed: { label: '실패', tone: 'error' },
-  skipped: { label: '건너뜀', tone: 'off' },
-  canceled: { label: '취소됨', tone: 'off' },
-};
+import { deploymentStatus } from './status';
 
 export const TRIGGER: Record<DeploymentTrigger, string> = {
   push: 'push',
@@ -94,23 +81,8 @@ export const STAGE: Record<StageName, string> = {
   deploy: '배포',
 };
 
-export const STAGE_STATUS: Record<
-  StageStatus,
-  { label: string; tone: 'ok' | 'waiting' | 'off' | 'error' }
-> = {
-  waiting: { label: '대기', tone: 'off' },
-  running: { label: '진행 중', tone: 'waiting' },
-  verifying: { label: '확인 중', tone: 'waiting' },
-  succeeded: { label: '성공', tone: 'ok' },
-  failed: { label: '실패', tone: 'error' },
-  canceled: { label: '취소', tone: 'off' },
-  skipped: { label: '건너뜀', tone: 'off' },
-};
-
-const IN_PROGRESS = new Set<DeploymentStatus>(['queued', 'running', 'verifying']);
-
 export const noCommit = (status: DeploymentStatus): string =>
-  IN_PROGRESS.has(status) ? '커밋 정하는 중' : '커밋 없음';
+  deploymentStatus(status).inProgress ? '커밋 정하는 중' : '커밋 없음';
 
 /** 끝난 배포에 걸린 시간. 끝나지 않았거나 시작하지 않았으면 null이다. */
 export function elapsed({
@@ -118,7 +90,7 @@ export function elapsed({
   started_at: started,
   finished_at: finished,
 }: Pick<Deployment, 'status' | 'started_at' | 'finished_at'>): string | null {
-  if (IN_PROGRESS.has(status) || !started || !finished) return null;
+  if (deploymentStatus(status).inProgress || !started || !finished) return null;
   return between(started, finished);
 }
 
