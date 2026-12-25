@@ -32,8 +32,7 @@
 
 /* 마지막 줄에 낱말 하나만 남지 않게 한다. */
 .page h2,
-.lead,
-.connection {
+.lead {
   text-wrap: balance;
 }
 
@@ -53,12 +52,6 @@
   color: var(--color-text-secondary);
   font-size: 15px;
   line-height: 24px;
-}
-
-.connection {
-  width: fit-content;
-  margin-inline: auto;
-  padding: var(--spacing-5) var(--edge) 0;
 }
 
 .hero {

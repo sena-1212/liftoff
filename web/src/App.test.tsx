@@ -203,19 +203,21 @@ describe('상태별 화면', () => {
   });
 
   describe.each([
-    ['/', landing],
-    ['/login', () => heading('서버에 연결할 수 없습니다')],
-  ])('%s에서 서버에 연결하지 못하면', (path, shown) => {
+    ['/', landing, false],
+    ['/login', () => heading('서버에 연결할 수 없습니다'), true],
+  ])('%s에서 서버에 연결하지 못하면', (path, shown, isTold) => {
     beforeEach(() => {
       server.me = me('approved');
       server.fail('GET /api/me', 500);
       refetchOnWindowReturn();
     });
 
-    test('알리고, 창으로 돌아왔을 때 연결되면 맞는 화면으로 간다', async () => {
+    test('로그인 화면에서만 알리고, 창으로 돌아왔을 때 연결되면 맞는 화면으로 간다', async () => {
       open(path);
       await shown();
-      expect(screen.getByRole('alert').textContent).toContain('서버에 연결할 수 없');
+      const alerts = screen.queryAllByRole('alert').map(({ textContent }) => textContent);
+      expect(alerts).toEqual(isTold ? [expect.stringContaining('서버에 연결할 수 없')] : []);
+      expect(screen.queryAllByText(/연결할 수 없/).length > 0).toBe(isTold);
       server.override.clear();
       comeBack();
       await heading('앱');
@@ -243,17 +245,37 @@ describe('상태별 화면', () => {
     await heading('앱');
   });
 
-  test('소개 화면에서 다시 연결되면 안내만 사라지고 초점은 그대로다', async () => {
+  test.each(['시작하기', 'Sign in'])(
+    '연결하지 못한 소개 화면에서 %s 링크를 누르면 알리고 다시 시도할 수 있다',
+    async (name) => {
+      server.me = me('approved');
+      server.fail('GET /api/me', 500);
+      open();
+      await landing();
+      const [link] = screen.getAllByRole('link', { name });
+      if (!link) throw new Error('no link');
+      fireEvent.click(link);
+      await heading('서버에 연결할 수 없습니다');
+      expect(screen.getByRole('alert').textContent).toContain('서버에 연결할 수 없');
+      await button('다시 시도');
+      server.override.clear();
+      await click('다시 시도');
+      await heading('앱');
+    },
+  );
+
+  test('소개 화면에서 로그인 전으로 다시 연결되어도 화면과 초점은 그대로다', async () => {
     server.fail('GET /api/me', 500);
     refetchOnWindowReturn();
     open();
     await landing();
-    expect(screen.queryByRole('button')).toBeNull();
     const signIn = screen.getByRole('link', { name: 'Sign in' });
     signIn.focus();
     server.override.clear();
+    const before = server.requests.length;
     comeBack();
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    await waitFor(() => expect(server.requests.length).toBeGreaterThan(before));
+    await landing();
     expect(document.activeElement).toBe(signIn);
   });
 });
@@ -620,8 +642,8 @@ describe('내 정보 확인과 로그인한 사람', () => {
     });
     vi.useFakeTimers();
     open();
-    await screen.findByText(/^서버에 연결할 수 없어요/);
-    // 되풀이한다면 오류를 보인 뒤에도 이어서 부른다.
+    await landing();
+    // 되풀이한다면 소개 화면을 보인 뒤에도 이어서 부른다.
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(checks).toBe(1);
   });
