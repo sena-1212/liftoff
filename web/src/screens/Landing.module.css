@@ -280,6 +280,42 @@
   margin-top: var(--spacing-3);
 }
 
+/* 12~2월. 라이트 모드에서도 흰 눈이 보이게 바탕을 흐린 겨울 하늘색으로 한다. */
+.page[data-winter] {
+  --sky: light-dark(#bccfe4, #141518);
+  --snowfield: light-dark(#d0ddec, #141518);
+  --band: light-dark(#c4d4e7, var(--lift-canvas));
+  --line: light-dark(#adc2da, var(--color-border));
+  --text: light-dark(#454a55, var(--color-text-secondary));
+
+  position: relative;
+  background: linear-gradient(var(--sky), var(--snowfield) 900px);
+  isolation: isolate;
+}
+
+.page[data-winter] > header {
+  border-color: var(--line);
+  background: none;
+}
+
+.page[data-winter] :is(.lead, .text) {
+  color: var(--text);
+}
+
+/* 눈이 바탕의 앞, 글과 카드의 뒤로 내리게 바탕만 뒤로 보낸다. */
+.page[data-winter] :is(.steps, .end) {
+  position: relative;
+  background: none;
+}
+
+.page[data-winter] :is(.steps, .end)::before {
+  position: absolute;
+  z-index: -2;
+  background: var(--band);
+  content: "";
+  inset: 0;
+}
+
 @media (max-width: 959px) {
   .columns,
   .switching {

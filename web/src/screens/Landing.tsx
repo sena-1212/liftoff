@@ -1,13 +1,15 @@
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
-import type { ReactNode, Ref } from 'react';
+import { type ReactNode, type Ref, useState } from 'react';
 import { Link } from 'react-router';
 import { AppExample } from '../components/AppExample';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { Logo } from '../components/Logo';
 import { SiteHeader } from '../components/SiteHeader';
+import { Snow } from '../components/Snow';
 import { StatusText } from '../components/StatusText';
+import { isWinter } from '../snow/season';
 import css from './Landing.module.css';
 
 interface LandingProps {
@@ -17,12 +19,13 @@ interface LandingProps {
 
 /** 로그인 전의 소개 화면. */
 export function Landing({ titleRef, isDisconnected }: LandingProps) {
+  const [isSnowing] = useState(() => isWinter(new Date()));
   return (
-    <div className={css.page}>
+    <div className={css.page} data-winter={isSnowing || undefined}>
       <title>Liftoff | 웹 앱 배포</title>
       <SiteHeader>
         <span lang="en">
-          <Button label="Sign in" as={Link} href="/login" />
+          <Button label="Sign in" as={Link} href="/login" data-snow="" />
         </span>
       </SiteHeader>
       <main>
@@ -70,6 +73,7 @@ export function Landing({ titleRef, isDisconnected }: LandingProps) {
           </div>
         </section>
       </main>
+      {isSnowing && <Snow />}
     </div>
   );
 }
@@ -83,6 +87,7 @@ function StartButton() {
       size="lg"
       as={Link}
       href="/login"
+      data-snow=""
     />
   );
 }
@@ -96,7 +101,7 @@ interface ExampleProps {
 /** 스크린 리더에는 이름으로 예시라고 알린다. */
 function Example({ label, className = css.example, children }: ExampleProps) {
   return (
-    <figure className={className} aria-label={`예시: ${label}`}>
+    <figure className={className} aria-label={`예시: ${label}`} data-snow="">
       {children}
     </figure>
   );
