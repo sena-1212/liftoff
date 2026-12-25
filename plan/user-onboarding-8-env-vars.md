@@ -82,3 +82,4 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 망가뜨려 보기: 배포에 고정한 버전 대신 저장된 버전을 주면 `TestDeploymentEnvWhileRunning`이, 관리자 응답에 실패 세부값을 그대로 두면 `TestAdminResponsesHaveNoEnv`가, 빌드 출력의 비밀값을 가리지 않으면 `TestBuildLogHidesSecretEnv`가 실패했다.
 - `make lint` 0건, `make test` 모두 통과, `make e2e` 전체 60개를 두 묶음으로 나눠 함께 돌려 46개 통과, 14개는 따로 켜야 도는 시험(프록시 동작 확인, 무작위 고장)이라 건너뜀, 실패 0.
 - 리뷰 반영: `go test -race -tags liftoff_test`로 `internal/{deploy,agent,dockerrt,awsbuild,logship,buildscript}`, `cmd/liftoff-buildlog` 통과. `TestSecretsPrintedWithoutSurroundingSpace`(기준 23)는 고치기 전에 실패했다.
+- 로그를 보내지 못하는 빌드(기준 23): `go test ./internal/awsbuild -run TestBuildScriptHidesSecretEnv` 통과. 로그 토큰이 없을 때, 전송 프로세스가 준비되지 않았을 때, 비밀값 등록이 실패했을 때 모두 값이 남지 않는다. 등록 실패 처리를 빼면 `TestBuildScriptHidesSecretEnvWithoutLogs`가 실패했다.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -155,6 +157,72 @@ sed 's/^/#5 0.1 /' "$dir/seen/secret-PEM"; cat "$dir/seen/secret-KOREAN"; echo; 
 				t.Errorf("the %s has %q", name, value)
 			}
 		}
+	}
+}
+
+// 기준 23: 로그를 보내지 못하는 빌드가 비밀값을 출력하고 실패해도 실패 사유, 빌더의 출력, 로그에 값이 없다. 빌드는 그대로 돈다.
+func TestBuildScriptHidesSecretEnvWithoutLogs(t *testing.T) {
+	// logFolder는 전송 프로세스가 쓰는 로그 폴더다.
+	logFolder := func(t *testing.T, serve int) string {
+		t.Helper()
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", serve))
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := strings.Split(string(data), "\x00")
+		i := slices.Index(args, "--socket")
+		if i < 0 || i+1 >= len(args) {
+			t.Fatalf("no --socket in %q", args)
+		}
+		return filepath.Dir(args[i+1])
+	}
+	for _, tc := range []struct {
+		name        string
+		noToken     bool
+		beforeBuild func(t *testing.T, serve int)
+		stubs       map[string]string
+	}{
+		{name: "no log token", noToken: true},
+		{name: "log server not ready", beforeBuild: func(t *testing.T, serve int) {
+			if err := os.Remove(filepath.Join(logFolder(t, serve), "s")); err != nil {
+				t.Fatal(err)
+			}
+			_ = syscall.Kill(serve, syscall.SIGKILL)
+		}},
+		{name: "secret not registered", beforeBuild: func(t *testing.T, serve int) {
+			if err := os.Chmod(filepath.Join(logFolder(t, serve), "secrets"), 0o400); err != nil {
+				t.Fatal(err)
+			}
+			// 그 뒤의 로그인 값은 등록되게 해, 환경 변수의 등록만 실패한다.
+		}, stubs: map[string]string{"aws": `case $1 in
+ssm) chmod 600 "$(cat DIR/liftoff-build-log)/secrets"; echo ` + scriptHubValue + ` ;;
+ecr) echo ecr-value ;;
+eks) echo ` + scriptProof + ` ;;
+esac`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logs, env := newScriptLogServer(t), newEnvScript(t, envGiven(t, scriptEnv))
+			if tc.noToken {
+				logs.set(func(s *scriptLogServer) { s.answers = []sourceAnswer{refused(401, "invalid_build_identity")} })
+			}
+			stubs := map[string]string{"sleep": "exit 0"}
+			maps.Copy(stubs, tc.stubs)
+			got := runScript(t, scriptConfig{mode: logsOn, logURL: logs.URL + "/build/v1", beforeBuild: tc.beforeBuild,
+				build: recordEnvBuild + `cat "$dir/seen/secret-API_KEY"; echo; cat "$dir/seen/secret-PEM" "$dir/seen/secret-KOREAN"; echo; exit 1`,
+				env:   []string{"LIFTOFF_ENV_URL=" + env.URL + "/build/v1/env"}, stubs: stubs})
+			if got.result != "failed" || got.code != "build_failed" || readSeen(t, got, "secret-API_KEY") != "env-secret-0123" {
+				t.Fatalf("result = %q %q %q, want a failed docker build that was given the secret", got.result, got.code, got.reason)
+			}
+			_, log := logs.log()
+			for name, text := range map[string]string{"log": log, "reason": got.reason, "script output": got.raw} {
+				for _, value := range []string{"env-secret-0123", "abcdefgh", "ijklmnop", "비밀값입니다"} {
+					if strings.Contains(text, value) {
+						t.Errorf("the %s has %q", name, value)
+					}
+				}
+			}
+		})
 	}
 }
 
