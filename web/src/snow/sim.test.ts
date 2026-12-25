@@ -837,4 +837,15 @@ describe('흩어지기', () => {
     expect(middle).toBeGreaterThan(small * 1.5);
     expect(large).toBeGreaterThan(middle * 1.5);
   });
+
+  test('다 큰 눈덩이를 이어서 부숴도 둘 다 눈발이 흩어진다', () => {
+    const grains = new Grains(seeded(5));
+    const ball = { y: 200, vx: 0, vy: 0, radius: 42, angle: 0, shape: 0 };
+    grains.shatter({ ...ball, x: 100 });
+    for (let i = 0; i < 18; i++) grains.step(1 / 60);
+    const before = grains.list.length;
+    grains.shatter({ ...ball, x: 700 });
+    expect(before).toBeGreaterThan(100);
+    expect(grains.list.length - before).toBeGreaterThan(100);
+  });
 });

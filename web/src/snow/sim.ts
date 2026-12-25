@@ -787,7 +787,8 @@ export class Grains {
   /** 눈덩이가 부서져 흩어진다. 클수록 많이 나온다. */
   shatter({ x, y, radius, vx }: Ball) {
     const random = this.#random;
-    const pieces = Math.round(8 + radius ** 2 * 0.2);
+    // 하나가 MAX_GRAINS를 다 쓰지 않게 한다.
+    const pieces = Math.min(210, Math.round(8 + radius ** 2 * 0.2));
     for (let i = 0; i < pieces && this.list.length < MAX_GRAINS; i++) {
       const angle = random() * Math.PI * 2;
       const away = Math.sqrt(random()) * radius;
