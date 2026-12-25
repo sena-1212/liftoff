@@ -3200,10 +3200,11 @@ describe('사용자 앱 관리', () => {
     open('/admin/apps');
     fireEvent.click(await button('blog 일시 중지'));
     const dialog = await screen.findByRole('dialog', { name: 'blog 앱을 일시 중지할까요?' });
-    expect(within(dialog).getByText('재개할 때까지 앱에 접속할 수 없습니다.')).toBeTruthy();
+    expect(within(dialog).getByText(/재개할 때까지 앱에 접속할 수 없습니다\./)).toBeTruthy();
+    expect(within(dialog).getByText(/이유는 앱 소유자에게 그대로 보입니다\./)).toBeTruthy();
     const help = within(dialog).getByRole('button', { name: '이유 정보' });
     expect(document.getElementById(help.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
-      '앱 소유자에게 그대로 보입니다. 512자까지 쓸 수 있습니다.',
+      '512자까지 쓸 수 있습니다.',
     );
     const submit = within(dialog).getByRole('button', { name: '일시 중지' });
     expect(isOff(submit)).toBe(true);

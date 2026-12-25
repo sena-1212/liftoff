@@ -263,10 +263,10 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
             change.mutate({ target: opened.current, type: 'takedown', reason: reason.trim() })
           }
         >
-          <p>재개할 때까지 앱에 접속할 수 없습니다.</p>
+          <p>재개할 때까지 앱에 접속할 수 없습니다. 이유는 앱 소유자에게 그대로 보입니다.</p>
           <TextArea
             label="이유"
-            labelTooltip="앱 소유자에게 그대로 보입니다. 512자까지 쓸 수 있습니다."
+            labelTooltip="512자까지 쓸 수 있습니다."
             width="100%"
             rows={3}
             controlClassName={css.reason}
