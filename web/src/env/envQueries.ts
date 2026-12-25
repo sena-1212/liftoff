@@ -23,9 +23,9 @@ export function useSaveEnv(app: Target) {
     mutationFn: (change: EnvChange) => saveEnv(app, change),
     onSuccess: async (vars) => {
       await client.cancelQueries({ queryKey: envKey(app) });
+      // 적용되지 않은 변경이 있는지는 앱 정보에 있다. 목록과 알림이 한 번에 바뀌게 먼저 읽는다.
+      await client.invalidateQueries({ queryKey: [...appsQuery.queryKey, 'detail', app.name] });
       client.setQueryData(envKey(app), vars);
-      // 적용되지 않은 변경이 있는지는 앱 정보에 있다.
-      return client.invalidateQueries({ queryKey: [...appsQuery.queryKey, 'detail', app.name] });
     },
     // 거절됐으면 다른 화면에서 바꾼 것일 수 있다.
     onError: (error) =>

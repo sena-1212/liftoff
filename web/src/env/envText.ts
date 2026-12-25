@@ -8,7 +8,7 @@ export const KINDS = {
   secret: {
     name: 'Secret',
     tab: 'Secrets',
-    about: '비밀번호, API 키처럼 숨겨야 하는 값입니다. 저장하면 다시 볼 수 없습니다.',
+    about: '비밀번호, API 키처럼 숨겨야 하는 값입니다.',
   },
   plain: {
     name: 'Variable',

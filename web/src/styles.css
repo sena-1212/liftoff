@@ -29,6 +29,12 @@ h1 {
   line-height: 28px;
 }
 
+/* 도움말은 글을 감싼 안쪽 상자가 줄바꿈을 따로 정해 한국어가 낱말 중간에서 끊긴다. */
+.astryx-tooltip > * {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
 h1:focus {
   outline: none;
 }

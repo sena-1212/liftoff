@@ -34,8 +34,8 @@ function seenApp(client: QueryClient, name: string): AppDetail | undefined {
 export type DeployRequest = { app: { name: string; id: number } } & (
   | { type: 'latest' }
   | { type: 'redeploy'; deploymentId: number }
-  /** `isSaved`면 방금 저장하고 이어서 배포한다. `after`는 요청할 때의 마지막 배포다. */
-  | { type: 'env'; isSaved?: boolean; after?: number }
+  /** `after`는 요청할 때의 마지막 배포다. */
+  | { type: 'env'; after?: number }
 );
 
 const REFUSED: Record<string, string> = {
@@ -71,13 +71,7 @@ export function useDeploy() {
         : request.type === 'env'
           ? deployEnv(request.app)
           : redeploy(request.app, request.deploymentId),
-    onSuccess: (_, request) =>
-      toast({
-        body:
-          request.type === 'env' && request.isSaved
-            ? '저장하고 배포를 요청했습니다.'
-            : '배포를 요청했습니다.',
-      }),
+    onSuccess: () => toast({ body: '배포를 요청했습니다.' }),
     // 환경 변수를 배포하지 못한 까닭은 고칠 때까지 화면에 남긴다.
     onError: (error, request) =>
       request.type !== 'env' &&

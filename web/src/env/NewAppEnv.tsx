@@ -14,6 +14,7 @@ import {
 import { EnvNotes } from './EnvNotes';
 import type { SaveFailure } from './envQueries';
 import { KINDS } from './envText';
+import { KindTip } from './KindTip';
 
 type Kind = keyof typeof KINDS;
 const KIND_KEYS: Kind[] = ['secret', 'plain'];
@@ -82,12 +83,13 @@ export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
   const changeAndFocus = (next: NewEnv, kind: Kind) => {
     flushSync(() => onChange(next));
     if (next.refused) return;
-    box.current?.querySelector<HTMLElement>(`[data-kind="${kind}"] :is(button, input)`)?.focus();
+    const part = box.current?.querySelector(`[data-kind="${kind}"]`);
+    part?.querySelector<HTMLElement>('input, [data-add]')?.focus();
   };
   return (
     <div className={css.narrow} ref={box}>
       {KIND_KEYS.map((kind) => {
-        const { name: kindName, tab, about } = KINDS[kind];
+        const { name: kindName, tab } = KINDS[kind];
         const secret = kind === 'secret';
         const input = inputs[kind];
         const mine = added.filter((each) => each.secret === secret);
@@ -96,17 +98,18 @@ export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
           <section key={kind} className={css.kind} aria-label={tab} data-kind={kind}>
             <div className={css.kindHead}>
               <h3>{tab}</h3>
+              <KindTip secret={secret} />
               {!input && (
                 <Button
                   label={`${kindName} 추가`}
                   size="sm"
+                  data-add
                   isDisabled={isDisabled}
                   onClick={() => set(EMPTY_INPUT)}
                 >
                   추가
                 </Button>
               )}
-              <p className={css.about}>{about}</p>
             </div>
             {input && (
               <>
@@ -147,7 +150,7 @@ export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
                     <span className={css.name}>{each.name}</span>
                     {!secret && <ValueText value={each.value} />}
                     <Button
-                      label={`${each.name} 제외`}
+                      label={`${each.name} 삭제`}
                       size="sm"
                       variant="ghost"
                       isDisabled={isDisabled}
@@ -158,7 +161,7 @@ export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
                         )
                       }
                     >
-                      제외
+                      삭제
                     </Button>
                   </li>
                 ))}

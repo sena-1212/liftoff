@@ -21,7 +21,7 @@ export function EnvNotes({ secret, name, isReplacing }: EnvNotesProps) {
         className={css.build}
         chevronPosition="start"
         defaultIsOpen={false}
-        trigger="빌드에 쓰려면 Dockerfile 설정이 필요합니다"
+        trigger="빌드에 쓰려면 Dockerfile에 추가해 주세요"
       >
         <div className={css.way}>
           <pre>

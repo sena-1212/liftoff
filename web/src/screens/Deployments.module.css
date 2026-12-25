@@ -184,16 +184,11 @@
 
 .meta {
   display: flex;
-  gap: var(--spacing-2);
+  gap: var(--spacing-3);
   min-width: 0;
   color: var(--color-text-secondary);
   font-size: 12px;
   white-space: nowrap;
-}
-
-.meta > * + *::before {
-  margin-right: var(--spacing-2);
-  content: "·";
 }
 
 .meta code {

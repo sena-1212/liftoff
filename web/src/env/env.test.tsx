@@ -86,7 +86,15 @@ const comeBack = () => act(() => void window.dispatchEvent(new Event('focus')));
 
 const PENDING = '적용되지 않은 환경 변수가 있습니다';
 const DEPLOYING = '환경 변수를 적용하고 있습니다';
-const NOT_DEPLOYED = '저장했지만 배포하지 못했습니다';
+const NOT_DEPLOYED = '환경 변수를 적용하지 못했습니다';
+/** 버튼이 열어 주는 설명. */
+const helpOf = async (name: string) => {
+  const help = await button(name);
+  return (help.getAttribute('aria-describedby') ?? '')
+    .split(' ')
+    .map((id) => document.getElementById(id)?.textContent)
+    .join(' ');
+};
 
 describe('추가하고 저장하기', () => {
   test('Secret을 추가해 저장하면 목록에 이름만 보이고, 배포는 생기지 않는다', async () => {
@@ -103,16 +111,22 @@ describe('추가하고 저장하기', () => {
     expect(await findText(PENDING)).toBeTruthy();
   });
 
-  test('Variable을 추가해 "저장하고 배포"하면 값이 보이고, 배포하고 있다고 알린다', async () => {
+  test('Variable을 추가해 저장하면 값이 보이고, 알림의 "지금 배포"를 누르면 적용하고 있다고 알린다', async () => {
     openTab('variables');
     await click('Variable 추가');
     await fill('LOG_LEVEL', 'debug');
-    await click('저장하고 배포');
+    // 저장하는 버튼은 하나다. 배포는 저장한 뒤 알림에서만 한다.
+    expect(screen.getAllByRole('button', { name: /저장/ })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /배포$/ })).toBeNull();
+    await click('저장');
     expect((await savedRow('LOG_LEVEL')).textContent).toContain('debug');
     // 이름만으로는 Secret이 기본이라 종류를 적어 보내야 한다.
     expect(server.bodies.get(PATCH)).toEqual({
       set: [{ name: 'LOG_LEVEL', value: 'debug', secret: false }],
     });
+    expect(sentTo('POST')).toBe(0);
+    await click('지금 배포');
+    await waitFor(() => expect(sentTo('POST')).toBe(1));
     expect(server.queries(DEPLOY)).toEqual([{ id: String(target.id) }]);
     await findText(DEPLOYING);
     const link = await screen.findByRole('link', { name: '진행 상황' });
@@ -224,11 +238,11 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     await add('Secrets', 'API_KEY', SECRET);
     await add('Secrets', 'WRONG_KEY', 'x');
     await add('Variables', 'LOG_LEVEL', 'info');
-    expect(await list('Secrets')).toEqual(['API_KEY제외', 'WRONG_KEY제외']);
-    expect(await list('Variables')).toEqual(['LOG_LEVELinfo제외']);
+    expect(await list('Secrets')).toEqual(['API_KEY삭제', 'WRONG_KEY삭제']);
+    expect(await list('Variables')).toEqual(['LOG_LEVELinfo삭제']);
     expect(document.body.innerHTML).not.toContain(SECRET);
-    await click('WRONG_KEY 제외');
-    expect(await list('Secrets')).toEqual(['API_KEY제외']);
+    await click('WRONG_KEY 삭제');
+    expect(await list('Secrets')).toEqual(['API_KEY삭제']);
     await click('배포하기');
     await waitFor(() =>
       expect(server.posted[0]?.env).toEqual([
@@ -236,6 +250,18 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
         { name: 'LOG_LEVEL', value: 'info', secret: false },
       ]),
     );
+  });
+
+  test('추가하거나 취소한 뒤 바로 이어서 추가할 수 있게 초점을 옮긴다', async () => {
+    await openForm();
+    await add('Secrets', 'API_KEY', SECRET);
+    const next = await button('Secret 추가');
+    expect(document.activeElement).toBe(next);
+    fireEvent.click(next);
+    const name = (await kind('Secrets')).getByLabelText('이름');
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    await click('취소');
+    expect(document.activeElement).toBe(await button('Secret 추가'));
   });
 
   test('"추가"를 누르지 않고 적어 둔 것도 함께 보낸다', async () => {
@@ -268,7 +294,7 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     await write('Secrets', 'API_KEY', SECRET);
     await findText('이미 있는 이름입니다. 추가하면 값이 바뀝니다.');
     fireEvent.click((await kind('Secrets')).getByRole('button', { name: /추가$/ }));
-    expect(await list('Secrets')).toEqual(['API_KEY제외']);
+    expect(await list('Secrets')).toEqual(['API_KEY삭제']);
     await add('Variables', 'API_KEY', 'x');
     await findText('Secrets에 이미 있어 추가할 수 없습니다.');
     expect(await list('Variables')).toEqual([]);
@@ -364,8 +390,22 @@ describe('8. 적용되지 않은 변경', () => {
     server.changeEnv(target.id, { set: [{ name: 'MODE', value: 'b', secret: false }] });
     open('/app/my-app');
     await findText(PENDING);
-    await click('지금 배포');
-    await findText(DEPLOYING);
+    const now = await button('지금 배포');
+    now.focus();
+    fireEvent.click(now);
+    const applying = await findText(DEPLOYING);
+    // 누른 버튼이 사라져도 키보드로 이어 갈 수 있다.
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(document.activeElement?.contains(applying)).toBe(true);
+  });
+
+  test('"지금 배포"는 최신 커밋이 아니라 서비스 중인 커밋에 적용한다고 알린다', async () => {
+    server.changeEnv(target.id, { set: [{ name: 'MODE', value: 'b', secret: false }] });
+    openTab('variables');
+    const sha = target.serving_version?.commit_sha.slice(0, 7);
+    expect(await helpOf('환경 변수 적용 정보')).toContain(`서비스 중인 커밋(${sha})`);
+    // 최신 커밋 배포와 헷갈리지 않게 이 탭에는 그 버튼이 없다.
+    expect(screen.queryByRole('button', { name: '최신 커밋 배포' })).toBeNull();
   });
 
   test('서비스 중인 버전이 없으면 보이지 않는다', async () => {
@@ -378,16 +418,20 @@ describe('8. 적용되지 않은 변경', () => {
 });
 
 describe('9. 배포를 시작할 수 없을 때', () => {
-  const add = async (deploys: boolean) => {
+  const add = async () => {
     openTab('variables');
     await click('Variable 추가');
     await fill('MODE', 'b');
-    await click(deploys ? '저장하고 배포' : '저장');
+    await click('저장');
+  };
+  const addAndDeploy = async () => {
+    await add();
+    await click('지금 배포');
   };
 
   test('빌드 시간을 다 썼으면 저장은 되고, 배포하지 못한 이유가 남는다', async () => {
     server.usage = { ...server.usage, used_minutes: server.usage.limit_minutes };
-    await add(true);
+    await addAndDeploy();
     await findText(NOT_DEPLOYED);
     expect(page().getByText(/^빌드 시간을 모두 썼습니다\. .*초기화됩니다\./)).toBeTruthy();
     expect(saved()).toEqual({ MODE: 'b' });
@@ -396,7 +440,7 @@ describe('9. 배포를 시작할 수 없을 때', () => {
 
   test('끝나지 않은 롤백이 있으면 이유가 보이고, 끝난 뒤 바로 배포할 수 있다', async () => {
     server.rollingBack.add(target.id);
-    await add(true);
+    await addAndDeploy();
     await findText(NOT_DEPLOYED);
     expect(page().getByText(/이전 롤백이 아직 진행 중입니다/)).toBeTruthy();
     expect(saved()).toEqual({ MODE: 'b' });
@@ -415,16 +459,16 @@ describe('9. 배포를 시작할 수 없을 때', () => {
     openTab('variables');
     await findText(/신고 접수/);
     await click('Variable 추가');
-    expect(screen.queryByRole('button', { name: '저장하고 배포' })).toBeNull();
     await fill('MODE', 'b');
     await click('저장');
     await savedRow('MODE');
     expect(saved()).toEqual({ MODE: 'b' });
+    expect(screen.queryByRole('button', { name: /배포$/ })).toBeNull();
   });
 
-  test('배포 요청만 실패하면 저장된 것을 알리고 다시 배포할 수 있다', async () => {
+  test('배포를 요청하지 못하면 이유를 알리고 다시 배포할 수 있다', async () => {
     server.fail(DEPLOY, 500);
-    await add(true);
+    await addAndDeploy();
     await findText(NOT_DEPLOYED);
     expect(saved()).toEqual({ MODE: 'b' });
     server.override.clear();
@@ -433,13 +477,14 @@ describe('9. 배포를 시작할 수 없을 때', () => {
     expect(sentTo('PATCH')).toBe(1);
   });
 
-  test('저장하지 못하면 배포하지 않고, 입력을 남겨 다시 저장할 수 있다', async () => {
+  test('저장하지 못하면 입력을 남겨 다시 저장할 수 있다', async () => {
     server.fail(PATCH, 500);
-    await add(true);
+    await add();
     await findText('저장하지 못했습니다. 다시 시도해 주세요.');
     expect(sentTo('POST')).toBe(0);
+    expect(page().queryByText(PENDING)).toBeNull();
     server.override.clear();
-    await click('저장하고 배포');
+    await click('저장');
     await savedRow('MODE');
     expect(saved()).toEqual({ MODE: 'b' });
   });
@@ -458,8 +503,11 @@ describe('11. Secret으로 변경', () => {
   test('바꾸면 Secrets로 옮겨지고 값을 다시 볼 수 없다', async () => {
     server.setEnv(target, [{ name: 'MODE', value: 'plain-7d21', secret: false }]);
     const { router } = openTab('variables');
-    fireEvent.click((await openRow('MODE')).getByLabelText(/Secret으로 변경/));
-    await findText(/값을 다시 보거나 되돌릴 수 없습니다/);
+    const plain = await openRow('MODE');
+    const note = plain.getByText(/값을 다시 보거나 되돌릴 수 없습니다/);
+    expect(note.ariaHidden).toBe('true');
+    fireEvent.click(plain.getByLabelText(/Secret으로 변경/));
+    expect(note.ariaHidden).toBe('false');
     await click('저장');
     await isGone('MODE');
     expect(isSecret('MODE')).toBe(true);
@@ -632,7 +680,9 @@ describe('18. 두 화면에서 함께 바꾸기', () => {
     server.changeEnv(target.id, { set: [{ name: 'MODE', secret: true }] });
     await click('저장');
     await waitFor(() =>
-      expect(document.body.textContent).toContain('MODE: 다른 화면에서 Secret으로 변경했습니다.'),
+      expect(document.body.textContent).toContain(
+        '다른 화면에서 MODE 환경 변수를 Secret으로 변경했습니다.',
+      ),
     );
     await isGone('MODE');
     expect(saved()).toEqual({ MODE: 'a' });
@@ -644,13 +694,23 @@ describe('18. 두 화면에서 함께 바꾸기', () => {
     server.changeEnv(target.id, { unset: ['MODE'] });
     await click('저장');
     await waitFor(() =>
-      expect(document.body.textContent).toContain('MODE: 다른 화면에서 삭제했습니다.'),
+      expect(document.body.textContent).toContain('다른 화면에서 MODE 환경 변수를 삭제했습니다.'),
     );
     expect(saved()).toEqual({});
   });
 });
 
 describe('19. 저장하기 전의 안내', () => {
+  test.each([
+    ['secrets', 'Secret', /비밀번호, API 키처럼 숨겨야 하는 값/],
+    ['variables', 'Variable', /숨기지 않아도 되는 값/],
+  ] as const)('%s: 비어 있을 때와 추가할 때 무엇을 넣는지 볼 수 있다', async (tab, name, text) => {
+    openTab(tab);
+    expect(await helpOf(`${name} 정보`)).toMatch(text);
+    await click(`${name} 추가`);
+    expect(await helpOf(`${name} 정보`)).toMatch(text);
+  });
+
   test('Secret: 다시 볼 수 없음, Dockerfile에 적는 방법, 브라우저 이름, 앞뒤 공백을 알리고 그대로 저장한다', async () => {
     openTab('secrets');
     await click('Secret 추가');
@@ -658,7 +718,7 @@ describe('19. 저장하기 전의 안내', () => {
     expect(page().getByText(/저장하면 다시 볼 수 없습니다/)).toBeTruthy();
     expect(page().getByText(/누구나 볼 수 있는 값입니다/)).toBeTruthy();
     expect(page().getByText('값 뒤에 줄바꿈이 있습니다. 그대로 저장됩니다.')).toBeTruthy();
-    await click(/Dockerfile 설정이 필요합니다/);
+    await click(/빌드에 쓰려면 Dockerfile에 추가/);
     await findText(/RUN --mount=type=secret,id=VITE_KEY/);
     expect(page().getByText(/‘다시 배포’를 눌러/)).toBeTruthy();
     await click('저장');
@@ -671,7 +731,7 @@ describe('19. 저장하기 전의 안내', () => {
     await click('Variable 추가');
     await fill('VITE_API_URL', '/api');
     expect(page().getByText(/누구나 볼 수 있는 값입니다/)).toBeTruthy();
-    await click(/Dockerfile 설정이 필요합니다/);
+    await click(/빌드에 쓰려면 Dockerfile에 추가/);
     await findText('ARG VITE_API_URL');
     expect(page().getByText(/이미지에 남을 수 있습니다/)).toBeTruthy();
     await click('저장');

@@ -78,9 +78,6 @@ function Screen({ me, name }: { me: Me; name: string }) {
     deploy.variables.after === detail.last_deployment?.id
       ? explainRefusal(deploy.error)
       : undefined;
-  const deployEnv = (isSaved: boolean) =>
-    detail &&
-    deploy.mutate({ type: 'env', app: detail, isSaved, after: detail.last_deployment?.id });
   const retry = (
     <Button label="다시 시도" size="sm" isLoading={app.isFetching} onClick={() => app.refetch()} />
   );
@@ -104,10 +101,15 @@ function Screen({ me, name }: { me: Me; name: string }) {
       below={detail && <Links app={detail} />}
       aside={
         detail &&
-        (detail.usage || (canDeployLatest && !isEnv)) && (
+        (detail.usage || canDeployLatest) && (
           <div className={css.actions}>
             {detail.usage && <BuildUsage usage={detail.usage} />}
-            {/* Secrets와 Variables 탭의 배포는 서비스 중인 커밋을 쓴다. 최신 커밋 배포와 헷갈리지 않게 여기서는 뺀다. */}
+            {/* Secrets와 Variables 탭의 배포는 서비스 중인 커밋을 쓴다. 최신 커밋 배포와 헷갈리지 않게 여기서는 자리만 두어, 탭을 옮겨도 탭 줄이 움직이지 않는다. */}
+            {canDeployLatest && isEnv && (
+              <div className={css.room} aria-hidden="true">
+                <Button label="최신 커밋 배포" isDisabled />
+              </div>
+            )}
             {canDeployLatest && !isEnv && (
               <Button
                 label="최신 커밋 배포"
@@ -124,36 +126,39 @@ function Screen({ me, name }: { me: Me; name: string }) {
       <title>{`${isEnv ? `${TABS[tab].label} | ` : ''}${name} | Liftoff`}</title>
       {detail ? (
         <div key={detail.id} className={css.tabbed}>
-          <PageTabs
-            aria-label="앱 메뉴"
-            value={tab}
-            onChange={(next) => navigate(`/app/${name}${TABS[next as keyof typeof TABS].path}`)}
-          >
-            {Object.entries(TABS).map(([value, { label }]) => (
-              <Tab key={value} value={value} label={label} panelId="app-panel" />
-            ))}
-          </PageTabs>
+          <div className={css.bar} data-sticky={detail.env_unapplied || undefined}>
+            <PageTabs
+              aria-label="앱 메뉴"
+              value={tab}
+              onChange={(next) => navigate(`/app/${name}${TABS[next as keyof typeof TABS].path}`)}
+            >
+              {Object.entries(TABS).map(([value, { label }]) => (
+                <Tab key={value} value={value} label={label} panelId="app-panel" />
+              ))}
+            </PageTabs>
+            <EnvUnapplied
+              app={detail}
+              canDeploy={canDeployEnv}
+              isSending={sending === 'env'}
+              refused={refused}
+              isEnv={isEnv}
+              onDeploy={() =>
+                deploy.mutate({ type: 'env', app: detail, after: detail.last_deployment?.id })
+              }
+            />
+          </div>
           <div id="app-panel" role="tabpanel" aria-label={TABS[tab].label} className={css.screen}>
             {stale}
             {detail.takedown && <TakenDown reason={detail.takedown.reason} />}
             {block && !(isEnv && block === 'exhausted') && (
               <Blocked block={block} app={detail} isEnv={isEnv} />
             )}
-            <EnvUnapplied
-              app={detail}
-              canDeploy={canDeployEnv}
-              isSending={sending === 'env'}
-              refused={refused}
-              onDeploy={() => deployEnv(false)}
-            />
             {isEnv ? (
               <EnvPanel
                 key={tab}
                 app={detail}
                 secret={tab === 'secrets'}
                 canEdit={block !== 'revoked' && block !== 'deleting'}
-                canDeploy={canDeployEnv}
-                onDeploy={() => deployEnv(true)}
               />
             ) : (
               <Overview
@@ -428,11 +433,7 @@ function Blocked({ block, app, isEnv }: { block: DeployBlock; app: Detail; isEnv
       <Banner
         status="warning"
         title="승인이 취소되어 배포할 수 없습니다"
-        description={
-          app.serving
-            ? '서비스 중인 앱은 계속 응답합니다. 관리자에게 문의해 주세요.'
-            : '관리자에게 문의해 주세요.'
-        }
+        description="관리자에게 문의해 주세요."
       />
     );
   }
@@ -440,7 +441,7 @@ function Blocked({ block, app, isEnv }: { block: DeployBlock; app: Detail; isEnv
     <Banner
       status="warning"
       title="빌드 시간을 모두 썼습니다"
-      description={`${app.usage ? `${formatResetTime(app.usage.reset_at)}에 초기화됩니다. ` : ''}그때까지는 배포할 수 없고, 서비스 중인 앱은 계속 응답합니다.`}
+      description={`${app.usage ? `${formatResetTime(app.usage.reset_at)}에 초기화됩니다. ` : ''}그때까지 배포할 수 없습니다.`}
     />
   );
 }

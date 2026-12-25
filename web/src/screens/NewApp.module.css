@@ -1,12 +1,6 @@
-.about {
-  margin-top: var(--spacing-1);
-  color: var(--color-text-secondary);
-}
-
 .panel {
   display: grid;
   gap: var(--spacing-4);
-  max-width: 720px;
   margin-top: var(--spacing-6);
 }
 
@@ -192,8 +186,20 @@
 }
 
 .formHead {
-  display: grid;
+  display: flex;
+  align-items: center;
   gap: var(--spacing-1);
+}
+
+.basics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--spacing-5) var(--spacing-4);
+}
+
+.basics > :only-child {
+  grid-column: 1 / -1;
 }
 
 .formHead h2 {
@@ -201,10 +207,6 @@
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
-}
-
-.formHead p {
-  color: var(--color-text-secondary);
 }
 
 /* 배포 상세의 "진행 단계"와 같은 줄. 카드의 폭을 채운다. */
@@ -215,7 +217,7 @@
   border-block: 1px solid var(--lift-edge);
 }
 
-.advanced button[aria-expanded]:not([role]) {
+.advanced button[aria-expanded]:not([role], [aria-label]) {
   padding: var(--spacing-3) var(--inset);
   font-size: var(--font-size-base);
   line-height: 20px;
@@ -232,7 +234,7 @@
 }
 
 /* 긴 값이 줄어들 수 있게 한다. */
-.advanced button[aria-expanded]:not([role]) > :last-child {
+.advanced button[aria-expanded]:not([role], [aria-label]) > :last-child {
   min-width: 0;
 }
 
@@ -291,14 +293,8 @@
 }
 
 /* 환경 변수 안의 버튼과 안내에는 위의 줄 모양을 쓰지 않는다. */
-.envFields button[aria-expanded]:not([role]) {
+.envFields button[aria-expanded]:not([role], [aria-label]) {
   padding: 0;
-  font-size: 13px;
-}
-
-.advancedFields p {
-  grid-column: 1 / -1;
-  color: var(--color-text-secondary);
   font-size: 13px;
 }
 
@@ -308,7 +304,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--spacing-2) var(--spacing-4);
+  gap: var(--spacing-2);
 }
 
 /* 환경 변수가 많으면 배포 버튼을 화면 아래에 붙여 둔다. 격자 안에서는 붙지 않아 세로로 쌓는다. */
@@ -332,12 +328,6 @@
   margin-top: calc(-1 * var(--spacing-5) - 1px);
 }
 
-.submit p {
-  flex: 1 1 240px;
-  color: var(--color-text-secondary);
-  font-size: 13px;
-}
-
 @media (max-width: 767px) {
   .filters {
     grid-template-columns: 1fr 132px;
@@ -349,6 +339,10 @@
 
   .form {
     padding: var(--spacing-4);
+  }
+
+  .basics {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .advanced,

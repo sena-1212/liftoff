@@ -41,7 +41,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 
 ## 테스트
 - 기대값은 spec의 완료 기준에서 쓰고, 명령은 spec의 `## 검증 방법`을 따른다. 지금 있는 롤백, 이미지 정리, 빌드 자리, 이어받기 시험은 고치지 않고 통과해야 한다.
-- 큐와 러너: 기준 2~4, 6, 7, 9, 10, 12~14를 서버 두 대와 중단 지점(빌드, 실행, 전환)마다 본다. 빌드 자리는 빌드하는 `env_change`와 하지 않는 `env_change`를 나눠 본다. GitHub를 확인하는 동안 "저장하고 배포"를 눌러도 새 값이 배포되는지 본다.
+- 큐와 러너: 기준 2~4, 6, 7, 9, 10, 12~14를 서버 두 대와 중단 지점(빌드, 실행, 전환)마다 본다. 빌드 자리는 빌드하는 `env_change`와 하지 않는 `env_change`를 나눠 본다. GitHub를 확인하는 동안 "지금 배포"를 눌러도 새 값이 배포되는지 본다.
 - 빌더 둘: 여러 줄 값, 줄바꿈으로 끝나는 값, 빈 값, `PATH`·`HOME` 같은 이름, 비밀값만 바꾼 다시 빌드, 만든 이미지의 파일과 기록에 비밀값이 없는 것.
 - 전달(기준 24, 26, 27): 다른 머신, 다른 에이전트, 끝난 명령, 취소된 배포, 이전 빌드 시도는 거절된다. 옛 에이전트는 새 명령 이름을 모르는 가짜 에이전트로, 이전 서버는 404로 본다. `LIFTOFF_PUBLIC_URL`이 없는 경우도 본다.
 - 유출과 정리(기준 23, 25): 시험용 비밀값으로 기준 23의 과정과, 비밀값을 출력하고 실패하는 빌드를 거친 뒤 DB의 모든 표, 서버와 에이전트의 로그, 빌드 요청에서 원문과 base64를 찾는다. 앱 삭제, 실패, 취소, 보관 수를 넘긴 뒤에는 암호문도 없는지 본다.
@@ -53,7 +53,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 변수마다 이력을 두지 않고 앱의 변수 전체를 한 버전으로 둔다 — 배포, 롤백, 정리가 ID 하나로 끝난다 — 틀렸을 때 비용: 저장할 때마다 최대 약 100KB를 새로 쓴다.
 - 변수 이름은 암호화하지 않는다 — spec 기준 23이 막는 것은 값이고, 키를 잃어도 이름을 보고 다시 넣을 수 있다 — 틀렸을 때 비용: DB를 읽는 사람은 이름을 본다.
 - `PORT` 번호는 평문으로 둔다 — 서버가 연결할 때 쓰고 지금도 명령 기록에 남는다. spec 기준 23에서 뺐다(12-25 승인) — 틀렸을 때 비용: 없음(비밀이 아니다).
-- 실패한 재개가 다음 재시도를 기다리는 동안 "저장하고 배포"를 누르면 재시도보다 먼저, 재개하려던 버전의 커밋을 새 값으로 배포한다. spec 요구 3과 기준 14에 이 예외를 적었다(12-25 사용자 결정으로 최신 커밋에서 바꿈) — 재시도에는 횟수 제한이 없어 기다리게 하면 배포가 계속 막힐 수 있고, 환경 변수만 바꿨는데 새 코드까지 나가면 안 된다 — 틀렸을 때 비용: 재개하려던 버전의 코드 자체가 고장이면 이 배포도 실패해 최신 커밋 배포를 눌러야 한다.
+- 실패한 재개가 다음 재시도를 기다리는 동안 "지금 배포"를 누르면 재시도보다 먼저, 재개하려던 버전의 커밋을 새 값으로 배포한다. spec 요구 3과 기준 14에 이 예외를 적었다(12-25 사용자 결정으로 최신 커밋에서 바꿈) — 재시도에는 횟수 제한이 없어 기다리게 하면 배포가 계속 막힐 수 있고, 환경 변수만 바꿨는데 새 코드까지 나가면 안 된다 — 틀렸을 때 비용: 재개하려던 버전의 코드 자체가 고장이면 이 배포도 실패해 최신 커밋 배포를 눌러야 한다.
 - 새 배포 종류를 켜고 끄는 설정을 두지 않는다(REVIEW.md R-06의 예외, 12-25 승인) — 화면이 모든 서버보다 뒤에 나와 그 전에는 API를 직접 부를 때만 생기고, 이전 서버는 모르는 종류를 적힌 커밋의 빌드로 끝낸다 — 틀렸을 때 비용: 이전 버전으로 되돌리면 그 배포가 변수 없이 뜬다.
 - 이전 버전은 (이미지, 버전) 쌍으로 센다 — spec 요구 7 — 틀렸을 때 비용: 비밀값만 자주 바꾸면 롤백할 수 있는 이전 이미지가 준다. 정리된 이미지는 보관 수를 늘려도 되살아나지 않아 다시 배포해야 한다.
 - 비밀값이 있는 에이전트 빌드는 `--no-cache`다 — Docker는 비밀값이 바뀌어도 캐시를 다시 쓴다 — 틀렸을 때 비용: 에이전트 빌드만 느려진다. 운영의 CodeBuild는 원래 캐시가 없다.
@@ -74,11 +74,14 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 줄을 고칠 때 값을 건드리지 않았으면 값은 빼고 종류만 보낸다 — 다른 화면에서 바꾼 값을 옛 값으로 덮지 않는다 — 틀렸을 때 비용: 그사이 지워진 변수면 저장이 거절돼 다시 넣어야 한다.
 - 비밀값을 비워 두고 저장하면 막지 않고 빈 값으로 바뀐다고 알린다(12-25 사용자 결정) — 빈 값도 넣을 수 있는 값이다 — 틀렸을 때 비용: 실수로 비우면 되돌릴 수 없다.
 - 배포를 거절당한 이유는 다른 배포가 생길 때까지 앱 화면에 남긴다 — 알림이 사라진 뒤에도 왜 적용되지 않았는지 볼 수 있다 — 틀렸을 때 비용: 화면을 새로 열면 이유는 없고 "적용되지 않은 환경 변수가 있습니다"만 보인다.
-- 빌드 시간을 다 썼어도 "저장하고 배포"를 막지 않고 서버의 답을 보인다 — 비밀값만 바꿨으면 빌드 없이 배포할 수 있다 — 틀렸을 때 비용: 일반 변수를 바꿨으면 누른 뒤에야 거절을 안다.
+- 빌드 시간을 다 썼어도 "지금 배포"를 막지 않고 서버의 답을 보인다 — 비밀값만 바꿨으면 빌드 없이 배포할 수 있다 — 틀렸을 때 비용: 일반 변수를 바꿨으면 누른 뒤에야 거절을 안다.
 - 저장하지 않은 입력이 있으면 탭을 옮기거나 화면을 나갈 때 묻는다. "취소"를 누르면 묻지 않는다 — 적은 값을 잃는 일이 없다 — 틀렸을 때 비용: 버릴 입력이어도 한 번 더 누른다.
 - 보낸 비밀값은 저장 요청이 끝나면 화면 상태와 요청 기록(react-query)에서 바로 지운다. 실패하면 입력 칸에는 남긴다 — 다시 저장할 수 있어야 한다 — 틀렸을 때 비용: 없음.
 - 이름은 0.4초 동안 적지 않으면 검사해 알린다 — 칸을 떠날 때 알리면 화면이 밀려 바로 누른 "저장"이 눌리지 않는다 — 틀렸을 때 비용: 시간만 바꾸면 된다.
-- 저장하기 전에 빼는 것은 "제외", 저장된 것을 지우는 것은 "삭제"라고 부른다 — 되돌릴 수 없는 일과 구분한다 — 틀렸을 때 비용: 문구만 바꾸면 된다.
+- 앱을 만들 때 목록에서 빼는 것도 "삭제"라고 부른다 — 같은 일은 어디서나 같은 말로 부른다(12-25 사용자 기준) — 틀렸을 때 비용: 문구만 바꾸면 된다.
+- 저장 버튼은 "저장" 하나이고, 바로 적용하는 것은 위쪽 알림의 "지금 배포"로만 한다(12-25 사용자 결정) — 같은 일을 하는 버튼이 둘이면 고르는 부담만 는다 — 틀렸을 때 비용: 하나만 바꿔 바로 적용할 때도 두 번 누른다.
+- 알림은 탭 줄의 오른쪽, 휴대폰에서는 "최신 커밋 배포"가 있던 줄에 늘 자리를 두고, 내려 보면 화면 위에 붙인다 — 저장하자마자 보이고 아래가 밀리지 않는다 — 틀렸을 때 비용: 휴대폰의 Secrets와 Variables 탭에 알림이 없으면 한 줄이 빈다.
+- 부차적인 설명(종류의 뜻, "지금 배포"가 쓰는 커밋, 앱 이름과 포트의 설명 등)은 astryx의 ⓘ 도움말로 옮긴다 — 화면에는 행동에 필요한 글만 남긴다(12-25 사용자 기준) — 틀렸을 때 비용: 눌러 보지 않으면 설명을 놓친다.
 - 앱을 만들 때 "추가"를 누르지 않고 적어 둔 변수도 "배포하기"를 누르면 함께 보내고, 넣을 수 없으면 만들지 않고 그 칸으로 옮긴다. 서버가 거절한 변수는 목록에서 칸으로 되돌린다 — 적은 것이 말없이 사라지지 않고 고칠 곳이 바로 보인다 — 틀렸을 때 비용: 적다 만 변수가 있으면 지워야 만들 수 있다.
 
 ## 확인한 결과
@@ -87,7 +90,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 3단계: `go test -race -tags liftoff_test ./internal/queue ./internal/remote ./internal/store ./internal/appaccess ./internal/api` 통과. `internal/queue/env_test.go`(기준 2~4, 6, 8~10, 12, 14, 28), `TestRunnerContinuesInterruptedDeployment/env_change*`(기준 12), `TestMigrateEnv`(기준 28).
 - 4단계: `go test -race -tags liftoff_test ./internal/queue ./internal/store ./cmd/liftoff-server`와 러너의 정리·롤백·삭제 시험 통과. `TestEnvRetentionAndRollback`(기준 14, 25), `TestEnvOfPausedAndDeletedApps`(기준 25).
 - 5단계: `go test -race -tags liftoff_test`로 `internal/{protocol,agent,dockerrt,deploy,buildscript,awsbuild,logship,api,remote}`, `cmd/liftoff-buildlog` 통과(remote 114개, api 154개, awsbuild 65개), `scripts/check.sh` 통과. `internal/api/deployenv_test.go`(기준 12, 24, 26, 27), `internal/agent/env_test.go`(기준 12, 23, 26, 27), `internal/dockerrt/env_test.go`와 `internal/awsbuild/script_env_test.go`(기준 5, 13, 17, 23, 26, 27), `TestDeploymentWithoutEnvFails`(기준 26, 27). CodeBuild의 빌드 스크립트를 실제 `docker build`로 한 번 돌려, 적은 변수만 보이고 이미지의 파일과 기록에 비밀값이 없는 것을 봤다.
-- 재개 재시도 중의 "저장하고 배포"(고친 기준 14): `go test -race -tags liftoff_test`로 `internal/queue`(200개), `internal/store`, `internal/appaccess` 통과, `scripts/check.sh` 통과. `TestEnvChangeAfterRestore`, `TestEnvChangeBeforeRestoreRetry`(비밀값과 일반 변수, 성공과 실패), `TestEnvChangeWhenRestoreRetryRunsFirst`, `TestEnvChangeAfterNewRestore`.
+- 재개 재시도 중의 "지금 배포"(고친 기준 14): `go test -race -tags liftoff_test`로 `internal/queue`(200개), `internal/store`, `internal/appaccess` 통과, `scripts/check.sh` 통과. `TestEnvChangeAfterRestore`, `TestEnvChangeBeforeRestoreRetry`(비밀값과 일반 변수, 성공과 실패), `TestEnvChangeWhenRestoreRetryRunsFirst`, `TestEnvChangeAfterNewRestore`.
 - 6단계: `go test -race -tags liftoff_test`로 `internal/api`(160개), `internal/store` 통과, `scripts/check.sh` 통과. `internal/api/userenv_test.go`: `TestUserEnvSaveAndRead`(기준 2, 11, 18, 20), `TestUserEnvRejections`(기준 15), `TestUserEnvAccess`(기준 21, 22, 29), `TestUserEnvDeployment`(기준 2, 8, 9), `TestAdminResponsesHaveNoEnv`(기준 20), `TestCreateUserAppWithEnv`(기준 1, 15).
 - 실제 에이전트·Docker·프록시: `make e2e RUN='^TestUserAppEnv$'` 통과(59초, 기준 1, 3, 5, 6, 7, 10, 17, 23). 이어받은 뒤의 DB와 로그는 `TestDeploymentEnvAcrossTakeover`가 본다(기준 23).
 - 이전 서버로 되돌리기(기준 28): 이전 서버의 실제 코드(main `c28ad23`)를 따로 받아 새 스키마 DB에서 한 번 돌렸다. 이전 서버 프로그램이 뜨고, 변수가 없는 앱이 배포되고, 대기 중(비밀값, 일반 변수)과 진행 중(이미지로 실행, 빌드)인 `env_change`를 모두 끝낸 뒤 다음 push를 배포했다.
@@ -95,5 +98,6 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - `make lint` 0건, `make test` 모두 통과, `make e2e` 전체 60개를 두 묶음으로 나눠 함께 돌려 46개 통과, 14개는 따로 켜야 도는 시험(프록시 동작 확인, 무작위 고장)이라 건너뜀, 실패 0.
 - 리뷰 반영: `go test -race -tags liftoff_test`로 `internal/{deploy,agent,dockerrt,awsbuild,logship,buildscript}`, `cmd/liftoff-buildlog` 통과. `TestSecretsPrintedWithoutSurroundingSpace`(기준 23)는 고치기 전에 실패했다.
 - 로그를 보내지 못하는 빌드(기준 23): `go test ./internal/awsbuild -run TestBuildScriptHidesSecretEnv` 통과. 로그 토큰이 없을 때, 전송 프로세스가 준비되지 않았을 때, 비밀값 등록이 실패했을 때 모두 값이 남지 않는다. 등록 실패 처리를 빼면 `TestBuildScriptHidesSecretEnvWithoutLogs`가 실패했다.
-- 8단계: `make web-check` 통과(시험 711개). `web/src/env/env.test.tsx`(기준 1, 8, 9, 11, 15, 16, 18~20, 22의 화면), `web/src/env/envText.test.ts`(기준 15, 19의 검사). 비밀값을 요청 기록에 남기기, 종류를 빼고 보내기, 나갈 때 묻지 않기, 앱을 만들 때 "추가"하지 않은 것 버리기, 다른 종류로 있는 이름 보내기로 일부러 바꾸면 시험이 실패하는 것을 봤다.
-- 8단계 실제 서버: 로컬에서 실제 API 서버 두 대와 PostgreSQL에 화면을 붙여(배포 결과와 GitHub는 시험용) 하나씩 추가, 여러 줄 값, 이미 있는 이름, 저장, 저장하고 배포, 실패와 성공, 비밀값으로 바꾸기, 삭제, 두 화면에서 저장, 앱 만들 때 넣기를 눌러 봤다. API 응답과 콘솔에 비밀값이 없었다.
+- 8단계: `make web-check` 통과(시험 716개). `web/src/env/env.test.tsx`(기준 1, 2, 4, 8, 9, 11, 15, 16, 18~20, 22의 화면), `web/src/env/envText.test.ts`(기준 15, 19의 검사). 비밀값을 요청 기록에 남기기, 종류를 빼고 보내기, 나갈 때 묻지 않기, 앱을 만들 때 "추가"하지 않은 것 버리기, 다른 종류로 있는 이름 보내기, 추가한 뒤와 "지금 배포" 뒤의 초점 옮기기 빼기, 거절 이유 숨기기로 일부러 바꾸면 시험이 실패하는 것을 봤다.
+- 8단계 실제 서버: 로컬에서 실제 API 서버 두 대와 PostgreSQL에 화면을 붙여(배포 결과와 GitHub는 시험용) 하나씩 추가, 여러 줄 값, 이미 있는 이름, 저장, 알림의 "지금 배포", 실패와 성공, Secret으로 변경, 삭제, 두 화면에서 저장, 앱 만들 때 넣기를 눌러 봤다. API 응답과 콘솔에 비밀값이 없었다.
+- 8단계 알림의 자리: 너비 1280, 768, 390, 360에서 탭 이동, 저장, 배포 중, 배포가 끝난 뒤의 탭 줄과 본문 위치를 재니 변화가 0이었고, 내려 본 상태에서도 "지금 배포"가 보였다.

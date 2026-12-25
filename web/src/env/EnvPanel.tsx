@@ -24,6 +24,7 @@ import {
 import { EnvNotes } from './EnvNotes';
 import { envQuery, explainSave, useSaveEnv } from './envQueries';
 import { kindOf, publicNote, valueError } from './envText';
+import { KindTip } from './KindTip';
 import { type MarkUnsaved, useLeaveGuard, useUnsaved } from './leaveGuard';
 
 export interface EnvPanelProps {
@@ -32,13 +33,10 @@ export interface EnvPanelProps {
   secret: boolean;
   /** 바꿀 수 없으면 보기만 한다. */
   canEdit: boolean;
-  canDeploy: boolean;
-  /** 저장한 뒤 서비스 중인 커밋을 새 값으로 배포한다. */
-  onDeploy: () => void;
 }
 
 /** 앱 화면의 "Secrets" 탭과 "Variables" 탭. */
-export function EnvPanel({ app, secret, canEdit, canDeploy, onDeploy }: EnvPanelProps) {
+export function EnvPanel({ app, secret, canEdit }: EnvPanelProps) {
   const env = useQuery(envQuery(app));
   const [adding, setAdding] = useState(false);
   const [changed, setChanged] = useState<string[]>([]);
@@ -70,7 +68,7 @@ export function EnvPanel({ app, secret, canEdit, canDeploy, onDeploy }: EnvPanel
   };
   const isEmpty = mine.length === 0;
   const isAdding = adding && canEdit;
-  // 종류는 탭과 제목이 말하므로 눈에는 "추가"만 보인다. 목록에서는 저장이나 배포보다 조용하게 둔다.
+  // 종류는 탭이 말하므로 눈에는 "추가"만 보인다. 목록에서는 저장이나 배포보다 조용하게 둔다.
   const addButton = (
     <Button
       label={`${kind.name} 추가`}
@@ -96,19 +94,17 @@ export function EnvPanel({ app, secret, canEdit, canDeploy, onDeploy }: EnvPanel
       )}
       <section className={css.card} aria-labelledby="env" ref={card} tabIndex={-1}>
         {isAdding ? (
-          <Add
-            app={app}
-            vars={vars}
-            secret={secret}
-            canDeploy={canDeploy}
-            mark={mark}
-            onDeploy={onDeploy}
-            onClose={close}
-          />
+          <Add app={app} vars={vars} secret={secret} mark={mark} onClose={close} />
         ) : (
           !isEmpty && (
             <div className={css.head}>
-              <h2 id="env">{kind.tab}</h2>
+              <VisuallyHidden as="h2" id="env">
+                {kind.tab}
+              </VisuallyHidden>
+              <div className={css.columns} aria-hidden="true">
+                <span>이름</span>
+                {!secret && <span>값</span>}
+              </div>
               {canEdit && addButton}
             </div>
           )
@@ -122,11 +118,9 @@ export function EnvPanel({ app, secret, canEdit, canDeploy, onDeploy }: EnvPanel
                 item={each}
                 secret={secret}
                 canEdit={canEdit}
-                canDeploy={canDeploy}
                 isChanged={changed.includes(each.name)}
                 animatedLayout={animatedLayout}
                 mark={mark}
-                onDeploy={onDeploy}
                 onSaved={() => close([each.name])}
                 onDeleted={() => close()}
               />
@@ -135,13 +129,11 @@ export function EnvPanel({ app, secret, canEdit, canDeploy, onDeploy }: EnvPanel
         ) : (
           !isAdding && (
             <div className={css.empty}>
-              <h2 id="env">{kind.name}이 없습니다</h2>
-              {canEdit && (
-                <>
-                  <p>{kind.about}</p>
-                  {addButton}
-                </>
-              )}
+              <div className={css.title}>
+                <h2 id="env">{kind.name}이 없습니다</h2>
+                <KindTip secret={secret} />
+              </div>
+              {canEdit && addButton}
             </div>
           )
         )}
@@ -151,30 +143,25 @@ export function EnvPanel({ app, secret, canEdit, canDeploy, onDeploy }: EnvPanel
   );
 }
 
-/** 저장하고, 고른 대로 이어서 배포한다. */
-function useSave({ app, onDeploy }: Pick<EnvPanelProps, 'app' | 'onDeploy'>) {
+function useSave(app: AppDetail) {
   const save = useSaveEnv(app);
   const toast = useToast();
-  const [andDeploy, setAndDeploy] = useState(false);
   return {
-    pending: save.isPending ? (andDeploy ? 'deploy' : 'save') : null,
+    isPending: save.isPending,
     error: save.error,
     failure: save.error ? explainSave(save.error) : undefined,
     reset: save.reset,
     run: (
       change: EnvChange,
-      deploys: boolean,
       onSaved: () => void,
       done: string,
       onFailed?: (error: Error) => void,
     ) => {
       if (save.isPending) return;
-      setAndDeploy(deploys);
       // 저장하면 줄이 다른 탭으로 옮겨져 사라질 수 있어, 사라진 뒤에도 이어지게 한다.
       save.mutateAsync(change).then(
         () => {
-          if (deploys) onDeploy();
-          else toast({ body: done });
+          toast({ body: done });
           onSaved();
           // 보낸 값을 요청의 기록에서 지운다.
           save.reset();
@@ -182,40 +169,28 @@ function useSave({ app, onDeploy }: Pick<EnvPanelProps, 'app' | 'onDeploy'>) {
         onFailed ?? (() => {}), // 실패는 failure로도 보인다.
       );
     },
-  } as const;
+  };
 }
 
 interface ActionsProps {
-  pending: 'save' | 'deploy' | null;
-  canDeploy: boolean;
+  isSaving: boolean;
   isDisabled?: boolean;
-  onSave: (deploys: boolean) => void;
+  onSave: () => void;
   onCancel: () => void;
   children?: ReactNode;
 }
 
-function Actions({ pending, canDeploy, isDisabled, onSave, onCancel, children }: ActionsProps) {
-  const isOff = isDisabled || pending !== null;
+function Actions({ isSaving, isDisabled, onSave, onCancel, children }: ActionsProps) {
   return (
     <div className={css.actions}>
-      {canDeploy && (
-        <Button
-          label="저장하고 배포"
-          variant="primary"
-          isLoading={pending === 'deploy'}
-          isDisabled={isOff && pending !== 'deploy'}
-          onClick={() => onSave(true)}
-        />
-      )}
       <Button
         label="저장"
-        variant={canDeploy ? 'secondary' : 'primary'}
-        isLoading={pending === 'save'}
-        isDisabled={isOff && pending !== 'save'}
-        onClick={() => onSave(false)}
+        variant="primary"
+        isLoading={isSaving}
+        isDisabled={isDisabled}
+        onClick={onSave}
       />
-      <Button label="취소" variant="ghost" isDisabled={pending !== null} onClick={onCancel} />
-      <p>저장만 하면 다음 배포부터 적용됩니다.</p>
+      <Button label="취소" variant="ghost" isDisabled={isSaving} onClick={onCancel} />
       {children}
     </div>
   );
@@ -227,21 +202,19 @@ interface AddProps extends Omit<EnvPanelProps, 'canEdit'> {
   onClose: (names?: string[]) => void;
 }
 
-function Add({ app, vars, secret, canDeploy, mark, onDeploy, onClose }: AddProps) {
-  const save = useSave({ app, onDeploy });
+function Add({ app, vars, secret, mark, onClose }: AddProps) {
+  const save = useSave(app);
   const [input, setInput] = useState(EMPTY_INPUT);
   const [errors, setErrors] = useState<InputErrors>();
   const { failure } = save;
-  const kind = kindOf(secret);
   useUnsaved(mark, 'add', !isBlank(input));
 
-  const send = (deploys: boolean) => {
+  const send = () => {
     const wrong = checkInput(input, secret, vars);
     setErrors(wrong);
     if (wrong) return;
     save.run(
       { set: [{ ...input, secret }] },
-      deploys,
       () => onClose([input.name]),
       `${input.name} 환경 변수를 저장했습니다.`,
       (failed) => {
@@ -253,11 +226,10 @@ function Add({ app, vars, secret, canDeploy, mark, onDeploy, onClose }: AddProps
 
   return (
     <div className={css.add}>
-      <h2 id="env">{kind.name} 추가</h2>
-      <p className={css.about}>
-        {kind.about}
-        {!secret && ' 비밀번호, API 키는 Secrets에 추가해 주세요.'}
-      </p>
+      <div className={css.title}>
+        <h2 id="env">{kindOf(secret).name} 추가</h2>
+        <KindTip secret={secret} />
+      </div>
       <EnvFields
         secret={secret}
         input={input}
@@ -269,7 +241,7 @@ function Add({ app, vars, secret, canDeploy, mark, onDeploy, onClose }: AddProps
         errors={errors}
         saved={vars}
         verb="저장"
-        isDisabled={save.pending !== null}
+        isDisabled={save.isPending}
       />
       <EnvNotes secret={secret} name={input.name} />
       {failure && !failure.name && (
@@ -277,12 +249,7 @@ function Add({ app, vars, secret, canDeploy, mark, onDeploy, onClose }: AddProps
           <Banner status="error" title={failure.message} />
         </div>
       )}
-      <Actions
-        pending={save.pending}
-        canDeploy={canDeploy}
-        onSave={send}
-        onCancel={() => onClose()}
-      />
+      <Actions isSaving={save.isPending} onSave={send} onCancel={() => onClose()} />
     </div>
   );
 }
@@ -298,10 +265,10 @@ interface RowProps extends EnvPanelProps {
 }
 
 function Row(props: RowProps) {
-  const { app, item, secret: wasSecret, canEdit, canDeploy, isChanged, animatedLayout } = props;
-  const { mark, onDeploy, onSaved, onDeleted } = props;
+  const { app, item, secret: wasSecret, canEdit, isChanged, animatedLayout } = props;
+  const { mark, onSaved, onDeleted } = props;
   const { name, value: before = '' } = item;
-  const save = useSave({ app, onDeploy });
+  const save = useSave(app);
   const remove = useSaveEnv(app);
   const toast = useToast();
   const [isOpen, setOpen] = useState(false);
@@ -336,7 +303,12 @@ function Row(props: RowProps) {
       {isUnreadable ? (
         <span className={css.note}>저장된 값을 읽을 수 없습니다</span>
       ) : (
-        !wasSecret && <ValueText value={before} />
+        // 펼치면 값 칸에 있다.
+        !wasSecret && (
+          <span className={css.saved} aria-hidden={isOpen || undefined}>
+            <ValueText value={before} />
+          </span>
+        )
       )}
     </span>
   );
@@ -356,27 +328,28 @@ function Row(props: RowProps) {
     setError(undefined);
     save.reset();
   };
-  const send = (deploys: boolean) => {
+  const send = () => {
     const wrong = valueError(name, value);
     setError(wrong);
     if (wrong) return focusValue();
     const set = { name, secret, ...((isHidden || typed !== undefined) && { value }) };
     save.run(
       { set: [set] },
-      deploys,
       () => {
         setOpen(false);
         reset();
         onSaved();
       },
-      secret === wasSecret ? `${name} 환경 변수를 저장했습니다.` : `${name}: Secrets로 옮겼습니다.`,
+      secret === wasSecret
+        ? `${name} 환경 변수를 저장했습니다.`
+        : `${name} 환경 변수를 Secret으로 변경했습니다.`,
       (failed) => {
         // 다른 화면에서 지웠거나 Secret으로 바꿔 이 줄이 사라진다.
         const code = failed instanceof ApiError ? failed.code : undefined;
         const why =
           code === 'env_secret_to_plain'
-            ? `${name}: 다른 화면에서 Secret으로 변경했습니다.`
-            : code === 'env_value_required' && `${name}: 다른 화면에서 삭제했습니다.`;
+            ? `다른 화면에서 ${name} 환경 변수를 Secret으로 변경했습니다.`
+            : code === 'env_value_required' && `다른 화면에서 ${name} 환경 변수를 삭제했습니다.`;
         if (why) toast({ type: 'error', isAutoHide: true, body: why });
       },
     );
@@ -418,7 +391,7 @@ function Row(props: RowProps) {
                 save.reset();
               }}
               isReadOnly={!canEdit}
-              isDisabled={save.pending !== null}
+              isDisabled={save.isPending}
               error={error ?? (failure?.name && failure.message)}
               notes={[
                 isStale
@@ -432,21 +405,23 @@ function Row(props: RowProps) {
                 {isHidden && (
                   <p className={css.note}>
                     {wasSecret && '저장된 값은 볼 수 없습니다. '}비워 두면 빈 값으로 저장됩니다.
-                    {wasSecret && ' Variable로 변경하려면 삭제 후 다시 추가해 주세요.'}
                   </p>
                 )}
                 {!wasSecret && name !== 'PORT' && (
-                  <CheckboxInput
-                    label="Secret으로 변경"
-                    description={
-                      secret
-                        ? '저장하면 Secrets로 옮겨지고, 값을 다시 보거나 되돌릴 수 없습니다.'
-                        : undefined
-                    }
-                    value={secret}
-                    isDisabled={save.pending !== null}
-                    onChange={setSecret}
-                  />
+                  <div>
+                    <CheckboxInput
+                      label="Secret으로 변경"
+                      value={secret}
+                      isDisabled={save.isPending}
+                      onChange={setSecret}
+                    />
+                    {/* 고를 때 아래가 밀리지 않게 자리를 둔다. */}
+                    <p role="status" className={css.warning}>
+                      <span aria-hidden={!secret}>
+                        저장하면 값을 다시 보거나 되돌릴 수 없습니다.
+                      </span>
+                    </p>
+                  </div>
                 )}
                 <EnvNotes secret={secret} name={name} isReplacing={wasSecret} />
                 {failure && !failure.name && (
@@ -455,8 +430,7 @@ function Row(props: RowProps) {
                   </div>
                 )}
                 <Actions
-                  pending={save.pending}
-                  canDeploy={canDeploy}
+                  isSaving={save.isPending}
                   isDisabled={!isDirty}
                   onSave={send}
                   onCancel={() => {
@@ -468,7 +442,7 @@ function Row(props: RowProps) {
                     label="삭제"
                     variant="ghost"
                     className={css.delete}
-                    isDisabled={save.pending !== null}
+                    isDisabled={save.isPending}
                     onClick={() => setDeleting(true)}
                   />
                 </Actions>
@@ -481,7 +455,7 @@ function Row(props: RowProps) {
         isOpen={isDeleting}
         onOpenChange={setDeleting}
         title={`${name} 환경 변수를 삭제할까요?`}
-        description="삭제하면 되돌릴 수 없습니다. 다음 배포부터 적용됩니다."
+        description="삭제하면 되돌릴 수 없습니다."
         cancelLabel="취소"
         actionLabel="삭제"
         actionVariant="destructive"
@@ -499,7 +473,7 @@ function LoadingCard() {
         불러오는 중
       </VisuallyHidden>
       <div className={css.head}>
-        <Skeleton width={72} height={16} />
+        <Skeleton width={48} height={14} />
       </div>
       <ul className={css.list}>
         {[0, 1, 2].map((i) => (

@@ -2119,9 +2119,8 @@ describe('저장소 선택', () => {
       const describedBy = (element: HTMLElement) =>
         (element.getAttribute('aria-describedby') ?? '')
           .split(' ')
+          .filter(Boolean)
           .map((id) => document.getElementById(id)?.textContent ?? '');
-      const ADVICE =
-        '앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다. 준비 확인 경로가 정상 응답하면 주소를 새 버전으로 바꿉니다.';
 
       test('접혀 있으면 지금 값을, 펼치면 이름만 읽고, 바꾸고 접으면 바꾼 값을 보인다', async () => {
         open('/apps/new');
@@ -2148,21 +2147,27 @@ describe('저장소 선택', () => {
         await button('고급 설정 포트 없음 준비 확인 경로 없음');
       });
 
-      test('설명은 한 번만 보이고, 두 칸이 모두 그 설명으로 이어진다', async () => {
+      test.each([
+        ['포트', /이 포트에서 요청을 받아야 합니다/],
+        ['준비 확인 경로', /정상 응답하면 주소를 새 버전으로 바꿉니다/],
+      ])('%s 칸의 설명은 이름 옆의 버튼으로 열고 닫는다', async (name, text) => {
         open('/apps/new');
         await pick('my-app');
         fireEvent.click(advanced());
-        expect(screen.getAllByText(ADVICE)).toHaveLength(1);
-        for (const name of ['포트', '준비 확인 경로']) {
-          expect(describedBy(field(name))).toEqual([ADVICE]);
-        }
+        const help = await button(`${name} 정보`);
+        // 열기 전에도 스크린 리더가 읽을 수 있다.
+        expect(describedBy(help).join()).toMatch(text);
+        fireEvent.click(help);
+        await waitFor(() => expect(screen.getByRole('tooltip').textContent).toMatch(text));
+        // 여는 버튼이 폼을 보내지 않는다.
+        expect(server.posted).toEqual([]);
       });
 
       test.each([
         ['포트', 'invalid_port', '1~65535 사이의 숫자를 입력해 주세요.', '준비 확인 경로'],
         ['준비 확인 경로', 'invalid_health_path', '/로 시작하는 경로를 입력해 주세요.', '포트'],
       ])(
-        '접은 채 만들다 %s 오류가 나면 펼쳐지고, 그 칸만 설명과 오류를 함께 읽는다',
+        '접은 채 만들다 %s 오류가 나면 펼쳐지고, 그 칸만 오류를 함께 읽는다',
         async (name, code, text, other) => {
           server.fail('POST /api/apps', 400, code);
           open('/apps/new');
@@ -2171,8 +2176,8 @@ describe('저장소 선택', () => {
           await create();
           await screen.findByText(text);
           expect(advanced().ariaExpanded).toBe('true');
-          expect(describedBy(field(name))).toEqual([ADVICE, expect.stringContaining(text)]);
-          expect(describedBy(field(other))).toEqual([ADVICE]);
+          expect(describedBy(field(name))).toEqual([expect.stringContaining(text)]);
+          expect(describedBy(field(other))).toEqual([]);
         },
       );
 
@@ -3734,7 +3739,7 @@ describe('앱 화면', () => {
     open('/app/new');
     await heading('new');
     await recentSection();
-    expect(screen.queryByText('배포할 GitHub 저장소와 브랜치를 선택해 주세요.')).toBeNull();
+    expect(screen.queryByText('저장소 가져오기')).toBeNull();
   });
 
   test('없는 앱이나 남의 앱은 없는 앱이라고 알리고, 목록으로 갈 수 있다', async () => {

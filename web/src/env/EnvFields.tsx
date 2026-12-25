@@ -171,13 +171,16 @@ export function EnvFields(props: EnvFieldsProps) {
         status={statusOf(wrongName, [replaces, publicNote(name, secret)])}
         statusVariant="detached"
       />
-      <ValueInput
-        label="값"
-        isDisabled={isDisabled}
-        value={value}
-        onChange={(next) => onChange({ name, value: next })}
-        error={errors?.value}
-      />
+      <div className={css.valueBox}>
+        <ValueInput
+          label="값"
+          isDisabled={isDisabled}
+          value={value}
+          onChange={(next) => onChange({ name, value: next })}
+          error={errors?.value}
+        />
+        {secret && <p className={css.note}>{verb}하면 다시 볼 수 없습니다.</p>}
+      </div>
     </div>
   );
 }

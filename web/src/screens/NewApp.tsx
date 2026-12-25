@@ -3,6 +3,7 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { useAnimatedLayout } from '@astryxdesign/core/hooks';
+import { InfoTip } from '@astryxdesign/core/InfoTip';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
@@ -14,7 +15,6 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -118,7 +118,6 @@ function Source({ me }: { me: Me }) {
   return (
     <AppFrame me={me} title="저장소 가져오기">
       <title>저장소 가져오기 | Liftoff</title>
-      {!cannotBuild && <p className={css.about}>배포할 GitHub 저장소와 브랜치를 선택해 주세요.</p>}
       <div className={css.panel} ref={panel} tabIndex={-1}>
         {loginError && (
           <div role="alert">
@@ -392,7 +391,7 @@ function Connect({ url, isAwaiting }: { url: string; isAwaiting: boolean }) {
 function Help({ url }: { url: string }) {
   return (
     <div className={css.help}>
-      <p>찾는 저장소가 없나요? {ORGANIZATION_HELP}</p>
+      <p>{ORGANIZATION_HELP}</p>
       <Button label="GitHub에서 권한 설정" size="sm" href={url} />
     </div>
   );
@@ -513,7 +512,6 @@ function RepositoryPicker({
         <TextInput
           type="search"
           label="저장소 검색"
-          placeholder="저장소 이름"
           width="100%"
           startIcon={
             <span className={css.icon}>
@@ -725,7 +723,6 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const missed = useRef<string>(undefined);
   const form = useRef<HTMLFormElement>(null);
   const animatedLayout = useAnimatedLayout({ containerRef: form });
-  const adviceId = useId();
 
   // 누른 줄이 사라지므로 새로 나온 설정으로 초점을 옮긴다.
   const heading = useRef<HTMLHeadingElement>(null);
@@ -862,26 +859,26 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
           <h2 id="app-settings" ref={heading} tabIndex={-1}>
             앱 설정
           </h2>
-          <p>저장소 루트의 Dockerfile로 빌드합니다.</p>
+          <InfoTip label="앱 설정 정보" content="저장소 루트의 Dockerfile로 빌드합니다." />
         </div>
-        <BranchPicker
-          repository={repository}
-          query={query}
-          value={branch}
-          onChange={(each) => {
-            setChosen(each);
-            create.reset();
-            check.reset();
-          }}
-          isGone={isBranchGone}
-          isDisabled={isLocked}
-        />
-        {canCreate && (
-          <>
+        <div className={css.basics}>
+          <BranchPicker
+            repository={repository}
+            query={query}
+            value={branch}
+            onChange={(each) => {
+              setChosen(each);
+              create.reset();
+              check.reset();
+            }}
+            isGone={isBranchGone}
+            isDisabled={isLocked}
+          />
+          {canCreate && (
             <TextInput
               label="앱 이름"
               isDisabled={isLocked}
-              description="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 입력해 주세요."
+              labelTooltip="앱 주소에 쓰입니다. 영문 소문자, 숫자, 하이픈(-)으로 32자까지 쓸 수 있습니다."
               width="100%"
               autoComplete="off"
               hasSpellCheck={false}
@@ -891,6 +888,10 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
               status={fieldError('name')}
               statusVariant="detached"
             />
+          )}
+        </div>
+        {canCreate && (
+          <>
             <div className={css.advanced}>
               <Collapsible
                 trigger={
@@ -957,8 +958,8 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                 <div className={css.advancedFields}>
                   <TextInput
                     label="포트"
+                    labelTooltip="앱은 이 포트에서 요청을 받아야 합니다. PORT 환경 변수로도 전달됩니다."
                     isDisabled={isLocked}
-                    aria-describedby={adviceId}
                     width="100%"
                     inputMode="numeric"
                     autoComplete="off"
@@ -969,8 +970,8 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                   />
                   <TextInput
                     label="준비 확인 경로"
+                    labelTooltip="이 경로가 정상 응답하면 주소를 새 버전으로 바꿉니다."
                     isDisabled={isLocked}
-                    aria-describedby={adviceId}
                     width="100%"
                     autoComplete="off"
                     hasSpellCheck={false}
@@ -980,10 +981,6 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                     status={fieldError('path')}
                     statusVariant="detached"
                   />
-                  <p id={adviceId}>
-                    앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다. 준비 확인 경로가 정상
-                    응답하면 주소를 새 버전으로 바꿉니다.
-                  </p>
                 </div>
               </Collapsible>
             </div>
@@ -1037,9 +1034,10 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                 isDisabled={!branch || isUnsure}
               />
               {branch && (
-                <p>
-                  {`${branch} 브랜치의 최신 커밋을 배포하고, 이후 push할 때마다 다시 배포합니다.`}
-                </p>
+                <InfoTip
+                  label="배포 정보"
+                  content={`${branch} 브랜치의 최신 커밋을 배포합니다. 이후 push할 때마다 자동으로 배포합니다.`}
+                />
               )}
             </div>
           </>
@@ -1089,7 +1087,7 @@ function BranchPicker({
           <Banner
             status="info"
             title="브랜치가 없습니다"
-            description={`${fullName} 저장소에 코드를 푸시한 뒤 다시 선택해 주세요.`}
+            description={`${fullName} 저장소에 코드를 push한 뒤 다시 선택해 주세요.`}
           />
         </div>
       ) : (
