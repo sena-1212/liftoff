@@ -137,6 +137,27 @@ WHERE delete_finished_at IS NULL AND ((deleted_at IS NOT NULL AND deleted_at < n
 
 서버를 이전 이미지로 되돌려도 서버가 자기 처리기를 가리키므로 처리기는 따로 되돌릴 것이 없다(처리기 저장소는 최근 100개를 남긴다). `0023`의 Down은 저장한 로그를, `0025`의 Down은 로그를 지운 배포의 단계 기록을 지운다.
 
+## 자동 빌드
+Dockerfile이 없는 저장소는 Railpack으로 빌드한다. 버전은 `internal/autobuild/autobuild.go`의 `Image` 하나이고, 에이전트와 처리기(`liftoff-buildlog`)에 들어 있어 Liftoff를 출시할 때만 바뀐다.
+
+### Railpack 올리기
+1. `Image`의 태그와 다이제스트를 바꾼다(`docker buildx imagetools inspect ghcr.io/railwayapp/railpack-frontend:<버전>`).
+2. 실패를 Railpack과 mise의 문구로 가르므로(`internal/autobuild/classify.go`) `make e2e RUN='^TestAutoBuild'`로 사유가 그대로인지 본다. 네트워크가 끊겼을 때의 문구는 시험이 만들 수 없으니, 감지 컨테이너에서 `mise-versions.jdx.dev`와 `nodejs.org`를 함께 끊어 직접 본다.
+3. 모든 언어를 배포해 본다: `LIFTOFF_E2E_ALL_LANGUAGES=1 make e2e VERBOSE=1 RUN='^TestAutoBuild(Languages|Rails)$'`.
+4. `internal/autobuild/project.go`의 보완이 아직 필요한지 본다. 새 언어가 생겼으면 이어 쓸 언어 목록(`languageNames`)에 더한다.
+
+언어 버전을 저장소에 적지 않은 앱은 Railpack을 올려도 전에 쓰던 버전(패치 번호까지)을 쓴다. **언어의 보안 패치를 받으려면 저장소에 버전을 적어야 한다**(예: `package.json`의 `engines.node`를 `24`로 적으면 빌드할 때마다 그 안의 최신 패치를 쓴다). 앱이 쓰는 버전은 `deployments.build_packages`에 있다.
+
+### 외부에서 받는 것
+빌드 머신에서 아래에 닿아야 한다. 받지 못하면 2분 안에서 5번까지 시도하고, 그래도 안 되면 Liftoff 쪽 문제로 끝난다(사유 `liftoff`, 사용량 면제). 같은 때 여러 앱이 이렇게 실패하면 이 가운데 하나가 멈춘 것이다.
+- `ghcr.io/railwayapp`: Railpack과 빌드·실행 기본 이미지. PHP는 Docker Hub의 `dunglas/frankenphp`도 받는다.
+- `github.com/jdx/mise`, `mise-versions.jdx.dev`: 언어를 설치하는 도구와 언어 버전 목록.
+- 언어를 내려받는 곳(`nodejs.org`, GitHub의 언어별 릴리스 등)과 패키지 저장소. 이미지를 만드는 중의 설치 실패는 사용자 코드의 빌드 실패로 본다.
+
+### 배포 순서와 되돌리기
+- 서버만 새 버전이고 에이전트가 이전 버전이면, 에이전트가 빌드하는 서버에서는 Dockerfile이 없는 앱의 배포가 "Dockerfile 없음"으로 실패한다. 에이전트까지 올리면 된다. CodeBuild를 쓰는 서버는 처리기를 함께 바꾸므로 바로 된다.
+- 이전 서버(마이그레이션 `0038` 이전)로 되돌리면 Dockerfile이 없는 커밋의 새 빌드만 실패한다. 서비스 중인 앱, 롤백, 재개는 그대로다. 사용자가 고른 배포 방법은 무시되고 이전 규칙대로 배포된다. `0038`의 Down은 언어 버전과 고른 방법을 지운다.
+
 ## 비공개 저장소
 빌더는 소스를 받기 직전에 서버에서 저장소 자격 증명을 받는다. 에이전트는 `POST /agent/v1/commands/{id}/source-credential`, CodeBuild는 빌드 역할로 서명한 신원 증명으로 `POST /build/v1/source-credential`을 부른다. 서버는 그 증명을 AWS STS(`sts.<리전>.amazonaws.com`)에 보내 확인하고 `codebuild:BatchGetBuilds`로 도는 중인 빌드인지 본다. CodeBuild 콘솔에는 요청할 주소만 보인다. 빌드 역할은 CodeBuild만 맡을 수 있어야 한다(infra의 신뢰 정책). `could not verify the build identity` 경고가 이어지면 서버에서 STS에 닿는지와 CodeBuild 조회 권한을 확인한다. `refused the build identity` 경고는 거절한 까닭(서명, 세션 이름, 역할, 끝난 빌드)을 `error`에 남긴다. `not a signed caller identity request`는 빌드가 증명을 만들지 못했을 때(`aws eks get-token` 실패)도 남는다. 신원을 인정받지 못한 빌드는 인증 없이 소스를 받으므로, 공개 저장소의 앱은 배포되고 비공개 저장소의 앱만 Liftoff 쪽 문제로 실패한다. GitHub App의 저장소 권한은 Contents와 Metadata 읽기 그대로다.
 
@@ -277,9 +298,10 @@ Cloud SQL의 `max_connections` 기본값은 등급의 메모리로 정해지고(
 Liftoff는 앱마다 Docker 네트워크를 하나씩 만든다. 아래 항목은 `liftoff-infra/app-runtime/aws/cloud-init.yaml`에서 설정한다.
 - 앱 네트워크가 많아지면 Docker의 기본 주소 대역이 모자라 새 앱을 띄우지 못한다(배포가 실행 단계에서 실패한다). 앱 수에 맞춰 `/etc/docker/daemon.json`의 `default-address-pools`를 넓힌다.
 - 컨테이너 로그는 Docker가 회전하지 않으면 디스크를 계속 쓴다. 로그 드라이버의 `max-size`와 `max-file`을 정한다.
-- 빌드 캐시는 에이전트가 정리하지 않는다. 주기적으로 `docker builder prune`을 돌린다.
+- 빌드 캐시는 에이전트가 정리하지 않는다. 주기적으로 `docker builder prune`을 돌린다. 자동 빌드가 앱마다 나눠 쓰는 캐시 폴더도 이것으로 지워진다.
+- 디스크는 `앱 수 × (LIFTOFF_IMAGE_RETAIN + 1) × 이미지 크기`로 잡는다. 자동 빌드한 이미지는 정적 사이트 약 0.2GB, 그 밖은 대부분 0.6~1.3GB다(압축을 푼 크기, 2026-12-26 예제 기준). 같은 앱의 이미지끼리는 바뀌지 않은 층을 나눠 쓰므로 이것은 넉넉한 값이다.
 
-이미지 정리는 앱의 라벨(`dev.liftoff.app-id`)이 붙은 이미지만 대상이다. 라벨이 없는 이미지는 지우지 않는다.
+이미지 정리는 앱의 라벨(`dev.liftoff.app-id`)이 붙은 이미지만 대상이다. 라벨이 없는 이미지는 지우지 않는다. 자동 빌드의 라벨 없는 중간 이미지(`liftoff-auto-build`)는 빌드가 끝날 때 지우고, 에이전트가 죽어 남은 것은 그 에이전트가 다시 시작할 때 지운다.
 
 ## 롤백과 정리된 이미지
 보관 범위를 벗어나 정리 대상이 된 이미지로는 롤백할 수 없다. 이미지가 실제로 지워졌는지와 상관없고, `LIFTOFF_IMAGE_RETAIN`을 늘려도 되살아나지 않는다. 그 커밋으로 돌아가려면 새로 배포한다.
