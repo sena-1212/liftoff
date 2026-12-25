@@ -55,7 +55,7 @@ const (
 
 type pollKey struct{}
 
-// PollContext는 폴링의 조회에 쓰는 ctx를 돌려준다. 쉰 연결을 덜 확인해 트랜잭션을 줄인다.
+// PollContext는 폴링과 상태 보고의 조회에 쓰는 ctx를 돌려준다. 쉰 연결을 덜 확인해 트랜잭션을 줄인다.
 func PollContext(ctx context.Context) context.Context { return context.WithValue(ctx, pollKey{}, true) }
 
 func shouldPing(ctx context.Context, p pgxpool.ShouldPingParams) bool {

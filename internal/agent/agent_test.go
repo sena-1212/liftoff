@@ -71,6 +71,9 @@ func (s *fakeServer) Result(ctx context.Context, id string, req protocol.ResultR
 	return nil
 }
 
+// Report는 상태 보고를 쓰지 않는 시험의 것이다.
+func (s *fakeServer) Report(context.Context, protocol.StateReport) error { return nil }
+
 // fakeProxy는 전환 호출을 적고, 시작되면 대상을 바꾼다.
 type fakeProxy struct {
 	mu       sync.Mutex

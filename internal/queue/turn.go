@@ -41,14 +41,26 @@ const (
 	// 확정할 것이 있는 앱.
 	sqlUnsettled    = `(` + sqlHasVerifying + ` OR ` + sqlHasOpenCall + ` OR ` + sqlHasOpenRestart + `)`
 	sqlNextCheckDue = `(a.next_check_at IS NULL OR a.next_check_at <= coalesce($3::timestamptz, now()))`
-	// 일시 중지·삭제를 실제 상태에 맞출 때가 된 앱. 일시 중지한 앱은 지운 뒤에도 점검 주기마다 다시 본다.
-	sqlOfflineDue = `(` + sqlRemoved + ` AND (a.offline_at IS NULL OR a.deleted_at IS NOT NULL OR ` + sqlNextCheckDue + `))`
-	// 점검할 앱. 배포 이력을 덜 읽도록 점검 기한을 먼저 본다.
+	// 앱 a의 머신 m이 최근에 상태를 보고했다. 점검할 앱은 보고가 표시한다.
+	sqlReporting = `coalesce(m.reports_until > coalesce($3::timestamptz, now()), false)`
+	// 표시가 없어도 점검 주기마다 보는 앱까지 넣은 점검 대상.
+	sqlCheckWanted = `(a.check_wanted OR NOT ` + sqlReporting + `)`
+	// 일시 중지·삭제를 아직 실제 상태에 맞추지 않은 앱.
+	sqlRemoving = `(` + sqlRemoved + ` AND (a.offline_at IS NULL OR a.deleted_at IS NOT NULL))`
+	// 일시 중지·삭제를 실제 상태에 맞출 때가 된 앱. 일시 중지한 앱은 지운 뒤에도 되살아났으면 다시 지운다.
+	sqlOfflineDue = `(` + sqlRemoving + ` OR ` + sqlRemoved + ` AND ` + sqlNextCheckDue + ` AND ` + sqlCheckWanted + `)`
+	// 점검할 때가 된 앱. 배포 이력을 덜 읽도록 싼 조건을 먼저 본다.
 	sqlCheckDue = `(` + store.SQLAppDeployable + ` AND ` + sqlNextCheckDue + `
-	                AND (a.serving_deployment_id IS NOT NULL
-	                     OR EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.container IS NOT NULL)))`
-	// 이미지를 정리할 앱. 끝난 기록이 새로 생겼거나 정리 주기($2초)가 지났다.
+	                AND (a.check_wanted OR NOT ` + sqlReporting + `
+	                     AND (a.serving_deployment_id IS NOT NULL
+	                          OR EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.container IS NOT NULL))))`
+	// 마지막 이미지 정리 뒤에 끝난 기록이 있는 앱.
+	sqlUnpruned = `EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.finished_at IS NOT NULL
+	                        AND (a.pruned_at IS NULL OR d.finished_at > a.pruned_at))`
+	// 이미지를 정리할 앱. 끝난 기록이 새로 생겼거나 정리 주기($2초)가 지났다. 배포가 끝난 앱은 표시가 있으므로 이력보다 먼저 본다.
 	sqlPruneDue = `(` + store.SQLAppDeployable + ` AND ` + sqlNextCheckDue + `
+	                AND (` + sqlCheckWanted + ` OR a.pruned_at IS NULL
+	                     OR a.pruned_at < coalesce($3::timestamptz, now()) - make_interval(secs => $2))
 	                AND EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = a.id AND d.finished_at IS NOT NULL
 	                            AND (a.pruned_at IS NULL OR d.finished_at > a.pruned_at
 	                                 OR a.pruned_at < coalesce($3::timestamptz, now()) - make_interval(secs => $2))))`
@@ -220,7 +232,17 @@ func (q *Queue) turnCandidate() string {
 		  AND (($4 AND (` + sqlUnsettled + ` OR ` + sqlOfflineDue + ` OR ` + sqlCheckDue + ` OR ` + sqlPruneDue + `)) OR ($5 AND ` + q.readyWork() + `)))`
 }
 
-// ClaimTurn은 할 일이 있는 앱 하나의 차례를 잡는다. 없으면 nil이다. 이어받기, 확정, 일시 중지·삭제, 배포, 점검·정리 순서로 고른다.
+// sqlClaim은 차례를 잡을 앱 하나를 고르는 조회문이다. 인자는 turnCandidate와 같다.
+func (q *Queue) sqlClaim() string {
+	return `
+		SELECT a.id` + sqlTurnFrom + q.turnCandidate() + `
+		ORDER BY ` + sqlUnsettled + ` DESC, ` + sqlRemoving + ` DESC, ($5 AND ` + q.readyWork() + `) DESC, a.check_wanted DESC, ` + sqlOfflineDue + ` DESC, a.next_check_at NULLS FIRST, a.id
+		LIMIT 1
+		FOR NO KEY UPDATE OF a SKIP LOCKED`
+}
+
+// ClaimTurn은 할 일이 있는 앱 하나의 차례를 잡는다. 없으면 nil이다.
+// 이어받기, 확정, 일시 중지·삭제, 배포, 점검할 앱으로 표시된 앱, 나머지 점검·정리 순서로 고른다.
 // 에이전트가 연결되지 않았거나 자리가 없는 머신의 앱은 서버의 자리만 쥐므로 고르지 않는다.
 func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error) {
 	if !filter.Work && !filter.Maintenance {
@@ -253,11 +275,7 @@ func (q *Queue) ClaimTurn(ctx context.Context, filter ClaimFilter) (*Turn, error
 
 	readyWork := q.readyWork()
 	var appID int64
-	err = tx.QueryRow(ctx, `
-		SELECT a.id`+sqlTurnFrom+q.turnCandidate()+`
-		ORDER BY `+sqlUnsettled+` DESC, `+sqlOfflineDue+` DESC, ($5 AND `+readyWork+`) DESC, a.next_check_at NULLS FIRST, a.id
-		LIMIT 1
-		FOR NO KEY UPDATE OF a SKIP LOCKED`,
+	err = tx.QueryRow(ctx, q.sqlClaim(),
 		q.CommandSilence.Seconds(), q.PruneInterval.Seconds(), q.st.Now(), filter.Maintenance, filter.Work).Scan(&appID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -377,20 +395,32 @@ func (q *Queue) lockTurn(ctx context.Context, tx pgx.Tx, turn Turn) error {
 // 다른 서버가 곧 할 일이 남을 때만 알린다. 이 서버는 자리를 돌려받으며 깬다.
 // PostgreSQL이 정수로 추론하면 초 미만이 잘리므로 초는 float8로 받는다.
 func (q *Queue) ReleaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfter time.Duration, waitReason string) error {
+	return q.releaseTurn(ctx, turn, nextCheck, retryAfter, waitReason, nil)
+}
+
+// ReleaseChecked는 ReleaseTurn처럼 차례를 놓으며 점검할 앱 표시를 바꾼다. 점검을 마쳤으면 wanted가 거짓이다.
+// 새로 끝난 기록의 이미지를 아직 정리하지 못했으면 표시를 남긴다.
+func (q *Queue) ReleaseChecked(ctx context.Context, turn Turn, nextCheck time.Duration, wanted bool) error {
+	return q.releaseTurn(ctx, turn, nextCheck, 0, "", &wanted)
+}
+
+func (q *Queue) releaseTurn(ctx context.Context, turn Turn, nextCheck, retryAfter time.Duration, waitReason string, wanted *bool) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
 	// 묶음은 한 트랜잭션이고 문장마다 새로 읽는다. 앞 문장이 앱의 잠금을 기다리는 동안 접수된 배포도 뒤 문장은 본다.
 	var batch pgx.Batch
 	batch.Queue(`
-		UPDATE apps
+		UPDATE apps a
 		SET turn_holder = NULL, turn_expires_at = NULL,
+		    check_wanted = CASE WHEN $9::boolean IS NULL THEN check_wanted
+		                        ELSE $9 OR `+store.SQLAppDeployable+` AND `+sqlUnpruned+` END,
 		    next_check_at = CASE WHEN $4::float8 >= 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $4) ELSE next_check_at END,
 		    retry_after = CASE WHEN $5::float8 > 0 THEN coalesce($7::timestamptz, now()) + make_interval(secs => $5) ELSE NULL END,
 		    removal_attempts = CASE WHEN $8 AND $5::float8 <= 0 THEN 0 ELSE removal_attempts END,
 		    wait_reason = NULLIF($6, '')
 		WHERE id = $1 AND generation = $2 AND turn_holder = $3`,
 		turn.AppID, turn.Generation, q.owner, nextCheck.Seconds(), retryAfter.Seconds(), waitReason, q.st.Now(),
-		turn.Purpose == PurposeOffline)
+		turn.Purpose == PurposeOffline, wanted)
 	batch.Queue(`
 		SELECT `+store.NotifySQL(`'`+string(store.SignalWork)+`'`)+` FROM apps a
 		WHERE a.id = $1 AND a.generation = $2 AND a.turn_holder IS NULL
@@ -792,6 +822,17 @@ func (q *Queue) RestartOpen(ctx context.Context, turn Turn) (bool, error) {
 // sqlCallProxy는 전환 호출이 돈 프록시 인스턴스다. 판정(deploy.JudgeSwitch)이 쓰는 값과 같아야 한다.
 const sqlCallProxy = `COALESCE(NULLIF(c.result->>'CallProxy', ''), c.grant_info->>'proxy_instance')`
 
+const (
+	// sqlLeftover는 기록 d의 컨테이너가 앱 a에 남은 것인지다. 끝났고 서비스 중이 아니다.
+	sqlLeftover = `d.status IN ('succeeded', 'failed', 'canceled') AND NOT d.container_removed
+	               AND d.id IS DISTINCT FROM a.serving_deployment_id AND NOT ` + sqlStartOpen
+	// sqlKeptProxy는 기록 d의 컨테이너를 남겨 두어야 하는 프록시 인스턴스다. 남겨 둘 것이 아니면 빈 값이다.
+	sqlKeptProxy = `CASE WHEN d.keep_container THEN COALESCE((
+			SELECT ` + sqlCallProxy + ` FROM commands c
+			WHERE c.deployment_id = d.id AND c.kind = 'switch' AND c.granted_at IS NOT NULL
+			ORDER BY c.created_at DESC, c.id DESC LIMIT 1), '') ELSE '' END`
+)
+
 // ErrSweepLater는 드레인 유예가 지나지 않아 정리할 때가 아니라는 뜻이다.
 var ErrSweepLater = errors.New("queue: the app is not swept until its drain grace has passed")
 
@@ -824,15 +865,10 @@ func (q *Queue) SweepPlan(ctx context.Context, turn Turn) (Sweep, error) {
 		return Sweep{}, ErrSweepLater
 	}
 	rows, err := q.pool.Query(ctx, `
-		SELECT d.id, `+sqlStartKnown+`, d.keep_container, CASE WHEN d.keep_container THEN COALESCE((
-			SELECT `+sqlCallProxy+` FROM commands c
-			WHERE c.deployment_id = d.id AND c.kind = 'switch' AND c.granted_at IS NOT NULL
-			ORDER BY c.created_at DESC, c.id DESC LIMIT 1), '') ELSE '' END,
+		SELECT d.id, `+sqlStartKnown+`, d.keep_container, `+sqlKeptProxy+`,
 		       COALESCE(d.stop_timeout_seconds, 0)
 		FROM deployments d JOIN apps a ON a.id = d.app_id
-		WHERE d.app_id = $1 AND d.status IN ('succeeded', 'failed', 'canceled') AND NOT d.container_removed
-		  AND d.id IS DISTINCT FROM a.serving_deployment_id
-		  AND NOT `+sqlStartOpen+`
+		WHERE d.app_id = $1 AND `+sqlLeftover+`
 		ORDER BY d.id`, turn.AppID)
 	if err != nil {
 		return Sweep{}, err
@@ -1037,7 +1073,8 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE apps SET turn_holder=NULL,turn_expires_at=NULL,
- retry_after=CASE WHEN $2::float8>0 THEN coalesce($4::timestamptz, now())+make_interval(secs=>$2) END,wait_reason=NULLIF($3,'')
+ retry_after=CASE WHEN $2::float8>0 THEN coalesce($4::timestamptz, now())+make_interval(secs=>$2) END,wait_reason=NULLIF($3,''),
+ check_wanted=check_wanted OR $2::float8<=0
  WHERE id=$1`, turn.AppID, delay.Seconds(), waiting, q.st.Now())
 	if err != nil {
 		return err

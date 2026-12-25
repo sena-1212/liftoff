@@ -301,6 +301,7 @@ func TestDBCallsReturnWhenTheConnectionStalls(t *testing.T) {
 		call func() error
 	}{
 		{"ClaimTurn", func() error { _, err := f.q.ClaimTurn(ctx, everything); return err }},
+		{"HousekeepingDue", func() error { _, err := f.q.HousekeepingDue(ctx); return err }},
 		{"TakeOverExpired", func() error { _, err := f.q.TakeOverExpired(ctx); return err }},
 		{"NextDue", func() error { _, err := f.q.NextDue(ctx, time.Now(), everything, time.Minute); return err }},
 		{"UpdateWaitingReasons", func() error { return f.q.UpdateWaitingReasons(ctx) }},

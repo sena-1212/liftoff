@@ -45,7 +45,10 @@ type RunnerQueue interface {
 	LeaseDuration() time.Duration
 	Renew(context.Context, queue.Job) error
 	ReleaseTurn(ctx context.Context, turn queue.Turn, nextCheck, retryAfter time.Duration, waitReason string) error
+	// ReleaseChecked는 차례를 놓으며 점검할 앱인지를 적는다.
+	ReleaseChecked(ctx context.Context, turn queue.Turn, nextCheck time.Duration, wanted bool) error
 	DeferRemoval(ctx context.Context, turn queue.Turn, first, most time.Duration, waitReason string) error
+	HousekeepingDue(context.Context) (bool, error)
 	TakeOverExpired(context.Context) (bool, error)
 	UpdateWaitingReasons(context.Context) error
 	HasFreeCommands(context.Context, int64) (bool, error)

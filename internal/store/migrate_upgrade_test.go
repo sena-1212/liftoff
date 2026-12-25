@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -655,5 +656,98 @@ func TestMigrateCommandsIndexes(t *testing.T) {
 	}
 	if got := indexes(); !slices.Equal(got, before) {
 		t.Fatalf("indexes after migrating down = %v, want %v", got, before)
+	}
+}
+
+// 0030~0032는 앱이 있는 DB에 더하기만 하고, 하나씩 표 하나만 바꾼다. 이전 버전이 앱을 만들고 지우는 문장은 그대로 되고, 되돌리면 열이 모두 전과 같다.
+func TestMigrateStateReport(t *testing.T) {
+	st, _ := storetest.NewEmpty(t)
+	ctx := t.Context()
+	columns := func() []string {
+		t.Helper()
+		rows, _ := st.Pool().Query(ctx, `SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '')
+			FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY 1`)
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	insert := func(name string) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `INSERT INTO apps (name, repo_url, repo_key, branch, health_path, port, machine_id)
+			VALUES ($1, '/r', '/r', 'main', '/up', 80, (SELECT id FROM machines WHERE name = 'default'))`, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.MigrateTo(ctx, 29); err != nil {
+		t.Fatal(err)
+	}
+	insert("before")
+	original := columns()
+	indexed := func() (valid bool) {
+		t.Helper()
+		if err := st.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_index WHERE indrelid = 'apps'::regclass AND indisvalid
+			AND pg_get_indexdef(indexrelid) LIKE '%(machine_id)')`).Scan(&valid); err != nil {
+			t.Fatal(err)
+		}
+		return valid
+	}
+	if indexed() {
+		t.Fatal("apps already has an index on machine_id")
+	}
+	steps := []struct {
+		version int64
+		app     string
+		added   []string
+	}{
+		{30, "between", []string{"machines.report_instance_id", "machines.report_seq", "machines.report_skipped", "machines.report_window", "machines.reported_at", "machines.reports_until"}},
+		{31, "after", []string{"apps.check_wanted"}},
+		{32, "indexed", nil},
+	}
+	before := original
+	for _, step := range steps {
+		if err := st.MigrateTo(ctx, step.version); err != nil {
+			t.Fatal(err)
+		}
+		after := columns()
+		for _, column := range before {
+			if !slices.Contains(after, column) {
+				t.Errorf("%d changed %s", step.version, column)
+			}
+		}
+		var added []string
+		for _, column := range after {
+			if !slices.Contains(before, column) {
+				name, _, _ := strings.Cut(column, " ")
+				added = append(added, name)
+			}
+		}
+		slices.Sort(added)
+		if !slices.Equal(added, step.added) {
+			t.Errorf("%d added %v, want %v", step.version, added, step.added)
+		}
+		insert(step.app)
+		before = after
+	}
+	if !indexed() {
+		t.Error("0032 did not add a valid index on machine_id")
+	}
+	var wanted, reporting int
+	if err := st.Pool().QueryRow(ctx, `SELECT (SELECT count(*) FROM apps WHERE check_wanted), (SELECT count(*) FROM machines WHERE reports_until IS NOT NULL)`).Scan(&wanted, &reporting); err != nil || wanted+reporting != 0 {
+		t.Fatalf("%d apps to check and %d reporting machines after the upgrade, %v; want none", wanted, reporting, err)
+	}
+
+	db := st.MigrationDB()
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 29); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	if got := columns(); !slices.Equal(got, original) || indexed() {
+		t.Fatalf("columns after migrating down = %v, index on machine_id %t; want %v and no index", got, indexed(), original)
 	}
 }

@@ -101,16 +101,12 @@ func TestDeploymentSurvivesAgentRestartWhilePollIsHeld(t *testing.T) {
 			f := startRunner(t, func(*Runner) {})
 			client, machine := f.serveAPI("vm-1")
 			fa := newFakeAgent(f.agent.q, machine)
+			ctx, cancel := context.WithCancel(context.Background())
 			var mu sync.Mutex
-			var held time.Duration // 명령을 준 폴링이 붙잡혀 있던 시간
 			var lost string
 			var switched bool
 			fa.poll = func(ctx context.Context, instance string, running []string, capacity *queue.Capacity) ([]queue.Command, error) {
-				sent := time.Now()
 				resp, err := client.Poll(ctx, protocol.PollRequest{InstanceID: instance, Running: running, Capacity: capacity, Wait: asleep})
-				mu.Lock()
-				held = time.Since(sent)
-				mu.Unlock()
 				var cmds []queue.Command
 				for _, c := range resp.Commands {
 					cmds = append(cmds, queue.Command{ID: c.ID, Kind: queue.CommandKind(c.Kind), Payload: c.Payload})
@@ -123,8 +119,9 @@ func TestDeploymentSurvivesAgentRestartWhilePollIsHeld(t *testing.T) {
 				if cmd.Kind != kind || lost != "" || kind == queue.CommandObserve && !switched {
 					return false
 				}
-				if held < heldEnough {
-					t.Errorf("the %s command came with a poll held for %s, want it created while the poll was held", kind, held)
+				var held bool
+				if err := f.st.Pool().QueryRow(ctx, `SELECT c.created_at > m.agent_seen_at FROM commands c JOIN machines m ON m.id = c.machine_id WHERE c.id = $1`, cmd.ID).Scan(&held); err != nil || !held {
+					t.Errorf("the %s command was created before the poll that brought it (%v), want it created while the poll was held", kind, err)
 				}
 				lost = cmd.ID
 				fa.restarts.Add(1)
@@ -140,8 +137,19 @@ func TestDeploymentSurvivesAgentRestartWhilePollIsHeld(t *testing.T) {
 				return ""
 			}}
 			// 명령을 받은 뒤의 폴링이 붙잡힌 다음에 결과를 알려, 다음 명령이 붙잡힌 폴링으로 가게 한다.
-			fa.afterGrant = func(queue.Command) { time.Sleep(2 * heldEnough) }
-			ctx, cancel := context.WithCancel(context.Background())
+			fa.afterGrant = func(cmd queue.Command) {
+				for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+					var polled bool
+					err := f.st.Pool().QueryRow(ctx, `SELECT m.agent_seen_at > c.delivered_at FROM commands c JOIN machines m ON m.id = c.machine_id WHERE c.id = $1`, cmd.ID).Scan(&polled)
+					if polled || ctx.Err() != nil {
+						return
+					}
+					if err != nil || time.Now().After(deadline) {
+						t.Errorf("the agent did not poll again after the %s command: %v", cmd.Kind, err)
+						return
+					}
+				}
+			}
 			done := make(chan struct{})
 			go func() { defer close(done); fa.loop(ctx, t) }()
 			t.Cleanup(func() { cancel(); <-done })
@@ -152,7 +160,6 @@ func TestDeploymentSurvivesAgentRestartWhilePollIsHeld(t *testing.T) {
 				err := f.st.Pool().QueryRow(t.Context(), `SELECT agent_seen_at IS NOT NULL FROM machines WHERE id = $1`, machine).Scan(&seen)
 				return err == nil && seen
 			})
-			time.Sleep(2 * heldEnough)
 			id := f.push(app)
 			f.eventually("the deployment ends", func() bool { s := f.status(id); return s != "queued" && s != "running" && s != "verifying" })
 			if s := f.status(id); s != "succeeded" {
@@ -178,6 +185,3 @@ func TestDeploymentSurvivesAgentRestartWhilePollIsHeld(t *testing.T) {
 		})
 	}
 }
-
-// heldEnough보다 오래 걸린 폴링은 서버가 처음 읽고 바로 답한 것이 아니다.
-const heldEnough = 100 * time.Millisecond

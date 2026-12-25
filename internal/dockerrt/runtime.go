@@ -570,6 +570,55 @@ func (r *Runtime) List(ctx context.Context, appID int64, appName string) ([]stri
 	return names, nil
 }
 
+var _ agent.AppLister = (*Runtime)(nil)
+
+// ListApps는 머신에 컨테이너가 있는 Liftoff 앱 전체와 컨테이너의 상태를 돌려준다. 앱 수와 상관없이 세 번 조회한다.
+func (r *Runtime) ListApps(ctx context.Context) ([]protocol.AppState, error) {
+	labeled := make(client.Filters).Add("label", LabelAppID, LabelApp)
+	containers, err := r.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: labeled})
+	if err != nil {
+		return nil, fmt.Errorf("list app containers: %w", err)
+	}
+	networks, err := r.cli.NetworkList(ctx, client.NetworkListOptions{Filters: labeled})
+	if err != nil {
+		return nil, fmt.Errorf("list app networks: %w", err)
+	}
+	proxy, err := r.cli.ContainerInspect(ctx, r.proxyContainer, client.ContainerInspectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("inspect proxy %s: %w", r.proxyContainer, err)
+	}
+	detached := map[string]bool{} // 프록시가 붙지 않은 앱 네트워크
+	for _, net := range networks.Items {
+		if net.Labels[LabelAppID] != "" && net.Labels[LabelApp] != "" && !attachedTo(proxy, net.ID, net.Name) {
+			detached[net.ID] = true
+		}
+	}
+	apps := []protocol.AppState{}
+	index := map[string]int{}
+	for _, c := range containers.Items {
+		id, err := strconv.ParseInt(c.Labels[LabelAppID], 10, 64)
+		name := c.Labels[LabelApp]
+		if err != nil || name == "" || len(c.Names) == 0 {
+			continue
+		}
+		key := c.Labels[LabelAppID] + "/" + name
+		i, ok := index[key]
+		if !ok {
+			i = len(apps)
+			index[key] = i
+			apps = append(apps, protocol.AppState{ID: id, Name: name})
+		}
+		app := &apps[i]
+		app.Containers = append(app.Containers, protocol.ContainerState{Name: strings.TrimPrefix(c.Names[0], "/"), State: containerState(c.State)})
+		if c.NetworkSettings != nil {
+			for _, endpoint := range c.NetworkSettings.Networks {
+				app.ProxyDetached = app.ProxyDetached || endpoint != nil && detached[endpoint.NetworkID]
+			}
+		}
+	}
+	return apps, nil
+}
+
 // definite는 Docker가 거절한 오류를 확실한 실패로 바꾼다. 처리됐는지 모르는 오류는 그대로 돌려준다.
 func definite(err error, format string, args ...any) error {
 	what := fmt.Sprintf(format, args...)

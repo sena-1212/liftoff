@@ -61,7 +61,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 
 // routine은 정상일 때 Info로 남기기에는 너무 잦은 경로인지 본다.
 func routine(path string) bool {
-	return path == "/healthz" || path == "/readyz" || path == "/agent/v1/poll"
+	return path == "/healthz" || path == "/readyz" || path == "/agent/v1/poll" || path == "/agent/v1/state"
 }
 
 type statusRecorder struct {

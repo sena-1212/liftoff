@@ -60,6 +60,7 @@ type Server interface {
 	Poll(ctx context.Context, req protocol.PollRequest) (protocol.PollResponse, error)
 	Grant(ctx context.Context, commandID string, req protocol.GrantRequest) (protocol.GrantResponse, error)
 	Result(ctx context.Context, commandID string, req protocol.ResultRequest) error
+	Report(ctx context.Context, report protocol.StateReport) error
 }
 
 // ProxyDriver는 프록시를 다룬다. 전환 호출은 준비하고, 허락받은 뒤 시작하고, 조회한다.
@@ -123,8 +124,8 @@ type ImagePuller interface {
 	EnsureImage(ctx context.Context, ref string) error
 }
 
-// Agent는 명령을 가져와 실행한다. ProxyNetworks와 ImagePuller가 없으면 그 일만 건너뛰고, States가 없으면 observe가
-// 상태를 알리지 않는다. 그 밖의 선택 필드가 없으면 그것이 필요한 명령은 실패로 답한다.
+// Agent는 명령을 가져와 실행하고, 머신의 상태를 주기적으로 보고한다. ProxyNetworks와 ImagePuller가 없으면 그 일만 건너뛰고, States가 없으면 observe가
+// 상태를 알리지 않고, Apps나 ProxyTargets가 없으면 상태를 보고하지 않는다. 그 밖의 선택 필드가 없으면 그것이 필요한 명령은 실패로 답한다.
 type Agent struct {
 	BuildSecrets  deploy.Secrets
 	Server        Server
@@ -150,6 +151,12 @@ type Agent struct {
 	CommandSilence time.Duration
 	// 명령이 없을 때 서버가 폴링을 붙잡아도 되는 시간. 서버는 침묵 한도에 맞춰 더 짧게 잡을 수 있다.
 	PollWait time.Duration
+
+	// 상태 보고가 읽는 앱과 프록시, 보고하는 간격.
+	Apps           AppLister
+	ProxyTargets   ProxyTargets
+	ReportInterval time.Duration
+	reports        reportState
 
 	commands, builds chan struct{}
 	slots            slotWatch
@@ -178,6 +185,10 @@ func (a *Agent) initCommands() {
 	if a.PollWait == 0 {
 		a.PollWait = defaultPollWait
 	}
+	if a.ReportInterval == 0 {
+		a.ReportInterval = DefaultReportInterval
+	}
+	a.reports.due = make(chan struct{}, 1)
 }
 
 // Run은 ctx가 끝날 때까지 명령을 가져와 실행한다.
@@ -186,6 +197,10 @@ func (a *Agent) Run(ctx context.Context) {
 	a.logCtx = ctx
 	defer a.logs.Wait()
 	var wg sync.WaitGroup
+	if a.Apps != nil && a.ProxyTargets != nil {
+		wg.Go(func() { a.reportStates(ctx) })
+	}
+	connected := false
 	for ctx.Err() == nil {
 		sent := time.Now()
 		req := a.pollRequest(cap(a.commands), cap(a.builds))
@@ -195,11 +210,14 @@ func (a *Agent) Run(ctx context.Context) {
 			// 자리가 나서 끊은 것이면 새 자리로 바로 다시 묻는다.
 			if pollCtx.Err() == nil {
 				a.Log.Warn("poll failed", "error", err)
+				connected = false
 				sleep(ctx, 2*pollInterval)
 			}
 			stop()
 			continue
 		}
+		a.reports.polled(resp.DBTime, !connected)
+		connected = true
 		for _, id := range resp.Cancel {
 			a.work.cancel(id)
 		}

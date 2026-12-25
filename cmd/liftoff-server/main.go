@@ -397,7 +397,7 @@ type limits struct {
 }
 
 // newRunner는 서버가 돌리는 Runner를 만든다. 동시 작업 상한과 이미지 보관 개수는 l의 값이고, 점검 주기와 종료 유예는
-// 환경 변수에서 읽는다.
+// 환경 변수에서 읽는다. 보고를 처리하는 q에도 같은 점검 설정을 넣는다.
 func newRunner(q *queue.Queue, gate remote.Gate, logger *slog.Logger, domain string, l limits) (*remote.Runner, error) {
 	runner := &remote.Runner{
 		Gate:         gate,
@@ -411,6 +411,7 @@ func newRunner(q *queue.Queue, gate remote.Gate, logger *slog.Logger, domain str
 	if runner.CheckInterval, err = envDuration("LIFTOFF_PROXY_CHECK_INTERVAL", remote.DefaultCheckInterval, time.Second); err != nil {
 		return nil, err
 	}
+	q.CheckInterval, q.RestartEnabled = runner.CheckInterval, runner.RestartEnabled
 	if runner.Grace, err = envDuration("LIFTOFF_SHUTDOWN_GRACE", remote.DefaultGrace, time.Second); err != nil {
 		return nil, err
 	}

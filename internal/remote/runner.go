@@ -45,7 +45,7 @@ const (
 	// 찾기가 실패한 뒤 다시 하기까지의 간격.
 	searchRetry = 500 * time.Millisecond
 
-	DefaultCheckInterval  = 30 * time.Second
+	DefaultCheckInterval  = queue.DefaultCheckInterval
 	DefaultGrace          = 2 * time.Minute
 	DefaultMaxDeployments = 16
 	DefaultMaxMaintenance = 16
@@ -67,7 +67,7 @@ type Runner struct {
 	AppDomain string
 	// 알림도 예정된 일도 없을 때 다시 찾는 간격(예비 조회). 0이거나 임대 시간보다 길면 줄인다.
 	Interval time.Duration
-	// 할 일이 없는 앱의 프록시를 점검하는 주기.
+	// 상태를 보고하지 않는 머신의 앱을 점검하는 주기이고, 같은 앱을 다시 점검하기까지의 간격이다.
 	CheckInterval time.Duration
 	// 종료 신호 뒤 진행 중인 배포와 롤백을 기다리는 한도. 넘기면 멈추고 확인 중으로 둔다.
 	Grace time.Duration
@@ -182,7 +182,13 @@ func (r *Runner) tryMaintenance() bool {
 
 // housekeeping은 만료된 작업 차례를 넘겨받고 대기 사유를 고친다. 하나라도 실패하면 오류다.
 func (r *Runner) housekeeping(ctx context.Context) error {
-	var failed error
+	due, failed := r.Queue.HousekeepingDue(ctx)
+	if failed != nil && ctx.Err() == nil {
+		r.Log.Error("reading the housekeeping work failed", "error", failed)
+	}
+	if !due {
+		return failed
+	}
 	for {
 		took, err := r.Queue.TakeOverExpired(ctx)
 		if err != nil {
@@ -384,8 +390,8 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 			holdsMaintenance = true
 			r.pruneAfterDeploy(quick, log, turn)
 		}
-		// 배포 뒤 정리를 못 했어도 다음 대기 배포에 재시도 간격을 걸지 않는다.
-		r.release(log, turn, r.CheckInterval, 0, "")
+		// 배포 뒤 정리를 못 했어도 다음 대기 배포에 재시도 간격을 걸지 않는다. 남은 컨테이너는 다음 점검이 지운다.
+		r.releaseChecked(log, turn, r.CheckInterval, true)
 	}
 	if turn.Purpose == queue.PurposeResume {
 		finish(turn.Resume.Job, turn.Resume)
@@ -405,7 +411,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 			r.releaseUndelivered(quick, log, turn)
 		case result == settled:
 			// 바로 점검해 남은 컨테이너를 정리한다. 이전 대상이 드레인 중일 수 있으면 그만큼 미룬다.
-			r.release(log, turn, after, 0, "")
+			r.releaseChecked(log, turn, after, true)
 		default:
 			r.release(log, turn, -1, cmp.Or(after, retryDelay), "waiting for an interrupted operation to be confirmed")
 		}
@@ -500,7 +506,7 @@ func (r *Runner) handle(stop, work context.Context, turn queue.Turn) {
 		return
 	}
 	r.pruneCheckCommands(quick, log, turn)
-	r.release(log, turn, r.CheckInterval, 0, "")
+	r.releaseChecked(log, turn, r.CheckInterval, false)
 }
 
 // pruneAfterDeploy는 에이전트에 자리가 있으면 배포 뒤 이미지를 정리한다.
@@ -538,6 +544,13 @@ func (r *Runner) releaseUndelivered(ctx context.Context, log *slog.Logger, turn 
 func (r *Runner) release(log *slog.Logger, turn queue.Turn, nextCheck, retryAfter time.Duration, waitReason string) {
 	// 종료 중이거나 차례의 ctx가 끝났어도 놓는다.
 	if err := r.Queue.ReleaseTurn(context.Background(), turn, nextCheck, retryAfter, waitReason); err != nil {
+		log.Error("could not release the app turn", "error", err)
+	}
+}
+
+// releaseChecked는 점검이나 배포를 마친 차례를 놓는다. wanted면 nextCheck 뒤에 다시 점검한다.
+func (r *Runner) releaseChecked(log *slog.Logger, turn queue.Turn, nextCheck time.Duration, wanted bool) {
+	if err := r.Queue.ReleaseChecked(context.Background(), turn, nextCheck, wanted); err != nil {
 		log.Error("could not release the app turn", "error", err)
 	}
 }

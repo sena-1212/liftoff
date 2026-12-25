@@ -58,6 +58,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	reportInterval, err := envDuration("LIFTOFF_REPORT_INTERVAL", agent.DefaultReportInterval)
+	if err != nil {
+		return err
+	}
 	limits, err := appLimits()
 	if err != nil {
 		return err
@@ -107,6 +111,9 @@ func run(logger *slog.Logger) error {
 		ImagePruner:    runtime,
 		Resources:      runtime,
 		ImagePuller:    runtime,
+		Apps:           runtime,
+		ProxyTargets:   proxy,
+		ReportInterval: reportInterval,
 		CommandSilence: silence,
 		MaxCommands:    maxCommands,
 		MaxBuilds:      maxBuilds,

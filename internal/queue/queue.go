@@ -36,6 +36,8 @@ const (
 	DefaultCommandSilence = 20 * time.Second
 	// DefaultRestartRetry는 멈춘 컨테이너를 다시 시작하는 최소 간격이다. Docker 재시작 정책의 최대 대기와 같다.
 	DefaultRestartRetry = time.Minute
+	// DefaultCheckInterval은 같은 앱을 다시 점검하기까지의 간격이다.
+	DefaultCheckInterval = 30 * time.Second
 
 	// callTimeout은 메서드 하나의 DB 작업에 거는 제한이다. statement_timeout은 끊긴 연결에 듣지 않아 클라이언트에서도 끊는다.
 	// 끊은 호출이 DB에는 반영됐을 수 있다.
@@ -67,6 +69,9 @@ type Queue struct {
 	PruneInterval time.Duration
 	// RestartRetry는 앱마다 restart를 허락하는 최소 간격이다.
 	RestartRetry time.Duration
+	// CheckInterval과 RestartEnabled는 Runner의 값과 같아야 한다. 보고를 처리할 때 쓴다.
+	CheckInterval  time.Duration
+	RestartEnabled bool
 	// externalBuilds가 참이면 머신의 빌드 자리를 보지도 예약하지도 않는다.
 	externalBuilds bool
 	Log            *slog.Logger
@@ -79,7 +84,7 @@ type Queue struct {
 // New의 owner는 이 서버 프로세스를 구별하는 값이다.
 func New(st *store.Store, owner string) *Queue {
 	return &Queue{Limits: store.DefaultLimits(), pool: st.Pool(), st: st, owner: owner, Lease: DefaultLease, CommandSilence: DefaultCommandSilence,
-		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry, Log: slog.Default(),
+		PruneInterval: DefaultPruneInterval, RestartRetry: DefaultRestartRetry, CheckInterval: DefaultCheckInterval, Log: slog.Default(),
 		callTimeout: callTimeout, leaseCallTimeout: leaseCallTimeout, CommandPoll: defaultCommandPoll}
 }
 
@@ -195,6 +200,21 @@ func (q *Queue) Renew(ctx context.Context, job Job) error {
 const sqlExpired = `(a.turn_holder IS NOT NULL AND a.turn_expires_at < coalesce($3::timestamptz, now())
 	 AND NOT ` + sqlHasRunningBuild + ` AND NOT ` + sqlHasContinuable + `)`
 
+// sqlHousekeeping은 TakeOverExpired나 UpdateWaitingReasons가 바꿀 것이 있을 수 있는지 읽는 조회문이다.
+// 끝나지 않은 빌드는 정렬해 하나만 읽어 deployments_building을 타게 한다. EXISTS로는 배포 표 전체를 훑는다.
+var sqlHousekeeping = `SELECT EXISTS (SELECT 1 FROM apps a WHERE ` + strings.ReplaceAll(sqlExpired, "$3", "$1") + `)
+	OR EXISTS (SELECT 1 FROM deployments WHERE status = 'queued')
+	OR (SELECT 1 FROM deployments WHERE build_started_at IS NOT NULL AND build_finished_at IS NULL AND status <> 'running'
+	    ORDER BY app_id LIMIT 1) IS NOT NULL`
+
+// HousekeepingDue는 TakeOverExpired와 UpdateWaitingReasons를 불러야 하는지다. 둘 다 할 일이 없는 때가 많아 한 번에 본다.
+func (q *Queue) HousekeepingDue(ctx context.Context) (due bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
+	defer cancel()
+	err = q.pool.QueryRow(ctx, sqlHousekeeping, q.st.Now()).Scan(&due)
+	return due, err
+}
+
 // TakeOverExpired는 임대가 만료된 작업 차례 하나를 넘겨받고, 진행 중이던 기록을 확인 중으로 바꾼다. 넘겨받았으면 true다.
 // 빌드 중에 멈춘 배포와 진행 중으로 되돌린 배포는 ClaimTurn이 이어받으므로 건드리지 않는다.
 func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
@@ -233,6 +253,10 @@ func (q *Queue) TakeOverExpired(ctx context.Context) (bool, error) {
 		UPDATE deployments
 		SET status = 'verifying', build_charge=CASE WHEN build_started_at IS NOT NULL THEN coalesce(build_charge,'waived') END, reason_code = 'wait_liftoff', waiting_reason = 'the server that ran this deployment stopped responding'
 		WHERE app_id = $1 AND status = 'running'`, appID); err != nil {
+		return false, err
+	}
+	// 멈춘 서버가 배포를 끝내고 정리를 남겼을 수 있다.
+	if _, err := tx.Exec(ctx, `UPDATE apps SET check_wanted = true WHERE id = $1`, appID); err != nil {
 		return false, err
 	}
 	if err := q.bumpGeneration(ctx, tx, appID); err != nil {
@@ -758,6 +782,9 @@ type HeldPoll struct {
 	RedeliverIn time.Duration
 }
 
+// SeenAt은 이 폴링을 받은 DB 시각이다.
+func (p *HeldPoll) SeenAt() time.Time { return p.seenAt }
+
 // Poll은 기다리지 않는 폴링이다. OpenPoll의 명령만 돌려준다.
 func (q *Queue) Poll(ctx context.Context, machineID int64, instanceID string, running []string, capacity *Capacity) ([]Command, error) {
 	commands, _, err := q.OpenPoll(ctx, machineID, instanceID, running, capacity)
@@ -773,10 +800,14 @@ func (q *Queue) OpenPoll(ctx context.Context, machineID int64, instanceID string
 		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
+	// 보고하던 머신이 끊겼다가 돌아오면 최근에 보고한 것으로 보는 때를 돌아온 때부터 센다.
 	// 끊겼던 에이전트가 돌아왔거나, 인스턴스가 바뀌었거나, 없던 자리가 생기면 기다리던 일을 할 수 있다.
 	var returned, noCommands, noBuilds bool
 	err = tx.QueryRow(ctx, `
-		UPDATE machines m SET agent_instance_id = $2, agent_seen_at = coalesce($3::timestamptz, now())
+		UPDATE machines m SET agent_instance_id = $2, agent_seen_at = coalesce($3::timestamptz, now()),
+		    reports_until = CASE WHEN coalesce(old.agent_seen_at <= coalesce($3::timestamptz, now()) - make_interval(secs => $4), true)
+		                         THEN coalesce($3::timestamptz, now()) + make_interval(secs => old.report_window)
+		                         ELSE m.reports_until END
 		FROM (SELECT * FROM machines WHERE id = $1 FOR NO KEY UPDATE) old
 		WHERE m.id = old.id
 		RETURNING m.agent_seen_at,

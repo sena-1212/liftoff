@@ -120,11 +120,11 @@ func (r *Runner) stopExternal(ctx context.Context, ids map[int64]string, startin
 	return nil
 }
 
-// stopAfterRetire는 치운 앱의 외부 빌드를 멈춘다. 일시 중지한 앱은 실패해도 다음 점검에서 다시 한다.
+// stopAfterRetire는 치운 앱의 외부 빌드를 멈춘다. 일시 중지한 앱은 실패해도 cleanInterrupted가 이어서 멈춘다.
 func (r *Runner) stopAfterRetire(ctx context.Context, turn queue.Turn, state queue.Removal) error {
 	err := r.stopBuilds(ctx, turn)
 	if err != nil && !state.Deleting {
-		r.Log.WarnContext(ctx, "external build cleanup deferred until next check", "app", turn.AppName, "error", err)
+		r.Log.WarnContext(ctx, "external build cleanup left to the interrupted build loop", "app", turn.AppName, "error", err)
 		return nil
 	}
 	return err
@@ -165,7 +165,7 @@ func (r *Runner) offline(ctx context.Context, log *slog.Logger, turn queue.Turn,
 		}
 		return
 	}
-	r.release(log, turn, r.CheckInterval, 0, "")
+	r.releaseChecked(log, turn, r.CheckInterval, false)
 }
 
 func (r *Runner) retireApp(ctx context.Context, turn queue.Turn, exec *Executor) (bool, error) {
