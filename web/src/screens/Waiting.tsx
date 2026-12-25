@@ -1,4 +1,3 @@
-import { Avatar } from '@astryxdesign/core/Avatar';
 import { Button } from '@astryxdesign/core/Button';
 import { useQuery } from '@tanstack/react-query';
 import { type Ref, useState } from 'react';
@@ -11,15 +10,13 @@ import css from './Waiting.module.css';
 const BODY = '관리자 승인 후 이용할 수 있습니다.';
 const UNCHANGED = '아직 승인되지 않았습니다.';
 
-const clock = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'medium' });
-
 interface WaitingProps {
   me: Me;
   titleRef: Ref<HTMLHeadingElement>;
 }
 
 export function Waiting({ me, titleRef }: WaitingProps) {
-  const { refetch, dataUpdatedAt } = useQuery(meQuery);
+  const { refetch } = useQuery(meQuery);
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState('');
 
@@ -50,19 +47,6 @@ export function Waiting({ me, titleRef }: WaitingProps) {
           <li aria-current="step">승인</li>
           <li>배포</li>
         </ol>
-        <dl className={css.details}>
-          <div>
-            <dt>GitHub 계정</dt>
-            <dd>
-              <Avatar src={me.avatar_url} name={me.login} alt="" size={20} tooltip={false} />
-              {me.login}
-            </dd>
-          </div>
-          <div>
-            <dt>마지막 확인</dt>
-            <dd>{clock.format(dataUpdatedAt)}</dd>
-          </div>
-        </dl>
         <div className={css.footer}>
           <Button label="새로고침" size="sm" isLoading={checking} onClick={check} />
           <p role="status">{result}</p>

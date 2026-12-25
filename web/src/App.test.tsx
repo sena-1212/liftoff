@@ -137,9 +137,7 @@ describe('상태별 화면', () => {
     server.me = me('pending');
     open();
     await status('승인 대기 관리자 승인 후 이용할 수 있습니다.');
-    const main = within(screen.getByRole('main'));
-    expect(main.getByText('haneul-dev')).toBeTruthy();
-    expect(main.getByText('마지막 확인').nextSibling?.textContent).toMatch(/\d:\d\d/);
+    expect(within(screen.getByRole('banner')).getByTitle('haneul-dev')).toBeTruthy();
     expect(currentStep()).toBe('승인');
     expect(screen.queryByRole('navigation')).toBeNull();
     await button('새로고침');
@@ -4769,7 +4767,6 @@ describe('배포 이력', () => {
     expect(ok.getByText('다시 배포')).toBeTruthy();
     expect(ok.getByText('서비스 중')).toBeTruthy();
     expect(ok.getByText('2시간 전').getAttribute('title')).toBe(shownTime(ago(2 * 3600)));
-    expect(screen.getByText('앱 1개의 배포')).toBeTruthy();
   });
 
   test('화면을 열어 두면 지난 시간도 따라 바뀐다', async () => {
@@ -4956,7 +4953,7 @@ describe('배포 이력', () => {
           expect(server.requests.some((r) => r.startsWith('GET /api/apps'))).toBe(true),
         ),
     ],
-    ['고른 앱이 삭제됐어도', () => undefined, () => screen.findByText(/^앱 \d+개의 배포$/)],
+    ['고른 앱이 삭제됐어도', () => undefined, () => section('빌드 시간')],
   ])('%s 앱 선택 상자는 기본 문구 대신 "앱"을 보인다', async (_, arrange, settled) => {
     many(1);
     arrange();
@@ -6486,6 +6483,20 @@ describe('화면을 옮길 때', () => {
     expect(document.activeElement).toBe(document.body);
     fireEvent(window, new Event('late-title'));
     await focused(await heading('늦은 제목'));
+  });
+
+  test.each([
+    ['메뉴 아래의 본문만', 96, '96px'],
+    ['메뉴가 화면 밖으로 올라갔으면 화면 전체를', -40, '0px'],
+  ])('화면 파일을 늦게 받는 동안 %s 가린다', async (_, bottom, top) => {
+    open('/', replaceScreen('/admin/users', { lazy: () => new Promise(() => undefined) }));
+    await heading('앱');
+    vi.spyOn(screen.getByRole('banner'), 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, bottom - 96, 1280, 96),
+    );
+    fireEvent.click(screen.getByRole('link', { name: 'Users' }));
+    const message = await screen.findByText('불러오는 중');
+    expect(message.parentElement?.style.top).toBe(top);
   });
 
   test('로그아웃하거나 소개 화면에서 로그인 화면으로 가도 새 제목으로 초점이 간다', async () => {

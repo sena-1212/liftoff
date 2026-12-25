@@ -49,6 +49,7 @@ export function Deployments() {
 function History({ me }: { me: Me }) {
   const [params, setParams] = useSearchParams();
   const apps = useQuery(historyAppsQuery);
+  const usage = apps.data?.usage;
   const appParam = params.get('app') ?? '';
   const statusParam = params.get('status') ?? '';
   // 주소를 고쳐 쓴 잘못된 값은 거르지 않은 것으로 본다.
@@ -67,14 +68,16 @@ function History({ me }: { me: Me }) {
       },
       { preventScrollReset: true },
     );
-  const count = apps.data?.apps.length;
 
   return (
     <AppFrame
       me={me}
       title="배포 이력"
-      below={count ? `앱 ${count}개의 배포` : undefined}
-      aside={apps.data?.usage && <BuildUsage usage={apps.data.usage} />}
+      aside={
+        (apps.isPending || usage) && (
+          <div className={css.usage}>{usage && <BuildUsage usage={usage} />}</div>
+        )
+      }
     >
       <title>배포 이력 | Liftoff</title>
       <div className={css.filters}>
@@ -266,12 +269,7 @@ function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }
         )}
       </td>
       <td>
-        <span className={css.app}>
-          <span className={css.mark}>
-            <Icon name="app" />
-          </span>
-          <span className={css.name}>{app.name}</span>
-        </span>
+        <span className={css.app}>{app.name}</span>
       </td>
       <td>
         <div className={css.subject}>

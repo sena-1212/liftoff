@@ -22,6 +22,8 @@ export const liftoffTheme = defineTheme({
         overflowWrap: 'anywhere',
       },
     },
+    // 연한 초록 바탕에서 본문의 초록은 4.5:1에 못 미친다.
+    badge: { 'variant:green': { color: 'light-dark(#15644e, #63c7a5)' } },
     toast: { base: { wordBreak: 'keep-all' } },
     'alert-dialog-title': { base: { fontSize: '16px', fontWeight: '600', lineHeight: '24px' } },
     'alert-dialog-description': { base: { display: 'block', marginTop: 'var(--spacing-1)' } },

@@ -79,27 +79,6 @@
   stroke-width: 1.6;
 }
 
-.details {
-  display: grid;
-  gap: var(--spacing-3);
-}
-
-.details > div {
-  display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-}
-
-.details dt {
-  color: var(--color-text-secondary);
-}
-
-.details dd {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  font-variant-numeric: tabular-nums;
-}
-
 .footer {
   display: flex;
   flex-wrap: wrap;

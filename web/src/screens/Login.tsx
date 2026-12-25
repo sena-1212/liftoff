@@ -86,8 +86,9 @@ function LoginForm() {
         <Button
           label={leaving ? 'GitHub로 이동 중' : 'GitHub로 로그인'}
           href={to === '/' ? LOGIN_URL : `${LOGIN_URL}?${new URLSearchParams({ to })}`}
+          variant="primary"
           size="lg"
-          icon={leaving ? <Spinner size="sm" aria-hidden="true" /> : <GitHubMark />}
+          icon={leaving ? <Spinner size="sm" shade="inherit" aria-hidden="true" /> : <GitHubMark />}
           aria-busy={leaving || undefined}
           onClick={onClick}
         />
