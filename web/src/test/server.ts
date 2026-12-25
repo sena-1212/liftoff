@@ -112,6 +112,22 @@ export class FakeServer {
     this.override.set(key, () => ({ ...error(status, code), headers }));
   }
 
+  /** 그 조회의 답을 붙잡는다. 돌려준 함수를 부르면 그때의 값으로 답한다. */
+  hold(key: string): () => void {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.override.set(key, async (url) => {
+      await gate;
+      return this.reply(key, url, undefined);
+    });
+    return () => {
+      this.override.delete(key);
+      release();
+    };
+  }
+
   /** 그 앱의 지난 배포로 남긴다. */
   record(app: App, ...deployments: Deployment[]) {
     this.history.push(...deployments.map((each) => ({ app, deployment: each })));

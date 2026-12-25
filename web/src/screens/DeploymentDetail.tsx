@@ -5,7 +5,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import type { AppDetail, DeploymentDetail as Detail, Me } from '../api';
@@ -43,9 +43,10 @@ export function DeploymentDetail() {
 }
 
 function Screen({ me, id }: { me: Me; id: string }) {
-  const deployment = useQuery(deploymentQuery(/^[1-9]\d*$/.test(id) ? Number(id) : null));
+  const client = useQueryClient();
+  const deployment = useQuery(deploymentQuery(client, /^[1-9]\d*$/.test(id) ? Number(id) : null));
   const name = deployment.data?.app.name;
-  const app = useQuery({ ...appDetailQuery(name ?? ''), enabled: name !== undefined });
+  const app = useQuery({ ...appDetailQuery(client, name ?? ''), enabled: name !== undefined });
   const isFetching = deployment.isFetching || app.isFetching;
   const retry = (
     <Button
@@ -59,17 +60,21 @@ function Screen({ me, id }: { me: Me; id: string }) {
     />
   );
 
+  // 목록에서 읽은 값을 먼저 보이고 있고, 단계와 로그는 아직 읽는 중이다.
+  const isPartial = deployment.isPlaceholderData || app.isPlaceholderData;
   // 이름이 같은 앱을 다시 만들었으면 그 앱의 배포가 아니다.
+  const isMatched = app.data?.id === deployment.data?.app.id;
   const isMissing =
     deployment.data === null ||
     app.data === null ||
-    (app.data && deployment.data && app.data.id !== deployment.data.app.id);
-  if (!isMissing && deployment.data && app.data) {
+    (app.data && deployment.data && !isMatched && !isPartial);
+  if (deployment.data && app.data && isMatched) {
     return (
       <Overview
         me={me}
         deployment={deployment.data}
         app={app.data}
+        isPartial={isPartial}
         stale={(deployment.isRefetchError || app.isRefetchError) && retry}
       />
     );
@@ -90,15 +95,39 @@ function Screen({ me, id }: { me: Me; id: string }) {
           <EmptyState title="배포를 불러오지 못했습니다" action={retry} />
         </div>
       ) : (
-        <div className={`${css.facts} ${css.loading}`}>
-          <VisuallyHidden as="p" role="status">
-            불러오는 중
-          </VisuallyHidden>
-          <Skeleton width={160} height={14} />
-          <Skeleton width={220} height={14} index={1} />
+        <div className={`${css.screen} ${css.loading}`}>
+          <div className={css.facts}>
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className={css.fact}>
+                <Skeleton width={48} height={12} index={i} />
+                <Skeleton width="70%" height={14} index={i} />
+              </div>
+            ))}
+          </div>
+          <LoadingStages />
         </div>
       )}
     </AppFrame>
+  );
+}
+
+/** 단계가 놓일 자리. */
+function LoadingStages() {
+  return (
+    <div className={css.stages}>
+      <VisuallyHidden as="p" role="status">
+        불러오는 중
+      </VisuallyHidden>
+      <Skeleton width={64} height={16} />
+      <div className={css.rows}>
+        {[0, 1, 2].map((i) => (
+          <div key={i}>
+            <Skeleton width={88} height={14} index={i} />
+            <Skeleton width={64} height={14} index={i} />
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -106,16 +135,18 @@ interface OverviewProps {
   me: Me;
   deployment: Detail;
   app: AppDetail;
+  isPartial: boolean;
   stale: false | ReactNode;
 }
 
-function Overview({ me, deployment, app, stale }: OverviewProps) {
+function Overview({ me, deployment, app, isPartial, stale }: OverviewProps) {
   const deploy = useDeploy();
   const navigate = useNavigate();
   const { status, trigger, commit_sha: sha, started_at: startedAt } = deployment;
   // 두 조회의 시점이 엇갈릴 수 있어 둘 다 마지막 배포일 때만 마지막으로 본다.
   // 서버는 마지막이 아니어도 다시 배포를 받으므로 여기서 막는다.
-  const latest = deployment.latest && app.last_deployment?.id === deployment.id;
+  // 읽는 동안에는 버튼 자리를 정하는 데만 쓰고, 누를 수는 없게 한다.
+  const latest = (deployment.latest || isPartial) && app.last_deployment?.id === deployment.id;
   const block = latest ? deployBlock(app, me, app.usage) : null;
   const canRedeploy = latest && block === null && deployment.redeployable;
   const serving = app.state === 'active' && app.serving ? deployment.serving_version : null;
@@ -161,6 +192,7 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
           <Button
             label="다시 배포"
             isLoading={deploy.isPending}
+            isDisabled={isPartial}
             onClick={() =>
               deploy.mutate(
                 { type: 'redeploy', app, deploymentId: deployment.id },
@@ -233,7 +265,9 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
             </div>
           )}
         </dl>
-        {deployment.stages && deployment.logs ? (
+        {isPartial && !deployment.stages ? (
+          <LoadingStages />
+        ) : deployment.stages && deployment.logs ? (
           <DeploymentStages
             deployment={deployment}
             stages={deployment.stages}

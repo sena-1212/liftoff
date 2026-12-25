@@ -113,7 +113,6 @@ function History({ me }: { me: Me }) {
         />
       </div>
       <List
-        key={`${filter.app}/${filter.status}`}
         filter={filter}
         apps={apps}
         canCreate={me.status !== 'revoked'}
@@ -145,9 +144,14 @@ function readFailure(list: UseQueryResult, apps: UseQueryResult<Apps>) {
 function List({ filter, apps, canCreate, onReset }: ListProps) {
   const client = useQueryClient();
   const list = useQuery(historyQuery(client, filter));
-  const more = useMoreDeployments(filter);
+  const more = useMoreDeployments();
   const rows = list.data?.deployments;
   const before = list.data?.next_before;
+  const asked = more.isPending ? more.variables : null;
+  const isReadingMore =
+    asked?.before === before &&
+    asked?.filter.app === filter.app &&
+    asked?.filter.status === filter.status;
   const retry = (
     <Button
       label="다시 시도"
@@ -201,7 +205,7 @@ function List({ filter, apps, canCreate, onReset }: ListProps) {
   return (
     <>
       {notice}
-      <table className={css.table}>
+      <table className={css.table} aria-busy={list.isPlaceholderData}>
         <thead>
           <tr>
             <th scope="col">상태</th>
@@ -212,20 +216,27 @@ function List({ filter, apps, canCreate, onReset }: ListProps) {
         </thead>
         <tbody>
           {rows ? (
-            rows.map((each) => <Row key={each.id} deployment={each} now={list.dataUpdatedAt} />)
+            rows.map((each) => (
+              <Row key={each.id} deployment={each} now={list.dataUpdatedAt || Date.now()} />
+            ))
           ) : (
             <LoadingRows />
           )}
         </tbody>
       </table>
-      {!rows && (
+      {(!rows || list.isPlaceholderData) && (
         <VisuallyHidden as="p" role="status">
           불러오는 중
         </VisuallyHidden>
       )}
       {typeof before === 'number' && (
         <div className={css.more}>
-          <Button label="더 보기" isLoading={more.isPending} onClick={() => more.mutate(before)} />
+          <Button
+            label="더 보기"
+            isLoading={isReadingMore}
+            isDisabled={list.isPlaceholderData}
+            onClick={() => more.mutate({ filter, before })}
+          />
         </div>
       )}
     </>

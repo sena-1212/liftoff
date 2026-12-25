@@ -5,7 +5,7 @@ import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import type { Deployment, AppDetail as Detail, Me } from '../api';
@@ -45,7 +45,8 @@ export function AppDetail() {
 }
 
 function Screen({ me, name }: { me: Me; name: string }) {
-  const app = useQuery(appDetailQuery(name));
+  const client = useQueryClient();
+  const app = useQuery(appDetailQuery(client, name));
   const deploy = useDeploy();
   const detail = app.data;
   // 같은 이름으로 다시 만든 앱에 앞 앱의 요청 상태를 남기지 않는다.
@@ -102,6 +103,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
           now={app.dataUpdatedAt || Date.now()}
           block={block}
           stale={stale}
+          isPlaceholder={app.isPlaceholderData}
           isSending={sending !== null}
           onRedeploy={(deploymentId) =>
             deploy.mutate({ type: 'redeploy', app: detail, deploymentId })
@@ -160,13 +162,17 @@ interface OverviewProps {
   now: number;
   block: DeployBlock | null;
   stale: ReactNode;
+  /** 앱 목록에서 읽은 값을 먼저 보이고 있다. */
+  isPlaceholder: boolean;
   isSending: boolean;
   onRedeploy: (deploymentId: number) => void;
 }
 
-function Overview({ app, now, block, stale, isSending, onRedeploy }: OverviewProps) {
+function Overview(props: OverviewProps) {
+  const { app, now, block, stale, isPlaceholder, isSending, onRedeploy } = props;
   const last = app.last_deployment;
-  const canRedeploy = block === null && last?.redeployable === true;
+  // 그사이 새 배포가 생겼을 수 있어, 지금의 마지막 배포를 읽은 뒤에만 다시 배포한다.
+  const canRedeploy = !isPlaceholder && block === null && last?.redeployable === true;
 
   return (
     <div className={css.screen}>

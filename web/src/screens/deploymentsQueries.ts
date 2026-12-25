@@ -1,14 +1,17 @@
 import { useToast } from '@astryxdesign/core/Toast';
 import { type QueryClient, queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  type Apps,
+  type DeploymentDetail,
   type DeploymentFilter,
   type DeploymentPage,
   getDeployment,
   getDeploymentLogs,
+  type HistoryDeployment,
   type LogChunk,
   listDeployments,
 } from '../api';
-import { appsQuery, isNotWaiting, pollInterval } from '../queries';
+import { appsQuery, isNotWaiting, pollInterval, untilRead } from '../queries';
 
 // 앱 목록을 다시 읽을 때 함께 읽히도록 목록의 키를 앞에 둔다.
 const historyKey = ({ app, status }: DeploymentFilter) =>
@@ -59,6 +62,9 @@ export function historyQuery(client: QueryClient, filter: DeploymentFilter) {
       const first = await listDeployments(filter, {}, signal);
       return mergeFirstPage(client.getQueryData<History>(queryKey), first, listedApps(client));
     },
+    // 조건을 바꾸는 동안 앞 목록을 남긴다. 비어 있던 것은 새 조건의 결과로 읽힐 수 있어 남기지 않는다.
+    placeholderData: (previous: History | undefined) =>
+      untilRead(client, queryKey, () => (previous?.deployments.length ? previous : undefined))(),
     // push는 화면 밖에서 들어오므로 상태와 상관없이 다시 읽는다.
     refetchInterval: (query) => pollInterval(query, true),
     refetchOnWindowFocus: isNotWaiting,
@@ -78,12 +84,14 @@ export const recentQuery = (app: number) =>
     refetchOnReconnect: isNotWaiting,
   });
 
-export function useMoreDeployments(filter: DeploymentFilter) {
+export function useMoreDeployments() {
   const client = useQueryClient();
   const toast = useToast();
   return useMutation({
-    mutationFn: (before: number) => listDeployments(filter, { before }),
-    onSuccess: (page, before) =>
+    // 읽는 사이 조건을 바꿔도 그 조건의 목록에만 잇도록 조건을 함께 넘긴다.
+    mutationFn: ({ filter, before }: { filter: DeploymentFilter; before: number }) =>
+      listDeployments(filter, { before }),
+    onSuccess: (page, { filter, before }) =>
       client.setQueryData<History>(historyKey(filter), (seen) =>
         // 읽는 사이 목록이 새로 시작됐으면 이어 붙이지 않는다.
         seen?.next_before === before
@@ -103,15 +111,50 @@ export function useMoreDeployments(filter: DeploymentFilter) {
   });
 }
 
-export const deploymentQuery = (id: number | null) =>
+const deploymentKey = (id: number | null) => [...appsQuery.queryKey, 'deployment', id] as const;
+
+export const deploymentQuery = (client: QueryClient, id: number | null) =>
   queryOptions({
-    queryKey: [...appsQuery.queryKey, 'deployment', id],
+    queryKey: deploymentKey(id),
     queryFn: ({ signal }) => (id === null ? null : getDeployment(id, signal)),
     // 새 배포가 들어오면 마지막 배포가 아니게 되므로 끝난 배포도 다시 읽는다.
     refetchInterval: (query) => pollInterval(query, query.state.data !== null),
     refetchOnWindowFocus: isNotWaiting,
     refetchOnReconnect: isNotWaiting,
+    placeholderData: untilRead(client, deploymentKey(id), () => seenDeployment(client, id)),
   });
+
+/** 앱 목록과 배포 이력에서 이미 읽은 배포. 여러 곳에 있으면 가장 나중에 읽은 것이다. */
+function seenDeployment(client: QueryClient, id: number | null): DeploymentDetail | undefined {
+  const lists = client
+    .getQueryCache()
+    .findAll({ queryKey: appsQuery.queryKey })
+    .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt);
+  for (const { queryKey, state } of lists) {
+    const kind = queryKey[1];
+    const found =
+      kind === undefined
+        ? lastDeployments(state.data as Apps | undefined).find((each) => each.id === id)
+        : kind === 'history' || kind === 'recent'
+          ? (state.data as DeploymentPage | undefined)?.deployments.find((each) => each.id === id)
+          : undefined;
+    // 마지막 배포인지는 상세를 읽어야 안다.
+    if (found) return { ...found, latest: false, serving_version: null };
+  }
+}
+
+const lastDeployments = (list: Apps | undefined): HistoryDeployment[] =>
+  (list?.apps ?? []).flatMap(({ id, name, branch, repository, last_deployment: last }) =>
+    last
+      ? [
+          {
+            ...last,
+            app: { id, name, branch, repository_url: repository.html_url },
+            serving: false,
+          },
+        ]
+      : [],
+  );
 
 export interface BuildLog {
   generation: number;

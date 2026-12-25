@@ -54,6 +54,16 @@
   margin-top: var(--spacing-4);
 }
 
+/* 금방 바뀌면 흐려지지 않는다. */
+.table tbody {
+  transition: opacity 120ms;
+}
+
+.table[aria-busy="true"] tbody {
+  opacity: 0.5;
+  transition-delay: 150ms;
+}
+
 /* border-radius는 테두리를 합치면 적용되지 않는다. */
 .table {
   width: 100%;

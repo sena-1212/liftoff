@@ -35,6 +35,15 @@ export const isChanging = (apps: App[] | undefined): boolean =>
       (app.last_deployment && deploymentStatus(app.last_deployment.status).inProgress),
   ) ?? false;
 
+/**
+ * 처음 읽는 동안에만 먼저 보일 값. 읽지 못한 뒤에는 다시 읽는 동안에도 보이지 않는다.
+ * 조회에 저장하지 않으므로 답이 오면 바로 바뀐다.
+ */
+export const untilRead =
+  <T>(client: QueryClient, queryKey: QueryKey, find: () => T | undefined) =>
+  (): T | undefined =>
+    client.getQueryState(queryKey)?.errorUpdatedAt ? undefined : find();
+
 /** 목록에서 같은 ID의 앱을 바뀐 앱으로 바꾼다. */
 export function replaceApp<L extends { apps: { id: number }[] }>(
   list: L | undefined,
