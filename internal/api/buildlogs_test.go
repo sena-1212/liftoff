@@ -566,6 +566,12 @@ func TestDeploymentStages(t *testing.T) {
 		{"build timed out without log chunks", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
 			d.FinishedAt, d.BuildFinishedAt, d.Log, d.FailureStage, d.ReasonCode = at(9), at(5), log(nil), str("build"), deploy.BuildTimeout
 		}), [3]stage{{"succeeded", at(1), nil}, {"failed", nil, at(5)}, {"skipped", nil, nil}}},
+		{"build method missing without log chunks", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
+			d.FinishedAt, d.BuildFinishedAt, d.Log, d.FailureStage, d.ReasonCode = at(9), at(5), log(nil), str("build"), deploy.BuildMethodMissing
+		}), [3]stage{{"succeeded", at(1), nil}, {"failed", nil, at(5)}, {"skipped", nil, nil}}},
+		{"start command missing without log chunks", detail(store.StatusFailed, func(d *store.UserDeploymentDetail) {
+			d.FinishedAt, d.BuildFinishedAt, d.Log, d.FailureStage, d.ReasonCode = at(9), at(5), log(nil), str("build"), deploy.StartCommandMissing
+		}), [3]stage{{"succeeded", at(1), nil}, {"failed", nil, at(5)}, {"skipped", nil, nil}}},
 		// 빌드 끝 시각 없이 취소된 뒤 늦게 온 첫 빌드 조각도 배포 끝보다 늦은 시작 시각을 만들지 않는다.
 		{"build chunk after a cancel", detail(store.StatusCanceled, func(d *store.UserDeploymentDetail) {
 			d.FinishedAt, d.Log = at(4), log(at(7))

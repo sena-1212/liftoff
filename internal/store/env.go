@@ -26,6 +26,10 @@ const (
 	// SQLEnvBaseImageFits는 그 배포의 이미지를 저장된 변수로 다시 빌드하지 않고 쓸 수 있는지다.
 	SQLEnvBaseImageFits = `EXISTS (SELECT 1 FROM deployments s LEFT JOIN app_env_versions e ON e.id = s.env_version_id
 	     WHERE s.id = ` + SQLEnvBase + ` AND coalesce(s.image, '') <> '' AND coalesce(e.build_fingerprint, '') = ` + SQLAppBuildEnv + `)`
+	// sqlEnvBaseHasImage는 그 배포에 다시 띄울 이미지가 있는지다.
+	sqlEnvBaseHasImage = `EXISTS (SELECT 1 FROM deployments s WHERE s.id = ` + SQLEnvBase + ` AND coalesce(s.image, '') <> '')`
+	// sqlEnvNeedsBuild는 앱 a의 환경 변수 변경 d를 빌드해야 하는지다. 메뉴에서 고른 방법을 따르고, 고르지 않았으면 일반 변수가 바뀌었을 때 빌드한다.
+	sqlEnvNeedsBuild = `(NOT ` + sqlEnvBaseHasImage + ` OR coalesce(d.rebuild, NOT ` + SQLEnvBaseImageFits + `))`
 	// SQLStartEnv는 앱 a의 배포 d가 시작할 때 고정할 환경 변수의 버전이다.
 	SQLStartEnv = `(CASE WHEN d.kind IN ` + sqlSourceEnvKinds + ` THEN (SELECT s.env_version_id FROM deployments s WHERE s.id = d.source_deployment_id)
 	     ELSE a.env_version_id END)`

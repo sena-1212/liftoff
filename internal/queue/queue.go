@@ -113,6 +113,8 @@ type Job struct {
 	Port            int
 	// HasEnv는 이 배포가 고정한 환경 변수가 있는지다.
 	HasEnv bool
+	// PreviousPackages는 이 앱의 마지막 자동 빌드가 쓴 언어 버전이고, Packages는 이 빌드가 쓴 것이다. 자동 빌드가 아니면 nil이다.
+	PreviousPackages, Packages map[string]string
 	// DeployTimeout과 StopTimeout은 시작할 때 고정한 헬스체크 대기와 종료 대기다. 0이면 에이전트의 설정을 쓴다.
 	DeployTimeout time.Duration
 	StopTimeout   time.Duration
@@ -309,6 +311,10 @@ func lockApp(ctx context.Context, tx pgx.Tx, appID int64) (generation int64, err
 func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage, res deploy.Result) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
+	var packages any // nil인 map은 JSON null이 되므로 NULL과 구별한다.
+	if job.Packages != nil {
+		packages = job.Packages
+	}
 	// 빌드가 끝나면 사용자의 동시 빌드 자리가 비었을 수 있어 알린다.
 	tag, err := q.pool.Exec(ctx, `
 		WITH done AS (UPDATE deployments
@@ -316,10 +322,11 @@ func (q *Queue) StageCompleted(ctx context.Context, job Job, stage deploy.Stage,
 		    image = COALESCE(NULLIF($4, ''), image),
 		    container = COALESCE(NULLIF($5, ''), container),
 		    commit_sha = COALESCE(NULLIF(commit_sha, ''), $6),
+		    build_packages = COALESCE($8::jsonb, build_packages),
 		    external_build_id = NULL, external_build_until = NULL
 		WHERE id = $1 AND status = 'running' AND generation = $2 RETURNING 1)
 		SELECT CASE WHEN $3 = 'build' THEN `+store.NotifySQL(`'`+string(store.SignalWork)+`'`)+` END FROM done`,
-		job.DeploymentID, job.Generation, string(stage), res.Image, containerColumn(res.Containers), res.CommitSHA, q.st.Now())
+		job.DeploymentID, job.Generation, string(stage), res.Image, containerColumn(res.Containers), res.CommitSHA, q.st.Now(), packages)
 	if err != nil {
 		return err
 	}

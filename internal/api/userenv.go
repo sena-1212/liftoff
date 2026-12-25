@@ -108,13 +108,19 @@ func (s *Server) saveUserEnv(w http.ResponseWriter, r *http.Request, u store.Use
 	s.writeEnv(w, r, appID, v)
 }
 
+// envDeployRequest는 저장된 변수를 배포하는 방법이다. rebuild가 없으면 배포를 시작할 때 일반 변수가 바뀌었는지로 정한다.
+type envDeployRequest struct {
+	Rebuild *bool `json:"rebuild"`
+}
+
 // deployUserEnv는 저장된 변수로 하는 배포를 접수한다.
 func (s *Server) deployUserEnv(w http.ResponseWriter, r *http.Request, u store.User) {
 	appID, ok := s.appIDQuery(w, r)
-	if !ok || !decodeOptionalBody(w, r, &struct{}{}) {
+	var in envDeployRequest
+	if !ok || !decodeOptionalBody(w, r, &in) {
 		return
 	}
-	id, paused, err := s.requests.RequestEnvDeploy(r.Context(), appID, queue.AppCondition{Name: r.PathValue("name"), OwnerID: u.ID})
+	id, paused, err := s.requests.RequestEnvDeploy(r.Context(), appID, in.Rebuild, queue.AppCondition{Name: r.PathValue("name"), OwnerID: u.ID})
 	if err != nil {
 		s.writeActionError(w, r, err)
 		return

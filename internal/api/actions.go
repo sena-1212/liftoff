@@ -23,7 +23,7 @@ type DeploymentRequests interface {
 	ResumeAutoDeploy(ctx context.Context, appID int64, deployLatest bool, conditions ...queue.AppCondition) (*int64, error)
 	RequestDeployLatest(ctx context.Context, appID int64, conditions ...queue.AppCondition) (int64, bool, error)
 	RequestRedeploy(ctx context.Context, appID, sourceID int64, conditions ...queue.AppCondition) (int64, bool, error)
-	RequestEnvDeploy(ctx context.Context, appID int64, conditions ...queue.AppCondition) (int64, bool, error)
+	RequestEnvDeploy(ctx context.Context, appID int64, rebuild *bool, conditions ...queue.AppCondition) (int64, bool, error)
 }
 
 type rollbackRequest struct {

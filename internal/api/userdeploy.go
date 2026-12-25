@@ -60,7 +60,7 @@ func publicReason(d *store.Deployment) *deploymentReason {
 		}
 	case store.StatusFailed:
 		switch code {
-		case deploy.DockerfileMissing, deploy.BuildFailed, deploy.BuildTimeout, deploy.StartFailed, deploy.HealthFailed, deploy.BranchMissing, deploy.OwnerNotApproved, deploy.AccessLost, deploy.OwnerAccessLost, deploy.RepoPrivate, deploy.GitHubUnavailable:
+		case deploy.DockerfileMissing, deploy.BuildMethodMissing, deploy.StartCommandMissing, deploy.BuildFailed, deploy.BuildTimeout, deploy.StartFailed, deploy.HealthFailed, deploy.BranchMissing, deploy.OwnerNotApproved, deploy.AccessLost, deploy.OwnerAccessLost, deploy.RepoPrivate, deploy.GitHubUnavailable:
 		default:
 			code = deploy.Liftoff
 		}

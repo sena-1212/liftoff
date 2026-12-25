@@ -34,7 +34,17 @@ func (r *Runner) newBuild(stop context.Context, exec *Executor, job queue.Job, r
 }
 
 // Build는 종료 신호를 받으면 기다리기를 멈춘다. 빌드는 그대로 두고 다른 서버가 이어받는다.
+// 자동 빌드가 쓴 언어 버전은 배포 흐름을 거치지 않고, 이미지와 함께 기록하도록 exec에 남긴다.
 func (b *jobBuild) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
+	req.Packages = b.exec.job.PreviousPackages
+	res, err := b.build(ctx, req)
+	if err == nil {
+		b.exec.job.Packages = res.Packages
+	}
+	return res, err
+}
+
+func (b *jobBuild) build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(b.stop, cancel)()

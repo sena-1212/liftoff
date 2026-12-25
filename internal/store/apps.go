@@ -102,8 +102,8 @@ const SQLAppDeployable = `(a.taken_down_at IS NULL AND a.deleted_at IS NULL)`
 const (
 	// sqlHasImage는 배포 d에 빌드 없이 띄울 이미지가 적혀 있는지다.
 	sqlHasImage = `(d.kind IN ` + SQLImageKinds + ` AND COALESCE(d.image, '') <> '')`
-	// SQLNeedsBuild는 앱 a의 배포 d가 빌드해야 하는지다. 환경 변수 변경은 시작할 때 SQLEnvBase의 이미지를 쓸 수 있는지 본다.
-	SQLNeedsBuild = `(CASE WHEN d.kind = 'env_change' AND d.status = 'queued' THEN NOT ` + SQLEnvBaseImageFits + ` ELSE NOT ` + sqlHasImage + ` END)`
+	// SQLNeedsBuild는 앱 a의 배포 d가 빌드해야 하는지다. 대기 중인 환경 변수 변경은 시작할 때 sqlEnvNeedsBuild로 정한다.
+	SQLNeedsBuild = `(CASE WHEN d.kind = 'env_change' AND d.status = 'queued' THEN ` + sqlEnvNeedsBuild + ` ELSE NOT ` + sqlHasImage + ` END)`
 	// SQLResumable은 중단되면 이어받을 배포 d인지다. 앱 a의 차례를 누가 쥐고 있는지는 보지 않는다.
 	// verifying은 이 기능이 없던 서버가 빌드 중에 멈추며 남긴 것이다.
 	SQLResumable = `(d.status IN ('running', 'verifying') AND d.completed_stage IS NULL AND NOT ` + sqlHasImage + ` AND ` + SQLAppDeployable + `)`
@@ -221,6 +221,8 @@ type UserApp struct {
 	CountsTowardLimit bool
 	// EnvUnapplied는 서비스 중인 버전에 적용되지 않은 환경 변수의 변경이 있는지다.
 	EnvUnapplied bool
+	// EnvNeedsBuild는 저장된 환경 변수를 방법을 고르지 않고 배포하면 새로 빌드하는지다.
+	EnvNeedsBuild bool
 	// EnvDeploying은 지금 저장된 환경 변수를 쓰는 배포가 대기 중이거나 진행 중인지다.
 	EnvDeploying bool
 }
@@ -244,7 +246,7 @@ const (
 	userAppSelect = `SELECT a.id,a.owner_id,a.name,a.repo_url,a.repo_key,a.branch,a.health_path,a.port,
  a.github_repo_id,a.github_installation_id,a.repo_full_name,COALESCE(a.access_lost_reason,''),
  ` + sqlServing + `,
- ` + sqlAppState + `,` + sqlCountsTowardLimit + `,` + SQLEnvUnapplied + `,` + sqlEnvDeploying + `,
+ ` + sqlAppState + `,` + sqlCountsTowardLimit + `,` + SQLEnvUnapplied + `, NOT ` + SQLEnvBaseImageFits + `,` + sqlEnvDeploying + `,
  a.taken_down_at,COALESCE(a.takedown_reason,''),COALESCE(tb.github_login,''),o.github_login,a.removal_version,
  d.id,d.status,d.commit_sha,d.created_at,coalesce(d.kind,''),d.origin,d.source_deployment_id,
  coalesce(d.commit_message,''),d.started_at,d.finished_at,coalesce(d.reason_code,''),d.reason_detail,d.waiting_reason,d.logs_pruned_at,d.env_version_id IS NOT NULL,
@@ -269,7 +271,7 @@ func (s *Store) scanUserApp(row pgx.Row) (AdminApp, error) {
 		servingID     *int64
 	)
 	err := row.Scan(&a.ID, &a.OwnerID, &a.Name, &a.RepoURL, &a.RepoKey, &a.Branch, &a.HealthPath, &a.Port,
-		&a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &a.State, &a.CountsTowardLimit, &a.EnvUnapplied, &a.EnvDeploying,
+		&a.RepoID, &a.InstallationID, &a.FullName, &a.AccessLostReason, &a.Serving, &a.State, &a.CountsTowardLimit, &a.EnvUnapplied, &a.EnvNeedsBuild, &a.EnvDeploying,
 		&downAt, &downReason, &downBy, &a.OwnerLogin, &a.Version, &id, &status, &sha, &at, &last.Kind, &last.Origin, &last.SourceDeploymentID, &last.CommitMessage, &last.StartedAt, &last.FinishedAt, &last.ReasonCode, &last.ReasonDetail, &last.WaitingReason, &last.LogsPrunedAt, &last.HasEnv,
 		&servingID, &serving.CommitSHA, &serving.CommitMessage, &serving.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {

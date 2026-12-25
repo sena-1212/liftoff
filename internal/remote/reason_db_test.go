@@ -71,6 +71,16 @@ var reasonCases = []reasonCase{
 			return deploy.Failf("Dockerfile not found at commit %s", req.CommitSHA).WithCode(deploy.DockerfileMissing)
 		},
 		codebuild: scriptFailure("Dockerfile not found at the repository root", deploy.DockerfileMissing)},
+	{name: "language not found", status: store.StatusFailed, code: deploy.BuildMethodMissing,
+		localBuild: func(deploy.BuildRequest) *deploy.Failure {
+			return deploy.Failf("could not find how to build the app").WithCode(deploy.BuildMethodMissing)
+		},
+		codebuild: scriptFailure("could not find how to build the app", deploy.BuildMethodMissing)},
+	{name: "start command not found", status: store.StatusFailed, code: deploy.StartCommandMissing,
+		localBuild: func(deploy.BuildRequest) *deploy.Failure {
+			return deploy.Failf("could not find the start command").WithCode(deploy.StartCommandMissing)
+		},
+		codebuild: scriptFailure("could not find the start command", deploy.StartCommandMissing)},
 	{name: "branch removed before the build", status: store.StatusFailed, code: deploy.BranchMissing,
 		localBuild: func(deploy.BuildRequest) *deploy.Failure {
 			return deploy.Failf("branch %q not found on remote", "main").WithCode(deploy.BranchMissing)

@@ -410,8 +410,9 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 }
 
 // RequestEnvDeploy는 서비스 중이거나 재개하려던 커밋을 저장된 환경 변수로 배포하도록 접수하고, 그 ID와 자동 배포가 멈췄는지를 돌려준다.
-// 저장된 값을 쓰는 배포가 이미 대기 중이면 그 ID다. 끝나지 않은 롤백이 있으면 거절한다.
-func (q *Queue) RequestEnvDeploy(ctx context.Context, appID int64, conditions ...AppCondition) (int64, bool, error) {
+// rebuild는 새로 빌드할지 고른 것이고, nil이면 시작할 때 정한다. 저장된 값을 쓰는 배포가 이미 대기 중이면 그 ID이고, 그것이 환경 변수
+// 변경이면 마지막에 고른 방법으로 바꾼다. 끝나지 않은 롤백이 있으면 거절한다.
+func (q *Queue) RequestEnvDeploy(ctx context.Context, appID int64, rebuild *bool, conditions ...AppCondition) (int64, bool, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return 0, false, err
@@ -430,27 +431,42 @@ func (q *Queue) RequestEnvDeploy(ctx context.Context, appID int64, conditions ..
 		return 0, false, ErrRollbackUnfinished
 	}
 	var (
-		id             int64
-		paused, reuses bool
+		id           int64
+		kind         store.Kind
+		paused       bool
+		built, build bool // 대기 중이던 기록이 빌드하려던 것인지와, 이제 빌드하는지
 	)
 	if err := tx.QueryRow(ctx, `
-		SELECT coalesce((SELECT max(d.id) FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' AND d.kind IN `+store.SQLSupersededKinds+`), 0),
-		       a.auto_deploy_paused, `+store.SQLEnvBaseImageFits+`
-		FROM apps a WHERE a.id = $1`, appID).Scan(&id, &paused, &reuses); err != nil || id != 0 {
-		return id, paused, err
+		SELECT a.auto_deploy_paused, coalesce(d.id, 0), coalesce(d.kind, ''), coalesce(`+store.SQLNeedsBuild+`, false)
+		FROM apps a LEFT JOIN LATERAL (SELECT * FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued'
+		    AND d.kind IN `+store.SQLSupersededKinds+` ORDER BY d.id DESC LIMIT 1) d ON true
+		WHERE a.id = $1`, appID).Scan(&paused, &id, &kind, &built); err != nil {
+		return 0, false, err
 	}
-	if !reuses {
+	switch {
+	case id == 0:
+		built = false
+		// 커밋은 시작할 때 다시 정한다. 이 종류를 모르는 이전 서버는 여기 적은 커밋을 빌드한다.
+		err = tx.QueryRow(ctx, `
+			INSERT INTO deployments (origin, app_id, commit_sha, kind, status, commit_message, rebuild)
+			SELECT 'user', a.id, coalesce(s.commit_sha, ''), $2, 'queued', s.commit_message, $3
+			FROM apps a LEFT JOIN deployments s ON s.id = `+store.SQLEnvBase+` WHERE a.id = $1
+			RETURNING id`, appID, store.KindEnvChange, rebuild).Scan(&id)
+	case kind == store.KindEnvChange:
+		_, err = tx.Exec(ctx, `UPDATE deployments SET rebuild = $2 WHERE id = $1`, id, rebuild)
+	default: // 대기 중인 커밋을 새 값으로 빌드한다.
+		return id, paused, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT `+store.SQLNeedsBuild+` FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.id = $1`, id).Scan(&build); err != nil {
+		return 0, false, err
+	}
+	if build && !built {
 		if _, err := q.st.CheckBuildBudget(ctx, tx, *app.ownerID, q.Limits); err != nil {
 			return 0, false, err
 		}
-	}
-	// 커밋은 시작할 때 다시 정한다. 이 종류를 모르는 이전 서버는 여기 적은 커밋을 빌드한다.
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, commit_message)
-		SELECT 'user', a.id, coalesce(s.commit_sha, ''), $2, 'queued', s.commit_message
-		FROM apps a LEFT JOIN deployments s ON s.id = `+store.SQLEnvBase+` WHERE a.id = $1
-		RETURNING id`, appID, store.KindEnvChange).Scan(&id); err != nil {
-		return 0, false, err
 	}
 	if err := store.Notify(ctx, tx, store.SignalWork); err != nil {
 		return 0, false, err

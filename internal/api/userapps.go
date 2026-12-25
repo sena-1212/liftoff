@@ -51,12 +51,14 @@ type ownerAppResponse struct {
 	userAppResponse
 	// EnvUnapplied는 서비스 중인 버전에 적용되지 않은 환경 변수의 변경이 있는지다.
 	EnvUnapplied bool `json:"env_unapplied"`
+	// EnvNeedsBuild는 저장된 환경 변수를 방법을 고르지 않고 배포하면 새로 빌드하는지다.
+	EnvNeedsBuild bool `json:"env_needs_build"`
 	// EnvDeploying은 지금 저장된 환경 변수를 쓰는 배포가 대기 중이거나 진행 중인지다.
 	EnvDeploying bool `json:"env_deploying"`
 }
 
 func (s *Server) ownerApp(a store.UserApp) ownerAppResponse {
-	return ownerAppResponse{userAppResponse: s.userApp(a), EnvUnapplied: a.EnvUnapplied, EnvDeploying: a.EnvDeploying}
+	return ownerAppResponse{userAppResponse: s.userApp(a), EnvUnapplied: a.EnvUnapplied, EnvNeedsBuild: a.EnvNeedsBuild, EnvDeploying: a.EnvDeploying}
 }
 
 type lastDeployment struct {
