@@ -1,0 +1,5 @@
+{
+  "$schema": "https://schema.railpack.com",
+  "caches": { "probe": { "directory": "/probe-cache", "type": "shared" } },
+  "steps": { "build": { "caches": ["...", "probe"] } }
+}

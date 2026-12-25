@@ -1,0 +1,6 @@
+{
+  "name": "cloudverify-auto-build",
+  "private": true,
+  "scripts": { "build": "node probe.js build", "start": "node server.js" },
+  "dependencies": { "is-number": "7.0.0" }
+}

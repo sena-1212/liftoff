@@ -82,6 +82,21 @@ func (d detection) verdict() (unavailable bool, failure *deploy.Failure) {
 	return false, deploy.Failf("the automatic build could not be planned").WithCode(deploy.BuildFailed)
 }
 
+// missingVersion은 이어 쓰던 버전(previous)이 없어서 실패한 언어의 이름이다. 아니면 빈 문자열이다.
+func (d detection) missingVersion(previous map[string]string) string {
+	if d.code == 0 {
+		return ""
+	}
+	for name, version := range previous {
+		for _, log := range d.info.Logs {
+			if log.Level == "error" && log.Msg == "failed to resolve version "+version+" of "+name {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 // miseNetworkError는 mise가 버전 목록을 받지 못했을 때 마지막 오류에 쓰는 문구다. 없는 버전은 오류 없이 빈 목록으로 온다.
 var miseNetworkError = regexp.MustCompile(`(?i)error sending request|timed out|timeout|connection (reset|refused|closed)|dns error|rate limit|HTTP status server error|\((403|408|429) `)
 

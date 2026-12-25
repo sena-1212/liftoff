@@ -253,6 +253,29 @@ func TestBuildPassesVariables(t *testing.T) {
 	}
 }
 
+// 기준 14: 이어 쓰던 버전을 더는 받을 수 없으면 그것만 빼고 다시 골라 빌드한다. 저장소가 정한 없는 버전은 그대로 실패한다.
+func TestBuildReplacesMissingPreviousVersion(t *testing.T) {
+	f := &fakeDocker{detect: []step{detected("1", failedInfo("failed to resolve version 22.1.0 of node")), detected("0", infoOK)}}
+	opts := newBuild(t, f)
+	opts.Previous = map[string]string{"node": "22.1.0", "python": "3.13.1"}
+	packages, err := Build(t.Context(), f, opts)
+	if err != nil || packages["node"] != "26.15.0" {
+		t.Fatalf("Build = %v, %v; want a new version of node", packages, err)
+	}
+	args, _ := os.ReadFile(filepath.Join(opts.Dir, "args", "args"))
+	if string(args) != "--previous\x00python@3.13.1\x00" || opts.Previous["node"] == "" {
+		t.Errorf("railpack arguments = %q, given versions = %v", args, opts.Previous)
+	}
+
+	f = &fakeDocker{detect: []step{detected("1", failedInfo(noVersion))}}
+	opts = newBuild(t, f)
+	opts.Previous = map[string]string{"node": "22.1.0"}
+	var failure *deploy.Failure
+	if _, err := Build(t.Context(), f, opts); !errors.As(err, &failure) || failure.Code != deploy.BuildFailed || count(f.calls, "detect") != 1 {
+		t.Errorf("Build with an unknown version in the repository = %v after %q", err, f.calls)
+	}
+}
+
 // 기준 8·16: 감지, 재시도, 이미지 만들기는 제한 시간 하나를 나눠 쓴다. 취소된 빌드도 중간 이미지를 지운다.
 func TestBuildTimeoutAndCancel(t *testing.T) {
 	for name, f := range map[string]*fakeDocker{

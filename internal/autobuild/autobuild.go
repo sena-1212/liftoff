@@ -81,11 +81,13 @@ type build struct {
 	runner   Runner
 	deadline time.Time
 	secrets  []string // 모든 변수를 주는 --secret 인자
+	settings []string // 일반 변수를 주는 railpack의 인자
 }
 
 // Build는 이미지를 만들고, 쓴 언어 버전을 돌려준다. 실패와 시간 초과는 deploy.Failure다.
 func Build(ctx context.Context, runner Runner, opts Options) (map[string]string, error) {
 	b := &build{Options: opts, runner: runner, deadline: time.Now().Add(opts.Timeout)}
+	b.Previous = Languages(opts.Previous)
 	if err := b.prepare(); err != nil {
 		return nil, fmt.Errorf("prepare the automatic build: %w", err)
 	}
@@ -117,7 +119,6 @@ func (b *build) prepare() error {
 			return err
 		}
 	}
-	var args []string
 	for i, v := range b.Vars {
 		file := v.File
 		if !v.Secret {
@@ -126,25 +127,15 @@ func (b *build) prepare() error {
 				return err
 			}
 			if v.Value != "" {
-				args = append(args, "--env", v.Name+"="+v.Value)
+				b.settings = append(b.settings, "--env", v.Name+"="+v.Value)
 			}
 		}
 		b.secrets = append(b.secrets, "--secret", "id="+v.Name+",src="+file)
-	}
-	settings := projectSettings(b.Source, Languages(b.Previous))
-	for _, name := range slices.Sorted(maps.Keys(settings)) {
-		if !slices.ContainsFunc(b.Vars, func(v Var) bool { return v.Name == name && !v.Secret && v.Value != "" }) {
-			args = append(args, "--env", name+"="+settings[name])
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(Languages(b.Previous))) {
-		args = append(args, "--previous", name+"@"+b.Previous[name])
 	}
 	files := map[string]string{
 		"detect/Dockerfile": detectDockerfile,
 		// 앱의 .dockerignore가 감지에 필요한 파일을 빼지 않게 한다.
 		"detect/Dockerfile.dockerignore": ".git\n",
-		"args/args":                      strings.Join(append(args, ""), "\x00"),
 		"label/Dockerfile":               "FROM " + b.Intermediate + "\n",
 	}
 	for name, content := range files {
@@ -152,50 +143,78 @@ func (b *build) prepare() error {
 			return err
 		}
 	}
-	return nil
+	return b.writeArgs()
+}
+
+// writeArgs는 railpack prepare의 인자를 쓴다.
+func (b *build) writeArgs() error {
+	args := slices.Clone(b.settings)
+	settings := projectSettings(b.Source, b.Previous)
+	for _, name := range slices.Sorted(maps.Keys(settings)) {
+		if !slices.ContainsFunc(b.Vars, func(v Var) bool { return v.Name == name && !v.Secret && v.Value != "" }) {
+			args = append(args, "--env", name+"="+settings[name])
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.Previous)) {
+		args = append(args, "--previous", name+"@"+b.Previous[name])
+	}
+	return os.WriteFile(b.path("args", "args"), []byte(strings.Join(append(args, ""), "\x00")), 0o600)
 }
 
 // detect는 docker build 안에서 railpack prepare를 실행해 이미지 계획을 만든다.
 func (b *build) detect(ctx context.Context) (*buildInfo, error) {
 	b.runner.Log("==> railpack prepare")
 	var info *buildInfo
-	err := b.retry(ctx, func() (string, error) {
-		out := b.path("out")
-		if err := os.RemoveAll(out); err != nil {
-			return "", err
-		}
-		// 버전 목록은 바뀌고 실패도 캐시에 남으므로 캐시를 쓰지 않는다.
-		r, err := b.docker(ctx, false, "build", "--progress=plain", "--no-cache", "--build-arg", "RAILPACK_IMAGE="+Image,
-			"--file", b.path("detect", "Dockerfile"), "--build-context", "liftoff="+b.path("args"),
-			"--output", "type=local,dest="+out, b.Source)
-		if err != nil {
-			return "", err
-		}
-		if r.Failed {
-			return r.Summary, nil
-		}
-		d, err := readDetection(out)
-		if err != nil {
-			return "", err
-		}
-		unavailable, failure := d.verdict()
-		if unavailable {
-			return b.runner.Log(d.output), nil
-		}
-		summary := b.runner.Log(d.output)
-		if failure != nil {
-			if failure.Code == deploy.BuildFailed {
-				failure = deploy.BuildFailure("", summary)
-			}
-			return "", failure
-		}
-		info = &d.info
-		return "", nil
+	err := b.retry(ctx, func() (reason string, err error) {
+		info, reason, err = b.detectOnce(ctx)
+		return reason, err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return info, b.editPlan()
+}
+
+// detectOnce는 한 번 감지한다. 받지 못한 것이 있으면 그 출력을 까닭으로 돌려준다.
+func (b *build) detectOnce(ctx context.Context) (*buildInfo, string, error) {
+	out := b.path("out")
+	if err := os.RemoveAll(out); err != nil {
+		return nil, "", err
+	}
+	// 버전 목록은 바뀌고 실패도 캐시에 남으므로 캐시를 쓰지 않는다.
+	r, err := b.docker(ctx, false, "build", "--progress=plain", "--no-cache", "--build-arg", "RAILPACK_IMAGE="+Image,
+		"--file", b.path("detect", "Dockerfile"), "--build-context", "liftoff="+b.path("args"),
+		"--output", "type=local,dest="+out, b.Source)
+	if err != nil {
+		return nil, "", err
+	}
+	if r.Failed {
+		return nil, r.Summary, nil
+	}
+	d, err := readDetection(out)
+	if err != nil {
+		return nil, "", err
+	}
+	if name := d.missingVersion(b.Previous); name != "" {
+		// 저장소가 정한 버전이 아니라 이어 쓰던 버전이 없어졌다. 그것만 빼고 다시 감지한다.
+		b.runner.Log(fmt.Sprintf("%s %s is no longer available. Choosing another version.", name, b.Previous[name]))
+		delete(b.Previous, name)
+		if err := b.writeArgs(); err != nil {
+			return nil, "", err
+		}
+		return b.detectOnce(ctx)
+	}
+	summary := b.runner.Log(d.output)
+	unavailable, failure := d.verdict()
+	switch {
+	case unavailable:
+		return nil, summary, nil
+	case failure == nil:
+		return &d.info, "", nil
+	case failure.Code == deploy.BuildFailed:
+		failure = deploy.BuildFailure("", summary)
+	}
+	return nil, "", failure
 }
 
 // editPlan은 모든 변수가 빌드 명령에 보이게 이미지 계획에 이름을 더하고 시작 명령을 보완한다.
