@@ -1,6 +1,6 @@
 # 고정한 버전·SHA·다이제스트를 주 1회 갱신한다. 생태계마다 PR 하나로 묶어 받는다.
 # Go와 npm의 major는 깨질 수 있어 묶음에서 빼고 따로 받는다.
-# 액션 안에 적은 도구 버전(golangci-lint, govulncheck, gitleaks와 체크섬, Trivy)은 Dependabot이 모르므로 직접 올린다.
+# 액션 안에 적은 도구 버전(golangci-lint, govulncheck, gitleaks와 체크섬, Trivy, actionlint)은 Dependabot이 모르므로 직접 올린다.
 version: 2
 updates:
   - package-ecosystem: github-actions

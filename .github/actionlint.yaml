@@ -1,0 +1,6 @@
+# actionlint 1.7.12가 아직 모르는 공식 문법이다. 아는 버전으로 올리면 지운다.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+      - 'unexpected key "cache-mode"'

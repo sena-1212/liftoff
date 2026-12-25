@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# 빌드한 화면을 버킷에 올린다. 공개 중인 화면은 바꾸지 않는다(공개는 release-web.sh가 한다).
-# 사용법: upload-web.sh <dist> <버킷> <커밋>
-# gcloud 인증은 호출하는 쪽이 먼저 한다.
+# upload-web.sh <dist> <버킷> <커밋>: 빌드한 화면을 버킷에 올린다. 공개는 release-web.sh가 따로 한다.
 set -euo pipefail
 shopt -s extglob
 

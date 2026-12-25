@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# 이미지 하나를 태그 하나로 게시하고, 게시된 다이제스트만 stdout에 낸다.
-# 사용법: publish-image.sh <docker save 파일 또는 OCI 레이아웃 폴더> <저장소:태그>
-# OCI 폴더는 다시 압축하지 않고 올려 다이제스트가 폴더의 것과 같다.
-# 레지스트리 로그인은 호출하는 쪽이 먼저 한다(skopeo가 REGISTRY_AUTH_FILE을 읽는다).
+# publish-image.sh <docker save 파일 또는 OCI 레이아웃 폴더> <저장소:태그>: 이미지를 게시하고 다이제스트만 stdout에 낸다.
+# OCI 폴더는 다시 압축하지 않아 다이제스트가 그대로다. 레지스트리에는 부르는 쪽이 먼저 로그인한다.
 set -euo pipefail
 
 if [ $# -ne 2 ]; then

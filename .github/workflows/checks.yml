@@ -1,14 +1,12 @@
-# pr-ci와 main-ci가 함께 호출하는 검사 묶음. job은 모두 병렬로 돈다.
-# 호출하는 쪽의 changes job(.github/scripts/changed-groups.sh)이 묶음별로 돌릴지 정해 넘긴다.
-# secret-scan과 dependency-review는 항상 돈다.
-# 호출하는 job이 contents: read, security-events: write, actions: read를 줘야 한다.
+# pr-ci와 main-ci가 함께 부르는 검사. 부르는 쪽의 changes job이 어느 묶음을 돌릴지 정하고, 입력이 없는 job은 늘 돈다.
+# 부르는 job이 contents: read, security-events: write, actions: read를 줘야 한다.
 name: checks
 
 on:
   workflow_call:
     inputs:
       go:
-        description: lint·typecheck·compile·tests·sca·sast를 돌린다.
+        description: lint·typecheck·tests·sca·sast를 돌린다.
         type: boolean
         required: true
       web:
@@ -54,18 +52,7 @@ jobs:
       - run: go vet -tags liftoff_test ./...
       # e2e 시험은 빌드 태그 뒤에 있어 위 명령이 보지 않는다. CI에서 실행하지 않으므로 컴파일·vet만 확인한다.
       - run: go vet -tags e2e ./test/e2e/
-
-  compile:
-    name: compile
-    if: inputs.go
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-go
-      # 이미지와 같은 linux/amd64, CGO 없이 빌드한다.
+      # 이미지와 같은 linux/amd64, CGO 없이 빌드되는지 본다.
       - run: go build ./...
         env:
           CGO_ENABLED: "0"
@@ -73,14 +60,19 @@ jobs:
           GOARCH: amd64
 
   tests:
-    name: tests
+    name: tests (${{ matrix.group }})
     if: inputs.go
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 묶음은 .github/scripts/test-group.sh가 정한다.
+        group: [remote-1, remote-2, db, other]
     services:
       postgres:
-        # 같은 커밋을 다시 돌려도 같은 DB 이미지로 시험하도록 다이제스트로 고정한다(PostgreSQL 17.12).
-        image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        # 이미지가 빈 값이면 뜨지 않는다. 같은 커밋을 다시 돌려도 같은 DB로 시험하도록 다이제스트로 고정한다.
+        image: ${{ matrix.group != 'other' && 'postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9' || '' }}
         env:
           POSTGRES_USER: liftoff
           POSTGRES_PASSWORD: liftoff
@@ -93,22 +85,20 @@ jobs:
           --health-timeout 2s
           --health-retries 30
     env:
-      # 설정하지 않으면 DB 테스트가 건너뛰어지지 않고 실패한다(storetest).
-      LIFTOFF_TEST_DATABASE_URL: postgres://liftoff:liftoff@127.0.0.1:5432/liftoff?sslmode=disable
+      # 비어 있으면 DB 시험이 건너뛰어지지 않고 실패한다(storetest).
+      LIFTOFF_TEST_DATABASE_URL: ${{ matrix.group != 'other' && 'postgres://liftoff:liftoff@127.0.0.1:5432/liftoff?sslmode=disable' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-go
-      # `make test`와 같은 태그로 돌린다. 태그가 없으면 시험용 중단 지점을 쓰는 에이전트 시험이 빠진다.
-      - run: go test -tags liftoff_test -race -coverprofile=coverage.out ./...
-      # 검증 앱은 다른 저장소 루트에 복사해 쓰는 별도 모듈이라 위 명령에 들어가지 않는다.
-      - run: go test -race ./...
-        working-directory: test/cloudverify
+      - run: .github/scripts/test-group.sh "$GROUP"
+        env:
+          GROUP: ${{ matrix.group }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage
-          path: coverage.out
+          name: coverage-${{ matrix.group }}
+          path: coverage-${{ matrix.group }}.out
           if-no-files-found: error
           retention-days: 14
 
@@ -153,6 +143,32 @@ jobs:
         with:
           dockerfile: Dockerfile
           failure-threshold: warning
+
+  workflow-lint:
+    name: workflow-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # actionlint 1.7.12. shellcheck 0.11.0도 들어 있다.
+      ACTIONLINT: rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT" -color
+      - name: shellcheck
+        run: |
+          git ls-files -z '.github/scripts/*.sh' 'scripts/*.sh' 'test/*.sh' |
+            xargs -0 docker run --rm -v "$PWD:/repo:ro" -w /repo --entrypoint shellcheck "$ACTIONLINT" -x -P SCRIPTDIR -S warning
+      # 워크플로의 보안 문제를 찾는다. 예외는 .github/zizmor.yml에 둔다.
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github
+          strict-collection: true
+          min-severity: medium
+          online-audits: false
+          advanced-security: false
 
   secret-scan:
     name: secret-scan

@@ -62,6 +62,7 @@ jobs:
       contents: read
       id-token: write
       deployments: write
+      issues: write
     outputs:
       outcome: ${{ steps.release.outputs.outcome }}
     steps:
@@ -99,6 +100,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/release.sh
+      - name: Close issue
+        if: steps.release.outputs.outcome == 'released'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/failure-issue.sh close release "$COMPONENT"
 
   # 취소·시간 초과로 끊긴 출시를 되돌리고 실패를 알린다. always()라 취소한 실행에서도 돈다.
   after-failure:
@@ -128,4 +135,4 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/notify-failure.sh release "$COMPONENT"
+        run: .github/scripts/failure-issue.sh open release "$COMPONENT"

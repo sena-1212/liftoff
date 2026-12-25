@@ -217,7 +217,7 @@ func (a *Agent) Run(ctx context.Context) {
 		}
 		a.reports.polled(resp.DBTime, !connected)
 		if !connected {
-			a.Log.Info("connected to server") // 출시 스크립트(.github/scripts/release.sh)가 이 문구로 연결을 확인한다.
+			a.Log.Info("connected to server") // 출시 스크립트(.github/scripts/release-agent.sh)가 이 문구로 연결을 확인한다.
 		}
 		connected = true
 		for _, id := range resp.Cancel {

@@ -203,7 +203,7 @@ fake_gh() {
   method=$(option -X "$@" || echo GET)
   filter=$(option --jq "$@" || echo .)
   for path in "$@"; do [[ $path != repos/owner/repo/* ]] || break; done
-  if [ "$method" = POST ]; then input=$(cat); fi
+  if [ "$method" != GET ]; then input=$(cat); fi
   if [ -e "$gh/fail" ] && grep -qE "$(cat "$gh/fail")" <<<"$method $path $(jq -r '.state? // empty' <<<"${input:-null}")"; then
     echo "gh: Server Error (HTTP 500)" >&2
     return 1
@@ -241,6 +241,10 @@ fake_gh() {
       ;;
     "POST issues/$id/comments")
       edit "$gh/issues.json" --argjson id "$id" --argjson new "$input" 'map(if .number == $id then .comments += [$new.body] else . end)'
+      out=$input
+      ;;
+    "PATCH issues/$id")
+      edit "$gh/issues.json" --argjson id "$id" --argjson new "$input" 'map(if .number == $id then . + $new else . end)'
       out=$input
       ;;
     "GET actions/artifacts") out=$(cat "$gh/artifacts.json") ;;

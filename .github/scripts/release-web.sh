@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# main-ci가 버킷의 releases/<커밋>/에 올려 둔 화면을 공개한다. 이전 커밋으로 실행하면 되돌리기다. web-release-run.yml이 부른다.
-#
-# 사용법: release-web.sh           공개한다. 복사를 시작한 뒤 실패하면 공개 전의 화면으로 되돌린다.
-#         release-web.sh recover   공개가 중간에 끊겼으면 되돌린다. 스스로 끝낸 공개에는 아무것도 하지 않는다.
-#
-# 필수 환경 변수: COMMIT, BUCKET, WEB_URL, 그리고 release-lib.sh의 것. gcloud 인증은 호출하는 쪽이 먼저 한다.
-# 출력(GITHUB_OUTPUT): outcome=released|current|attempted. AUTO=true일 때만 뒤의 둘이 나오고, 그때는 아무것도 바꾸지 않았다.
+# main-ci가 버킷에 올려 둔 화면을 공개한다. web-release-run.yml이 gcloud에 로그인한 뒤 부른다.
+# release-web.sh [recover]: 인자가 없으면 공개, recover는 끊긴 공개 정리다.
 set -euo pipefail
 shopt -s inherit_errexit
 

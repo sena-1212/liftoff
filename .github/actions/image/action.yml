@@ -15,12 +15,6 @@ inputs:
     description: true면 다이제스트로 가리킬 이미지다. 시각과 커밋 정보를 넣지 않아 내용이 같으면 다이제스트가 같다.
     default: "false"
 outputs:
-  image:
-    description: 빌드한 이미지 참조(첫 번째 태그)
-    value: ${{ steps.ref.outputs.image }}
-  sarif-file:
-    description: Trivy SARIF 파일 경로
-    value: trivy-${{ inputs.target }}.sarif
   archive-file:
     description: 스캔을 통과한 이미지 파일 경로(docker save)
     value: image-${{ inputs.target }}.tar
