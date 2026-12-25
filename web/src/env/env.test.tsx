@@ -49,7 +49,7 @@ const settled = async ({ queryClient }: Pick<ReturnType<typeof open>, 'queryClie
 };
 const openTab = (tab: 'secrets' | 'variables') => open(`/app/my-app/${tab}`);
 
-const SECRET = 'whsec-9f3a71c2';
+const SECRET = 'whsec-9f3a71c2'; // gitleaks:allow 화면 시험용 가짜 값
 const PATCH = 'PATCH /api/apps/my-app/env';
 const DEPLOY = 'POST /api/apps/my-app/env/deployments';
 
@@ -98,6 +98,12 @@ const isSecret = (name: string) =>
   server.env.get(target.id)?.find((each) => each.name === name)?.secret;
 const sentTo = (request: string) =>
   server.requests.filter((each) => each.startsWith(request)).length;
+/** 창을 닫을 때 묻지 않고 나간다. */
+const leaves = () => {
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return !event.defaultPrevented;
+};
 const comeBack = () => act(() => void window.dispatchEvent(new Event('focus')));
 
 /** 앱 만들기에서 한 종류에 추가한 것. 이름과 보이는 값이다. */
@@ -763,6 +769,156 @@ describe('9. 배포를 시작할 수 없을 때', () => {
   });
 });
 
+describe('저장이나 삭제의 응답을 받지 못했을 때', () => {
+  const UNSURE = '저장되었는지 알 수 없습니다. 다시 저장해 주세요.';
+  const UNSURE_DELETE = '삭제되었는지 알 수 없습니다. 목록에 남아 있으면 다시 삭제해 주세요.';
+  beforeEach(() => {
+    server.setEnv(target, [
+      { name: 'MODE', value: 'a', secret: false },
+      { name: 'API_KEY', value: 'old', secret: true },
+    ]);
+  });
+  /** 한 번만 응답이 끊긴다. `isStored`면 서버는 처리했다. */
+  const lose = (how: string, isStored = true) =>
+    server.override.set(PATCH, (_, init) => {
+      server.override.delete(PATCH);
+      if (isStored) server.changeEnv(target.id, JSON.parse(String(init?.body)));
+      if (how === '네트워크') throw new TypeError('Failed to fetch');
+      return { status: 502 };
+    });
+  /** 본문과 화면에 떠 있는 알림. 본문 밖에는 앞 시험의 알림이 스크린 리더용으로 남아 있을 수 있다. */
+  const body = () =>
+    [screen.getByRole('main'), ...document.querySelectorAll('[data-toast-id]')]
+      .map((each) => each.textContent)
+      .join('\n');
+  const list = (name: string) => screen.getByRole('region', { name });
+
+  describe.each(['네트워크', '프록시 5xx'])('%s', (how) => {
+    test('삭제가 반영됐으면 줄이 사라지고, 적용되지 않은 변경을 알리고, 초점은 목록에 있다', async () => {
+      openTab('variables');
+      await savedRow('MODE');
+      lose(how);
+      await remove('MODE');
+      await isGone('MODE');
+      await findText(PENDING);
+      await waitFor(() => expect(body()).toContain('MODE 환경 변수를 삭제했습니다.'));
+      expect(body()).not.toMatch(/삭제하지 못했|알 수 없습니다/);
+      await waitFor(() => expect(document.activeElement).toBe(list('Variable이 없습니다')));
+    });
+
+    test('Variable 추가가 반영됐으면 저장한 것으로 마친다', async () => {
+      openTab('variables');
+      await click('Variable 추가');
+      await fill('NEW', 'b');
+      lose(how);
+      await click('저장');
+      expect((await savedRow('NEW')).textContent).toContain('b');
+      await findText(PENDING);
+      await waitFor(() => expect(page().queryByLabelText('이름')).toBeNull());
+      expect(body()).not.toMatch(/저장하지 못했|알 수 없습니다/);
+      expect(leaves()).toBe(true);
+    });
+
+    test('Variable 수정이 반영됐으면 저장한 것으로 마친다', async () => {
+      openTab('variables');
+      const row = await openRow('MODE');
+      fireEvent.change(row.getByLabelText('값'), { target: { value: 'b' } });
+      lose(how);
+      await click('저장');
+      await waitFor(() => expect(findSaved('MODE')?.ariaExpanded).toBe('false'));
+      expect(findSaved('MODE')?.textContent).toContain('b');
+      await findText(PENDING);
+      expect(body()).not.toMatch(/저장하지 못했|알 수 없습니다/);
+      expect(leaves()).toBe(true);
+    });
+
+    test('Secret은 값을 확인할 수 없어 단정하지 않고, 목록을 새로 보이고, 입력을 남겨 다시 저장할 수 있다', async () => {
+      openTab('secrets');
+      await click('Secret 추가');
+      await fill('NEW_KEY', SECRET);
+      lose(how);
+      await click('저장');
+      await findText(UNSURE);
+      await savedRow('NEW_KEY');
+      await findText(PENDING);
+      expect(body()).not.toContain('저장하지 못했');
+      expect((await field('값')).value).toBe(SECRET);
+      await click('저장');
+      await waitFor(() => expect(page().queryByLabelText('이름')).toBeNull());
+      expect(saved()).toEqual({ MODE: 'a', API_KEY: 'old', NEW_KEY: SECRET });
+
+      const row = await openRow('API_KEY');
+      fireEvent.change(row.getByLabelText('새 값'), { target: { value: 'new' } });
+      lose(how);
+      await click('저장');
+      await findText(UNSURE);
+      expect((row.getByLabelText('새 값') as HTMLTextAreaElement).value).toBe('new');
+      expect(leaves()).toBe(false);
+    });
+
+    test('반영되지 않았으면 단정하지 않고, 입력과 줄이 남아 다시 할 수 있다', async () => {
+      const opened = openTab('variables');
+      await click('Variable 추가');
+      await fill('NEW', 'b');
+      lose(how, false);
+      await click('저장');
+      await findText(UNSURE);
+      await settled(opened);
+      expect(body()).not.toContain('저장하지 못했');
+      expect(page().queryByText(PENDING)).toBeNull();
+      expect([(await field('이름')).value, (await field('값')).value]).toEqual(['NEW', 'b']);
+      await click('저장');
+      await savedRow('NEW');
+
+      const trash = await button('MODE 삭제');
+      trash.focus();
+      lose(how, false);
+      await remove('MODE');
+      await waitFor(() => expect(body()).toContain(UNSURE_DELETE));
+      expect(body()).not.toContain('삭제하지 못했');
+      await settled(opened);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(findSaved('MODE')).toBeTruthy();
+      expect(document.activeElement).toBe(trash);
+    });
+  });
+
+  test('바로 확인하지 못하다 뒤늦게 지운 줄이 사라져도, 초점은 목록에 남는다', async () => {
+    const opened = openTab('variables');
+    (await button('MODE 삭제')).focus();
+    const GET = 'GET /api/apps/my-app/env';
+    server.override.set(GET, () => {
+      throw new TypeError('Failed to fetch');
+    });
+    lose('네트워크');
+    await remove('MODE');
+    await waitFor(() => expect(body()).toContain(UNSURE_DELETE));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await settled(opened);
+    expect(document.activeElement).toBe(await button('MODE 삭제'));
+    server.override.delete(GET);
+    comeBack();
+    await isGone('MODE');
+    await findText(PENDING);
+    expect(document.activeElement).toBe(list('Variable이 없습니다'));
+  });
+
+  test('바로 확인하지 못하다 뒤늦게 저장된 값이 보이면, 알 수 없다는 안내가 사라진다', async () => {
+    const opened = openTab('variables');
+    const row = await openRow('MODE');
+    fireEvent.change(row.getByLabelText('값'), { target: { value: 'b' } });
+    lose('네트워크', false);
+    await click('저장');
+    await findText(UNSURE);
+    await settled(opened);
+    server.changeEnv(target.id, { set: [{ name: 'MODE', value: 'b' }] });
+    comeBack();
+    await waitFor(() => expect(findSaved('MODE')?.textContent).toContain('b'));
+    await waitFor(() => expect(page().queryByText(UNSURE)).toBeNull());
+    expect(leaves()).toBe(true);
+  });
+});
+
 describe('2. 종류를 바꾸려면 지우고 새로 넣는다', () => {
   test('저장된 Variable에는 종류를 바꾸는 곳이 없고, 지우면 Secrets에 넣을 수 있다', async () => {
     server.setEnv(target, [{ name: 'MODE', value: 'plain-7d21', secret: false }]);
@@ -1277,6 +1433,72 @@ describe('22. 승인이 취소된 주인', () => {
   });
 });
 
+describe('22. 입력하는 동안 바꿀 수 없게 되면', () => {
+  beforeEach(() =>
+    server.setEnv(target, [
+      { name: 'API_KEY', value: SECRET, secret: true },
+      { name: 'MODE', value: 'saved-1', secret: false },
+    ]),
+  );
+
+  describe.each(['승인 취소', '앱 삭제 중'])('%s', (why) => {
+    const block = () => {
+      if (why === '승인 취소') server.me = me('revoked');
+      else target.state = 'deleting';
+      comeBack();
+    };
+
+    test('고치던 Variable은 서버의 값을 보이고, 나갈 때 묻지 않는다', async () => {
+      openTab('variables');
+      const row = await openRow('MODE');
+      fireEvent.change(row.getByLabelText('값'), { target: { value: 'typed' } });
+      expect(leaves()).toBe(false);
+      block();
+      const value = row.getByLabelText('값') as HTMLTextAreaElement;
+      await waitFor(() => expect(value.readOnly).toBe(true));
+      expect(value.value).toBe('saved-1');
+      expect(leaves()).toBe(true);
+    });
+
+    test('틀린 값을 고치던 중이면 그 이유도 사라진다', async () => {
+      server.changeEnv(target.id, { set: [{ name: 'PORT', value: '3000', secret: false }] });
+      openTab('variables');
+      const row = await openRow('PORT');
+      fireEvent.change(row.getByLabelText('값'), { target: { value: '0' } });
+      await click('저장');
+      await row.findByText(/^1~65535/);
+      block();
+      const value = row.getByLabelText('값') as HTMLTextAreaElement;
+      await waitFor(() => expect([value.readOnly, value.value]).toEqual([true, '3000']));
+      expect(row.queryByText(/^1~65535/)).toBeNull();
+    });
+
+    test.each([
+      [
+        '고치던 Secret',
+        async () => {
+          const row = await openRow('API_KEY');
+          fireEvent.change(row.getByLabelText('새 값'), { target: { value: 'typed' } });
+        },
+      ],
+      [
+        '추가하던 것',
+        async () => {
+          await click('Secret 추가');
+          await fill('NEW_KEY', 'typed');
+        },
+      ],
+    ])('%s은 칸이 사라지고, 나갈 때 묻지 않는다', async (_, write) => {
+      openTab('secrets');
+      await write();
+      expect(leaves()).toBe(false);
+      block();
+      await waitFor(() => expect(page().queryByRole('textbox')).toBeNull());
+      expect(leaves()).toBe(true);
+    });
+  });
+});
+
 describe('저장하지 않고 나가기', () => {
   test('탭을 옮기면 묻고, 계속 입력을 고르면 입력이 남는다', async () => {
     const { router } = openTab('secrets');
@@ -1299,11 +1521,6 @@ describe('저장하지 않고 나가기', () => {
   test('줄에서 값을 고치다 나가도 묻고, 취소하거나 저장한 뒤에는 묻지 않는다', async () => {
     server.setEnv(target, [{ name: 'MODE', value: 'a', secret: false }]);
     const { router } = openTab('variables');
-    const leaves = () => {
-      const event = new Event('beforeunload', { cancelable: true });
-      window.dispatchEvent(event);
-      return !event.defaultPrevented;
-    };
     fireEvent.change((await openRow('MODE')).getByLabelText('값'), { target: { value: 'b' } });
     expect(leaves()).toBe(false);
     await click('취소');

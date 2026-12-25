@@ -18,3 +18,4 @@ eb28b6ef31c6e2db1ceb73684f13b97c4925743d:internal/deploy/buildlog_test.go:privat
 # 환경 변수 시험의 가짜 값이 들어간 커밋(user-onboarding-8-env-vars). 지금 파일의 그 줄에는 gitleaks:allow가 있다.
 4ea2883e0268cc1e99cf3bbe6c999c238a01c277:internal/awsbuild/script_env_test.go:generic-api-key:153
 4ea2883e0268cc1e99cf3bbe6c999c238a01c277:internal/agent/env_test.go:generic-api-key:21
+a64e0603ae09b0d409a31c00a2090809df64ccc1:web/src/env/env.test.tsx:generic-api-key:43

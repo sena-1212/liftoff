@@ -6,8 +6,8 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useToast } from '@astryxdesign/core/Toast';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { ApiError, type AppDetail, type EnvChange, type EnvVar } from '../api';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { ApiError, type AppDetail, type EnvChange, type EnvVar, isOutcomeUnknown } from '../api';
 import { EmptyState } from '../components/EmptyState';
 import { DeleteButton } from './DeleteButton';
 import css from './Env.module.css';
@@ -21,7 +21,7 @@ import {
   ValueInput,
   ValueText,
 } from './EnvFields';
-import { envQuery, explainSave, useSaveEnv } from './envQueries';
+import { envQuery, explainSave, isApplied, useSaveEnv } from './envQueries';
 import { kindOf, publicNote, valueError } from './envText';
 import { IconAction } from './IconAction';
 import { KindTip } from './KindTip';
@@ -136,6 +136,7 @@ export function EnvPanel({ app, secret, canEdit, onChanged }: EnvPanelProps) {
                 animatedLayout={animatedLayout}
                 mark={mark}
                 onSettled={settle}
+                onGone={() => card.current?.focus({ preventScroll: true })}
               />
             ))}
           </ul>
@@ -187,6 +188,18 @@ function useSave(app: AppDetail) {
   };
 }
 
+/** 칸에 보이지 않는 실패의 이유. */
+function Failure({ error }: { error: Error }) {
+  const { name, message } = explainSave(error);
+  return (
+    !name && (
+      <div role="alert">
+        <Banner status={isOutcomeUnknown(error) ? 'warning' : 'error'} title={message} />
+      </div>
+    )
+  );
+}
+
 interface ActionsProps {
   isSaving: boolean;
   isDisabled?: boolean;
@@ -219,7 +232,6 @@ function Add({ app, vars, secret, mark, onSettled }: AddProps) {
   const save = useSave(app);
   const [input, setInput] = useState(EMPTY_INPUT);
   const [errors, setErrors] = useState<InputErrors>();
-  const { failure } = save;
   const box = useRef<HTMLDivElement>(null);
   // 변수 이름과 겹치지 않는 열쇠를 쓴다.
   useUnsaved(mark, '+', !isBlank(input));
@@ -257,10 +269,8 @@ function Add({ app, vars, secret, mark, onSettled }: AddProps) {
         saved={vars}
         isDisabled={save.isPending}
       />
-      {failure && !failure.name && (
-        <div role="alert">
-          <Banner status="error" title={failure.message} />
-        </div>
+      {save.error && !isApplied(vars, { set: [{ ...input, secret }] }) && (
+        <Failure error={save.error} />
       )}
       <Actions
         isSaving={save.isPending}
@@ -278,11 +288,13 @@ interface RowProps extends Omit<EnvPanelProps, 'onChanged'> {
   animatedLayout: ReturnType<typeof useAnimatedLayout>;
   mark: MarkUnsaved;
   onSettled: Settle;
+  /** 초점이 있던 줄이 사라진다. */
+  onGone: () => void;
 }
 
 function Row(props: RowProps) {
   const { app, item, secret, canEdit, isChanged, animatedLayout } = props;
-  const { mark, onSettled } = props;
+  const { mark, onSettled, onGone } = props;
   const { name, value: before = '' } = item;
   const save = useSave(app);
   const remove = useSaveEnv(app);
@@ -293,7 +305,8 @@ function Row(props: RowProps) {
   if (isOpen && !hasFields) setFields(true);
   const [typed, setTyped] = useState<string>();
   const [error, setError] = useState<string>();
-  const value = typed ?? before;
+  // 바꿀 수 없게 되면 적던 것이 저장된 값처럼 보이지 않게 서버의 값을 보인다.
+  const value = canEdit ? (typed ?? before) : before;
   // 지금 값을 알 수 없으면, 비워 둔 것도 빈 값으로 바꾸는 것으로 본다.
   const isHidden = item.value === undefined;
   const isUnreadable = isHidden && !secret;
@@ -311,6 +324,16 @@ function Row(props: RowProps) {
     if (save.error) onError();
   }, [save.error]);
   useUnsaved(mark, name, value !== before);
+  // 삭제의 결과를 몰랐다가 뒤늦게 사라질 때도 키보드로 이어 갈 수 있게 한다.
+  const leave = useEffectEvent((row: HTMLElement) => {
+    if (row.contains(document.activeElement)) onGone();
+  });
+  useLayoutEffect(() => {
+    const row = box.current;
+    return () => {
+      if (row) leave(row);
+    };
+  }, []);
 
   const summary = (
     <span className={css.summary}>
@@ -376,7 +399,7 @@ function Row(props: RowProps) {
         toast({
           type: 'error',
           isAutoHide: true,
-          body: explainSave(failed).message.replace('저장하지', '삭제하지'),
+          body: explainSave(failed, 'delete').message,
         });
       },
     );
@@ -402,7 +425,7 @@ function Row(props: RowProps) {
               }}
               isReadOnly={!canEdit}
               isDisabled={save.isPending}
-              error={error ?? (failure?.name && failure.message)}
+              error={canEdit ? (error ?? (failure?.name && failure.message)) : undefined}
               notes={[
                 isStale
                   ? '다른 화면에서 값이 바뀌었습니다. 저장하면 입력한 값으로 바뀝니다.'
@@ -413,11 +436,8 @@ function Row(props: RowProps) {
             {canEdit && (
               <>
                 {isHidden && <p className={css.note}>비워 두면 빈 값으로 저장됩니다.</p>}
-                {failure && !failure.name && (
-                  <div role="alert">
-                    <Banner status="error" title={failure.message} />
-                  </div>
-                )}
+                {/* 뒤늦게 저장된 것이 보이면 더 알릴 것이 없다. */}
+                {save.error && isDirty && <Failure error={save.error} />}
                 <Actions
                   isSaving={save.isPending}
                   isDisabled={!isDirty}

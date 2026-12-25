@@ -23,6 +23,7 @@ import {
   ApiError,
   type Installation,
   type InstallationPage,
+  isOutcomeUnknown,
   type Me,
   NEW_APP_LOGIN_URL,
   type NewApp as NewAppRequest,
@@ -51,7 +52,6 @@ import {
   CREATE_APP_KEY,
   contentOf,
   firstDeployment,
-  isOutcomeUnknown,
   useCheckCreate,
   useCreateApp,
 } from './newAppQueries';

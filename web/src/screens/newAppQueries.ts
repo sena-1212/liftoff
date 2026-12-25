@@ -1,5 +1,13 @@
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ApiError, type App, createApp, getApp, listBranches, type NewApp } from '../api';
+import {
+  ApiError,
+  type App,
+  createApp,
+  getApp,
+  isOutcomeUnknown,
+  listBranches,
+  type NewApp,
+} from '../api';
 import { readListing } from '../listing';
 import { appsQuery, GITHUB } from '../queries';
 
@@ -10,11 +18,6 @@ export const branchesQuery = (fullName: string) =>
       readListing(context, (page, signal) => listBranches(fullName, page, signal)),
     ...GITHUB,
   });
-
-/** 요청이 처리됐는지 알 수 없는 오류. 응답이 없거나, 프록시 등이 5xx로 끊어 오류 코드가 없다. */
-export function isOutcomeUnknown(error: unknown): boolean {
-  return !(error instanceof ApiError) || (error.status >= 500 && error.code === undefined);
-}
 
 /** 진행 중인지 다른 곳에서도 `useIsMutating`으로 본다. */
 export const CREATE_APP_KEY = ['apps', 'create'];
