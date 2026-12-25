@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 빌드한 화면을 버킷에 올린다. 공개 중인 화면은 바꾸지 않는다(공개는 web-release.yml이 한다).
+# 빌드한 화면을 버킷에 올린다. 공개 중인 화면은 바꾸지 않는다(공개는 release-web.sh가 한다).
 # 사용법: upload-web.sh <dist> <버킷> <커밋>
 # gcloud 인증은 호출하는 쪽이 먼저 한다.
 set -euo pipefail
@@ -19,5 +19,5 @@ gcloud storage cp --no-clobber --cache-control='public, max-age=31536000, immuta
 
 echo "$3" >"$dist/version.txt"
 gcloud storage cp --cache-control=no-cache "$dist"/!(assets|index.html) "$release/"
-# web-release는 index.html이 있으면 이 커밋이 모두 올라갔다고 본다. 그래서 마지막에 올린다.
+# release-web.sh는 index.html이 있으면 이 커밋이 모두 올라갔다고 본다. 그래서 마지막에 올린다.
 gcloud storage cp --cache-control=no-cache "$dist/index.html" "$release/"

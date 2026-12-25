@@ -1,5 +1,7 @@
 # app-version-out-of-iac
 
+출시 승인(요구 2)과, 실패 시 자동 되돌리기를 범위 밖으로 둔 것은 `spec/auto-release.md`가 대신한다.
+
 ## 요구
 1. liftoff에 출시 워크플로를 둔다.
    - 입력: 구성 요소(서버 또는 에이전트), 커밋 SHA.

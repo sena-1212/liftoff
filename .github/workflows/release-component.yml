@@ -1,0 +1,131 @@
+# 서버나 에이전트 하나를 출시한다. release.yml(손으로)과 auto-release.yml(자동)이 부른다. 절차는 .github/scripts/release.sh에 있다.
+# production environment는 main에서 실행한 워크플로만 쓸 수 있고, 클라우드 권한은 이 environment 실행에서만 얻는다.
+# 부르는 job이 contents: read, id-token: write, deployments: write, issues: write를 줘야 한다.
+name: release-component
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: server 또는 agent
+        required: true
+        type: string
+      commit:
+        description: 출시할 커밋 SHA(40자리)
+        required: true
+        type: string
+      auto:
+        description: 자동 출시면 이미 운영 중이거나 시도한 버전과 켜진 VM이 없는 경우를 건너뛴다.
+        type: boolean
+        default: false
+    outputs:
+      outcome:
+        description: released, current, attempted, off 가운데 하나
+        value: ${{ jobs.release.outputs.outcome }}
+    # 서버 이미지는 Artifact Registry, 에이전트 이미지는 ECR이다. main-ci의 게시와 같은 비밀을 쓴다.
+    secrets:
+      PUBLISH_GCP_REPOSITORY:
+        required: true
+      PUBLISH_AWS_REPOSITORY:
+        required: true
+      RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER:
+        required: true
+      RELEASE_GCP_SERVICE_ACCOUNT:
+        required: true
+      RELEASE_AWS_ROLE_ARN:
+        required: true
+
+permissions: {}
+
+env:
+  COMPONENT: ${{ inputs.component }}
+  COMMIT: ${{ inputs.commit }}
+  AUTO: ${{ inputs.auto }}
+  ACTOR: ${{ github.triggering_actor }}
+  REPOSITORY: ${{ inputs.component == 'server' && secrets.PUBLISH_GCP_REPOSITORY || secrets.PUBLISH_AWS_REPOSITORY }}
+  GH_REPO: ${{ github.repository }}
+  RUN_ID: ${{ github.run_id }}
+  SERVER_URL: ${{ github.server_url }}
+  AWS_REGION: ap-southeast-2
+
+jobs:
+  release:
+    name: release (${{ inputs.component }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Deployment는 입력 커밋으로 release.sh가 만든다.
+    environment: &environment
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
+    outputs:
+      outcome: ${{ steps.release.outputs.outcome }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 비밀은 전체 문자열만 가려진다. 오류에는 프로젝트 ID만 따로 나올 수 있어 먼저 가린다.
+      - &mask
+        name: Mask GCP project ID
+        if: inputs.component == 'server'
+        run: |
+          set -euo pipefail
+          project=${REPOSITORY#*/}
+          echo "::add-mask::${project%%/*}"
+      # gcloud가 서비스 계정으로 로그인돼야 compute ssh가 OS Login 프로필을 조회할 수 있다.
+      - &gcp-auth
+        if: inputs.component == 'server'
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ secrets.RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.RELEASE_GCP_SERVICE_ACCOUNT }}
+      - &gcloud
+        if: inputs.component == 'server'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - &aws-auth
+        if: inputs.component == 'agent'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ap-southeast-2
+          role-to-assume: ${{ secrets.RELEASE_AWS_ROLE_ARN }}
+          mask-aws-account-id: true
+      - name: Release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release.sh
+
+  # 취소·시간 초과로 끊긴 출시를 되돌리고 실패를 알린다. always()라 취소한 실행에서도 돈다.
+  after-failure:
+    name: after-failure (${{ inputs.component }})
+    needs: release
+    if: always() && (needs.release.result == 'failure' || needs.release.result == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: *environment
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
+      issues: write
+    steps:
+      - *checkout
+      - *mask
+      - *gcp-auth
+      - *gcloud
+      - *aws-auth
+      - name: Roll back if interrupted
+        timeout-minutes: 50
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release.sh recover
+      - name: Notify
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/notify-failure.sh release "$COMPONENT"
