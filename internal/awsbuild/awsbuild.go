@@ -44,7 +44,7 @@ type Builder struct {
 	project  string
 	registry registry
 	timeout  time.Duration
-	// logURL은 빌드가 로그 토큰과 저장소 자격 증명을 받는 서버의 주소다. 비어 있으면 로그 없이 인증 없는 저장소만 받는다.
+	// logURL은 빌드가 로그 토큰, 저장소 자격 증명, 환경 변수를 받는 서버의 주소다. 비어 있으면 로그 없이 인증 없는 저장소만 받고, 환경 변수가 있는 앱은 빌드하지 못한다.
 	logURL string
 	stsURL string
 	// helperImage는 빌드 스크립트와 로그 처리기가 든 이미지다(<저장소>@<다이제스트>).

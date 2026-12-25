@@ -54,6 +54,21 @@ func (a *Agent) shipBuildLog(server LogServer, commandID string) *buildLogShippe
 func (s *buildLogShipper) addCredential(credential string) {
 	var secrets deploy.Secrets
 	secrets.AddBasic(deploy.SourceUser, credential)
+	s.addSecrets(secrets)
+}
+
+// addEnv는 비밀값인 환경 변수를 가릴 값에 더한다. docker build가 쓰기 전에 부른다.
+func (s *buildLogShipper) addEnv(vars []deploy.EnvVar) {
+	var secrets deploy.Secrets
+	for _, v := range vars {
+		if v.Secret {
+			secrets.Add(v.Value)
+		}
+	}
+	s.addSecrets(secrets)
+}
+
+func (s *buildLogShipper) addSecrets(secrets deploy.Secrets) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stream.AddSecrets(secrets)

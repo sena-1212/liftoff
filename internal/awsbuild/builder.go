@@ -215,8 +215,11 @@ func (b *Builder) failure(ctx context.Context, req deploy.BuildRequest, reason s
 }
 
 // startInput은 StartBuild 요청을 만든다.
-// 환경 변수는 콘솔에 보이므로 비밀값을 넣지 않는다. 토큰은 빌드가 신원을 증명하고 받는다(VerifyBuild).
+// 빌드의 환경 변수는 콘솔에 보이므로 비밀값과 앱의 환경 변수를 넣지 않는다. 빌드가 신원을 증명하고 받는다(VerifyBuild).
 func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.StartBuildInput, string, error) {
+	if req.HasEnv && b.logURL == "" {
+		return nil, "", errors.New("the build needs LIFTOFF_PUBLIC_URL to receive the environment variables")
+	}
 	exported := []string{"LIFTOFF_COMMIT", "LIFTOFF_FAILURE", "LIFTOFF_FAILURE_CODE", "LIFTOFF_RESULT",
 		"LIFTOFF_FAILURE_CLASSIFIED", "LIFTOFF_LOG_HELPER_FAILURE"}
 	spec, err := json.Marshal(map[string]any{
@@ -249,6 +252,9 @@ func (b *Builder) startInput(req deploy.BuildRequest, image string) (*codebuild.
 	}
 	if req.NeedsSourceCredential && b.logURL != "" {
 		env = append(env, plainEnv("LIFTOFF_SOURCE_URL", b.logURL+"/source-credential"))
+	}
+	if req.HasEnv {
+		env = append(env, plainEnv("LIFTOFF_ENV_URL", b.logURL+"/env"))
 	}
 	return &codebuild.StartBuildInput{
 		ProjectName: aws.String(b.project), SourceTypeOverride: cb.SourceTypeNoSource,

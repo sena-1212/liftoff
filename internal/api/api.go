@@ -123,9 +123,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /agent/v1/commands/{id}/result", s.handleAgentResult)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/logs", s.handleAgentBuildLog)
 	mux.HandleFunc("POST /agent/v1/commands/{id}/source-credential", s.handleAgentSourceCredential)
+	mux.HandleFunc("POST /agent/v1/commands/{id}/env", s.handleAgentEnv)
 	mux.HandleFunc("POST /build/v1/logs", s.handleExternalBuildLog)
 	mux.HandleFunc("POST /build/v1/log-token", s.handleExternalLogToken)
 	mux.HandleFunc("POST /build/v1/source-credential", s.handleExternalSourceCredential)
+	mux.HandleFunc("POST /build/v1/env", s.handleExternalEnv)
 	mux.Handle("/api/", s.webAPI())
 	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), RequestTimeout)

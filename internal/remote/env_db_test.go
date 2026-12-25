@@ -63,3 +63,48 @@ func (f *runnerFixture) fixedEnv(id int64) (env string) {
 	}
 	return env
 }
+
+// 기준 26·27: 값을 받지 못했거나(새 에이전트) 바뀐 종류를 모른다고 답하면(옛 에이전트) 그 배포는 Liftoff의 문제로 실패하고,
+// 다시 빌드하거나 띄우지 않으며, 서비스 중인 버전은 그대로다.
+func TestDeploymentWithoutEnvFails(t *testing.T) {
+	unreachable := deploy.Failf("could not get the environment variables from the server").WithCode(deploy.Liftoff)
+	for name, setup := range map[string]func(fa *fakeAgent){
+		"build, old agent": func(fa *fakeAgent) {
+			fa.buildFailure = func(deploy.BuildRequest) *deploy.Failure { return deploy.Failf(`unknown command kind "build_env"`) }
+		},
+		"build, unreachable": func(fa *fakeAgent) { fa.buildFailure = func(deploy.BuildRequest) *deploy.Failure { return unreachable } },
+		"start, old agent":   func(fa *fakeAgent) { fa.startFailure = deploy.Failf(`unknown command kind "start_env"`) },
+		"start, unreachable": func(fa *fakeAgent) { fa.startFailure = unreachable },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := startRunner(t, func(*Runner) {})
+			app, owner, first := f.ownerApp()
+			f.eventually("the first deployment to succeed", func() bool { return f.status(first) == "succeeded" })
+			f.saveEnv(app, owner, "API_KEY", "env-secret-0123", true)
+			f.agent.set(setup)
+			created, err := f.st.CreateAutoDeployments(t.Context(), store.Push{RepoID: 1, Branch: "main", DeliveryID: "d-env", CommitSHA: "second"})
+			if err != nil || len(created) != 1 {
+				t.Fatalf("push = %v, %v", created, err)
+			}
+			second := created[0].ID
+			f.eventually("the second deployment to fail", func() bool { return f.status(second) == "failed" })
+			var code string
+			var serving int64
+			if err := f.st.Pool().QueryRow(t.Context(), `SELECT d.reason_code, a.serving_deployment_id FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.id = $1`,
+				second).Scan(&code, &serving); err != nil {
+				t.Fatal(err)
+			}
+			if code != string(deploy.Liftoff) || serving != first {
+				t.Errorf("failed with %q while deployment %d serves, want %q and %d", code, serving, deploy.Liftoff, first)
+			}
+			builds, starts := f.agent.commandsOf(queue.CommandBuild, app.Name), f.agent.commandsOf(queue.CommandStart, app.Name)
+			if len(builds) != 2 || !payloadOf[deploy.BuildRequest](t, builds[1]).HasEnv || payloadOf[deploy.BuildRequest](t, builds[0]).HasEnv {
+				t.Errorf("%d builds, want one for each deployment and only the second with variables", len(builds))
+			}
+			if len(starts) > 2 || len(starts) == 2 && !payloadOf[deploy.ContainerSpec](t, starts[1]).HasEnv {
+				t.Errorf("%d starts, want at most one for each deployment and the second with variables", len(starts))
+			}
+		})
+	}
+}

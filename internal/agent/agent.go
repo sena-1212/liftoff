@@ -224,6 +224,7 @@ func (a *Agent) Run(ctx context.Context) {
 			a.work.cancel(id)
 		}
 		for _, cmd := range resp.Commands {
+			cmd = cmd.Received()
 			// 실행 자리를 기다리는 명령도 다음 폴링에서 알리도록 먼저 등록한다.
 			if a.tracker.start(cmd.ID, cmd.Kind == protocol.KindBuild) {
 				// 자리를 기다리는 명령도 retire가 멈출 수 있게 고루틴을 띄우기 전에 등록한다.
@@ -393,6 +394,15 @@ func (a *Agent) build(ctx context.Context, cmd protocol.CommandMessage) (result 
 			return credential, err
 		}
 	}
+	if req.HasEnv {
+		req.Env = func(ctx context.Context) ([]deploy.EnvVar, error) {
+			vars, err := a.env(ctx, cmd.ID)
+			if shipper != nil && err == nil {
+				shipper.addEnv(vars)
+			}
+			return vars, err
+		}
+	}
 	started := time.Now()
 	built, err := a.Builder.Build(ctx, req)
 	built.Timing = &deploy.BuildTiming{StartedAt: started, FinishedAt: time.Now()}
@@ -421,8 +431,23 @@ func (a *Agent) start(ctx context.Context, cmd protocol.CommandMessage) (skipped
 			return false, err
 		}
 	}
+	if spec.HasEnv {
+		// 다시 시도하면 허락 제한 시간보다 오래 걸릴 수 있어 허락받기 전에 받는다.
+		spec.Env, err = a.env(ctx, cmd.ID)
+		switch {
+		case err == nil:
+		case errors.Is(err, errWorkNotRunning): // 아래에서 허락받지 못해 무효로 끝난다.
+		case ctx.Err() != nil:
+			return false, &deploy.Failure{Reason: err.Error(), Interrupted: true}
+		default:
+			return false, err
+		}
+	}
 	if granted, err := a.grant(ctx, cmd.ID, "", nil, "granted"); err != nil || !granted {
 		return !granted && err == nil, err
+	}
+	if spec.HasEnv && spec.Env == nil {
+		return false, &deploy.Failure{Reason: deploy.NotStarted + "the environment variables are missing", Interrupted: true}
 	}
 	// 제한 시간을 넘기면 Docker가 처리했을 수 있어 확실한 실패로 바꾸지 않는다.
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)

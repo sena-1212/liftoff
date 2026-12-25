@@ -86,6 +86,13 @@ func (s *HTTPServer) SourceCredential(ctx context.Context, commandID string, req
 	return resp, err
 }
 
+// Env는 명령의 배포가 고정한 환경 변수를 요청한다.
+func (s *HTTPServer) Env(ctx context.Context, commandID string, req protocol.EnvRequest) (protocol.EnvResponse, error) {
+	var resp protocol.EnvResponse
+	err := s.post(ctx, "/agent/v1/commands/"+url.PathEscape(commandID)+"/env", req, &resp)
+	return resp, err
+}
+
 // BuildLog는 빌드 로그 조각 하나를 텍스트 본문으로 보낸다.
 func (s *HTTPServer) BuildLog(ctx context.Context, commandID string, c protocol.LogChunk) (bool, error) {
 	query := url.Values{"stage": {string(c.Stage)}, "seq": {strconv.FormatInt(c.Seq, 10)}}

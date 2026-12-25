@@ -67,7 +67,7 @@ func (e *Executor) wait(ctx context.Context, kind queue.CommandKind, id string) 
 
 // Build는 에이전트에게 이미지를 만들게 한다.
 func (e *Executor) Build(ctx context.Context, req deploy.BuildRequest) (deploy.BuildResult, error) {
-	req.NeedsSourceCredential = e.job.OwnerID != 0
+	req.NeedsSourceCredential, req.HasEnv = e.job.OwnerID != 0, e.job.HasEnv
 	id, err := e.q.CreateCommand(ctx, e.job, queue.CommandBuild, req)
 	if err != nil {
 		return deploy.BuildResult{}, fmt.Errorf("create build command: %w", err)
@@ -105,6 +105,7 @@ func (e *Executor) waitBuild(ctx context.Context, id string) (deploy.BuildResult
 
 // Start는 에이전트에게 컨테이너를 띄우게 한다. 중단 때문에 못 띄웠으면 deploy.Failure가 아닌 오류다.
 func (e *Executor) Start(ctx context.Context, spec deploy.ContainerSpec) error {
+	spec.HasEnv = e.job.HasEnv
 	cmd, err := e.run(ctx, queue.CommandStart, spec)
 	var failure *deploy.Failure
 	if !errors.As(err, &failure) {

@@ -64,6 +64,11 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 		return result, fmt.Errorf("stat Dockerfile: %w", err)
 	}
 
+	env, secrets, err := buildEnv(ctx, req, dir)
+	if err != nil {
+		return result, err
+	}
+
 	// 같은 배포의 빌드가 둘 돌 수 있어 태그를 빌드마다 새로 만들고, 이미지 ID는 --iidfile에서 읽는다.
 	// Docker는 ID로 지울 때도 태그를 이름으로 지우므로, 겹치면 다른 빌드의 태그를 뗄 수 있다.
 	suffix := make([]byte, 4)
@@ -87,7 +92,8 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	for k, v := range resourceLabels(nil) {
 		args = append(args, "--label", k+"="+v)
 	}
-	if err := b.runTo(ctx, req.Log, b.buildTimeout(), "docker build", "", "docker", append(args, src)...); err != nil {
+	args = append(append(args, env...), src)
+	if err := b.runCommand(ctx, command{log: req.Log, secrets: secrets}, b.buildTimeout(), "docker build", "", "docker", args...); err != nil {
 		return result, err
 	}
 	data, err := os.ReadFile(iidFile) // #nosec G304 -- 이 빌드가 만든 임시 폴더 안의 경로다.
@@ -100,6 +106,36 @@ func (b *Builder) Build(ctx context.Context, req deploy.BuildRequest) (deploy.Bu
 	}
 	result.Image = id
 	return result, nil
+}
+
+// buildEnv는 배포의 환경 변수를 받아 docker build의 인자와 가릴 비밀값으로 바꾼다. 비밀값은 dir의 파일로 넘긴다.
+func buildEnv(ctx context.Context, req deploy.BuildRequest, dir string) (args, secrets []string, err error) {
+	if req.Env == nil {
+		if req.HasEnv {
+			return nil, nil, deploy.Failf("this builder cannot receive the environment variables").WithCode(deploy.Liftoff)
+		}
+		return nil, nil, nil
+	}
+	vars, err := req.Env(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, v := range vars {
+		if !v.Secret {
+			args = append(args, "--build-arg", v.Name+"="+v.Value)
+			continue
+		}
+		file := filepath.Join(dir, "secret-"+strconv.Itoa(i))
+		if err := os.WriteFile(file, []byte(v.Value), 0o600); err != nil {
+			return nil, nil, fmt.Errorf("write a build secret: %w", err)
+		}
+		args, secrets = append(args, "--secret", "id="+v.Name+",src="+file), append(secrets, v.Value)
+	}
+	if len(secrets) > 0 {
+		// Docker는 비밀값이 바뀌어도 캐시를 다시 쓴다.
+		args = append(args, "--no-cache")
+	}
+	return args, secrets, nil
 }
 
 // gitProtocols는 등록 때 허용한 전송 방식만 쓰게 하는 git 설정이다.
@@ -252,10 +288,11 @@ func (b *Builder) runTo(ctx context.Context, log deploy.BuildLog, timeout time.D
 	return b.runCommand(ctx, command{log: log}, timeout, what, dir, name, args...)
 }
 
-// command는 명령 하나의 출력을 쓸 곳과, 그 명령에만 환경 변수로 줄 자격 증명이다.
+// command는 명령 하나의 출력을 쓸 곳, 그 명령에만 환경 변수로 줄 자격 증명, 출력에서 더 가릴 값이다.
 type command struct {
 	log        deploy.BuildLog
 	credential string
+	secrets    []string
 }
 
 func (b *Builder) runCommand(ctx context.Context, c command, timeout time.Duration, what, dir, name string, args ...string) error {
@@ -269,6 +306,9 @@ func (b *Builder) runCommand(ctx context.Context, c command, timeout time.Durati
 	if c.credential != "" {
 		cmd.Env = append(cmd.Env, credentialEnv+"="+c.credential)
 		secrets.AddBasic(deploy.SourceUser, c.credential)
+	}
+	for _, value := range c.secrets {
+		secrets.Add(value)
 	}
 	output := &commandOutput{summary: deploy.NewLogStream(secrets, nil), log: log}
 	if log != nil {

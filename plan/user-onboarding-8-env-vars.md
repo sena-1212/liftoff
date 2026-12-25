@@ -22,7 +22,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
   - 이미지와 지문이 모두 같을 때만 "이미 서비스 중"으로 거절한다. 내용을 비운 버전은 `ErrImageNotRetained`로 거절한다.
   - `PrunePlan`은 (이미지, 버전) 쌍으로 최근 보관 수만큼 남기고, 남긴 쌍의 이미지와 값을 지킨다. 이미 정리한 이미지나 비운 버전의 쌍은 세지 않는다. 서비스 중, 재개할 버전, 끝나지 않은 배포와 그 원본, 저장된 버전도 지킨다. 나머지는 같은 트랜잭션에서 비운다.
   - `FinishDelete`에서 그 앱의 값을 모두 비운다. 이전 서버가 삭제를 끝냈을 수 있어, 매일 도는 정리에서도 삭제가 끝난 앱의 값을 비운다.
-- [ ] 5. **값 전달**
+- [x] 5. **값 전달**
   - 새 API: `POST /agent/v1/commands/{id}/env`는 그 머신과 에이전트에 전달됐고 끝나지 않은 명령에, `POST /build/v1/env`는 신원을 증명한 실행 중인 빌드에 배포가 고정한 값을 준다. 명령에는 "변수가 있음" 표시만 넣는다.
   - 주는 조건: 빌드는 저장소 자격 증명과 같다. 실행 명령은 같은 머신과 에이전트의 `delivered`나 `started`이고, 명령의 세대가 앱의 세대와 같고, 배포가 진행 중일 때다.
   - 받지 못했을 때: 다시 시도하는 횟수와 시간은 자격 증명과 같다. 경로를 모르는 서버의 404도 다시 시도한다(되돌리는 중에는 이전 서버가 답할 수 있다). 신원을 인정받지 못한 401은 바로 실패다. 자격 증명과 달리 둘 다 "변수 없음"으로 보지 않는다. 끝내 받지 못하면 새로 빌드하거나 다시 띄우지 않고 실패로 끝낸다. `SourceCredentialUnreachable`은 새 빌드를 시작하게 하므로 실패 문구를 따로 둔다. 서버가 값을 풀 수 없을 때는 다시 시도하지 않는 오류로 답한다. 재개의 재시도와, 에이전트가 멈춰 끊긴 것을 중단으로 보는 것은 지금과 같다.
@@ -61,9 +61,12 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 지문이 그대로인 저장은 새 버전을 만들지 않는다 — 같은 내용을 다시 쓰지 않는다 — 틀렸을 때 비용: 없음.
 - 대기 중인 환경 변수 변경과 같은 커밋의 push는 건너뛰지 않고 그 변경을 대신한다 — 환경 변수 변경의 커밋은 시작할 때 바뀔 수 있어, 다른 커밋이 배포되는 동안 되돌린 push가 사라질 수 있다 — 틀렸을 때 비용: 드물게 빌드를 한 번 더 한다.
 - 배포 종류의 제약은 0036에서 `NOT VALID`로 만들고 0037에서 확인한다 — 쌓인 배포 기록을 읽는 동안 쓰기를 막지 않는다 — 틀렸을 때 비용: 없음.
+- 실행 명령이 값을 받을 때 서버가 "진행 중이 아님"이라고 답하면 실패로 알리지 않고 허락을 물어 무효로 끝낸다 — 이미지를 받는 사이 다른 서버가 이어받은 배포가 실패로 확정되지 않게 한다 — 틀렸을 때 비용: 없음(허락받지 못하면 띄우지 않는다).
+- 값을 풀 수 없거나 비운 버전이면 409 `env_unreadable`로 답한다 — 에이전트와 빌드 스크립트가 다시 묻는 상태 코드가 아니다 — 틀렸을 때 비용: 키가 다른 서버가 섞여 있으면 다른 서버에 다시 묻지 않고 실패한다.
 
 ## 확인한 결과
 - 1단계: `go test -race -tags liftoff_test ./internal/appenv ./internal/store` 통과(기준 8, 11, 15, 17, 18, 21의 저장 부분).
 - 2단계: `go test -race -tags liftoff_test ./internal/queue ./internal/remote ./internal/store` 통과. `TestDeploymentsKeepTheirEnv`, `TestRunnerRegistersServingPort`(기준 7, 12, 14의 고정 부분).
 - 3단계: `go test -race -tags liftoff_test ./internal/queue ./internal/remote ./internal/store ./internal/appaccess ./internal/api` 통과. `internal/queue/env_test.go`(기준 2~4, 6, 8~10, 12, 14, 28), `TestRunnerContinuesInterruptedDeployment/env_change*`(기준 12), `TestMigrateEnv`(기준 28).
 - 4단계: `go test -race -tags liftoff_test ./internal/queue ./internal/store ./cmd/liftoff-server`와 러너의 정리·롤백·삭제 시험 통과. `TestEnvRetentionAndRollback`(기준 14, 25), `TestEnvOfPausedAndDeletedApps`(기준 25).
+- 5단계: `go test -race -tags liftoff_test`로 `internal/{protocol,agent,dockerrt,deploy,buildscript,awsbuild,logship,api,remote}`, `cmd/liftoff-buildlog` 통과(remote 114개, api 154개, awsbuild 65개), `scripts/check.sh` 통과. `internal/api/deployenv_test.go`(기준 12, 24, 26, 27), `internal/agent/env_test.go`(기준 12, 23, 26, 27), `internal/dockerrt/env_test.go`와 `internal/awsbuild/script_env_test.go`(기준 5, 13, 17, 23, 26, 27), `TestDeploymentWithoutEnvFails`(기준 26, 27). CodeBuild의 빌드 스크립트를 실제 `docker build`로 한 번 돌려, 적은 변수만 보이고 이미지의 파일과 기록에 비밀값이 없는 것을 봤다.

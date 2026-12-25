@@ -1,8 +1,10 @@
 package protocol_test
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +24,10 @@ func TestCommandJSONIsFixed(t *testing.T) {
 			deploy.BuildRequest{DeploymentID: 7, AppID: 3, AppName: "blog", RepoURL: "https://github.com/o/r", Branch: "main", CommitSHA: "abc", NeedsSourceCredential: true},
 			`{"DeploymentID":7,"AppID":3,"AppName":"blog","RepoURL":"https://github.com/o/r","Branch":"main","CommitSHA":"abc","NeedsSourceCredential":true}`,
 		},
+		"build with variables": {
+			deploy.BuildRequest{HasEnv: true},
+			`{"DeploymentID":0,"AppID":0,"AppName":"","RepoURL":"","Branch":"","CommitSHA":"","HasEnv":true}`,
+		},
 		"build without values": {
 			deploy.BuildRequest{},
 			`{"DeploymentID":0,"AppID":0,"AppName":"","RepoURL":"","Branch":"","CommitSHA":""}`,
@@ -33,6 +39,10 @@ func TestCommandJSONIsFixed(t *testing.T) {
 		"start": {
 			deploy.ContainerSpec{Port: 8080, Name: "liftoff-blog-7", Image: "blog:abc", AppID: 3, AppName: "blog", DeploymentID: 7},
 			`{"Port":8080,"Name":"liftoff-blog-7","Image":"blog:abc","AppID":3,"AppName":"blog","DeploymentID":7}`,
+		},
+		"start with variables": {
+			deploy.ContainerSpec{HasEnv: true},
+			`{"Port":0,"Name":"","Image":"","AppID":0,"AppName":"","DeploymentID":0,"HasEnv":true}`,
 		},
 		"start without values": {
 			deploy.ContainerSpec{},
@@ -75,5 +85,19 @@ func TestCommandJSONIsFixed(t *testing.T) {
 				t.Errorf("read %+v, want %+v", got, tt.value)
 			}
 		})
+	}
+}
+
+// 명령에는 환경 변수가 있다는 표시만 있고 이름과 값은 없다.
+func TestCommandsCarryNoEnv(t *testing.T) {
+	vars := []deploy.EnvVar{{Name: "API_KEY", Value: "SECRET", Secret: true}}
+	for _, v := range []any{
+		deploy.BuildRequest{HasEnv: true, Env: func(context.Context) ([]deploy.EnvVar, error) { return vars, nil }},
+		deploy.ContainerSpec{HasEnv: true, Env: vars},
+	} {
+		data, err := json.Marshal(v)
+		if err != nil || !strings.Contains(string(data), `"HasEnv":true`) || strings.Contains(string(data), "SECRET") || strings.Contains(string(data), "API_KEY") {
+			t.Errorf("%T = %s, %v", v, data, err)
+		}
 	}
 }

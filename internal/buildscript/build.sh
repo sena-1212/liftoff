@@ -14,7 +14,9 @@ fi
 unset LIFTOFF_LOG_URL LIFTOFF_LOG_HELPER_IMAGE
 # 저장소 자격 증명을 받는 주소. 없으면 인증 없이 받는다. 자식 환경에서 뺀다.
 source_url="${LIFTOFF_SOURCE_URL:-}" source_proof=""
-unset LIFTOFF_SOURCE_URL
+# 앱의 환경 변수를 받는 주소. 없으면 변수가 없다.
+env_url="${LIFTOFF_ENV_URL:-}"
+unset LIFTOFF_SOURCE_URL LIFTOFF_ENV_URL
 
 # 이 뒤의 명령은 로그를 넘기지 않는다. 소켓 이름을 바꾸면 전송 프로세스는 남은 조각을 끝 표시 없이 보낸다.
 stop_logs() {
@@ -159,9 +161,9 @@ run_helper() {
     return 1
 }
 
-# 자격 증명을 요청할 때 쓸 이 빌드의 신원 증명을 만든다.
+# 자격 증명과 환경 변수를 요청할 때 쓸 이 빌드의 신원 증명을 만든다.
 prove_source_build() {
-    source_proof=$(prove_to "$source_url") && [[ -n "$source_proof" ]]
+    source_proof=$(prove_to "${source_url:-$env_url}") && [[ -n "$source_proof" ]]
 }
 
 # 소스를 받을 자격 증명을 git의 helper만 읽는 파일에 둔다. 시도 횟수와 시간은 internal/agent/source.go와 같다.
@@ -204,6 +206,58 @@ get_source_credential() {
         fail "could not get the repository credential from the server"
     fi
     return 1
+}
+
+# 배포가 고정한 앱의 환경 변수를 받아 main의 env_args에 넣는다. 시도 횟수와 시간은 internal/agent/env.go와 같다.
+# 끝내 받지 못하면 변수 없이 빌드하지 않고 실패로 끝낸다. 되돌리는 중이면 이 경로를 모르는 이전 서버가 404로 답할 수 있다.
+get_env() {
+    local attempt delay remaining deadline=$((SECONDS + 120))
+    [[ -n "$env_url" ]] || return 0
+    for attempt in 1 2 3 4 5; do
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || break
+        request_token "$env_url" "$source_proof" "$remaining"
+        case "$answer_status:$answer_code" in
+        200:*)
+            read_env && return 0
+            fail "the server returned malformed environment variables"
+            return 1 ;;
+        000:* | 404: | 429:* | 5??:*) ;;
+        *)
+            fail "the server refused the environment variables (status $answer_status)"
+            return 1 ;;
+        esac
+        delay=$((1 << attempt))
+        (( delay >= answer_retry_after )) || delay=$answer_retry_after
+        (( attempt < 5 && SECONDS + delay < deadline )) || break
+        sleep "$delay"
+    done
+    fail "could not get the environment variables from the server"
+    return 1
+}
+
+# 받은 환경 변수를 docker build의 인자로 바꾼다. 일반 변수는 빌드 인자로, 비밀값은 이 빌드만 읽는 파일로 준다.
+# $(...)는 끝의 줄바꿈을 지우므로 값은 NUL로 나눠 읽는다.
+read_env() {
+    local name secret value total count=0
+    total=$(printf '%s' "$answer_body" | jq -r '.vars | length' 2>/dev/null) && [[ "$total" =~ ^[1-9][0-9]*$ ]] || return 1
+    mkdir -m 700 "$work/env" || exit 1
+    while IFS= read -r -d '' name && IFS= read -r -d '' secret && IFS= read -r -d '' value; do
+        count=$((count + 1))
+        if [[ "$secret" != true ]]; then
+            env_args+=(--build-arg "$name=$value")
+            continue
+        fi
+        # 가릴 값에 더하지 못하면 이 뒤로는 로그를 넘기지 않는다.
+        if [[ -n "$log_socket" ]] &&
+            ! printf '%s' "$value" | "$helper" secret --socket "$log_socket" > /dev/null 2>&1; then
+            stop_logs
+        fi
+        (umask 077 && printf '%s' "$value" > "$work/env/$count") || exit 1
+        env_args+=(--secret "id=$name,src=$work/env/$count")
+    done < <(printf '%s' "$answer_body" | jq -j '.vars[] | .name, "\u0000", (.secret == true | tostring), "\u0000", .value, "\u0000"' 2>/dev/null)
+    answer_body=""
+    (( count == total ))
 }
 
 # git이 실패하면 자격 증명을 한 번 더 요청해, 접근이 끊긴 것이면 실패 사유를 바꾼다.
@@ -337,7 +391,7 @@ main() {
     fi
 
     # 증명은 빌더의 자격 증명으로 만들므로 주소를 막기 전에 한다.
-    [[ -z "$source_url" ]] || retry_login prove_source_build || source_proof=""
+    [[ -z "$source_url$env_url" ]] || retry_login prove_source_build || source_proof=""
     credential_access -I || return 0
     local -a secrets=()
     get_source_credential || return 0
@@ -346,6 +400,9 @@ main() {
     # 이 뒤의 명령(docker build 등)은 자격 증명에 닿지 않는다.
     rm -f -- "$work/credential"
     [[ -n "$fetched" ]] || return 0
+    # 신원 증명은 15분만 유효하므로 소스를 받은 직후에 받는다.
+    local -a env_args=()
+    get_env || return 0
     log_stage=build
     for path in Dockerfile .dockerignore Dockerfile.dockerignore; do
         check_link "$path" || return 0
@@ -372,10 +429,12 @@ main() {
         "${docker_hub[@]}" build --provenance=false --tag "$LIFTOFF_IMAGE" \
         --build-arg "LIFTOFF_COMMIT_SHA=$LIFTOFF_COMMIT" \
         --build-arg "LIFTOFF_DEPLOYMENT_ID=$LIFTOFF_DEPLOYMENT_ID" \
+        "${env_args[@]}" \
         --label "dev.liftoff.app=$LIFTOFF_APP_NAME" \
         --label "dev.liftoff.app-id=$LIFTOFF_APP_ID" \
         --label "dev.liftoff.deployment-id=$LIFTOFF_DEPLOYMENT_ID" \
         "$work/src" || return 0
+    rm -rf -- "$work/env"
 
     credential_access -D || return 0
     if ! retry_login registry_login; then
