@@ -140,6 +140,46 @@ test('눈이 쌓인 버튼도 한 번에 눌리고, 화면을 떠나면 남는 �
   for (const signal of signals) expect(signal?.aborted).toBe(true);
 });
 
+test.each([
+  ['바탕을 누르면 그 자리의 눈송이가 흩어진다', 'heading', true],
+  ['카드를 누르면 그 뒤로 내리는 눈은 그대로다', 'figure', false],
+] as const)('%s', async (_, role, isSeen) => {
+  today('2026-12-25T12:00:00');
+  // 캔버스마다 마지막 프레임에 찍은 눈의 자리를 적는다.
+  const drawn = new Map<HTMLCanvasElement, { x: number; y: number }[]>();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    const drawing: Record<string, unknown> = {
+      clearRect: () => drawn.set(this, []),
+      drawImage: (_: unknown, x: number, y: number, size: number) =>
+        drawn.get(this)?.push({ x: x + size / 2, y: y + size / 2 }),
+    };
+    return new Proxy(drawing, {
+      get: (target, name: string) => target[name] ?? (() => ({ addColorStop: () => undefined })),
+      set: () => true,
+    }) as never;
+  });
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(700);
+  await open();
+  await waitFor(() => expect(canvases()).toBeGreaterThan(0));
+  advance(5);
+
+  // 누르기 전에는 내리는 눈을 그리는 캔버스에만 찍힌다.
+  const [sky, ...others] = [...drawn].filter(([, spots]) => spots.length > 0);
+  expect(others).toEqual([]);
+  // 왼쪽에는 눈이 쌓이는 카드의 윗면이 있다.
+  const flake = sky?.[1].find(({ x, y }) => x > 500 && x < 900 && y > 100 && y < 600);
+  const [target] = screen.getAllByRole(role);
+  if (!sky || !flake || !target) throw new Error('no flake or target');
+  fireEvent.pointerDown(target, { clientX: flake.x, clientY: flake.y, pointerType: 'mouse' });
+  advance(1 / 60);
+  const pieces = [...drawn].filter(([canvas]) => canvas !== sky[0]).flatMap(([, spots]) => spots);
+  expect(pieces.length > 0).toBe(isSeen);
+  for (const { x, y } of pieces) expect(Math.hypot(x - flake.x, y - flake.y)).toBeLessThan(12);
+});
+
 test('보지 않는 탭에서는 멈추고, 돌아오면 이어서 내린다', async () => {
   today('2026-12-25T12:00:00');
   await open();

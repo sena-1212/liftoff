@@ -231,6 +231,41 @@ describe('내리기', () => {
     expect(snowfall.flakes).toHaveLength(40);
   });
 
+  test('누른 곳에서 가장 가까운 눈송이 하나만 사라지고 위에서 새 눈이 내린다', () => {
+    const snowfall = new Snowfall(1000, 800, 200, seeded(13));
+    for (let i = 0; i < 180; i++) snowfall.step(1 / 60, []);
+    const before = [...snowfall.flakes];
+    const target = before.find(({ y }) => y > 300 && y < 500);
+    if (!target) throw new Error('no flake');
+    expect(snowfall.pick(target.x + 3, target.y - 3, 14)).toBe(target);
+    expect(snowfall.flakes).toHaveLength(200);
+    const [added, ...more] = snowfall.flakes.filter((flake) => !before.includes(flake));
+    expect(more).toEqual([]);
+    expect(added?.y).toBeLessThan(0);
+  });
+
+  test('가까이에 보이는 눈송이가 없으면 아무것도 사라지지 않는다', () => {
+    const snowfall = new Snowfall(1000, 800, 200, seeded(14));
+    const before = [...snowfall.flakes];
+    // 아직 나타나지 않은 눈송이는 그 자리를 눌러도 그대로다.
+    for (const flake of before) flake.age = -1;
+    for (const { x, y } of before) expect(snowfall.pick(x, y, 14)).toBeUndefined();
+    for (const flake of before) flake.age = 2;
+    expect(snowfall.pick(5000, 5000, 14)).toBeUndefined();
+    expect(snowfall.flakes).toEqual(before);
+  });
+
+  test('흩어진 눈송이는 그 근처에서 1초 안에 사라진다', () => {
+    const grains = new Grains(seeded(15));
+    grains.puff({ x: 300, y: 200, radius: 3 });
+    expect(grains.list.length).toBeGreaterThan(3);
+    for (let i = 0; i < 60; i++) {
+      grains.step(1 / 60);
+      for (const { x, y } of grains.list) expect(Math.hypot(x - 300, y - 200)).toBeLessThan(80);
+    }
+    expect(grains.list).toEqual([]);
+  });
+
   test('프레임이 계속 늦을 때만 눈송이를 줄이라고 한다', () => {
     const signals = (frames: number[]) => {
       const pace = new Pace();
