@@ -56,7 +56,7 @@ export function historyQuery(client: QueryClient, filter: DeploymentFilter) {
   return queryOptions({
     queryKey,
     queryFn: async ({ signal }) => {
-      const first = await listDeployments(filter, undefined, signal);
+      const first = await listDeployments(filter, {}, signal);
       return mergeFirstPage(client.getQueryData<History>(queryKey), first, listedApps(client));
     },
     // push는 화면 밖에서 들어오므로 상태와 상관없이 다시 읽는다.
@@ -66,11 +66,23 @@ export function historyQuery(client: QueryClient, filter: DeploymentFilter) {
   });
 }
 
+export const RECENT = 5;
+
+/** 앱 화면에 보이는 최근 배포. */
+export const recentQuery = (app: number) =>
+  queryOptions({
+    queryKey: [...appsQuery.queryKey, 'recent', app],
+    queryFn: ({ signal }) => listDeployments({ app, status: null }, { limit: RECENT }, signal),
+    refetchInterval: (query) => pollInterval(query, true),
+    refetchOnWindowFocus: isNotWaiting,
+    refetchOnReconnect: isNotWaiting,
+  });
+
 export function useMoreDeployments(filter: DeploymentFilter) {
   const client = useQueryClient();
   const toast = useToast();
   return useMutation({
-    mutationFn: (before: number) => listDeployments(filter, before),
+    mutationFn: (before: number) => listDeployments(filter, { before }),
     onSuccess: (page, before) =>
       client.setQueryData<History>(historyKey(filter), (seen) =>
         // 읽는 사이 목록이 새로 시작됐으면 이어 붙이지 않는다.

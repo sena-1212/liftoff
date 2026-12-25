@@ -21,6 +21,11 @@ import {
   user,
 } from './test/server';
 
+// 화면 파일을 처음 읽는 시간이 시험의 기다림이나 가짜 시계에 섞이지 않게 미리 읽는다.
+beforeAll(async () => {
+  await Promise.all(Object.values(import.meta.glob('./screens/*.tsx')).map((load) => load()));
+});
+
 let server: FakeServer;
 beforeEach(() => {
   server = new FakeServer();
@@ -3597,8 +3602,19 @@ const shownResetTime = (iso: string) =>
 const NOW_AT = '2026-12-18T06:21:00Z';
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const section = async (name: string) => within(await screen.findByRole('region', { name }));
-const lastSection = () => section('마지막 배포');
-const servingSection = () => section('서비스 중인 버전');
+const recentSection = () => section('최근 배포');
+const recentRows = async () =>
+  (await recentSection())
+    .queryAllByRole('link', { name: /^(?!배포 이력 전체 보기)/ })
+    .filter((each) => each.closest('li'));
+/** "최근 배포"의 첫 줄인 마지막 배포. */
+const lastRow = async () => {
+  const [last] = await recentRows();
+  return within(last as HTMLElement);
+};
+/** "최근 배포" 위에 따로 보이는 서비스 중인 버전. */
+const servingLine = async () =>
+  within((await screen.findByText('서비스 중인 버전')).parentElement as HTMLElement);
 const latestButton = () => screen.queryByRole('button', { name: '최신 커밋 배포' });
 const redeployMenu = () => screen.queryByRole('button', { name: '마지막 배포 메뉴' });
 const clickRedeploy = async () => {
@@ -3642,7 +3658,7 @@ describe('앱 화면', () => {
     fireEvent.click(await screen.findByRole('link', { name: 'my-app' }));
     await heading('my-app');
     expect(router.state.location.pathname).toBe('/app/my-app');
-    await lastSection();
+    await recentSection();
     expect(screen.getByRole('link', { name: 'Apps' }).ariaCurrent).toBe('true');
     expect(screen.getByRole('link', { name: /^my-app\.apps\.example/ })).toBeTruthy();
     expect(screen.getByRole('link', { name: /^haneul-dev\/my-app/ })).toBeTruthy();
@@ -3653,7 +3669,7 @@ describe('앱 화면', () => {
     server.apps = [app('new', 'haneul-dev/new')];
     open('/app/new');
     await heading('new');
-    await lastSection();
+    await recentSection();
     expect(screen.queryByText('배포할 GitHub 저장소와 브랜치를 선택해 주세요.')).toBeNull();
   });
 
@@ -3691,26 +3707,25 @@ describe('앱 화면', () => {
     const logout = await screen.findByRole('menuitem', { name: '로그아웃' });
     logout.focus();
     reply();
-    await lastSection();
+    await recentSection();
     expect(screen.getByRole('menuitem', { name: '로그아웃' })).toBe(logout);
     expect(document.activeElement).toBe(logout);
   });
 
-  test('서비스 중인 버전의 커밋 링크·메시지 첫 줄·시작 시각을 보인다', async () => {
+  test('서비스 중인 배포가 최근 배포에 없으면 그 버전의 커밋 링크와 메시지 첫 줄을 따로 보인다', async () => {
     openApp({
       serving_version: {
         commit_sha: 'abcdef1234567',
         commit_message: '로그인 오류 수정\n\n자세한 설명',
-        started_at: '2026-12-18T01:00:00Z',
       },
     });
-    const serving = await servingSection();
+    const serving = await servingLine();
     expect(serving.getByRole('link', { name: /^abcdef1/ }).getAttribute('href')).toBe(
       'https://github.com/haneul-dev/my-app/commit/abcdef1234567',
     );
     expect(serving.getByText('로그인 오류 수정')).toBeTruthy();
     expect(serving.queryByText(/자세한 설명/)).toBeNull();
-    expect(serving.getByText(shownTime('2026-12-18T01:00:00Z'))).toBeTruthy();
+    expect((await recentSection()).queryByText('서비스 중')).toBeNull();
   });
 
   test.each([
@@ -3718,50 +3733,177 @@ describe('앱 화면', () => {
     ['73자는 72자에서 자르고 …', '가'.repeat(73), `${'가'.repeat(72)}…`],
   ])('커밋 메시지 첫 줄이 %s 보인다', async (_, message, shown) => {
     openApp({ serving_version: { commit_sha: 'abcdef1234', commit_message: message } });
-    expect((await servingSection()).getByText(shown)).toBeTruthy();
+    expect((await servingLine()).getByText(shown)).toBeTruthy();
   });
 
   test('메시지가 없는 기록은 SHA와 링크만 보인다', async () => {
     openApp({ serving_version: { commit_sha: 'abcdef1234', commit_message: '' } });
-    const serving = await servingSection();
-    expect(serving.getByRole('link', { name: /^abcdef1/ }).closest('dd')?.textContent).toMatch(
-      /^abcdef1\(새 탭에서 열림\)$|^abcdef1$/,
-    );
+    const link = (await servingLine()).getByRole('link', { name: /^abcdef1/ });
+    expect(link.parentElement?.textContent).toMatch(/^abcdef1\(새 탭에서 열림\)$|^abcdef1$/);
   });
 
-  test.each(['failed', 'running'] as const)(
-    '마지막 배포가 %s여도 서비스 중인 버전은 전환 전 버전이다',
-    async (state) => {
-      openApp({
-        serving_version: { commit_sha: '1111111aaaa', commit_message: '이전 버전' },
-        last_deployment: deployment({ status: state, commit_sha: '2222222bbbb' }),
+  describe('최근 배포', () => {
+    /** 오래된 순서로 준 배포를 남기고 앱 화면을 연다. 마지막 것이 앱의 마지막 배포다. */
+    const openRecent = (
+      made: ReturnType<typeof deployment>[],
+      serving: ReturnType<typeof deployment> | null,
+      more: Parameters<typeof app>[3] = {},
+    ) => {
+      const target = app('my-app', 'haneul-dev/my-app', 'main', {
+        last_deployment: made.at(-1) ?? null,
+        serving: serving !== null,
+        service_state: serving ? 'serving' : 'none',
+        serving_version: serving && {
+          commit_sha: serving.commit_sha,
+          commit_message: serving.commit_message,
+        },
+        ...more,
       });
-      expect((await servingSection()).getByRole('link', { name: /^1111111/ })).toBeTruthy();
-      expect((await lastSection()).getByText(/^2222222/)).toBeTruthy();
-    },
-  );
+      server.apps = [target];
+      server.record(target, ...made.slice(0, -1));
+      if (serving) server.serving.add(serving.id);
+      open('/app/my-app');
+      return target;
+    };
+    const version = (n: number, more: Parameters<typeof deployment>[0] = {}) =>
+      deployment({ commit_sha: `${n}`.repeat(10), commit_message: `변경 ${n}`, ...more });
+    /** 줄마다 배포의 커밋 메시지와 "서비스 중" 표시. */
+    const shown = async () =>
+      (await recentRows()).map((each) => [
+        within(each).getByText(/^변경 \d$/).textContent,
+        within(each).queryByText('서비스 중') !== null,
+      ]);
+    const recentReads = () =>
+      server.queries('GET /api/deployments').filter((query) => query.limit !== undefined);
 
-  test.each([
-    ['서비스한 적이 없으면', { serving: false }, '아직 서비스 중인 버전이 없습니다.'],
-    ['일시 중지됐으면', { state: 'down', serving: false }, '일시 중지됨'],
-    ['일시 중지하는 중이면', { state: 'taking_down' }, '일시 중지하는 중'],
-    ['재개하는 중이면', { state: 'restoring', serving: false }, '재개하는 중'],
-    ['삭제 중이면', { state: 'deleting' }, '삭제 중'],
-  ] as const)('%s 버전 대신 상태를 보인다', async (_, more, shown) => {
-    openApp({
-      ...more,
-      ...('state' in more ? {} : { serving_version: null, service_state: 'none' }),
+    test('최신순으로 다섯 건만 읽어 보이고, 지금 서비스 중인 것에만 표시한다', async () => {
+      const made = [1, 2, 3, 4, 5, 6].map((n) => version(n));
+      const target = openRecent(made, made[5] ?? null);
+      await waitFor(async () =>
+        expect(await shown()).toEqual([
+          ['변경 6', true],
+          ['변경 5', false],
+          ['변경 4', false],
+          ['변경 3', false],
+          ['변경 2', false],
+        ]),
+      );
+      expect(screen.queryByText('서비스 중인 버전')).toBeNull();
+      expect(server.queries('GET /api/deployments')).toEqual([
+        { app: String(target.id), limit: '5' },
+      ]);
     });
-    const serving = await servingSection();
-    expect(serving.getByText(shown)).toBeTruthy();
-    expect(serving.queryByRole('link')).toBeNull();
-  });
 
-  test('서비스 상태를 확인하는 중이면 기록상 커밋과 함께 알린다', async () => {
-    openApp({ serving: false, service_state: 'checking' });
-    const serving = await servingSection();
-    expect(serving.getByText('서비스 상태를 확인하는 중')).toBeTruthy();
-    expect(serving.getByRole('link', { name: /^3f9c1ab/ })).toBeTruthy();
+    test.each(['failed', 'running'] as const)(
+      '마지막 배포가 %s여도 서비스 중 표시는 전환 전 배포에 있다',
+      async (state) => {
+        const before = version(1);
+        openRecent([before, version(2, { status: state })], before);
+        await waitFor(async () =>
+          expect(await shown()).toEqual([
+            ['변경 2', false],
+            ['변경 1', true],
+          ]),
+        );
+        expect(screen.queryByText('서비스 중인 버전')).toBeNull();
+      },
+    );
+
+    test('롤백했으면 같은 커밋의 예전 배포가 아니라 롤백한 배포에 표시한다', async () => {
+      const before = [version(1), version(2)];
+      const back = version(1, { trigger: 'rollback' });
+      openRecent([...before, back], back);
+      await waitFor(async () =>
+        expect(await shown()).toEqual([
+          ['변경 1', true],
+          ['변경 2', false],
+          ['변경 1', false],
+        ]),
+      );
+    });
+
+    test('서비스 중인 배포가 다섯 건보다 오래됐으면 따로 알린다', async () => {
+      const made = [1, 2, 3, 4, 5, 6].map((n) =>
+        version(n, n === 1 ? {} : { status: 'failed', reason: { code: 'build_failed' } }),
+      );
+      openRecent(made, made[0] ?? null);
+      expect((await servingLine()).getByRole('link', { name: /^1111111/ })).toBeTruthy();
+      expect((await shown()).some(([, isServing]) => isServing)).toBe(false);
+      // 이유는 마지막 배포에만 보인다.
+      expect(screen.getAllByText('빌드에 실패했습니다')).toHaveLength(1);
+    });
+
+    test('첫 배포 중이면 서비스 중이라고 하지 않는다', async () => {
+      openRecent([version(1, { trigger: 'app_create', status: 'running' })], null);
+      expect((await lastRow()).getByText('첫 배포')).toBeTruthy();
+      await waitFor(() => expect(recentReads()).toHaveLength(1));
+      expect(await shown()).toEqual([['변경 1', false]]);
+      expect(screen.queryByText(/^서비스 중/)).toBeNull();
+      expect(screen.getByText('서비스 전')).toBeTruthy();
+    });
+
+    test.each([
+      ['일시 중지됐으면', 'down', '일시 중지됨'],
+      ['일시 중지하는 중이면', 'taking_down', '일시 중지하는 중'],
+      ['재개하는 중이면', 'restoring', '재개하는 중'],
+      ['삭제 중이면', 'deleting', '삭제 중'],
+    ] as const)('%s 이력에 서비스 중인 배포가 있어도 상태만 보인다', async (_, state, label) => {
+      const before = version(1);
+      openRecent([before, version(2, { status: 'failed' })], before, { state });
+      await waitFor(async () => expect(await recentRows()).toHaveLength(2));
+      expect(screen.getByText(label)).toBeTruthy();
+      expect(screen.queryByText(/^서비스 중/)).toBeNull();
+    });
+
+    test('서비스 상태를 확인하는 중이면 기록상 커밋과 함께 알리고 서비스 중이라고 하지 않는다', async () => {
+      const before = version(1);
+      openRecent([before], before, { serving: false, service_state: 'checking' });
+      const line = await screen.findByText('서비스 상태를 확인하는 중');
+      expect(
+        within(line.parentElement as HTMLElement).getByRole('link', { name: /^1111111/ }),
+      ).toBeTruthy();
+      expect(screen.queryByText(/^서비스 중/)).toBeNull();
+    });
+
+    test('이력이 앱 정보보다 늦으면 마지막 배포를 먼저 보이고, 지난 버전에 표시를 남기지 않는다', async () => {
+      const [before, after] = [version(1), version(2)];
+      const target = openRecent([before], before);
+      await waitFor(async () => expect(await shown()).toEqual([['변경 1', true]]));
+      cleanup();
+      const late = await (await fetch(`/api/deployments?app=${target.id}&limit=5`)).json();
+      server.override.set('GET /api/deployments', () => ({ status: 200, body: late }));
+      target.last_deployment = after;
+      target.serving_version = { commit_sha: after.commit_sha, commit_message: '변경 2' };
+      open('/app/my-app');
+      expect((await servingLine()).getByRole('link', { name: /^2222222/ })).toBeTruthy();
+      expect(await shown()).toEqual([
+        ['변경 2', false],
+        ['변경 1', false],
+      ]);
+    });
+
+    test('이력을 읽지 못해도 마지막 배포와 서비스 중인 버전은 보이고, 지난 배포가 없다고 하지 않는다', async () => {
+      const before = version(1);
+      server.fail('GET /api/deployments', 500);
+      openRecent([before, version(2, { status: 'failed' })], before);
+      await screen.findByText(/^이전 배포를 불러오지 못했습니다/);
+      expect(await shown()).toEqual([['변경 2', false]]);
+      expect((await servingLine()).getByRole('link', { name: /^1111111/ })).toBeTruthy();
+    });
+
+    test('화면을 보고 있을 때만 다시 읽는다', async () => {
+      vi.useFakeTimers();
+      openRecent([version(1)], null);
+      await waitFor(() => expect(recentReads()).toHaveLength(1));
+      await advance(5_000);
+      expect(recentReads()).toHaveLength(2);
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      await advance(60_000);
+      expect(recentReads()).toHaveLength(2);
+      visibility.mockRestore();
+      await advance(5_000);
+      expect(recentReads()).toHaveLength(3);
+    });
   });
 
   test('배포 이력 전체 보기를 누르면 이 앱으로 거른 배포 이력으로 가고, 배포한 적 없는 앱에는 없다', async () => {
@@ -3770,7 +3912,7 @@ describe('앱 화면', () => {
     const fresh = app('fresh', 'haneul-dev/fresh', 'main', { last_deployment: null });
     server.apps = [target, fresh];
     await act(() => router.navigate('/app/fresh'));
-    await lastSection();
+    await recentSection();
     expect(screen.queryByRole('link', { name: '배포 이력 전체 보기' })).toBeNull();
     await act(() => router.navigate('/app/my-app'));
     fireEvent.click(await screen.findByRole('link', { name: '배포 이력 전체 보기' }));
@@ -3778,7 +3920,8 @@ describe('앱 화면', () => {
     expect(new URLSearchParams(router.state.location.search).get('app')).toBe(String(target.id));
   });
 
-  test('마지막 배포는 결과와 이유 요약만 보이고, 누르면 그 배포의 상세로 간다', async () => {
+  test('마지막 배포는 결과·시작 방식·커밋·시각과 이유 요약만 보이고, 누르면 그 배포의 상세로 간다', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-18T05:00:00Z'));
     const router = open('/');
     const target = app('my-app', 'haneul-dev/my-app', 'main', {
       last_deployment: deployment({
@@ -3792,19 +3935,13 @@ describe('앱 화면', () => {
     });
     server.apps = [target];
     await act(() => router.navigate('/app/my-app'));
-    const last = await lastSection();
-    for (const each of [
-      '실패',
-      '배포한 커밋',
-      'abcdef1',
-      '롤백',
-      shownTime('2026-12-18T02:00:00Z'),
-      '빌드에 실패했습니다',
-    ]) {
+    const last = await lastRow();
+    for (const each of ['실패', '배포한 커밋', 'abcdef1', '롤백', '빌드에 실패했습니다']) {
       expect(last.getByText(each)).toBeTruthy();
     }
+    expect(last.getByText('3시간 전').title).toBe(shownTime('2026-12-18T02:00:00Z'));
     expect(last.queryByText(/npm ERR!|빌드 로그|push해 주세요/)).toBeNull();
-    fireEvent.click(last.getByRole('link', { name: /배포한 커밋/ }));
+    fireEvent.click(last.getByText('배포한 커밋'));
     await shownDetail();
     expect(router.state.location.pathname).toBe(`/deployments/${target.last_deployment?.id}`);
     expect(screen.getByText('npm ERR! missing script')).toBeTruthy();
@@ -3821,7 +3958,7 @@ describe('앱 화면', () => {
         redeployable: false,
       }),
     });
-    const last = await lastSection();
+    const last = await lastRow();
     expect(last.getByText('커밋 정하는 중')).toBeTruthy();
     expect(last.getByText('대기 중')).toBeTruthy();
   });
@@ -3831,7 +3968,7 @@ describe('앱 화면', () => {
     ['canceled', '취소됨'],
   ] as const)('이유를 알 수 없는 %s 기록은 결과만 보인다', async (state, shown) => {
     openApp({ last_deployment: deployment({ status: state, reason: null }) });
-    const last = await lastSection();
+    const last = await lastRow();
     expect(last.getByText(shown)).toBeTruthy();
     expect(last.queryByText(/Liftoff|빌드|Dockerfile/)).toBeNull();
   });
@@ -3839,40 +3976,40 @@ describe('앱 화면', () => {
   test('화면을 연 뒤 들어온 push의 대기·진행·결과가 새로고침 없이 10초 안에 보인다', async () => {
     vi.useFakeTimers();
     const target = openApp();
-    await (await lastSection()).findByText('성공');
+    await (await recentSection()).findByText('성공');
     const push = { commit_sha: 'bbbbbbb1234', commit_message: '새 커밋' };
     const unfinished = { ...push, finished_at: null, redeployable: false };
     target.last_deployment = deployment({ ...unfinished, status: 'queued', started_at: null });
     await advance(10_000);
-    expect((await lastSection()).getByText('대기 중')).toBeTruthy();
+    expect((await lastRow()).getByText('대기 중')).toBeTruthy();
     target.last_deployment = deployment({ ...unfinished, status: 'running' });
     await advance(10_000);
-    expect((await lastSection()).getByText('배포 중')).toBeTruthy();
+    expect((await lastRow()).getByText('배포 중')).toBeTruthy();
     target.last_deployment = deployment(push);
     target.serving_version = push;
     await advance(10_000);
-    expect((await lastSection()).getByText('성공')).toBeTruthy();
-    expect((await servingSection()).getByRole('link', { name: /^bbbbbbb/ })).toBeTruthy();
+    expect((await lastRow()).getByText('성공')).toBeTruthy();
+    expect((await servingLine()).getByRole('link', { name: /^bbbbbbb/ })).toBeTruthy();
   });
 
   test('진행 중인 배포가 실패하면 10초 안에 결과와 이유가 보인다', async () => {
     vi.useFakeTimers();
     const target = openApp({ last_deployment: deployment({ status: 'running' }) });
-    await (await lastSection()).findByText('배포 중');
+    await (await recentSection()).findByText('배포 중');
     target.last_deployment = failed('build_failed');
     await advance(10_000);
-    expect((await lastSection()).getByText('실패')).toBeTruthy();
-    expect((await lastSection()).getByText('빌드에 실패했습니다')).toBeTruthy();
+    expect((await lastRow()).getByText('실패')).toBeTruthy();
+    expect((await lastRow()).getByText('빌드에 실패했습니다')).toBeTruthy();
   });
 
   test('다시 읽지 못하면 보던 내용을 두고 알린다', async () => {
     vi.useFakeTimers();
     openApp();
-    await (await lastSection()).findByText('성공');
+    await (await recentSection()).findByText('성공');
     server.fail('GET /api/apps/my-app', 500);
     await advance(5_000);
     await screen.findByText('앱 상태를 새로 불러오지 못했습니다');
-    expect((await lastSection()).getByText('성공')).toBeTruthy();
+    expect((await lastRow()).getByText('성공')).toBeTruthy();
   });
 
   test('사용량이 없는 응답(이전 서버)에도 목록과 앱 화면은 열린다', async () => {
@@ -3886,7 +4023,7 @@ describe('앱 화면', () => {
     await screen.findByRole('article', { name: 'my-app' });
     expect(screen.queryByRole('region', { name: '빌드 시간' })).toBeNull();
     await act(() => router.navigate('/app/my-app'));
-    await lastSection();
+    await recentSection();
     expect(screen.queryByRole('region', { name: '빌드 시간' })).toBeNull();
   });
 
@@ -3902,7 +4039,7 @@ describe('앱 화면', () => {
     };
     await usage();
     await act(() => router.navigate('/app/my-app'));
-    await lastSection();
+    await recentSection();
     await usage();
   });
 });
@@ -4000,7 +4137,7 @@ describe('배포 결과의 이유', () => {
       const card = within(await screen.findByRole('article', { name: 'my-app' }));
       expect(card.getByText(title)).toBeTruthy();
       await act(() => router.navigate('/app/my-app'));
-      expect((await lastSection()).getByText(title)).toBeTruthy();
+      expect((await lastRow()).getByText(title)).toBeTruthy();
       await act(() => router.navigate(`/deployments/${server.apps[0]?.last_deployment?.id}`));
       await shownDetail();
       expect(screen.getByText(title)).toBeTruthy();
@@ -4087,7 +4224,7 @@ describe('배포 요청', () => {
     await click('최신 커밋 배포');
     await screen.findByText('배포를 요청했습니다.');
     expect(server.requests).toContain(`POST /api/apps/my-app/deployments?id=${id}`);
-    await (await lastSection()).findByText('대기 중');
+    await (await recentSection()).findByText('대기 중');
   });
 
   test('같은 이름으로 다시 만든 앱에는 앞 앱에 보낸 요청을 기다리는 표시가 남지 않는다', async () => {
@@ -4116,12 +4253,12 @@ describe('배포 요청', () => {
     expect(server.requests).toContain(
       `POST /api/apps/my-app/deployments/${last.id}/redeploy?id=${id}`,
     );
-    await (await lastSection()).findByText('대기 중');
+    await (await recentSection()).findByText('대기 중');
   });
 
   test('다시 배포할 수 없는 마지막 배포에는 메뉴가 없다', async () => {
     openApp({ last_deployment: deployment({ status: 'running', redeployable: false }) });
-    await lastSection();
+    await recentSection();
     expect(redeployMenu()).toBeNull();
     expect(latestButton()).not.toBeNull();
   });
@@ -4133,7 +4270,7 @@ describe('배포 요청', () => {
       service_state: 'none',
       last_deployment: null,
     });
-    expect((await lastSection()).getByText('아직 배포한 적이 없습니다.')).toBeTruthy();
+    expect((await recentSection()).getByText('아직 배포한 적이 없습니다.')).toBeTruthy();
     expect(redeployMenu()).toBeNull();
   });
 
@@ -4143,14 +4280,14 @@ describe('배포 요청', () => {
     await screen.findByText('승인이 취소되어 배포할 수 없습니다');
     expect(latestButton()).toBeNull();
     expect(redeployMenu()).toBeNull();
-    expect((await servingSection()).getByRole('link', { name: /^3f9c1ab/ })).toBeTruthy();
-    expect((await lastSection()).getByText('성공')).toBeTruthy();
+    expect((await servingLine()).getByRole('link', { name: /^3f9c1ab/ })).toBeTruthy();
+    expect((await lastRow()).getByText('성공')).toBeTruthy();
   });
 
   test('관리자는 승인 상태와 상관없이 요청할 수 있다', async () => {
     server.me = me('revoked', true);
     openApp();
-    await lastSection();
+    await recentSection();
     expect(latestButton()).not.toBeNull();
     expect(redeployMenu()).not.toBeNull();
   });
@@ -4161,7 +4298,7 @@ describe('배포 요청', () => {
     ['deleting', '삭제 중'],
   ] as const)('%s 앱은 두 동작 대신 상태가 보인다', async (state, shown) => {
     openApp({ state });
-    await lastSection();
+    await recentSection();
     expect(screen.getAllByText(shown).length).toBeGreaterThan(0);
     expect(latestButton()).toBeNull();
     expect(redeployMenu()).toBeNull();
@@ -4172,7 +4309,7 @@ describe('배포 요청', () => {
     ['저장소 접근이 끊긴 앱', { access: { lost: true, reason: 'repository_removed' } }],
   ] as const)('%s에도 요청할 수 있다', async (_, more) => {
     openApp(more);
-    await lastSection();
+    await recentSection();
     expect(latestButton()).not.toBeNull();
     expect(redeployMenu()).not.toBeNull();
   });
@@ -4180,7 +4317,7 @@ describe('배포 요청', () => {
   test('최신 커밋 배포가 꺼진 서버에는 버튼이 없고 다시 배포는 할 수 있다', async () => {
     server.deployLatestEnabled = false;
     openApp();
-    await lastSection();
+    await recentSection();
     expect(latestButton()).toBeNull();
     expect(redeployMenu()).not.toBeNull();
   });
@@ -4196,7 +4333,7 @@ describe('배포 요청', () => {
   ])('%i %s로 거절되면 알리고 상태를 다시 읽는다', async (code, name, shown) => {
     const { id } = openApp();
     server.fail('POST /api/apps/my-app/deployments', code, name);
-    await lastSection();
+    await recentSection();
     const reads = () => server.requests.filter((each) => each === 'GET /api/apps/my-app').length;
     const before = reads();
     await click('최신 커밋 배포');
@@ -4207,7 +4344,7 @@ describe('배포 요청', () => {
 
   test('429면 초기화 시각을 알리고, 다시 읽어 두 동작 대신 소진 안내를 보인다', async () => {
     openApp();
-    await lastSection();
+    await recentSection();
     // 화면을 연 뒤에 시간이 다 쓰였다.
     exhaust();
     await click('최신 커밋 배포');
@@ -4352,7 +4489,7 @@ describe('화면 검토 뒤 고친 것', () => {
     expect(card.getByText('상태 확인 중')).toBeTruthy();
     expect(card.queryByText('서비스 전')).toBeNull();
     await act(() => router.navigate('/app/my-app'));
-    await lastSection();
+    await recentSection();
     expect(screen.getByText('상태 확인 중')).toBeTruthy();
     expect(screen.queryByText('서비스 전')).toBeNull();
   });
@@ -4396,7 +4533,7 @@ describe('화면 검토 뒤 고친 것', () => {
     await screen.findByRole('article', { name: 'my-app' });
     expect(screen.getByRole('region', { name: '빌드 시간' }).textContent).not.toMatch(/오전|오후/);
     await act(() => router.navigate('/app/my-app'));
-    await lastSection();
+    await recentSection();
     await shown();
     await act(() => router.navigate('/apps/new'));
     await screen.findByText('빌드 시간을 모두 써서 앱을 만들 수 없습니다');
@@ -5131,7 +5268,7 @@ describe('배포 상세', () => {
       await screen.findByRole('link', { name: '첫 화면 문구 수정' });
       expect(leaked()).toEqual([]);
       await act(() => router.navigate('/app/my-app'));
-      await lastSection();
+      await recentSection();
       expect(leaked()).toEqual([]);
     },
   );
@@ -5262,10 +5399,6 @@ describe('배포 상세', () => {
 });
 
 describe('진행 중인 배포의 지난 시간', () => {
-  // 가짜 시계가 화면 파일을 읽는 실제 시간을 앞질러 가지 않게 미리 읽는다.
-  beforeAll(async () => {
-    await Promise.all([import('./screens/Deployments'), import('./screens/DeploymentDetail')]);
-  });
   beforeEach(() => {
     server.me = me('approved');
     vi.useFakeTimers();
@@ -5864,11 +5997,12 @@ describe('화면이 모르는 상태', () => {
       }),
     ];
     open('/app/my-app');
-    const last = await lastSection();
+    const last = await lastRow();
     expect(last.getByText('알 수 없음').dataset.tone).toBe('off');
     expect(last.getByText('첫 화면 문구 수정')).toBeTruthy();
-    // 제목 옆과 서비스 중인 버전에도 앱의 상태가 있다.
-    expect(screen.getAllByText('알 수 없음')).toHaveLength(3);
+    // 제목 옆에도 앱의 상태가 있다.
+    expect(screen.getAllByText('알 수 없음')).toHaveLength(2);
+    expect(screen.queryByText(/^서비스 중/)).toBeNull();
   });
 
   test('배포 이력에서는 그 행만 알 수 없다고 보인다', async () => {

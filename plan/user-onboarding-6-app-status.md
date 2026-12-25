@@ -4,6 +4,8 @@
 
 > 이후 바뀜: 빌드 시간은 매달 1일이 아니라 매달 가입한 날에 초기화한다(→ `spec/build-minutes-signup-cycle.md`).
 
+> 이후 바뀜: 앱 화면은 서비스 중인 버전과 마지막 배포 대신 최근 배포 5건을 보인다(2026-12-25 사용자 결정 → spec의 요구 1~3).
+
 ## 바뀌는 파일
 서버
 - `internal/store/migrations/0021_app_status.sql`(새 파일)
