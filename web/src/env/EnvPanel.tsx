@@ -1,4 +1,3 @@
-import { AlertDialog } from '@astryxdesign/core/AlertDialog';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
@@ -7,9 +6,11 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { useToast } from '@astryxdesign/core/Toast';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
-import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ApiError, type AppDetail, type EnvChange, type EnvVar } from '../api';
 import { EmptyState } from '../components/EmptyState';
+import { Icon } from '../components/Icon';
+import { DeleteButton } from './DeleteButton';
 import css from './Env.module.css';
 import {
   checkInput,
@@ -78,6 +79,7 @@ export function EnvPanel({ app, secret, canEdit, onChanged }: EnvPanelProps) {
       label={`${kind.name} 추가`}
       variant={isEmpty ? 'primary' : 'secondary'}
       size={isEmpty ? 'md' : 'sm'}
+      icon={<Icon name="plus" />}
       onClick={() => setAdding(true)}
     >
       추가
@@ -96,7 +98,13 @@ export function EnvPanel({ app, secret, canEdit, onChanged }: EnvPanelProps) {
           />
         </div>
       )}
-      <section className={css.card} aria-labelledby="env" ref={card} tabIndex={-1}>
+      <section
+        className={css.card}
+        aria-labelledby="env"
+        data-editable={canEdit || undefined}
+        ref={card}
+        tabIndex={-1}
+      >
         {isAdding ? (
           <Add
             app={app}
@@ -192,10 +200,9 @@ interface ActionsProps {
   isDisabled?: boolean;
   onSave: () => void;
   onCancel: () => void;
-  children?: ReactNode;
 }
 
-function Actions({ isSaving, isDisabled, onSave, onCancel, children }: ActionsProps) {
+function Actions({ isSaving, isDisabled, onSave, onCancel }: ActionsProps) {
   return (
     <div className={css.actions}>
       <Button
@@ -206,7 +213,6 @@ function Actions({ isSaving, isDisabled, onSave, onCancel, children }: ActionsPr
         onClick={onSave}
       />
       <Button label="취소" variant="ghost" isDisabled={isSaving} onClick={onCancel} />
-      {children}
     </div>
   );
 }
@@ -294,7 +300,6 @@ function Row(props: RowProps) {
   // 처음 펼칠 때 만들고, 접어도 남겨 접히는 움직임을 잇는다.
   const [hasFields, setFields] = useState(false);
   if (isOpen && !hasFields) setFields(true);
-  const [isDeleting, setDeleting] = useState(false);
   const [typed, setTyped] = useState<string>();
   const [error, setError] = useState<string>();
   const value = typed ?? before;
@@ -370,15 +375,13 @@ function Row(props: RowProps) {
       },
     );
   };
-  const confirmDelete = () =>
+  const deleteIt = () =>
     remove.mutateAsync({ unset: [name] }).then(
       () => {
-        setDeleting(false);
         toast({ body: `${name} 환경 변수를 삭제했습니다.` });
         onSettled(box.current);
       },
       (failed: Error) => {
-        setDeleting(false);
         toast({
           type: 'error',
           isAutoHide: true,
@@ -432,31 +435,21 @@ function Row(props: RowProps) {
                     setOpen(false);
                     reset();
                   }}
-                >
-                  <Button
-                    label="삭제"
-                    variant="ghost"
-                    className={css.delete}
-                    isDisabled={save.isPending}
-                    onClick={() => setDeleting(true)}
-                  />
-                </Actions>
+                />
               </>
             )}
           </div>
         )}
       </Collapsible>
-      <AlertDialog
-        isOpen={isDeleting}
-        onOpenChange={setDeleting}
-        title={`${name} 환경 변수를 삭제할까요?`}
-        description="삭제하면 되돌릴 수 없습니다."
-        cancelLabel="취소"
-        actionLabel="삭제"
-        actionVariant="destructive"
-        isActionLoading={remove.isPending}
-        onAction={confirmDelete}
-      />
+      {canEdit && (
+        <DeleteButton
+          name={name}
+          description="삭제하면 되돌릴 수 없습니다."
+          isDisabled={save.isPending}
+          isDeleting={remove.isPending}
+          onDelete={deleteIt}
+        />
+      )}
     </li>
   );
 }

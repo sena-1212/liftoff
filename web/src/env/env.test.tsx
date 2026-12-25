@@ -76,6 +76,13 @@ const openRow = async (name: string) => {
   fireEvent.click(found);
   return within(found.closest('li') as HTMLElement);
 };
+/** 휴지통을 누르고, 뜬 창에서 답한다. */
+const askDelete = async (name: string) => {
+  await click(`${name} 삭제`);
+  return within(await screen.findByRole('alertdialog', { name: new RegExp(name) }));
+};
+const remove = async (name: string) =>
+  fireEvent.click((await askDelete(name)).getByRole('button', { name: '삭제' }));
 const saved = () =>
   Object.fromEntries((server.env.get(target.id) ?? []).map((each) => [each.name, each.value]));
 const isSecret = (name: string) =>
@@ -83,6 +90,12 @@ const isSecret = (name: string) =>
 const sentTo = (request: string) =>
   server.requests.filter((each) => each.startsWith(request)).length;
 const comeBack = () => act(() => void window.dispatchEvent(new Event('focus')));
+
+/** 앱 만들기에서 한 종류에 추가한 것. 이름과 보이는 값이다. */
+const listed = (part: Pick<typeof screen, 'queryAllByRole'>) =>
+  part
+    .queryAllByRole('button', { name: /^\S+ 삭제$/ })
+    .map((trash) => trash.closest('li')?.firstElementChild?.textContent);
 
 const PENDING = '적용되지 않은 환경 변수가 있습니다';
 const DEPLOYING = '환경 변수를 적용하고 있습니다';
@@ -167,12 +180,24 @@ describe('추가하고 저장하기', () => {
       { name: 'KEEP_KEY', value: SECRET, secret: true },
     ]);
     openTab('secrets');
-    fireEvent.click((await openRow('OLD_KEY')).getByRole('button', { name: '삭제' }));
-    const dialog = await screen.findByRole('alertdialog', { name: /OLD_KEY/ });
-    fireEvent.click(within(dialog).getByRole('button', { name: '삭제' }));
+    await remove('OLD_KEY');
     await isGone('OLD_KEY');
     expect(Object.keys(saved())).toEqual(['KEEP_KEY']);
     await findText(PENDING);
+  });
+
+  test('지우기 전에 되돌릴 수 없다고 묻고, 취소하면 그대로 두고 누른 휴지통으로 돌아간다', async () => {
+    server.setEnv(target, [{ name: 'OLD_KEY', value: SECRET, secret: true }]);
+    openTab('secrets');
+    const trash = await button('OLD_KEY 삭제');
+    trash.focus();
+    const dialog = await askDelete('OLD_KEY');
+    expect(dialog.getByText('삭제하면 되돌릴 수 없습니다.')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.activeElement).toBe(trash);
+    expect(findSaved('OLD_KEY')).toBeTruthy();
+    expect(sentTo(PATCH)).toBe(0);
   });
 
   test('배포 이력에 "환경 변수 변경"으로 보인다', async () => {
@@ -192,7 +217,6 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
   const openForm = async () => {
     const opened = open('/apps/new');
     fireEvent.click(await screen.findByRole('radio', { name: /shop/ }));
-    await click(/^환경 변수/);
     return opened;
   };
   const kind = async (name: 'Secrets' | 'Variables') =>
@@ -208,8 +232,7 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     await write(name, env, value);
     fireEvent.click((await kind(name)).getByRole('button', { name: /추가$/ }));
   };
-  const list = async (name: 'Secrets' | 'Variables') =>
-    (await kind(name)).queryAllByRole('listitem').map((each) => each.textContent);
+  const list = async (name: 'Secrets' | 'Variables') => listed(await kind(name));
 
   test('종류마다 빌드에서 쓰는 방법을 도움말로 볼 수 있고, 자물쇠는 Secret의 이름 앞에만 있다', async () => {
     await openForm();
@@ -251,11 +274,11 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     await add('Secrets', 'API_KEY', SECRET);
     await add('Secrets', 'WRONG_KEY', 'x');
     await add('Variables', 'LOG_LEVEL', 'info');
-    expect(await list('Secrets')).toEqual(['API_KEY삭제', 'WRONG_KEY삭제']);
-    expect(await list('Variables')).toEqual(['LOG_LEVELinfo삭제']);
+    expect(await list('Secrets')).toEqual(['API_KEY', 'WRONG_KEY']);
+    expect(await list('Variables')).toEqual(['LOG_LEVELinfo']);
     expect(document.body.innerHTML).not.toContain(SECRET);
-    await click('WRONG_KEY 삭제');
-    expect(await list('Secrets')).toEqual(['API_KEY삭제']);
+    await remove('WRONG_KEY');
+    expect(await list('Secrets')).toEqual(['API_KEY']);
     await click('배포하기');
     await waitFor(() =>
       expect(server.posted[0]?.env).toEqual([
@@ -263,6 +286,43 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
         { name: 'LOG_LEVEL', value: 'info', secret: false },
       ]),
     );
+  });
+
+  test('지우기 전에 묻고, 취소하면 목록에 남아 함께 보내고 누른 휴지통으로 돌아간다', async () => {
+    await openForm();
+    await add('Secrets', 'API_KEY', SECRET);
+    const trash = await button('API_KEY 삭제');
+    trash.focus();
+    const dialog = await askDelete('API_KEY');
+    // 아직 저장하지 않은 값이다.
+    expect(dialog.getByText('입력한 값이 사라집니다.')).toBeTruthy();
+    expect(dialog.queryByText(/되돌릴/)).toBeNull();
+    expect(await list('Secrets')).toEqual(['API_KEY']);
+    fireEvent.click(dialog.getByRole('button', { name: '취소' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.activeElement).toBe(trash);
+    await click('배포하기');
+    await waitFor(() =>
+      expect(server.posted[0]?.env).toEqual([{ name: 'API_KEY', value: SECRET, secret: true }]),
+    );
+  });
+
+  test('지운 뒤에는 그 종류의 "추가"로 초점을 옮긴다', async () => {
+    await openForm();
+    await add('Variables', 'LOG_LEVEL', 'info');
+    await remove('LOG_LEVEL');
+    await waitFor(async () => expect(await list('Variables')).toEqual([]));
+    expect(document.activeElement).toBe(await button('Variable 추가'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  test('저장소를 고르면 펼치지 않아도 두 종류의 추가 버튼이 보인다', async () => {
+    await openForm();
+    for (const name of ['Secrets', 'Variables'] as const) {
+      expect((await kind(name)).getAllByRole('button', { name: /추가$/ })).toHaveLength(1);
+      expect(await list(name)).toEqual([]);
+    }
+    expect(screen.queryByRole('button', { name: /^환경 변수/ })).toBeNull();
   });
 
   test('추가하거나 취소한 뒤 바로 이어서 추가할 수 있게 초점을 옮긴다', async () => {
@@ -290,10 +350,9 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     );
   });
 
-  test('적어 둔 것을 넣을 수 없으면 만들지 않고, 접어 두었어도 그 칸으로 옮긴다', async () => {
+  test('적어 둔 것을 넣을 수 없으면 만들지 않고, 그 칸으로 옮긴다', async () => {
     await openForm();
     await write('Secrets', '1ST', SECRET);
-    await click(/^환경 변수/);
     await click('배포하기');
     const box = await kind('Secrets');
     await waitFor(() => expect(document.activeElement).toBe(box.getByLabelText('이름')));
@@ -307,20 +366,19 @@ describe('1. 앱을 만들 때 함께 넣기', () => {
     await write('Secrets', 'API_KEY', SECRET);
     await findText('이미 있는 이름입니다. 추가하면 값이 바뀝니다.');
     fireEvent.click((await kind('Secrets')).getByRole('button', { name: /추가$/ }));
-    expect(await list('Secrets')).toEqual(['API_KEY삭제']);
+    expect(await list('Secrets')).toEqual(['API_KEY']);
     await add('Variables', 'API_KEY', 'x');
     await findText('Secrets에 이미 있어 추가할 수 없습니다.');
     expect(await list('Variables')).toEqual([]);
   });
 
-  test('서버가 거절한 변수는 칸으로 돌아와 이유를 보이고, 접어 두었어도 그 칸으로 옮긴다', async () => {
+  test('서버가 거절한 변수는 칸으로 돌아와 이유를 보이고, 그 칸으로 옮긴다', async () => {
     await openForm();
     await add('Variables', 'MODE', 'a');
     server.override.set('POST /api/apps', () => ({
       status: 400,
       body: { error: { code: 'invalid_env_value', message: '', name: 'MODE' } },
     }));
-    await click(/^환경 변수/);
     await click('배포하기');
     await findText('사용할 수 없는 문자가 있습니다.');
     const value = (await kind('Variables')).getByLabelText('값') as HTMLTextAreaElement;
@@ -378,7 +436,6 @@ describe('1. 앱을 만들 때 이름이 이미 쓰이면', () => {
   const openWith = async (value: string) => {
     const opened = open('/apps/new');
     fireEvent.click(await screen.findByRole('radio', { name: /shop/ }));
-    await click(/^환경 변수/);
     await add('Variables', 'MODE', value);
     return opened;
   };
@@ -388,15 +445,14 @@ describe('1. 앱을 만들 때 이름이 이미 쓰이면', () => {
     await act(() => new Promise((done) => setTimeout(done, 50)));
     expect(router.state.location.pathname).toBe('/apps/new');
     expect(page().getByText(TAKEN)).toBeTruthy();
-    const items = (await kind('Variables')).queryAllByRole('listitem');
-    expect(items.map((each) => each.textContent)).toEqual(variables);
+    expect(listed(await kind('Variables'))).toEqual(variables);
   };
 
   test('예전에 만든 같은 설정의 앱이면 화면에 남아 알리고, 적은 변수를 버리지 않는다', async () => {
     store();
     const { router } = await openWith('a');
     await click('배포하기');
-    await staysWith(router, ['MODEa삭제']);
+    await staysWith(router, ['MODEa']);
     expect(saved()).toEqual({});
   });
 
@@ -409,7 +465,7 @@ describe('1. 앱을 만들 때 이름이 이미 쓰이면', () => {
     const made = store([{ name: 'MODE', value: 'old', secret: false }]);
     await add('Variables', 'MODE', 'new');
     await click('배포하기');
-    await staysWith(router, ['MODEnew삭제']);
+    await staysWith(router, ['MODEnew']);
     expect(server.env.get(made.id)?.[0]?.value).toBe('old');
   });
 
@@ -450,7 +506,7 @@ describe('1. 앱을 만들 때 이름이 이미 쓰이면', () => {
     await button('확인하기');
     store([{ name: 'MODE', value: 'old', secret: false }]);
     await click('확인하기');
-    await staysWith(router, ['MODEnew삭제']);
+    await staysWith(router, ['MODEnew']);
   });
 });
 
@@ -582,15 +638,13 @@ describe('9. 배포를 시작할 수 없을 때', () => {
       server.usage = { ...server.usage, used_minutes: server.usage.limit_minutes };
       await addAndDeploy();
       await findText(NOT_DEPLOYED);
-      const row = await openRow('OLD');
       if (how === '저장') {
+        const row = await openRow('OLD');
         fireEvent.change(row.getByLabelText('값'), { target: { value: 'b' } });
         fireEvent.click(row.getByRole('button', { name: '저장' }));
         await waitFor(() => expect(saved().OLD).toBe('b'));
       } else {
-        fireEvent.click(row.getByRole('button', { name: '삭제' }));
-        const dialog = await screen.findByRole('alertdialog');
-        fireEvent.click(within(dialog).getByRole('button', { name: '삭제' }));
+        await remove('OLD');
         await isGone('OLD');
       }
       await waitFor(() => expect(page().queryByText(NOT_DEPLOYED)).toBeNull());
@@ -657,7 +711,7 @@ describe('9. 배포를 시작할 수 없을 때', () => {
     openTab('variables');
     const row = await openRow('MODE');
     expect((row.getByLabelText('값') as HTMLTextAreaElement).readOnly).toBe(true);
-    expect(screen.queryByRole('button', { name: /추가|^저장|^삭제$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /추가|^저장|삭제$/ })).toBeNull();
   });
 });
 
@@ -673,10 +727,7 @@ describe('2. 종류를 바꾸려면 지우고 새로 넣는다', () => {
     expect(isSecret('MODE')).toBe(false);
 
     await waitFor(() => expect(findSaved('MODE')?.ariaExpanded).toBe('false'));
-    fireEvent.click((await openRow('MODE')).getByRole('button', { name: '삭제' }));
-    fireEvent.click(
-      within(await screen.findByRole('alertdialog')).getByRole('button', { name: '삭제' }),
-    );
+    await remove('MODE');
     await isGone('MODE');
     fireEvent.click(screen.getByRole('tab', { name: 'Secrets' }));
     await click('Secret 추가');
@@ -896,11 +947,6 @@ describe('18. 한 화면에서 이어서 바꾸기', () => {
   const change = (row: Row, value: string) =>
     fireEvent.change(row.getByLabelText('값'), { target: { value } });
   const save = (row: Row) => fireEvent.click(row.getByRole('button', { name: '저장' }));
-  const remove = async (row: Row) => {
-    fireEvent.click(row.getByRole('button', { name: '삭제' }));
-    const dialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: '삭제' }));
-  };
 
   test.each([0, 50])(
     '앞의 저장이 끝나기 전(%dms)에 다른 줄을 저장해도 둘 다 저장된 값이 보인다',
@@ -923,11 +969,11 @@ describe('18. 한 화면에서 이어서 바꾸기', () => {
 
   test('앞의 저장이 끝나기 전에 다른 줄을 삭제하면 목록에서도 사라진다', async () => {
     openTab('variables');
-    const [first, second] = [await openRow('AAA'), await openRow('BBB')];
+    const first = await openRow('AAA');
     change(first, 'a2');
     slow(100);
     save(first);
-    await remove(second);
+    await remove('BBB');
     await waitFor(() => expect(sentTo(PATCH)).toBe(2), { timeout: 3000 });
     await pause(500);
     expect(saved()).toEqual({ AAA: 'a2' });
@@ -963,7 +1009,7 @@ describe('18. 한 화면에서 이어서 바꾸기', () => {
       await waitFor(() => expect(saved().AAA).toBe('a2'));
       await waitFor(() => expect(findSaved('AAA')?.ariaExpanded).toBe('false'));
     } else {
-      await remove(row);
+      await remove('AAA');
       await isGone('AAA');
     }
     await pause(50);

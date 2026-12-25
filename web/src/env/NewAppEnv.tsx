@@ -1,6 +1,8 @@
 import { Button } from '@astryxdesign/core/Button';
 import { useRef } from 'react';
 import { flushSync } from 'react-dom';
+import { Icon } from '../components/Icon';
+import { DeleteButton } from './DeleteButton';
 import css from './Env.module.css';
 import {
   checkInput,
@@ -78,97 +80,97 @@ interface NewAppEnvProps {
 /** 앱 화면의 두 탭처럼 종류마다 나눠 하나씩 넣는다. */
 export function NewAppEnv({ env, onChange, isDisabled }: NewAppEnvProps) {
   const { added, inputs, refused } = env;
-  const box = useRef<HTMLDivElement>(null);
+  const sections = useRef<Partial<Record<Kind, HTMLElement | null>>>({});
   /** 누른 버튼이 사라지면 그 종류의 "추가"나 이름 칸으로 초점을 옮긴다. */
   const changeAndFocus = (next: NewEnv, kind: Kind) => {
     flushSync(() => onChange(next));
     if (next.refused) return;
-    const part = box.current?.querySelector(`[data-kind="${kind}"]`);
-    part?.querySelector<HTMLElement>('input, [data-add]')?.focus();
+    sections.current[kind]?.querySelector<HTMLElement>('input, [data-add]')?.focus();
   };
-  return (
-    <div className={css.narrow} ref={box}>
-      {KIND_KEYS.map((kind) => {
-        const { name: kindName, tab } = KINDS[kind];
-        const secret = kind === 'secret';
-        const input = inputs[kind];
-        const mine = added.filter((each) => each.secret === secret);
-        const set = (next: EnvInput) => onChange({ added, inputs: { ...inputs, [kind]: next } });
-        return (
-          <section key={kind} className={css.kind} aria-label={tab} data-kind={kind}>
-            <div className={css.kindHead}>
-              <h3>{tab}</h3>
-              <KindTip secret={secret} />
-              {!input && (
-                <Button
-                  label={`${kindName} 추가`}
-                  size="sm"
-                  data-add
-                  isDisabled={isDisabled}
-                  onClick={() => set(EMPTY_INPUT)}
-                >
-                  추가
-                </Button>
-              )}
+  return KIND_KEYS.map((kind) => {
+    const { name: kindName, tab } = KINDS[kind];
+    const secret = kind === 'secret';
+    const input = inputs[kind];
+    const mine = added.filter((each) => each.secret === secret);
+    const set = (next: EnvInput) => onChange({ added, inputs: { ...inputs, [kind]: next } });
+    const addButton = (onClick: () => void) => (
+      <Button
+        label={`${kindName} 추가`}
+        size={input ? 'md' : 'sm'}
+        icon={<Icon name="plus" />}
+        data-add={input ? undefined : true}
+        isDisabled={isDisabled}
+        onClick={onClick}
+      >
+        추가
+      </Button>
+    );
+    return (
+      <section
+        key={kind}
+        className={css.kind}
+        aria-label={tab}
+        ref={(section) => {
+          sections.current[kind] = section;
+        }}
+      >
+        <div className={css.kindHead}>
+          <h3>{tab}</h3>
+          <KindTip secret={secret} />
+          {!input && addButton(() => set(EMPTY_INPUT))}
+        </div>
+        {input && (
+          <div className={css.kindInput}>
+            <EnvFields
+              secret={secret}
+              input={input}
+              onChange={set}
+              errors={refused?.kind === kind ? refused.errors : undefined}
+              saved={added}
+              verb="추가"
+              isDisabled={isDisabled}
+            />
+            <div className={css.actions}>
+              {addButton(() => changeAndFocus(add(env, kind), kind))}
+              <Button
+                label="취소"
+                variant="ghost"
+                isDisabled={isDisabled}
+                onClick={() => {
+                  const { [kind]: _, ...rest } = inputs;
+                  changeAndFocus({ added, inputs: rest }, kind);
+                }}
+              />
             </div>
-            {input && (
-              <>
-                <EnvFields
-                  secret={secret}
-                  input={input}
-                  onChange={set}
-                  errors={refused?.kind === kind ? refused.errors : undefined}
-                  saved={added}
-                  verb="추가"
-                  isDisabled={isDisabled}
-                />
-                <div className={css.actions}>
-                  <Button
-                    label={`${kindName} 추가`}
-                    isDisabled={isDisabled}
-                    onClick={() => changeAndFocus(add(env, kind), kind)}
-                  >
-                    추가
-                  </Button>
-                  <Button
-                    label="취소"
-                    variant="ghost"
-                    isDisabled={isDisabled}
-                    onClick={() => {
-                      const { [kind]: _, ...rest } = inputs;
-                      changeAndFocus({ added, inputs: rest }, kind);
-                    }}
-                  />
-                </div>
-              </>
-            )}
-            {mine.length > 0 && (
-              <ul className={css.added} aria-label={`추가한 ${tab}`}>
-                {mine.map((each) => (
-                  <li key={each.name}>
+          </div>
+        )}
+        {mine.length > 0 && (
+          <ul className={css.list} aria-label={`추가한 ${tab}`}>
+            {mine.map((each) => (
+              <li key={each.name} className={css.row}>
+                <div className={css.plain}>
+                  <span className={css.summary}>
                     <EnvName name={each.name} secret={secret} />
-                    {!secret && <ValueText value={each.value} />}
-                    <Button
-                      label={`${each.name} 삭제`}
-                      size="sm"
-                      variant="ghost"
-                      isDisabled={isDisabled}
-                      onClick={() =>
-                        changeAndFocus(
-                          { added: added.filter((other) => other !== each), inputs },
-                          kind,
-                        )
-                      }
-                    >
-                      삭제
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        );
-      })}
-    </div>
-  );
+                    {!secret && (
+                      <span className={css.saved}>
+                        <ValueText value={each.value} />
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <DeleteButton
+                  name={each.name}
+                  description="입력한 값이 사라집니다."
+                  isDisabled={isDisabled}
+                  onDelete={() =>
+                    changeAndFocus({ added: added.filter((other) => other !== each), inputs }, kind)
+                  }
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    );
+  });
 }

@@ -38,7 +38,7 @@ import { SignedIn } from '../components/SignedIn';
 import { Pager } from '../components/usePager';
 import { formatResetTime, isExhausted, relativeTime } from '../deploymentText';
 import { explainSave } from '../env/envQueries';
-import { ENV_ERRORS, KINDS } from '../env/envText';
+import { ENV_ERRORS } from '../env/envText';
 import { useLeaveGuard, useUnsaved } from '../env/leaveGuard';
 import { addAll, hasInput, NewAppEnv, NO_ENV, takeBack } from '../env/NewAppEnv';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
@@ -716,10 +716,6 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const [isAdvancedOpen, setAdvancedOpen] = useState(false);
   const [isPortValid, setPortValid] = useState(true);
   const [env, setEnv] = useState(NO_ENV);
-  const [isEnvOpen, setEnvOpen] = useState(false);
-  // 처음 펼칠 때 만들고, 접어도 남겨 접히는 움직임을 잇는다.
-  const [hasEnvFields, setEnvFields] = useState(false);
-  if (isEnvOpen && !hasEnvFields) setEnvFields(true);
   /** 응답을 받지 못한 요청. 만들어진 앱이 그 요청의 것인지 알 수 없으면 `content`를 비운다. */
   const missed = useRef<{ name: string; content: string }>(undefined);
   const miss = (sent: NewAppRequest) => {
@@ -804,7 +800,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
     }
     const nextEnv = addAll(env);
     setEnv(nextEnv);
-    if (nextEnv.refused) return setEnvOpen(true);
+    if (nextEnv.refused) return;
     const slash = repository.full_name.indexOf('/');
     check.reset();
     create.mutate(
@@ -824,7 +820,6 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
           if (isOutcomeUnknown(failed)) miss(sent);
           if (failed instanceof ApiError && failed.envName) {
             setEnv(takeBack(nextEnv, explainSave(failed)));
-            setEnvOpen(true);
           }
           if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
             setAdvancedOpen(true);
@@ -875,7 +870,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         ref={form}
         className={css.form}
         hidden={isHidden}
-        data-long={(isEnvOpen && env.added.length > 6) || undefined}
+        data-long={env.added.length > 6 || undefined}
         onSubmit={submit}
         noValidate
         aria-labelledby="app-settings"
@@ -914,97 +909,67 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
         </div>
         {canCreate && (
           <>
-            <div className={css.advanced}>
-              <Collapsible
-                trigger={
-                  <span className={css.summary}>
-                    <span className={css.summaryName}>환경 변수</span>{' '}
-                    <span className={css.values} aria-hidden={isEnvOpen || undefined}>
-                      {envToSend.length === 0 && <span>없음</span>}
-                      {(['secret', 'plain'] as const).map((kind) => {
-                        const count = envToSend.filter(
-                          ({ secret }) => secret === (kind === 'secret'),
-                        ).length;
-                        return (
-                          count > 0 && (
-                            <span key={kind}>
-                              {KINDS[kind].tab} <strong>{count}개</strong>
-                            </span>
-                          )
-                        );
-                      })}
-                    </span>
-                  </span>
-                }
-                chevronPosition="start"
-                isOpen={isEnvOpen}
-                onOpenChange={setEnvOpen}
-                animatedLayout={animatedLayout}
-              >
-                <div className={css.envFields}>
-                  {hasEnvFields && (
-                    <NewAppEnv
-                      env={env}
-                      onChange={(next) => {
-                        if (isLocked) return;
-                        setEnv(next);
-                        create.reset();
-                        check.reset();
-                      }}
-                      isDisabled={isLocked}
-                    />
-                  )}
-                </div>
-              </Collapsible>
-            </div>
-            <div className={css.advanced}>
-              <Collapsible
-                trigger={
-                  <span className={css.summary}>
-                    <span className={css.summaryName}>고급 설정</span>{' '}
-                    <span className={css.values} aria-hidden={isAdvancedOpen || undefined}>
-                      <span>
-                        포트 <strong>{envPort || port.trim() || '없음'}</strong>
-                      </span>{' '}
-                      <span>
-                        준비 확인 경로 <strong title={path.trim()}>{path.trim() || '없음'}</strong>
+            <div className={css.sections}>
+              <NewAppEnv
+                env={env}
+                onChange={(next) => {
+                  if (isLocked) return;
+                  setEnv(next);
+                  create.reset();
+                  check.reset();
+                }}
+                isDisabled={isLocked}
+              />
+              <div className={css.advanced}>
+                <Collapsible
+                  trigger={
+                    <span className={css.summary}>
+                      <span className={css.summaryName}>고급 설정</span>{' '}
+                      <span className={css.values} aria-hidden={isAdvancedOpen || undefined}>
+                        <span>
+                          포트 <strong>{envPort || port.trim() || '없음'}</strong>
+                        </span>{' '}
+                        <span>
+                          준비 확인 경로{' '}
+                          <strong title={path.trim()}>{path.trim() || '없음'}</strong>
+                        </span>
                       </span>
                     </span>
-                  </span>
-                }
-                chevronPosition="start"
-                isOpen={isAdvancedOpen}
-                onOpenChange={setAdvancedOpen}
-                animatedLayout={animatedLayout}
-              >
-                <div className={css.advancedFields}>
-                  <TextInput
-                    label="포트"
-                    labelTooltip="앱은 이 포트에서 요청을 받아야 합니다. PORT 환경 변수로도 전달됩니다."
-                    isDisabled={isLocked}
-                    width="100%"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    value={port}
-                    onChange={edit(setPort)}
-                    status={fieldError('port')}
-                    statusVariant="detached"
-                  />
-                  <TextInput
-                    label="준비 확인 경로"
-                    labelTooltip="이 경로가 정상 응답하면 주소를 새 버전으로 바꿉니다."
-                    isDisabled={isLocked}
-                    width="100%"
-                    autoComplete="off"
-                    hasSpellCheck={false}
-                    autoCapitalize="none"
-                    value={path}
-                    onChange={edit(setPath)}
-                    status={fieldError('path')}
-                    statusVariant="detached"
-                  />
-                </div>
-              </Collapsible>
+                  }
+                  chevronPosition="end"
+                  isOpen={isAdvancedOpen}
+                  onOpenChange={setAdvancedOpen}
+                  animatedLayout={animatedLayout}
+                >
+                  <div className={css.advancedFields}>
+                    <TextInput
+                      label="포트"
+                      labelTooltip="앱은 이 포트에서 요청을 받아야 합니다. PORT 환경 변수로도 전달됩니다."
+                      isDisabled={isLocked}
+                      width="100%"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={port}
+                      onChange={edit(setPort)}
+                      status={fieldError('port')}
+                      statusVariant="detached"
+                    />
+                    <TextInput
+                      label="준비 확인 경로"
+                      labelTooltip="이 경로가 정상 응답하면 주소를 새 버전으로 바꿉니다."
+                      isDisabled={isLocked}
+                      width="100%"
+                      autoComplete="off"
+                      hasSpellCheck={false}
+                      autoCapitalize="none"
+                      value={path}
+                      onChange={edit(setPath)}
+                      status={fieldError('path')}
+                      statusVariant="detached"
+                    />
+                  </div>
+                </Collapsible>
+              </div>
             </div>
             {isUnsure && (
               <div role="alert">
