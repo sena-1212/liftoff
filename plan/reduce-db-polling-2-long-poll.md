@@ -31,4 +31,4 @@
 - 일부러 망가뜨린 3건: 알림으로 깨우지 않으면 `TestHeldPollReceivesNewCommand`·`TestHeldPollReceivesCancel`이, 옛 요청을 가리는 비교를 빼면 `TestOldPollTakesNothing`이, 자리가 났을 때 다시 묻지 않으면 `TestFreedSlotAsksAgain`이 잡았다.
 - 로컬 리뷰 뒤에 고친 것(폴링만 덜 확인, 취소를 읽지 못하면 바로 답)은 `TestClosedIdleConnectionIsReplaced`, `TestPollIsNotHeldWhenCancelsAreUnread`로, 여러 번 깨어도 붙잡는 시간이 늘지 않는 것은 `TestWakeUpsDoNotExtendHold`로 본다. 셋 다 고치기 전이나 일부러 망가뜨린 코드에서 실패했다. 고친 뒤 `make test`, `make lint`, `bash scripts/check.sh`를 다시 통과했다.
 - 이전 버전과 맞춰 보는 중에 시험용 컨테이너가 시작되지 못한 일이 두 번 있었다(PostgreSQL 포트 연결 60초 초과, testcontainers 정리 컨테이너 확인 실패). 서버를 띄우기 전이었고 다시 돌려 통과했다. PostgreSQL 컨테이너만 40번 띄워서는 재현되지 않아 원인을 확인하지 못했다.
-- 운영 확인(에이전트의 연결이 끊긴 것이 Cloudflare와 로드 밸런서를 지나 바로 전해지는지 포함)은 3단위까지 구현한 뒤 한다.
+- 운영(2026-12-25, `00ba5e5`): 에이전트를 멈춘 지 약 5초 뒤에 명령을 만들고, 멈춘 지 15초 뒤에 에이전트를 다시 켰다. 명령은 다시 켜진 에이전트가 1~2초 안에 받았다. 끊김이 Cloudflare와 로드 밸런서를 지나 서버에 바로 전해지는지는 아직 모른다. 요청을 붙잡는 5초가 끝난 때와 겹쳤다. 다음에 운영을 켤 때 멈춘 지 1~2초 안에 명령을 만들어 본다.
