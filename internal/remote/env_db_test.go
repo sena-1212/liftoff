@@ -54,3 +54,12 @@ func TestRunnerRegistersServingPort(t *testing.T) {
 		t.Errorf("started on port %d and switched to port %d, want 9090", start.Port, sw.Port)
 	}
 }
+
+// fixedEnv는 배포가 고정한 환경 변수의 버전과 포트다.
+func (f *runnerFixture) fixedEnv(id int64) (env string) {
+	f.t.Helper()
+	if err := f.st.Pool().QueryRow(f.t.Context(), `SELECT concat(env_version_id, ':', port) FROM deployments WHERE id = $1`, id).Scan(&env); err != nil {
+		f.t.Fatal(err)
+	}
+	return env
+}

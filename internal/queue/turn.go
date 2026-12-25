@@ -170,13 +170,16 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha, message string) (*Job, error) {
 	job := turn.Job()
 	var limited bool
+	var serving struct{ sha, message, image string }
 	err := tx.QueryRow(ctx, `
-		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE d.image END,
-		       a.repo_url, a.branch, coalesce(d.origin <> 'token',false)
+		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE coalesce(d.image, '') END,
+		       a.repo_url, a.branch, coalesce(d.origin <> 'token',false),
+		       coalesce(serving.commit_sha, ''), coalesce(serving.commit_message, ''), CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE coalesce(serving.image, '') END
 		FROM deployments d JOIN apps a ON a.id = d.app_id
+		LEFT JOIN deployments serving ON serving.id = a.serving_deployment_id
 		WHERE d.app_id = $1 AND a.generation=$2 AND `+sqlDue+` AND `+store.SQLAppDeployable+`
 		ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now()).Scan(&job.DeploymentID, &job.CommitSHA, &job.Kind, &job.Image,
-		&job.RepoURL, &job.Branch, &limited)
+		&job.RepoURL, &job.Branch, &limited, &serving.sha, &serving.message, &serving.image)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -185,6 +188,13 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	}
 	if checkedID != 0 && job.DeploymentID != checkedID {
 		return nil, nil
+	}
+	if job.Kind == store.KindEnvChange {
+		// 접수한 뒤 다른 배포가 끝났을 수 있어 지금 서비스 중인 버전으로 정한다. 없으면 넘겨받은 최신 커밋을 빌드한다.
+		job.CommitSHA, job.Image = "", serving.image
+		if serving.sha != "" {
+			sha, message = serving.sha, serving.message
+		}
 	}
 	if limited && turn.OwnerID != 0 && job.Image == "" {
 		ok, err := q.allowBuild(ctx, tx, turn, job.DeploymentID)
@@ -202,11 +212,11 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 		SET status = 'running', reason_code = NULL, started_at = coalesce($5::timestamptz, now()), generation = $2, build_generation = $2, waiting_reason = NULL,
 		    build_started_at=CASE WHEN $8 THEN coalesce($5::timestamptz,statement_timestamp()) END,agent_build = $3, commit_sha=$4, commit_message=CASE WHEN $6 THEN nullif($7,'') ELSE d.commit_message END,
 		    deploy_timeout_seconds = a.deploy_timeout_seconds, stop_timeout_seconds = a.stop_timeout_seconds,
-		    env_version_id = `+store.SQLStartEnv+`, port = `+store.SQLStartPort+`
+		    image = coalesce(nullif($9, ''), d.image), env_version_id = `+store.SQLStartEnv+`, port = `+store.SQLStartPort+`
 		FROM apps a
 		WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id
 		RETURNING COALESCE(d.deploy_timeout_seconds, 0), COALESCE(d.stop_timeout_seconds, 0), d.env_version_id IS NOT NULL, d.port`,
-		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now(), sha != "", message, job.Image == "").Scan(&deploySeconds, &stopSeconds, &job.HasEnv, &job.Port)
+		job.DeploymentID, job.Generation, !q.externalBuilds, job.CommitSHA, q.st.Now(), sha != "", message, job.Image == "", job.Image).Scan(&deploySeconds, &stopSeconds, &job.HasEnv, &job.Port)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("queue: deployment %d was not queued any more", job.DeploymentID)
 	}
@@ -1014,6 +1024,13 @@ type Pending struct {
 	Kind                  store.Kind
 	OwnerID, DeploymentID int64
 	Branch, ServingSHA    string
+	// EnvUnapplied는 서비스 중인 버전에 적용되지 않은 환경 변수의 변경이 있는지다.
+	EnvUnapplied bool
+}
+
+// NeedsBranchHead는 시작하기 전에 브랜치의 최신 커밋을 읽어야 하는지다.
+func (p Pending) NeedsBranchHead() bool {
+	return p.Kind.UsesBranchHead() || p.Kind == store.KindEnvChange && p.ServingSHA == ""
 }
 
 func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
@@ -1021,11 +1038,11 @@ func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
 	defer cancel()
 	p := Pending{OwnerID: turn.OwnerID}
 	err := q.pool.QueryRow(ctx, `SELECT a.id,a.github_repo_id,a.github_installation_id,a.repo_full_name,
- coalesce($3::timestamptz, clock_timestamp()),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,'')
+ coalesce($3::timestamptz, clock_timestamp()),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,''),`+store.SQLEnvUnapplied+`
  FROM apps a JOIN deployments d ON d.app_id=a.id
  LEFT JOIN deployments serving ON serving.id=a.serving_deployment_id
  WHERE a.id=$1 AND a.generation=$2 AND a.turn_holder=$4 AND `+sqlDue+`
- ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now(), q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA)
+ ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now(), q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA, &p.EnvUnapplied)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -1040,7 +1057,7 @@ type Decision struct {
 	RetryAfter   time.Duration
 }
 
-// DeferOrFinish는 확인한 기록이 아직 대기 중일 때만 미루거나 끝내고 차례를 놓는다.
+// DeferOrFinish는 확인한 기록이 아직 대기 중일 때만 미루거나 끝내고 차례를 놓는다. 건너뛸 때 적용되지 않은 환경 변수가 있으면 대기로 둔다.
 func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decision) error {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
 	defer cancel()
@@ -1054,7 +1071,16 @@ func (q *Queue) DeferOrFinish(ctx context.Context, turn Turn, id int64, d Decisi
 	}
 	var delay time.Duration
 	var waiting string
-	if d.RetryAfter > 0 {
+	var unapplied bool
+	if d.Skip {
+		// 확인하는 동안 환경 변수를 저장했으면 최신 커밋이 서비스 중이어도 배포한다.
+		if err := tx.QueryRow(ctx, `SELECT `+store.SQLEnvUnapplied+` FROM apps a WHERE a.id=$1`, turn.AppID).Scan(&unapplied); err != nil {
+			return err
+		}
+	}
+	if unapplied {
+		// 대기로 둔다. 다음 차례가 새 값을 보고 시작한다.
+	} else if d.RetryAfter > 0 {
 		tag, err := tx.Exec(ctx, `UPDATE deployments SET check_attempts=check_attempts+1,reason_code='wait_github'
  WHERE id=$1 AND app_id=$2 AND status='queued'`, id, turn.AppID)
 		if err != nil {

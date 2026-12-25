@@ -13,7 +13,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - [x] 2. **배포에 고정(`startNext`)**
   - 헬스체크 대기를 고정하는 자리에서 버전과 포트를 함께 적는다. 롤백과 재개는 원본 배포의 버전을, 나머지는 `apps`의 버전을 쓴다. 이어받기와 다시 띄우기는 배포에 적힌 것을 쓴다.
   - 프록시 재등록은 서비스 중인 배포의 포트를 쓴다. 이 기능 전의 배포는 포트가 NULL이므로 `apps.port`를 쓴다.
-- [ ] 3. **새 배포 종류 `env_change`**
+- [x] 3. **새 배포 종류 `env_change`**
   - 접수: 지금 값을 쓰는 배포(push, 최신 커밋, 다시 배포, 환경 변수 변경)가 대기 중이면 그 ID를 돌려준다. 아니면 서비스 중인 버전의 커밋을 적어 새로 만든다(없으면 빈 값). 새 push나 최신 배포에 밀리는 것은 다시 배포와 같다. 빌드 시간 확인은 빌드가 필요할 때만 한다.
   - 시작: `startNext`가 앱 행을 잠근 채 서비스 중인 배포에서 커밋과 커밋 메시지를 다시 읽고, 빌드 지문이 같으면 이미지도 적어 빌드를 건너뛴다. 서비스 중인 버전이 없으면 잠그기 전에 `BeforeBuild`가 읽어 넘긴 최신 커밋을 빌드한다.
   - 빌드가 필요한지는 `store.SQLNeedsBuild` 한 곳에서 정한다. 대기 중인 `env_change`는 지문으로, 시작한 뒤에는 이미지가 적혔는지로 본다. 종류만 보던 빌드 줄 계산(`sqlAhead`)도 이 조건을 쓴다. 거기서는 배포와 앱의 별칭이 다르므로 `ahead()`의 치환으로 바꿔 넣는다. 서비스 중인 버전이 없으면 빌드가 필요하다고 본다(NULL이 되지 않게). 빌드가 필요 없어진 배포는 `wait_build_slot` 표시가 남아 있어도 바로 시작한다.
@@ -59,7 +59,10 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 비밀값이 있는 에이전트 빌드는 `--no-cache`다 — Docker는 비밀값이 바뀌어도 캐시를 다시 쓴다 — 틀렸을 때 비용: 에이전트 빌드만 느려진다. 운영의 CodeBuild는 원래 캐시가 없다.
 - 변수가 하나도 없으면 버전을 만들지 않고 `apps.env_version_id`를 NULL로 둔다 — "변수가 있음"을 버전이 있는지만으로 알 수 있다 — 틀렸을 때 비용: 없음(지문이 같다).
 - 지문이 그대로인 저장은 새 버전을 만들지 않는다 — 같은 내용을 다시 쓰지 않는다 — 틀렸을 때 비용: 없음.
+- 대기 중인 환경 변수 변경과 같은 커밋의 push는 건너뛰지 않고 그 변경을 대신한다 — 환경 변수 변경의 커밋은 시작할 때 바뀔 수 있어, 다른 커밋이 배포되는 동안 되돌린 push가 사라질 수 있다 — 틀렸을 때 비용: 드물게 빌드를 한 번 더 한다.
+- 배포 종류의 제약은 0036에서 `NOT VALID`로 만들고 0037에서 확인한다 — 쌓인 배포 기록을 읽는 동안 쓰기를 막지 않는다 — 틀렸을 때 비용: 없음.
 
 ## 확인한 결과
 - 1단계: `go test -race -tags liftoff_test ./internal/appenv ./internal/store` 통과(기준 8, 11, 15, 17, 18, 21의 저장 부분).
 - 2단계: `go test -race -tags liftoff_test ./internal/queue ./internal/remote ./internal/store` 통과. `TestDeploymentsKeepTheirEnv`, `TestRunnerRegistersServingPort`(기준 7, 12, 14의 고정 부분).
+- 3단계: `go test -race -tags liftoff_test ./internal/queue ./internal/remote ./internal/store ./internal/appaccess ./internal/api` 통과. `internal/queue/env_test.go`(기준 2~4, 6, 8~10, 12, 14, 28), `TestRunnerContinuesInterruptedDeployment/env_change*`(기준 12), `TestMigrateEnv`(기준 28).

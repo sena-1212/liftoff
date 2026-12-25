@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -21,7 +22,7 @@ const sqlBuilding = `(SELECT count(*) FROM apps x JOIN deployments b ON b.app_id
 const sqlAhead = `(` + sqlBuilding + ` + waiting_retries +
  (SELECT count(*) FROM apps x JOIN machines m2 ON m2.id=x.machine_id JOIN deployments b ON b.app_id=x.id
   WHERE x.owner_id=a.owner_id AND b.id<d.id AND b.status='queued' AND b.origin <> 'token'
-    AND b.kind NOT IN ` + store.SQLImageKinds + ` AND x.deleted_at IS NULL AND x.taken_down_at IS NULL
+    AND needs_build AND x.deleted_at IS NULL AND x.taken_down_at IS NULL
     AND (x.retry_after IS NULL OR x.retry_after<=coalesce($3::timestamptz,now()))
     AND m2.agent_seen_at > coalesce($3::timestamptz,now()) - interval 'agent_timeout milliseconds'
     AND coalesce(m2.free_commands,1)>0 AND (external_builder OR coalesce(m2.free_builds,1)>0)
@@ -31,13 +32,20 @@ const sqlAhead = `(` + sqlBuilding + ` + waiting_retries +
     AND NOT EXISTS (SELECT FROM commands c WHERE c.app_id=x.id AND c.kind IN ('restart','register','switch') AND c.status='started'))
 )`
 
+var (
+	aliasD = regexp.MustCompile(`\bd\.`)
+	aliasA = regexp.MustCompile(`\ba\.`)
+	// sqlNeedsBuildAhead는 앱 x의 기록 b에 대한 store.SQLNeedsBuild다.
+	sqlNeedsBuildAhead = aliasA.ReplaceAllString(aliasD.ReplaceAllString(store.SQLNeedsBuild, "b."), "x.")
+)
+
 func (q *Queue) ahead() string {
-	return strings.NewReplacer("waiting_retries", q.waitingRetries(""), "external_builder", strconv.FormatBool(q.externalBuilds), "agent_timeout", strconv.FormatInt(q.CommandSilence.Milliseconds(), 10)).Replace(sqlAhead)
+	return strings.NewReplacer("needs_build", sqlNeedsBuildAhead, "waiting_retries", q.waitingRetries(""), "external_builder", strconv.FormatBool(q.externalBuilds), "agent_timeout", strconv.FormatInt(q.CommandSilence.Milliseconds(), 10)).Replace(sqlAhead)
 }
 
 // 후보만 거른다. 최종 판정은 주인 잠금 안에서 다시 한다.
 func (q *Queue) slotCandidate() string {
-	return `(d.reason_code IS DISTINCT FROM 'wait_build_slot' OR ` + q.Limits.BuildCandidateSQL(q.ahead()) + `)`
+	return `(d.reason_code IS DISTINCT FROM 'wait_build_slot' OR NOT ` + store.SQLNeedsBuild + ` OR ` + q.Limits.BuildCandidateSQL(q.ahead()) + `)`
 }
 
 func (q *Queue) allowBuild(ctx context.Context, tx pgx.Tx, turn Turn, id int64) (bool, error) {

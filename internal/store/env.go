@@ -22,6 +22,9 @@ const (
 	SQLServingBuildEnv = `coalesce((SELECT e.build_fingerprint FROM deployments s JOIN app_env_versions e ON e.id = s.env_version_id WHERE s.id = a.serving_deployment_id), '')`
 	// SQLEnvUnapplied는 앱 a의 서비스 중인 버전에 적용되지 않은 변경이 있는지다. 서비스 중인 버전이 없으면 거짓이다.
 	SQLEnvUnapplied = `(a.serving_deployment_id IS NOT NULL AND ` + SQLAppEnv + ` <> ` + SQLServingEnv + `)`
+	// SQLServingImageFits는 앱 a의 서비스 중인 버전의 이미지를 저장된 변수로 다시 빌드하지 않고 쓸 수 있는지다.
+	SQLServingImageFits = `EXISTS (SELECT 1 FROM deployments s LEFT JOIN app_env_versions e ON e.id = s.env_version_id
+	     WHERE s.id = a.serving_deployment_id AND coalesce(s.image, '') <> '' AND coalesce(e.build_fingerprint, '') = ` + SQLAppBuildEnv + `)`
 	// SQLStartEnv는 앱 a의 배포 d가 시작할 때 고정할 환경 변수의 버전이다.
 	SQLStartEnv = `(CASE WHEN d.kind IN ` + sqlSourceEnvKinds + ` THEN (SELECT s.env_version_id FROM deployments s WHERE s.id = d.source_deployment_id)
 	     ELSE a.env_version_id END)`
@@ -90,6 +93,10 @@ func (s *Store) SaveAppEnv(ctx context.Context, box *secretbox.Box, owner, appID
 			*versionID, appID, s.Now()); err != nil {
 			return appenv.Version{}, err
 		}
+	}
+	// 자리를 기다리던 배포가 새 값으로는 빌드하지 않아도 될 수 있다.
+	if err := Notify(ctx, tx, SignalWork); err != nil {
+		return appenv.Version{}, err
 	}
 	return next, tx.Commit(ctx)
 }

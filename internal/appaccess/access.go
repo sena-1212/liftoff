@@ -157,13 +157,13 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 		}
 	}
 	if err == nil {
-		// 롤백과 다시 배포는 접수할 때 고른 커밋을 그대로 쓴다.
-		if !p.Kind.UsesBranchHead() {
+		// 롤백과 다시 배포, 서비스 중인 커밋의 환경 변수 변경은 커밋이 정해져 있다.
+		if !p.NeedsBranchHead() {
 			return queue.Decision{}, nil
 		}
 		sha, message, branchErr := w.App.BranchHead(read, found.token, found.name, p.Branch)
 		if branchErr == nil {
-			return queue.Decision{SHA: sha, Message: message, Skip: sha == p.ServingSHA}, nil
+			return queue.Decision{SHA: sha, Message: message, Skip: sha == p.ServingSHA && !p.EnvUnapplied}, nil
 		}
 		if errors.Is(branchErr, github.ErrNotFound) {
 			return queue.Decision{Code: deploy.BranchMissing, Failure: "branch not found"}, nil

@@ -404,6 +404,58 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 	return id, paused, nil
 }
 
+// RequestEnvDeploy는 서비스 중인 커밋을 저장된 환경 변수로 배포하도록 접수하고, 그 ID와 자동 배포가 멈췄는지를 돌려준다.
+// 저장된 값을 쓰는 배포가 이미 대기 중이면 그 ID다. 끝나지 않은 롤백이 있으면 거절한다.
+func (q *Queue) RequestEnvDeploy(ctx context.Context, appID int64, conditions ...AppCondition) (int64, bool, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback(ctx)
+	app, err := lockDeployable(ctx, tx, appID, conditions)
+	if err != nil {
+		return 0, false, err
+	}
+	if app.ownerID == nil {
+		return 0, false, store.ErrNotFound
+	}
+	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {
+		return 0, false, err
+	} else if unfinished {
+		return 0, false, ErrRollbackUnfinished
+	}
+	var (
+		id             int64
+		paused, reuses bool
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT coalesce((SELECT max(d.id) FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' AND d.kind IN `+store.SQLSupersededKinds+`), 0),
+		       a.auto_deploy_paused, `+store.SQLServingImageFits+`
+		FROM apps a WHERE a.id = $1`, appID).Scan(&id, &paused, &reuses); err != nil || id != 0 {
+		return id, paused, err
+	}
+	if !reuses {
+		if _, err := q.st.CheckBuildBudget(ctx, tx, *app.ownerID, q.Limits); err != nil {
+			return 0, false, err
+		}
+	}
+	// 커밋은 시작할 때 다시 정한다. 이 종류를 모르는 이전 서버는 여기 적은 커밋을 빌드한다.
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, commit_message)
+		SELECT 'user', a.id, coalesce(s.commit_sha, ''), $2, 'queued', s.commit_message
+		FROM apps a LEFT JOIN deployments s ON s.id = a.serving_deployment_id WHERE a.id = $1
+		RETURNING id`, appID, store.KindEnvChange).Scan(&id); err != nil {
+		return 0, false, err
+	}
+	if err := store.Notify(ctx, tx, store.SignalWork); err != nil {
+		return 0, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, false, err
+	}
+	return id, paused, nil
+}
+
 // DeletedSkipReason은 앱을 삭제해서 멈춘 배포 기록에 적는 까닭이다.
 const DeletedSkipReason = "the app is being deleted"
 

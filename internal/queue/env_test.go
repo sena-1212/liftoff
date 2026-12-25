@@ -2,6 +2,7 @@ package queue_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -143,4 +144,452 @@ func TestDeploymentsKeepTheirEnv(t *testing.T) {
 		t.Fatalf("claimed %d, want the redeployment %d", job.DeploymentID, id)
 	}
 	f.wantEnv(app, job, "KEY=three :80")
+}
+
+func ownedBy(app store.App, owner store.User) queue.AppCondition {
+	return queue.AppCondition{Name: app.Name, OwnerID: owner.ID}
+}
+
+// deployEnv는 주인이 "저장하고 배포"의 배포를 요청한 것으로 만들고 배포 ID를 돌려준다.
+func (f *fixture) deployEnv(app store.App, owner store.User) int64 {
+	f.t.Helper()
+	id, _, err := f.q.RequestEnvDeploy(f.t.Context(), app.ID, ownedBy(app, owner))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+// started는 배포 id가 커밋 sha로 시작되는지 보고 그 작업을 돌려준다. 이미지가 있으면 빌드하지 않는다.
+func (f *fixture) started(id int64, sha, image string) queue.Job {
+	f.t.Helper()
+	job := f.claim()
+	if job == nil || job.DeploymentID != id || job.CommitSHA != sha || job.Image != image {
+		f.t.Fatalf("claim = %+v, want deployment %d of %q with the image %q", job, id, sha, image)
+	}
+	return *job
+}
+
+func (f *fixture) latest(app store.App) store.Deployment {
+	f.t.Helper()
+	list, err := f.st.ListDeployments(f.t.Context(), app.ID, 0, 1)
+	if err != nil || len(list) != 1 {
+		f.t.Fatalf("deployments = %+v, %v", list, err)
+	}
+	return list[0]
+}
+
+// 기준 3, 4: 서비스 중인 버전과 비밀값만 다르면 같은 커밋과 이미지를 빌드 없이 배포한다. 빌드 시간을 다 썼거나, 다른 앱이 빌드 중이거나,
+// 머신에 빌드 자리가 없어도 기다리지 않는다. 일반 변수가 다르면 따로 저장해 뒀어도 다시 빌드한다.
+func TestEnvChangeBuildsOnlyForPlainVariables(t *testing.T) {
+	f := newTimedFixture(t)
+	ctx := t.Context()
+	_, owner := f.people()
+	app, first := f.servingUserApp("blog", owner)
+	if _, err := f.st.Pool().Exec(ctx, `UPDATE users SET build_concurrency = 1 WHERE id = $1`, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	other := f.userApp("other", owner)
+	building := *f.claim()
+	if building.AppID != other.ID {
+		t.Fatalf("claimed %+v, want the build of the other app", building)
+	}
+	f.exec(`UPDATE deployments SET build_charge = 'charged', build_minutes = 200, build_charged_at = $2 WHERE id = $1`, first, f.st.Now())
+
+	f.saveEnv(app, owner, secret("KEY", "one"))
+	id := f.deployEnv(app, owner)
+	f.exec(`UPDATE machines SET free_builds = 0`)
+	job, err := startWork(ctx, f.q)
+	if err != nil || job == nil || job.DeploymentID != id || job.CommitSHA != "first" || job.Image != image(first) {
+		t.Fatalf("started %+v, %v; want the serving commit and image without a build", job, err)
+	}
+	f.exec(`UPDATE machines SET free_builds = NULL`)
+	f.wantEnv(app, *job, "KEY=one :80")
+	f.finish(*job, deploy.Succeeded)
+	if d := f.latest(app); d.Kind != store.KindEnvChange || d.CommitMessage != "first title" || f.query(`SELECT build_started_at IS NOT NULL OR build_charge IS NOT NULL FROM deployments WHERE id = $1`, id) {
+		t.Fatalf("deployment = %+v, want an environment change that counts no build", d)
+	}
+
+	// 일반 변수는 저장만 해 두고 비밀값을 바꿔 배포한다.
+	f.saveEnv(app, owner, plain("MODE", "dark"))
+	f.saveEnv(app, owner, secret("KEY", "two"))
+	var exhausted *store.ErrBuildMinutesExhausted
+	if _, _, err := f.q.RequestEnvDeploy(ctx, app.ID, ownedBy(app, owner)); !errors.As(err, &exhausted) {
+		t.Fatalf("request that needs a build = %v, want the build minutes to be used up", err)
+	}
+	f.exec(`UPDATE deployments SET build_charge = NULL WHERE id = $1`, first)
+	id = f.deployEnv(app, owner)
+	if job := f.claim(); job != nil {
+		t.Fatalf("started %+v while another build uses the only slot", job)
+	}
+	if d := f.latest(app); d.ReasonCode != deploy.WaitBuildSlot {
+		t.Fatalf("reason = %q, want it to wait for a build slot", d.ReasonCode)
+	}
+	f.finish(building, deploy.Succeeded)
+	job = f.claim()
+	if job == nil || job.DeploymentID != id || job.CommitSHA != "first" || job.Image != "" {
+		t.Fatalf("started %+v, want a new build of the serving commit", job)
+	}
+	f.wantEnv(app, *job, "KEY=two MODE=dark :80")
+}
+
+// 기준 3: 빌드 자리를 기다리던 배포도 일반 변수를 되돌려 빌드가 필요 없어지면 바로 시작한다.
+func TestEnvChangeStopsWaitingForBuildSlot(t *testing.T) {
+	f := newTimedFixture(t)
+	_, owner := f.people()
+	app, first := f.servingUserApp("blog", owner)
+	f.exec(`UPDATE users SET build_concurrency = 1 WHERE id = $1`, owner.ID)
+	f.userApp("busy", owner)
+	f.claim()
+	f.saveEnv(app, owner, plain("MODE", "dark"))
+	id := f.deployEnv(app, owner)
+	f.userApp("next", owner)
+	for range 2 {
+		if job := f.claim(); job != nil {
+			t.Fatalf("started %+v while another build uses the only slot", job)
+		}
+	}
+	f.saveEnv(app, owner, unset("MODE"), secret("KEY", "one"))
+	job := f.started(id, "first", image(first))
+	f.finish(job, deploy.Succeeded)
+}
+
+// 기준 3: 먼저 접수된 환경 변수 변경은 빌드할 때만 뒤에서 기다리는 다른 앱의 빌드보다 먼저 자리를 쓴다.
+func TestEnvChangeInBuildOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change appenv.Change
+		waits  bool
+	}{{"without a build", secret("KEY", "one"), false}, {"with a build", plain("MODE", "dark"), true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTimedFixture(t)
+			_, owner := f.people()
+			app, _ := f.servingUserApp("blog", owner)
+			f.exec(`UPDATE users SET build_concurrency = 1 WHERE id = $1`, owner.ID)
+			f.saveEnv(app, owner, tc.change)
+			f.deployEnv(app, owner)
+			f.userApp("next", owner)
+			turn, err := f.q.ClaimTurn(t.Context(), workOnly)
+			if err != nil || turn == nil || turn.AppID != app.ID {
+				t.Fatalf("turn = %+v, %v; want the app with the environment change", turn, err)
+			}
+			if job := f.claim(); (job == nil) != tc.waits {
+				t.Fatalf("the later build started = %v, want waiting %v", job != nil, tc.waits)
+			}
+		})
+	}
+}
+
+// 기준 6: 새 커밋이 있어도 서비스 중인 커밋을 배포하고, 다른 커밋이 배포되는 중이면 끝난 뒤 그때 서비스 중인 커밋을 배포한다. 지금 값을 쓰는 배포가
+// 대기 중이면 새로 만들지 않는다. 새 push는 대기 중인 환경 변수 변경을 대신한다.
+func TestEnvChangeDeploysServingCommit(t *testing.T) {
+	for _, outcome := range []deploy.Outcome{deploy.Succeeded, deploy.Failed} {
+		f := newTimedFixture(t)
+		_, owner := f.people()
+		app, _ := f.servingUserApp("blog", owner)
+		push := f.pushUser(app)[0]
+		running := f.started(push.ID, push.CommitSHA, "")
+		f.saveEnv(app, owner, secret("KEY", "one"))
+		id := f.deployEnv(app, owner)
+		if again := f.deployEnv(app, owner); again != id {
+			t.Fatalf("second request = %d, want the waiting deployment %d", again, id)
+		}
+		f.finish(running, outcome)
+		want, from := push.CommitSHA, push.ID
+		if outcome == deploy.Failed {
+			want, from = "first", push.ID-1
+		}
+		job := f.started(id, want, image(from))
+		f.wantEnv(app, job, "KEY=one :80")
+		f.finish(job, deploy.Succeeded)
+
+		waiting := f.pushUser(app)[0]
+		f.saveEnv(app, owner, secret("KEY", "two"))
+		if got := f.deployEnv(app, owner); got != waiting.ID {
+			t.Fatalf("request = %d, want the waiting push %d", got, waiting.ID)
+		}
+		f.wantEnv(app, f.started(waiting.ID, waiting.CommitSHA, ""), "KEY=two :80")
+
+		f.saveEnv(app, owner, secret("KEY", "three"))
+		replaced := f.deployEnv(app, owner)
+		newer := f.pushUser(app)[0]
+		if f.status(replaced) != store.StatusSkipped || f.status(newer.ID) != store.StatusQueued {
+			t.Fatalf("after a push: %v, want only the push waiting", f.recordsOf(app))
+		}
+	}
+}
+
+// 기준 6: 다른 커밋이 배포되는 동안 서비스 중인 커밋으로 되돌린 push는 대기 중인 환경 변수 변경이 있어도 배포된다.
+func TestRevertingPushReplacesEnvChange(t *testing.T) {
+	f := newTimedFixture(t)
+	_, owner := f.people()
+	app, _ := f.servingUserApp("blog", owner)
+	push := f.pushUser(app)[0]
+	running := f.started(push.ID, push.CommitSHA, "")
+	f.saveEnv(app, owner, secret("KEY", "one"))
+	f.deployEnv(app, owner)
+	var repo int64
+	if err := f.st.Pool().QueryRow(t.Context(), `SELECT github_repo_id FROM apps WHERE id = $1`, app.ID).Scan(&repo); err != nil {
+		t.Fatal(err)
+	}
+	created, err := f.st.CreateAutoDeployments(t.Context(), store.Push{RepoID: repo, Branch: "main", DeliveryID: "revert", CommitSHA: "first"})
+	if err != nil || len(created) != 1 {
+		t.Fatalf("push = %+v, %v; want a deployment", created, err)
+	}
+	f.finish(running, deploy.Succeeded)
+	f.wantEnv(app, f.started(created[0].ID, "first", ""), "KEY=one :80")
+}
+
+// 기준 2: 최신 커밋이 서비스 중이어도 적용되지 않은 변경이 있으면 건너뛰지 않는다. GitHub를 확인하는 동안 저장해도 같다.
+func TestServingCommitIsDeployedForUnappliedEnv(t *testing.T) {
+	f := newTimedFixture(t)
+	ctx := t.Context()
+	_, owner := f.people()
+	app, _ := f.servingUserApp("blog", owner)
+	id, _, err := f.q.RequestDeployLatest(ctx, app.ID, ownedBy(app, owner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := func() (queue.Turn, queue.Pending) {
+		t.Helper()
+		turn := f.claimWith(workOnly)
+		if turn == nil {
+			t.Fatal("nothing to start")
+		}
+		p, err := f.q.Pending(ctx, *turn)
+		if err != nil || p == nil || p.DeploymentID != id || !p.NeedsBranchHead() {
+			t.Fatalf("pending = %+v, %v; want deployment %d of the branch head", p, err, id)
+		}
+		return *turn, *p
+	}
+	turn, p := pending()
+	if p.EnvUnapplied {
+		t.Fatal("nothing was saved, but the variables are reported as not applied")
+	}
+	f.saveEnv(app, owner, secret("KEY", "one"))
+	skip := queue.Decision{SHA: "first", Skip: true}
+	if err := f.q.DeferOrFinish(ctx, turn, id, skip); err != nil {
+		t.Fatal(err)
+	}
+	if turn, p = pending(); !p.EnvUnapplied {
+		t.Fatal("the saved change is not reported as unapplied")
+	}
+	job, err := f.q.StartChecked(ctx, turn, id, "first", "first title")
+	if err != nil || job == nil {
+		t.Fatalf("StartChecked = %+v, %v", job, err)
+	}
+	f.wantEnv(app, *job, "KEY=one :80")
+	f.finish(*job, deploy.Succeeded)
+
+	if id, _, err = f.q.RequestDeployLatest(ctx, app.ID, ownedBy(app, owner)); err != nil {
+		t.Fatal(err)
+	}
+	if turn, p = pending(); p.EnvUnapplied {
+		t.Fatal("the change is still reported after it was deployed")
+	}
+	if err := f.q.DeferOrFinish(ctx, turn, id, skip); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.status(id); got != store.StatusSkipped {
+		t.Fatalf("deployment of the serving commit is %s, want skipped", got)
+	}
+}
+
+// 기준 8, 10: 새 값으로 뜬 앱이 준비 확인에 실패하면 이전 버전이 계속 서비스되고 변경은 적용되지 않은 채로 남는다. 일반 변수를 되돌리면 사라진다.
+func TestFailedEnvChangeKeepsServing(t *testing.T) {
+	f := newTimedFixture(t)
+	_, owner := f.people()
+	app, first := f.servingUserApp("blog", owner)
+	unapplied := func() bool {
+		return f.query(`SELECT `+store.SQLEnvUnapplied+` FROM apps a WHERE a.id = $1`, app.ID)
+	}
+	f.saveEnv(app, owner, plain("MODE", "dark"))
+	f.deployEnv(app, owner)
+	f.finish(*f.claim(), deploy.Failed)
+	if f.serving(app) != first || !unapplied() {
+		t.Fatalf("serving %d, unapplied %v; want %d with the change still not applied", f.serving(app), unapplied(), first)
+	}
+	f.wantEnv(app, queue.Job{DeploymentID: first, Port: 80}, ":80")
+	f.saveEnv(app, owner, unset("MODE"))
+	if unapplied() {
+		t.Error("the change is still reported after it was taken back")
+	}
+	f.saveEnv(app, owner, secret("KEY", "same"))
+	f.finish(f.started(f.deployEnv(app, owner), "first", image(first)), deploy.Succeeded)
+	if unapplied() {
+		t.Error("the change is still reported after it was deployed")
+	}
+	f.saveEnv(app, owner, secret("KEY", "same"))
+	if !unapplied() {
+		t.Error("a secret that was entered again is not reported as a change")
+	}
+}
+
+// 기준 9: 배포할 수 없는 동안에도 저장은 되고, 배포 요청은 까닭과 함께 거절된다.
+func TestEnvChangeRejections(t *testing.T) {
+	f := newTimedFixture(t)
+	ctx := t.Context()
+	admin, owner := f.people()
+	app, first := f.servingUserApp("blog", owner)
+	f.pushUser(app)
+	f.finish(*f.claim(), deploy.Succeeded)
+	request := func(by store.User) error {
+		_, _, err := f.q.RequestEnvDeploy(ctx, app.ID, ownedBy(app, by))
+		return err
+	}
+	rollback := f.rollbackTo(app, first)
+	f.saveEnv(app, owner, secret("KEY", "one"))
+	if err := request(owner); !errors.Is(err, queue.ErrRollbackUnfinished) {
+		t.Errorf("request during a rollback = %v", err)
+	}
+	if err := request(admin); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("request by another user = %v, want ErrNotFound", err)
+	}
+	f.runRollback(rollback, deploy.Succeeded)
+	f.takeDown(app, admin)
+	f.saveEnv(app, owner, secret("KEY", "two"))
+	if err := request(owner); !errors.Is(err, queue.ErrTakenDown) {
+		t.Errorf("request for a paused app = %v", err)
+	}
+}
+
+// 기준 14: 재개가 대기 중이면 재개가 끝난 뒤 새 값으로 배포하고, 실패한 재개가 재시도를 기다리는 동안에는 최신 커밋을 먼저 배포한다.
+func TestEnvChangeAndRestore(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		f := newTimedFixture(t)
+		ctx := t.Context()
+		admin, owner := f.people()
+		app, first := f.servingUserApp("blog", owner)
+		f.takeDown(app, admin)
+		f.goOffline(app)
+		f.saveEnv(app, owner, secret("KEY", "one"))
+		restore := f.restore(app)
+		id := f.deployEnv(app, owner)
+		job := f.started(*restore, "first", image(first))
+		f.wantEnv(app, job, ":80")
+		if !fails {
+			f.finish(job, deploy.Succeeded)
+			f.wantEnv(app, f.started(id, "first", image(first)), "KEY=one :80")
+			continue
+		}
+		if err := f.q.Finish(ctx, job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageSwitch, Reason: "unhealthy"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.q.Release(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		turn := f.claimWith(workOnly)
+		if turn == nil {
+			t.Fatalf("nothing to start among %v", f.recordsOf(app))
+		}
+		p, err := f.q.Pending(ctx, *turn)
+		if err != nil || p == nil || p.DeploymentID != id || !p.NeedsBranchHead() {
+			t.Fatalf("pending = %+v, %v; want the environment change of the branch head", p, err)
+		}
+		started, err := f.q.StartChecked(ctx, *turn, id, "head", "head title")
+		if err != nil || started == nil || started.CommitSHA != "head" || started.Image != "" {
+			t.Fatalf("started = %+v, %v; want a build of the branch head", started, err)
+		}
+		f.wantEnv(app, *started, "KEY=one :80")
+		f.finish(*started, deploy.Succeeded)
+		if f.serving(app) != id {
+			t.Fatalf("serving %d, want %d: %v", f.serving(app), id, f.recordsOf(app))
+		}
+	}
+}
+
+// 기준 12: 환경 변수 변경도 중단되면 다른 서버가 같은 값, 커밋, 이미지로 이어 간다. 빌드하지 않는 배포는 이어받아도 빌드하지 않는다.
+func TestResumeEnvChange(t *testing.T) {
+	for _, builds := range []bool{false, true} {
+		f := newTimedFixture(t)
+		_, owner := f.people()
+		app, first := f.servingUserApp("blog", owner)
+		f.q.SetExternalBuilds(true)
+		change, want := secret("KEY", "one"), "KEY=one :80"
+		if builds {
+			change, want = plain("MODE", "dark"), "MODE=dark :80"
+		}
+		f.saveEnv(app, owner, change)
+		id := f.deployEnv(app, owner)
+		second := f.server("server-2")
+		var job queue.Job
+		if builds {
+			job = f.externalJob("build-1")
+			f.saveEnv(app, owner, plain("MODE", "light"))
+			f.expire()
+			resumed := f.resume(second)
+			if resumed.Job.DeploymentID != id || resumed.BuildID != "build-1" || resumed.Job.CommitSHA != "first" {
+				t.Fatalf("resumed %+v, want build-1 of the serving commit", resumed)
+			}
+			f.wantEnv(app, resumed.Job, want)
+			continue
+		}
+		job = f.started(id, "first", image(first))
+		if err := f.q.StageCompleted(t.Context(), job, deploy.StageBuild, deploy.Result{Image: job.Image}); err != nil {
+			t.Fatal(err)
+		}
+		f.saveEnv(app, owner, secret("KEY", "two"), plain("PORT", "9000"))
+		f.expire()
+		turn := f.settleTurnOf(second, app)
+		f.continueFrom(second, turn, id, deploy.StageStart, true)
+		resumed := f.resume(second)
+		if resumed.Job.DeploymentID != id || resumed.Job.Image != image(first) || resumed.Job.CommitSHA != "first" {
+			t.Fatalf("resumed %+v, want the serving image", resumed.Job)
+		}
+		f.wantEnv(app, resumed.Job, want)
+	}
+}
+
+// 기준 28: 환경 변수 변경이 대기 중이거나, 빌드 중이거나, 이미지로 실행 중일 때 이 종류를 모르는 이전 서버(커밋 c28ad23)로 되돌려도 그 서버가
+// 끝내고 다음 배포로 넘어간다. 대기 중인 것은 적힌 커밋의 빌드로 시작한다.
+func TestPreviousServerFinishesEnvChange(t *testing.T) {
+	// 이전 서버의 store.SQLNeedsBuild와 store.SQLResumable이다.
+	const needsBuild = `NOT (d.kind IN ('rollback', 'restore') AND COALESCE(d.image, '') <> '')`
+	const resumable = `(d.status IN ('running', 'verifying') AND d.completed_stage IS NULL AND ` + needsBuild + ` AND (a.taken_down_at IS NULL AND a.deleted_at IS NULL))`
+	for _, state := range []string{"queued", "building", "running the image"} {
+		t.Run(state, func(t *testing.T) {
+			f := newTimedFixture(t)
+			_, owner := f.people()
+			app, first := f.servingUserApp("blog", owner)
+			previous := previousServer{f}
+			change := secret("KEY", "one")
+			if state == "building" {
+				change = plain("MODE", "dark")
+			}
+			f.saveEnv(app, owner, change)
+			id := f.deployEnv(app, owner)
+			switch state {
+			case "queued":
+				if !f.query(`SELECT `+needsBuild+` AND d.commit_sha = 'first' FROM deployments d WHERE d.id = $1`, id) {
+					t.Fatal("the previous server does not build the recorded commit")
+				}
+				if n := previous.exec(`UPDATE deployments d SET status = 'running', started_at = coalesce($2::timestamptz, now()), generation = a.generation, build_generation = a.generation,
+					build_started_at = coalesce($2::timestamptz, now()), commit_sha = 'first' FROM apps a WHERE d.id = $1 AND d.status = 'queued' AND a.id = d.app_id`, id, f.st.Now()); n != 1 {
+					t.Fatal("the previous server cannot start the deployment")
+				}
+				previous.exec(`UPDATE deployments SET status = 'succeeded', finished_at = started_at, image = 'rebuilt', completed_stage = 'switch', build_finished_at = started_at WHERE id = $1`, id)
+			case "building":
+				f.externalJob("build-1")
+				f.expire()
+				if !f.query(`SELECT `+resumable+` AND d.external_build_id = 'build-1' FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.id = $1`, id) {
+					t.Fatal("the previous server does not resume the build")
+				}
+				previous.takeOver(app.ID)
+				previous.stopBuilds()
+				previous.settle(app.ID, id)
+			case "running the image":
+				job := f.started(id, "first", image(first))
+				f.built(job)
+				f.expire()
+				if f.query(`SELECT `+resumable+` FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.id = $1`, id) {
+					t.Fatal("the previous server takes the running image for a build")
+				}
+				previous.takeOver(app.ID)
+				previous.settle(app.ID, id)
+			}
+			next := f.pushUser(app)[0]
+			f.connectAgent()
+			f.started(next.ID, next.CommitSHA, "")
+		})
+	}
 }

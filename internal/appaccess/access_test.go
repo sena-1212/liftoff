@@ -377,9 +377,17 @@ func TestBeforeBuildSkipsServingCommit(t *testing.T) {
 		if d := fx.beforeBuild(t, "ok", p); !d.Skip {
 			t.Errorf("%v of the serving commit: %+v, want a skip", kind, d)
 		}
+		p.EnvUnapplied = true
+		if d := fx.beforeBuild(t, "ok", p); d.Skip || d.SHA != "latest" {
+			t.Errorf("%v of the serving commit with unapplied variables: %+v, want to deploy it", kind, d)
+		}
+	}
+	// 환경 변수 변경은 서비스 중인 버전이 없을 때만 브랜치의 최신 커밋을 읽는다.
+	if d := fx.beforeBuild(t, "ok", fx.pending(store.KindEnvChange)); d.SHA != "latest" || d.Skip {
+		t.Errorf("environment change without a serving version: %+v, want the branch head", d)
 	}
 	// 롤백과 다시 배포는 접수한 커밋을 쓰므로 브랜치를 읽지 않는다.
-	for _, kind := range []store.Kind{store.KindRollback, store.KindRedeploy} {
+	for _, kind := range []store.Kind{store.KindRollback, store.KindRedeploy, store.KindEnvChange} {
 		p := fx.pending(kind)
 		p.ServingSHA = "latest"
 		if d := fx.beforeBuild(t, "branch", p); d != (queue.Decision{}) {

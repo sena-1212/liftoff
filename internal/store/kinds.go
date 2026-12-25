@@ -10,6 +10,8 @@ const (
 	KindDeployLatest Kind = "deploy_latest"
 	// 재개할 때 전에 서비스하던 이미지를 빌드 없이 다시 띄운다.
 	KindRestore Kind = "restore"
+	// 서비스 중인 커밋을 지금 저장된 환경 변수로 배포한다. 빌드에 쓰는 값이 그대로면 이미지도 그대로 쓴다.
+	KindEnvChange Kind = "env_change"
 )
 
 // kindTraits는 종류마다 다른 성질이다. 모르는 종류는 모두 false로 본다.
@@ -32,16 +34,17 @@ var kinds = map[Kind]kindTraits{
 	KindRedeploy:     {superseded: true},
 	KindRollback:     {reusesImage: true, usesSourceEnv: true},
 	KindRestore:      {reusesImage: true, usesSourceEnv: true, skipsAccessCheck: true},
+	KindEnvChange:    {superseded: true, reusesImage: true},
 }
 
 // 부분 색인을 쓰려면 SQL에 값이 글자로 있어야 한다. 아래 목록이 kinds와 같은지는 시험이 본다.
 const (
 	// SQLImageKinds는 reusesImage인 종류다.
-	SQLImageKinds = `('rollback', 'restore')`
+	SQLImageKinds = `('rollback', 'restore', 'env_change')`
 	// sqlSourceEnvKinds는 usesSourceEnv인 종류다.
 	sqlSourceEnvKinds = `('rollback', 'restore')`
-	// sqlSupersededKinds는 superseded인 종류다.
-	sqlSupersededKinds = `('auto', 'deploy_latest', 'redeploy')`
+	// SQLSupersededKinds는 superseded인 종류다.
+	SQLSupersededKinds = `('auto', 'deploy_latest', 'redeploy', 'env_change')`
 )
 
 // UsesBranchHead는 시작할 때 브랜치의 최신 커밋을 고르는 종류인지다.

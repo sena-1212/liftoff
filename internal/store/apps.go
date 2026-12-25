@@ -100,11 +100,13 @@ const AppNameReservation = 7 * 24 * time.Hour
 const SQLAppDeployable = `(a.taken_down_at IS NULL AND a.deleted_at IS NULL)`
 
 const (
-	// SQLNeedsBuild는 배포 d가 빌드해야 하는지다. 이미지가 있는 롤백과 복원만 빌드하지 않는다.
-	SQLNeedsBuild = `NOT (d.kind IN ` + SQLImageKinds + ` AND COALESCE(d.image, '') <> '')`
+	// sqlHasImage는 배포 d에 빌드 없이 띄울 이미지가 적혀 있는지다.
+	sqlHasImage = `(d.kind IN ` + SQLImageKinds + ` AND COALESCE(d.image, '') <> '')`
+	// SQLNeedsBuild는 앱 a의 배포 d가 빌드해야 하는지다. 환경 변수 변경은 시작할 때 서비스 중인 버전을 보고 이미지를 정한다.
+	SQLNeedsBuild = `(CASE WHEN d.kind = 'env_change' AND d.status = 'queued' THEN NOT ` + SQLServingImageFits + ` ELSE NOT ` + sqlHasImage + ` END)`
 	// SQLResumable은 중단되면 이어받을 배포 d인지다. 앱 a의 차례를 누가 쥐고 있는지는 보지 않는다.
 	// verifying은 이 기능이 없던 서버가 빌드 중에 멈추며 남긴 것이다.
-	SQLResumable = `(d.status IN ('running', 'verifying') AND d.completed_stage IS NULL AND ` + SQLNeedsBuild + ` AND ` + SQLAppDeployable + `)`
+	SQLResumable = `(d.status IN ('running', 'verifying') AND d.completed_stage IS NULL AND NOT ` + sqlHasImage + ` AND ` + SQLAppDeployable + `)`
 	// SQLContinuable은 빌드 뒤에 중단돼 진행 중으로 되돌린 배포 d인지다. 다음 시도나 배포 자리를 기다린다.
 	SQLContinuable = `(d.status = 'running' AND d.retry_at IS NOT NULL AND NOT ` + SQLResumable + ` AND ` + SQLAppDeployable + `)`
 	// SQLBuildAttempt는 배포 d의 지금 빌드 시도를 구별하는 세대다. 버린 시도면 NULL이다.

@@ -51,6 +51,7 @@ func TestKindsBeforeStart(t *testing.T) {
 		store.KindRedeploy:     {true, false},
 		store.KindRollback:     {true, false},
 		store.KindRestore:      {false, false},
+		store.KindEnvChange:    {true, false}, // 서비스 중인 버전이 없을 때만 최신 커밋을 고른다
 		"unknown":              {true, false}, // 새 서버가 만든 종류여도 확인을 건너뛰지 않는다
 	} {
 		if kind.NeedsAccessCheck() != want.accessCheck || kind.UsesBranchHead() != want.branchHead {
