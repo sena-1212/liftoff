@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, type AppDetail, type EnvChange, type EnvVar, isOutcomeUnknown } from '../api';
 import { EmptyState } from '../components/EmptyState';
+import { IconAction } from '../components/IconAction';
 import { DeleteButton } from './DeleteButton';
 import css from './Env.module.css';
 import {
@@ -23,7 +24,6 @@ import {
 } from './EnvFields';
 import { envQuery, explainSave, isApplied, useSaveEnv } from './envQueries';
 import { kindOf, publicNote, valueError } from './envText';
-import { IconAction } from './IconAction';
 import { KindTip } from './KindTip';
 import { type MarkUnsaved, useLeaveGuard, useUnsaved } from './leaveGuard';
 

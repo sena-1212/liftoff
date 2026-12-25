@@ -24,6 +24,11 @@
   margin-top: var(--spacing-6);
 }
 
+.box > p {
+  margin-top: var(--spacing-1);
+  color: var(--color-text-secondary);
+}
+
 .mark {
   display: flex;
   justify-content: center;

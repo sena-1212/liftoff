@@ -13,7 +13,7 @@ import type {
 import { deploymentStatus } from './status';
 
 export const TRIGGER: Record<DeploymentTrigger, string> = {
-  push: '푸시',
+  push: '자동 배포',
   app_create: '첫 배포',
   deploy_latest: '최신 커밋 배포',
   redeploy: '다시 배포',

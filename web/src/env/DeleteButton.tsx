@@ -1,6 +1,6 @@
 import { AlertDialog } from '@astryxdesign/core/AlertDialog';
 import { useState } from 'react';
-import { IconAction } from './IconAction';
+import { IconAction } from '../components/IconAction';
 
 interface DeleteButtonProps {
   /** 지울 변수의 이름. */

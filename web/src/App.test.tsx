@@ -527,6 +527,23 @@ describe('새로고침', () => {
     await screen.findByText('아직 승인되지 않았습니다.');
   });
 
+  test('확인하는 동안 다시 눌러도 한 번만 확인하고, 초점은 버튼에 남는다', async () => {
+    open();
+    const refresh = await button('새로고침');
+    const answers: ((reply: { status: number; body: ReturnType<typeof me> }) => void)[] = [];
+    server.override.set('GET /api/me', () => new Promise((resolve) => answers.push(resolve)));
+    const asked = () => server.requests.filter((request) => request === 'GET /api/me').length;
+    const before = asked();
+    refresh.focus();
+    fireEvent.click(refresh);
+    await waitFor(() => expect(refresh.ariaBusy).toBe('true'));
+    fireEvent.click(refresh);
+    expect(asked()).toBe(before + 1);
+    answers[0]?.({ status: 200, body: me('pending') });
+    await screen.findByText('아직 승인되지 않았습니다.');
+    expect(document.activeElement).toBe(refresh);
+  });
+
   test('승인됐으면 첫 화면으로 바뀌고 새 제목으로 초점이 간다', async () => {
     open();
     await button('새로고침');
@@ -5550,7 +5567,7 @@ describe('배포 상세', () => {
   });
 
   test.each([
-    ['push', '푸시'],
+    ['push', '자동 배포'],
     ['app_create', '첫 배포'],
     ['redeploy', '다시 배포'],
     ['rollback', '롤백'],
@@ -6353,9 +6370,7 @@ describe('내 정보를 읽지 못했을 때', () => {
     const router = open(path);
     const address = () => router.state.location.pathname + router.state.location.search;
     await failure();
-    expect(
-      screen.getByRole('heading', { name: '서버에 연결할 수 없습니다' }).closest('[role="alert"]'),
-    ).toBeTruthy();
+    expect(screen.getByText('잠시 후 다시 시도해 주세요.').closest('[role="alert"]')).toBeTruthy();
     expect(address()).toBe(path);
     // 아직 읽지 못하면 그대로 남아 다시 누를 수 있다.
     const before = server.requests.length;

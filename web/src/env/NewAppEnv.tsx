@@ -1,6 +1,7 @@
 import { Button } from '@astryxdesign/core/Button';
 import { useRef } from 'react';
 import { flushSync } from 'react-dom';
+import { IconAction } from '../components/IconAction';
 import { DeleteButton } from './DeleteButton';
 import css from './Env.module.css';
 import {
@@ -15,7 +16,6 @@ import {
 } from './EnvFields';
 import type { SaveFailure } from './envQueries';
 import { KINDS } from './envText';
-import { IconAction } from './IconAction';
 import { KindTip } from './KindTip';
 
 type Kind = keyof typeof KINDS;
