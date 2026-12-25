@@ -16,6 +16,7 @@ import type {
   Usage,
   User,
 } from '../api';
+import { syncClock } from '../clock';
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 
@@ -72,7 +73,12 @@ export class FakeServer {
   bodies = new Map<string, unknown>();
   override = new Map<string, Handler>();
 
+  /** 서버 시계가 기기 시계보다 빠른 만큼(ms). */
+  clockAhead = 0;
+
   constructor() {
+    // 앞 시험에서 맞춘 시계를 0으로 되돌린다.
+    syncClock(new Date(0).toUTCString(), 1000, 0);
     vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
       const url = new URL(path, 'http://localhost');
       const key = `${init?.method ?? 'GET'} ${url.pathname}`;
@@ -86,7 +92,10 @@ export class FakeServer {
         init?.signal,
         Promise.resolve(override?.(url, init) ?? this.reply(key, url, sent)),
       );
-      return new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
+      return new Response(body === undefined ? null : JSON.stringify(body), {
+        status,
+        headers: { Date: new Date(Date.now() + this.clockAhead).toUTCString(), ...headers },
+      });
     });
   }
 
@@ -101,6 +110,22 @@ export class FakeServer {
 
   fail(key: string, status: number, code = 'test', headers?: Record<string, string>) {
     this.override.set(key, () => ({ ...error(status, code), headers }));
+  }
+
+  /** 그 조회의 답을 붙잡는다. 돌려준 함수를 부르면 그때의 값으로 답한다. */
+  hold(key: string): () => void {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.override.set(key, async (url) => {
+      await gate;
+      return this.reply(key, url, undefined);
+    });
+    return () => {
+      this.override.delete(key);
+      release();
+    };
   }
 
   /** 그 앱의 지난 배포로 남긴다. */

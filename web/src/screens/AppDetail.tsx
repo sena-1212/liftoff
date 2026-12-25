@@ -1,16 +1,19 @@
+import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import type { Deployment, AppDetail as Detail, Me } from '../api';
+import { Ago } from '../components/Ago';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
 import { BuildUsage } from '../components/BuildUsage';
+import { Elapsed } from '../components/Elapsed';
 import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
@@ -21,13 +24,14 @@ import {
   type DeployBlock,
   deployBlock,
   formatResetTime,
-  formatTime,
   noCommit,
   reasonText,
+  runningSince,
   TRIGGER,
 } from '../deploymentText';
 import css from './AppDetail.module.css';
 import { appDetailQuery, useDeploy } from './appDetailQueries';
+import { RECENT, recentQuery } from './deploymentsQueries';
 
 /** `/app/:name`. 승인된 사용자와 승인이 취소된 주인이 본다. */
 export function AppDetail() {
@@ -40,7 +44,8 @@ export function AppDetail() {
 }
 
 function Screen({ me, name }: { me: Me; name: string }) {
-  const app = useQuery(appDetailQuery(name));
+  const client = useQueryClient();
+  const app = useQuery(appDetailQuery(client, name));
   const deploy = useDeploy();
   const detail = app.data;
   // 같은 이름으로 다시 만든 앱에 앞 앱의 요청 상태를 남기지 않는다.
@@ -94,8 +99,10 @@ function Screen({ me, name }: { me: Me; name: string }) {
         <Overview
           key={detail.id}
           app={detail}
+          updatedAt={app.dataUpdatedAt}
           block={block}
           stale={stale}
+          isPlaceholder={app.isPlaceholderData}
           isSending={sending !== null}
           onRedeploy={(deploymentId) =>
             deploy.mutate({ type: 'redeploy', app: detail, deploymentId })
@@ -116,7 +123,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
               <EmptyState title="앱을 불러오지 못했습니다" action={retry} />
             </div>
           ) : (
-            <LoadingCards />
+            <LoadingCard />
           )}
         </>
       )}
@@ -150,15 +157,21 @@ function Links({ app }: { app: Detail }) {
 
 interface OverviewProps {
   app: Detail;
+  /** 앱을 읽은 때. 앱 목록에서 온 값이면 0이다. */
+  updatedAt: number;
   block: DeployBlock | null;
   stale: ReactNode;
+  /** 앱 목록에서 읽은 값을 먼저 보이고 있다. */
+  isPlaceholder: boolean;
   isSending: boolean;
   onRedeploy: (deploymentId: number) => void;
 }
 
-function Overview({ app, block, stale, isSending, onRedeploy }: OverviewProps) {
+function Overview(props: OverviewProps) {
+  const { app, updatedAt, block, stale, isPlaceholder, isSending, onRedeploy } = props;
   const last = app.last_deployment;
-  const canRedeploy = block === null && last?.redeployable === true;
+  // 그사이 새 배포가 생겼을 수 있어, 지금의 마지막 배포를 읽은 뒤에만 다시 배포한다.
+  const canRedeploy = !isPlaceholder && block === null && last?.redeployable === true;
 
   return (
     <div className={css.screen}>
@@ -170,63 +183,140 @@ function Overview({ app, block, stale, isSending, onRedeploy }: OverviewProps) {
         <AccessLost app={app} isBlocked={block !== null && block !== 'exhausted'} />
       )}
 
-      <div className={css.cards}>
-        <Serving app={app} />
-
-        <section className={css.card} aria-labelledby="last-deployment">
-          <div className={css.head}>
-            <h2 id="last-deployment">마지막 배포</h2>
-            {last && canRedeploy && (
-              <div className={css.menu}>
-                <MoreMenu
-                  label="마지막 배포 메뉴"
-                  size="sm"
-                  alignment="end"
-                  items={[
-                    {
-                      label: '다시 배포',
-                      isDisabled: isSending,
-                      onClick: () => onRedeploy(last.id),
-                    },
-                  ]}
-                />
-              </div>
-            )}
-          </div>
-          {last ? (
-            <>
-              <LastDeployment app={app} last={last} />
-              <Link to={`/deployments?app=${app.id}`} className={css.history}>
-                배포 이력 전체 보기
-              </Link>
-            </>
-          ) : (
-            <p className={css.none}>아직 배포한 적이 없습니다.</p>
-          )}
-        </section>
-      </div>
+      <Recent
+        app={app}
+        updatedAt={updatedAt}
+        canRedeploy={canRedeploy}
+        isSending={isSending}
+        onRedeploy={onRedeploy}
+      />
     </div>
   );
 }
 
-/** 마지막 배포의 결과와 이유 요약. */
-function LastDeployment({ app, last }: { app: Detail; last: Deployment }) {
-  const { id, status, trigger, commit_sha: sha, created_at: createdAt } = last;
-  const reason = reasonText(app, last);
-  const message = commitSummary(last.commit_message);
-  const short = sha.slice(0, 7);
+interface RecentProps {
+  app: Detail;
+  updatedAt: number;
+  canRedeploy: boolean;
+  isSending: boolean;
+  onRedeploy: (deploymentId: number) => void;
+}
+
+/** 최근 배포와, 지금 주소에서 응답하는 버전. */
+function Recent({ app, updatedAt, canRedeploy, isSending, onRedeploy }: RecentProps) {
+  const list = useQuery(recentQuery(app.id));
+  const last = app.last_deployment;
+  const read = list.data?.deployments;
+  // 다시 읽는 동안 isError가 꺼지므로 실패한 적이 있는지로 본다.
+  const failed = !read && list.errorUpdatedAt > 0;
+  const isLoading = list.isPending && !failed;
+  const newest = read?.[0]?.id ?? 0;
+  // 두 조회의 시점이 엇갈리거나 이력을 읽지 못해도 마지막 배포는 보인다.
+  const all = last && last.id > newest ? [{ ...last, serving: false }, ...(read ?? [])] : read;
+  // 두 조회에 다 있는 배포는 나중에 읽은 값을 보인다.
+  const isAppFresher = updatedAt > list.dataUpdatedAt;
+  const rows = (all ?? [])
+    .slice(0, RECENT)
+    .map((each) => (isAppFresher && each.id === last?.id ? { ...each, ...last } : each));
+
+  const version = app.state === 'active' && app.service_state !== 'none' && app.serving_version;
+  // 앱 정보와 이력이 모두 그렇다고 할 때만 서비스 중으로 표시한다.
+  const serving =
+    version && app.serving
+      ? rows.find((each) => each.serving && each.commit_sha === version.commit_sha)
+      : undefined;
+
   return (
-    <Link to={`/deployments/${id}`} className={css.last}>
-      <span className={css.result}>
-        <DeploymentStatus status={status} />
-        <span className={css.subject}>{message || short || noCommit(status)}</span>
+    <section className={css.card} aria-labelledby="recent">
+      <div className={css.head}>
+        <h2 id="recent">최근 배포</h2>
+        {/* 이력에 더 새 배포가 있으면 맨 윗줄이 아닌 배포를 다시 배포하게 된다. */}
+        {last && canRedeploy && last.id >= newest && (
+          <div className={css.menu}>
+            <MoreMenu
+              label="마지막 배포 메뉴"
+              size="sm"
+              alignment="end"
+              items={[
+                {
+                  label: '다시 배포',
+                  isDisabled: isSending,
+                  onClick: () => onRedeploy(last.id),
+                },
+              ]}
+            />
+          </div>
+        )}
+      </div>
+      {version && !serving && !isLoading && (
+        <div className={css.serving}>
+          {app.service_state === 'checking' ? (
+            <StatusText tone="waiting">서비스 상태를 확인하는 중</StatusText>
+          ) : (
+            <span className={css.none}>서비스 중인 버전</span>
+          )}
+          <Commit app={app} sha={version.commit_sha} message={version.commit_message} />
+        </div>
+      )}
+      {last ? (
+        <>
+          <ul className={css.recent}>
+            {rows.map((each) => (
+              <li key={each.id}>
+                <Row
+                  deployment={each}
+                  isServing={each === serving}
+                  why={each.id === last.id ? reasonText(app, each)?.title : undefined}
+                />
+              </li>
+            ))}
+            {isLoading && <LoadingRows />}
+          </ul>
+          {failed && (
+            <p className={css.none}>이전 배포를 불러오지 못했습니다. 잠시 후 다시 확인합니다.</p>
+          )}
+          <Link to={`/deployments?app=${app.id}`} className={css.history}>
+            배포 이력 전체 보기
+          </Link>
+        </>
+      ) : (
+        <p className={css.none}>아직 배포한 적이 없습니다.</p>
+      )}
+    </section>
+  );
+}
+
+interface RowProps {
+  deployment: Deployment;
+  isServing: boolean;
+  why: string | undefined;
+}
+
+function Row({ deployment, isServing, why }: RowProps) {
+  const { id, status, trigger, commit_sha: sha, created_at: createdAt } = deployment;
+  const message = commitSummary(deployment.commit_message);
+  const short = sha.slice(0, 7);
+  const since = runningSince(deployment);
+  return (
+    <Link to={`/deployments/${id}`} className={css.row}>
+      <DeploymentStatus status={status} />
+      <span className={css.what}>
+        <span className={css.subject}>
+          <span>{message || short || noCommit(status)}</span>
+          {isServing && <Badge variant="green" label="서비스 중" />}
+        </span>
+        <span className={css.meta}>
+          {message && short && <code>{short}</code>}
+          {trigger !== 'push' && Object.hasOwn(TRIGGER, trigger) && <span>{TRIGGER[trigger]}</span>}
+          {since && (
+            <span aria-hidden="true">
+              <Elapsed since={since} /> 경과
+            </span>
+          )}
+          {why && <span>{why}</span>}
+        </span>
       </span>
-      <span className={css.meta}>
-        {message && short && <code>{short}</code>}
-        {trigger !== 'push' && Object.hasOwn(TRIGGER, trigger) && <span>{TRIGGER[trigger]}</span>}
-        <time dateTime={createdAt}>{formatTime(createdAt)}</time>
-      </span>
-      {reason && <span className={css.why}>{reason.title}</span>}
+      <Ago at={createdAt} />
     </Link>
   );
 }
@@ -289,42 +379,6 @@ function Blocked({ block, app }: { block: DeployBlock; app: Detail }) {
   );
 }
 
-/** 주소에서 응답하는 버전. */
-function Serving({ app }: { app: Detail }) {
-  const version = app.state === 'active' && app.service_state !== 'none' && app.serving_version;
-  return (
-    <section className={css.card} aria-labelledby="serving-version">
-      <div className={css.head}>
-        <h2 id="serving-version">서비스 중인 버전</h2>
-      </div>
-      {version ? (
-        <>
-          {app.service_state === 'checking' && (
-            <p>
-              <StatusText tone="waiting">서비스 상태를 확인하는 중</StatusText>
-            </p>
-          )}
-          <dl className={css.rows}>
-            <div>
-              <dt>커밋</dt>
-              <dd>
-                <Commit app={app} sha={version.commit_sha} message={version.commit_message} />
-              </dd>
-            </div>
-            {version.started_at && <Time label="서비스 시작" at={version.started_at} />}
-          </dl>
-        </>
-      ) : app.state !== 'active' ? (
-        <p>
-          <AppStatus app={app} />
-        </p>
-      ) : (
-        <p className={css.none}>아직 서비스 중인 버전이 없습니다.</p>
-      )}
-    </section>
-  );
-}
-
 function Commit({ app, sha, message }: { app: Detail; sha: string; message?: string }) {
   const summary = commitSummary(message);
   return (
@@ -341,30 +395,33 @@ function Commit({ app, sha, message }: { app: Detail; sha: string; message?: str
   );
 }
 
-function Time({ label, at }: { label: string; at: string }) {
-  return (
-    <div>
-      <dt>{label}</dt>
-      <dd>
-        <time dateTime={at}>{formatTime(at)}</time>
-      </dd>
-    </div>
-  );
+function LoadingRows() {
+  return [0, 1].map((i) => (
+    <li key={i} className={`${css.row} ${css.loading}`} aria-hidden="true">
+      <Skeleton width={56} height={14} index={i} />
+      <span className={css.what}>
+        <Skeleton width="45%" height={14} index={i} />
+        <Skeleton width={72} height={12} index={i} />
+      </span>
+      <Skeleton width={48} height={14} index={i} />
+    </li>
+  ));
 }
 
-function LoadingCards() {
+function LoadingCard() {
   return (
     <div className={`${css.screen} ${css.loading}`}>
       <VisuallyHidden as="p" role="status">
         불러오는 중
       </VisuallyHidden>
-      {[0, 1].map((i) => (
-        <div key={i} className={css.card}>
-          <Skeleton width={120} height={16} index={i} />
-          <Skeleton width={240} height={12} index={i} />
-          <Skeleton width={180} height={12} index={i} />
+      <div className={css.card}>
+        <div className={css.head}>
+          <Skeleton width={72} height={16} />
         </div>
-      ))}
+        <ul className={css.recent}>
+          <LoadingRows />
+        </ul>
+      </div>
     </div>
   );
 }

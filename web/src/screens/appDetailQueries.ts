@@ -1,19 +1,35 @@
 import { useToast } from '@astryxdesign/core/Toast';
-import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ApiError, deployLatest, getApp, redeploy } from '../api';
+import { type QueryClient, queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
+import { ApiError, type AppDetail, deployLatest, getApp, redeploy } from '../api';
 import { formatResetTime } from '../deploymentText';
-import { appsQuery, isNotWaiting, pollInterval } from '../queries';
+import { appsQuery, isNotWaiting, pollInterval, untilRead } from '../queries';
 
 // 앱 목록을 다시 읽을 때 함께 읽히도록 목록의 키를 앞에 둔다.
-export const appDetailQuery = (name: string) =>
+const detailKey = (name: string) => [...appsQuery.queryKey, 'detail', name] as const;
+
+export const appDetailQuery = (client: QueryClient, name: string) =>
   queryOptions({
-    queryKey: [...appsQuery.queryKey, 'detail', name],
+    queryKey: detailKey(name),
     queryFn: ({ signal }) => getApp(name, signal),
     // push는 화면 밖에서 들어오므로 상태와 상관없이 다시 읽는다.
     refetchInterval: (query) => pollInterval(query, query.state.data !== null),
     refetchOnWindowFocus: isNotWaiting,
     refetchOnReconnect: isNotWaiting,
+    placeholderData: untilRead(client, detailKey(name), () => seenApp(client, name)),
   });
+
+/** 앱 목록에서 이미 읽은 앱. */
+function seenApp(client: QueryClient, name: string): AppDetail | undefined {
+  const list = client.getQueryData(appsQuery.queryKey);
+  const app = list?.apps.find((each) => each.name === name);
+  return (
+    app && {
+      ...app,
+      usage: list?.usage,
+      deploy_latest_enabled: list?.deploy_latest_enabled ?? false,
+    }
+  );
+}
 
 export type DeployRequest = { app: { name: string; id: number } } & (
   | { type: 'latest' }

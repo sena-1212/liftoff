@@ -1,6 +1,10 @@
 import { focusManager, onlineManager } from '@tanstack/react-query';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
+
+// 기본값 1초는 컴퓨터가 바쁠 때 모자란다. 나타나면 바로 넘어가므로 평소에는 느려지지 않는다.
+// 폴링 간격(POLL_MS 5초)보다 짧아야 한다. 같거나 길면 요청 뒤 다시 읽지 않아도 폴링이 대신 읽어 시험이 통과한다.
+configure({ asyncUtilTimeout: 3_000 });
 
 // jsdom에는 <dialog>를 여닫는 메서드가 없다.
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {

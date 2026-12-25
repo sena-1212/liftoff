@@ -1,3 +1,4 @@
+import { syncClock } from './clock';
 import type { ListPage } from './listing';
 
 export type Status = 'pending' | 'approved' | 'revoked';
@@ -58,6 +59,7 @@ async function toApiError(res: Response, request: string): Promise<ApiError> {
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const sentAt = Date.now();
   const res = await fetch(path, {
     ...init,
     headers: init.body
@@ -65,6 +67,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
       : { Accept: 'application/json' },
     signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
   });
+  syncClock(res.headers.get('Date'), sentAt, Date.now());
   if (!res.ok) throw await toApiError(res, `${init.method ?? 'GET'} ${path}`);
   return res;
 }
@@ -367,16 +370,17 @@ export interface DeploymentFilter {
   status: DeploymentFilterStatus | null;
 }
 
-/** 내 배포를 최신순으로 읽는다. `before`가 있으면 그보다 먼저 만든 것부터다. */
+/** 내 배포를 최신순으로 읽는다. `before`가 있으면 그보다 먼저 만든 것부터, `limit`이 있으면 그만큼만이다. */
 export async function listDeployments(
   { app, status }: DeploymentFilter,
-  before?: number,
+  { before, limit }: { before?: number; limit?: number } = {},
   signal?: AbortSignal,
 ): Promise<DeploymentPage> {
   const query = new URLSearchParams();
   if (app !== null) query.set('app', String(app));
   if (status !== null) query.set('status', status);
   if (before !== undefined) query.set('before', String(before));
+  if (limit !== undefined) query.set('limit', String(limit));
   return (await request(`/api/deployments${query.size ? `?${query}` : ''}`, { signal })).json();
 }
 

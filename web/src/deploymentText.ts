@@ -98,6 +98,17 @@ export function elapsed({
   return between(started, finished);
 }
 
+/** 진행 중인 배포가 시작한 시각. 확인 중이거나 다시 시도를 기다려도 처음 시작한 때부터 센다. */
+export const runningSince = ({
+  status,
+  started_at: started,
+}: Pick<Deployment, 'status' | 'started_at'>): string | null =>
+  (deploymentStatus(status).isMoving && started) || null;
+
+/** 시작해서 `now`까지 지난 시간. */
+export const sinceStart = (started: string, now: number): string =>
+  duration(Math.max(0, Math.floor((now - Date.parse(started)) / 1000)));
+
 export const between = (started: string, finished: string): string =>
   duration(Math.max(0, Math.round((Date.parse(finished) - Date.parse(started)) / 1000)));
 

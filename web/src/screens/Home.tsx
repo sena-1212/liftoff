@@ -1,5 +1,6 @@
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
+import { useMediaQuery } from '@astryxdesign/core/hooks';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
@@ -8,6 +9,7 @@ import { type UseQueryResult, useQuery } from '@tanstack/react-query';
 import { lazy, type MouseEvent, type ReactNode, type RefObject, Suspense, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import type { App, Apps, Deployment, Me, Usage } from '../api';
+import { Ago } from '../components/Ago';
 import { AppExample } from '../components/AppExample';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
@@ -16,7 +18,7 @@ import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { DeploymentStatus } from '../components/StatusText';
-import { formatTime, reasonText } from '../deploymentText';
+import { formatDay, reasonText } from '../deploymentText';
 import { usePrefetchSource } from '../githubSource';
 import { appsQuery } from '../queries';
 import css from './Home.module.css';
@@ -35,8 +37,20 @@ interface HomeProps {
 export function Home({ me, titleRef }: HomeProps) {
   const apps = useQuery(appsQuery);
   const isRevoked = me.status === 'revoked';
+  const isPhone = useMediaQuery('(max-width: 767px)');
+  const usage = apps.data && apps.data.apps.length > 0 ? apps.data.usage : undefined;
   return (
-    <AppFrame me={me} title="앱" titleRef={titleRef}>
+    <AppFrame
+      me={me}
+      title="앱"
+      titleRef={titleRef}
+      // 읽은 뒤에 자리를 더하면 제목이 새로 그려져 초점을 잃으므로 처음부터 둔다.
+      beside={
+        isPhone && (
+          <div className={css.beside}>{usage && <BuildUsage usage={usage} hasReset={false} />}</div>
+        )
+      }
+    >
       <title>앱 | Liftoff</title>
       {isRevoked && (
         <div className={css.revoked}>
@@ -66,7 +80,8 @@ export function Home({ me, titleRef }: HomeProps) {
           // 삭제한 앱의 카드가 사라지므로 화면 제목으로 초점을 옮긴다.
           onDeleted={() => titleRef.current?.focus()}
           isRevoked={isRevoked}
-          usage={apps.data.usage}
+          usage={usage}
+          isPhone={isPhone}
         />
       ) : (
         <>
@@ -129,16 +144,25 @@ interface AppListProps {
   isRevoked: boolean;
   onDeleted: () => void;
   usage: Usage | undefined;
+  /** 휴대폰에서는 쓴 빌드 시간을 제목 옆에 따로 둔다. */
+  isPhone: boolean;
 }
 
-function AppList({ apps, count, limit, canCreate, isRevoked, onDeleted, usage }: AppListProps) {
+function AppList(props: AppListProps) {
+  const { apps, count, limit, canCreate, isRevoked, onDeleted, usage, isPhone } = props;
   const isFull = count >= limit;
   return (
     <>
       <div className={css.toolbar}>
         <p>{isFull ? `앱은 ${limit}개까지 만들 수 있습니다.` : `${count} / ${limit}개 사용 중`}</p>
+        {isPhone && usage && (
+          <p className={css.reset}>
+            <VisuallyHidden>빌드 시간 </VisuallyHidden>
+            {formatDay(usage.reset_at)} 초기화
+          </p>
+        )}
         <div className={css.tools}>
-          {usage && <BuildUsage usage={usage} />}
+          {!isPhone && usage && <BuildUsage usage={usage} />}
           {canCreate &&
             (isFull ? (
               <Button label="저장소 가져오기" variant="primary" isDisabled />
@@ -315,16 +339,20 @@ function Notice({ title, action, children }: NoticeProps) {
 }
 
 function LastDeployment({ app, last }: { app: App; last: Deployment }) {
-  const reason = reasonText(app, last);
+  const reason = reasonText(app, last)?.title;
   return (
     <Link to={`/deployments/${last.id}`} className={css.deploy}>
       <span className={css.label}>마지막 배포</span>
       <span className={css.result}>
         <DeploymentStatus status={last.status} />
         {last.commit_sha && <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>}
-        <time dateTime={last.created_at}>{formatTime(last.created_at)}</time>
+        {reason && (
+          <span className={css.why} title={reason}>
+            {reason}
+          </span>
+        )}
+        <Ago at={last.created_at} />
       </span>
-      {reason && <span className={css.why}>{reason.title}</span>}
     </Link>
   );
 }

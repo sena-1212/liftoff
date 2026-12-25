@@ -7,6 +7,8 @@ export type Tone = 'ok' | 'waiting' | 'off' | 'error';
 interface StatusView {
   label: string;
   tone: Tone;
+  /** 차례를 기다리는 것이 아니라 지금 처리하고 있다. */
+  isMoving?: boolean;
 }
 
 /** `inProgress`면 결과가 나올 때까지 다시 읽는다. */
@@ -24,8 +26,8 @@ const find = <K extends string, V extends StatusView>(
 
 const DEPLOYMENT: Record<DeploymentStatus, ProgressView> = {
   queued: { label: '대기 중', tone: 'waiting', inProgress: true },
-  running: { label: '배포 중', tone: 'waiting', inProgress: true },
-  verifying: { label: '확인 중', tone: 'waiting', inProgress: true },
+  running: { label: '배포 중', tone: 'waiting', isMoving: true, inProgress: true },
+  verifying: { label: '확인 중', tone: 'waiting', isMoving: true, inProgress: true },
   succeeded: { label: '성공', tone: 'ok', inProgress: false },
   failed: { label: '실패', tone: 'error', inProgress: false },
   skipped: { label: '건너뜀', tone: 'off', inProgress: false },
@@ -37,8 +39,8 @@ export const deploymentStatus = (status: DeploymentStatus): ProgressView =>
 
 const STAGE: Record<StageStatus, StatusView> = {
   waiting: { label: '대기', tone: 'off' },
-  running: { label: '진행 중', tone: 'waiting' },
-  verifying: { label: '확인 중', tone: 'waiting' },
+  running: { label: '진행 중', tone: 'waiting', isMoving: true },
+  verifying: { label: '확인 중', tone: 'waiting', isMoving: true },
   succeeded: { label: '성공', tone: 'ok' },
   failed: { label: '실패', tone: 'error' },
   canceled: { label: '취소', tone: 'off' },
@@ -48,10 +50,10 @@ const STAGE: Record<StageStatus, StatusView> = {
 export const stageStatus = (status: StageStatus): StatusView => find(STAGE, status);
 
 const APP: Record<Exclude<AppState, 'active'>, ProgressView> = {
-  taking_down: { label: '일시 중지하는 중', tone: 'waiting', inProgress: true },
+  taking_down: { label: '일시 중지하는 중', tone: 'waiting', isMoving: true, inProgress: true },
   down: { label: '일시 중지됨', tone: 'off', inProgress: false },
-  restoring: { label: '재개하는 중', tone: 'waiting', inProgress: true },
-  deleting: { label: '삭제 중', tone: 'waiting', inProgress: true },
+  restoring: { label: '재개하는 중', tone: 'waiting', isMoving: true, inProgress: true },
+  deleting: { label: '삭제 중', tone: 'waiting', isMoving: true, inProgress: true },
 };
 
 /** 앱의 상태. 처리 중이 아니면 주소에서 응답하는지를 보인다. */

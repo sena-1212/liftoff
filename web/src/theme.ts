@@ -22,6 +22,8 @@ export const liftoffTheme = defineTheme({
         overflowWrap: 'anywhere',
       },
     },
+    // 연한 초록 바탕에서 본문의 초록은 4.5:1에 못 미친다.
+    badge: { 'variant:green': { color: 'light-dark(#15644e, #63c7a5)' } },
     toast: { base: { wordBreak: 'keep-all' } },
     'alert-dialog-title': { base: { fontSize: '16px', fontWeight: '600', lineHeight: '24px' } },
     'alert-dialog-description': { base: { display: 'block', marginTop: 'var(--spacing-1)' } },
@@ -31,6 +33,12 @@ export const liftoffTheme = defineTheme({
     },
     'dropdown-menu-radio': { base: { display: 'none' } },
     button: {
+      // 라이트에서는 채운 파랑이 너무 강해 테두리와 글자에만 쓴다. 다크는 색을 채운다.
+      'variant:primary': {
+        backgroundColor: 'light-dark(#ffffff, #8ab4f8)',
+        border: '1px solid var(--color-accent)',
+        color: 'light-dark(#006aff, #0b1a33)',
+      },
       'variant:destructive': {
         backgroundColor: 'var(--color-error)',
         color: 'var(--color-on-error)',

@@ -1,3 +1,8 @@
+/* 사용량이 늦게 나와도 아래가 밀리지 않는다. */
+.usage {
+  min-height: 20px;
+}
+
 .filters {
   display: grid;
   grid-template-columns: 200px 160px;
@@ -52,6 +57,16 @@
 .stale,
 .table {
   margin-top: var(--spacing-4);
+}
+
+/* 금방 바뀌면 흐려지지 않는다. */
+.table tbody {
+  transition: opacity 120ms;
+}
+
+.table[aria-busy="true"] tbody {
+  opacity: 0.5;
+  transition-delay: 150ms;
 }
 
 /* border-radius는 테두리를 합치면 적용되지 않는다. */
@@ -131,30 +146,7 @@
 }
 
 .app {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  min-width: 0;
-}
-
-.mark {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--lift-edge);
-  border-radius: var(--radius-inner);
-  background: var(--lift-canvas);
-  color: var(--lift-icon);
-}
-
-.mark svg {
-  width: 14px;
-  height: 14px;
-}
-
-.name {
+  display: block;
   overflow: hidden;
   font-weight: 500;
   text-overflow: ellipsis;

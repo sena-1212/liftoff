@@ -7,21 +7,16 @@ import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-q
 import type { MouseEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import type { Apps, DeploymentFilter, DeploymentFilterStatus, HistoryDeployment, Me } from '../api';
+import { Ago } from '../components/Ago';
 import { AppFrame } from '../components/AppFrame';
 import { BuildUsage } from '../components/BuildUsage';
+import { Elapsed } from '../components/Elapsed';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
 import { Select } from '../components/Select';
 import { SignedIn } from '../components/SignedIn';
 import { DeploymentStatus } from '../components/StatusText';
-import {
-  commitSummary,
-  elapsed,
-  formatTime,
-  noCommit,
-  relativeTime,
-  TRIGGER,
-} from '../deploymentText';
+import { commitSummary, elapsed, noCommit, runningSince, TRIGGER } from '../deploymentText';
 import type { Tone } from '../status';
 import css from './Deployments.module.css';
 import { historyAppsQuery, historyQuery, useMoreDeployments } from './deploymentsQueries';
@@ -47,6 +42,7 @@ export function Deployments() {
 function History({ me }: { me: Me }) {
   const [params, setParams] = useSearchParams();
   const apps = useQuery(historyAppsQuery);
+  const usage = apps.data?.usage;
   const appParam = params.get('app') ?? '';
   const statusParam = params.get('status') ?? '';
   // 주소를 고쳐 쓴 잘못된 값은 거르지 않은 것으로 본다.
@@ -65,14 +61,16 @@ function History({ me }: { me: Me }) {
       },
       { preventScrollReset: true },
     );
-  const count = apps.data?.apps.length;
 
   return (
     <AppFrame
       me={me}
       title="배포 이력"
-      below={count ? `앱 ${count}개의 배포` : undefined}
-      aside={apps.data?.usage && <BuildUsage usage={apps.data.usage} />}
+      aside={
+        (apps.isPending || usage) && (
+          <div className={css.usage}>{usage && <BuildUsage usage={usage} />}</div>
+        )
+      }
     >
       <title>배포 이력 | Liftoff</title>
       <div className={css.filters}>
@@ -111,7 +109,6 @@ function History({ me }: { me: Me }) {
         />
       </div>
       <List
-        key={`${filter.app}/${filter.status}`}
         filter={filter}
         apps={apps}
         canCreate={me.status !== 'revoked'}
@@ -143,9 +140,14 @@ function readFailure(list: UseQueryResult, apps: UseQueryResult<Apps>) {
 function List({ filter, apps, canCreate, onReset }: ListProps) {
   const client = useQueryClient();
   const list = useQuery(historyQuery(client, filter));
-  const more = useMoreDeployments(filter);
+  const more = useMoreDeployments();
   const rows = list.data?.deployments;
   const before = list.data?.next_before;
+  const asked = more.isPending ? more.variables : null;
+  const isReadingMore =
+    asked?.before === before &&
+    asked?.filter.app === filter.app &&
+    asked?.filter.status === filter.status;
   const retry = (
     <Button
       label="다시 시도"
@@ -199,7 +201,7 @@ function List({ filter, apps, canCreate, onReset }: ListProps) {
   return (
     <>
       {notice}
-      <table className={css.table}>
+      <table className={css.table} aria-busy={list.isPlaceholderData}>
         <thead>
           <tr>
             <th scope="col">상태</th>
@@ -209,33 +211,35 @@ function List({ filter, apps, canCreate, onReset }: ListProps) {
           </tr>
         </thead>
         <tbody>
-          {rows ? (
-            rows.map((each) => <Row key={each.id} deployment={each} now={list.dataUpdatedAt} />)
-          ) : (
-            <LoadingRows />
-          )}
+          {rows ? rows.map((each) => <Row key={each.id} deployment={each} />) : <LoadingRows />}
         </tbody>
       </table>
-      {!rows && (
+      {(!rows || list.isPlaceholderData) && (
         <VisuallyHidden as="p" role="status">
           불러오는 중
         </VisuallyHidden>
       )}
       {typeof before === 'number' && (
         <div className={css.more}>
-          <Button label="더 보기" isLoading={more.isPending} onClick={() => more.mutate(before)} />
+          <Button
+            label="더 보기"
+            isLoading={isReadingMore}
+            isDisabled={list.isPlaceholderData}
+            onClick={() => more.mutate({ filter, before })}
+          />
         </div>
       )}
     </>
   );
 }
 
-function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }) {
+function Row({ deployment }: { deployment: HistoryDeployment }) {
   const { id, app, status, trigger, commit_sha: sha, created_at: createdAt } = deployment;
   const navigate = useNavigate();
   const message = commitSummary(deployment.commit_message);
   const short = sha.slice(0, 7);
   const took = elapsed(deployment);
+  const since = runningSince(deployment);
   const to = `/deployments/${id}`;
   // 링크와 글자 선택은 그대로 둔다.
   const openRow = ({ target, metaKey, ctrlKey, shiftKey }: MouseEvent) => {
@@ -247,15 +251,12 @@ function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }
     <tr onClick={openRow}>
       <td>
         <DeploymentStatus status={status} />
-        {took && <span className={css.took}>{took}</span>}
+        {(took || since) && (
+          <span className={css.took}>{since ? <Elapsed since={since} /> : took}</span>
+        )}
       </td>
       <td>
-        <span className={css.app}>
-          <span className={css.mark}>
-            <Icon name="app" />
-          </span>
-          <span className={css.name}>{app.name}</span>
-        </span>
+        <span className={css.app}>{app.name}</span>
       </td>
       <td>
         <div className={css.subject}>
@@ -269,9 +270,7 @@ function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }
         </div>
       </td>
       <td>
-        <time dateTime={createdAt} title={formatTime(createdAt)}>
-          {relativeTime(createdAt, now)}
-        </time>
+        <Ago at={createdAt} />
       </td>
     </tr>
   );

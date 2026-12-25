@@ -195,6 +195,15 @@
     --edge: var(--spacing-4);
   }
 
+  .title {
+    flex-grow: 1;
+  }
+
+  .aside {
+    width: 100%;
+    margin-inline-start: 0;
+  }
+
   .main {
     padding: var(--spacing-8) var(--spacing-4);
   }

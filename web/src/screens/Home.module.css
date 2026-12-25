@@ -256,10 +256,8 @@
 
 .deploy {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-1) var(--spacing-3);
+  gap: var(--spacing-2);
   margin: auto calc(-1 * var(--spacing-5)) calc(-1 * var(--spacing-4));
   padding: var(--spacing-3) var(--spacing-5);
   border-top: 1px solid var(--color-border);
@@ -268,6 +266,7 @@
 }
 
 .label {
+  flex: none;
   color: var(--color-text-secondary);
 }
 
@@ -301,11 +300,6 @@ a.deploy:hover .label::after {
   transform: translateX(2px);
 }
 
-.why {
-  flex-basis: 100%;
-  color: var(--color-text-secondary);
-}
-
 .usage {
   margin-top: var(--spacing-4);
 }
@@ -327,19 +321,37 @@ article.card:hover {
   border-color: var(--lift-icon);
 }
 
+/* 한 줄에 두고, 자리가 모자라면 이유만 줄인다. */
 .result {
-  display: inline-flex;
-  flex-wrap: wrap;
+  display: flex;
+  flex: 1;
   align-items: center;
-  gap: var(--spacing-1) var(--spacing-3);
+  gap: inherit;
+  min-width: 0;
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.result > * {
+  flex: none;
+}
+
+.result > .why {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .result code {
   color: var(--color-text-primary);
   font-family: var(--lift-mono);
   font-size: 12px;
+}
+
+.result time {
+  margin-inline-start: auto;
 }
 
 .loading {
@@ -359,6 +371,28 @@ article.card:hover {
   .deploy {
     margin-inline: calc(-1 * var(--spacing-4));
     padding-inline: var(--spacing-4);
+  }
+}
+
+.beside {
+  margin-inline-start: auto;
+}
+
+.toolbar .reset {
+  font-size: 13px;
+}
+
+@media (max-width: 767px) {
+  .toolbar {
+    gap: var(--spacing-2);
+  }
+
+  .tools {
+    flex-basis: 100%;
+  }
+
+  .tools:empty {
+    display: none;
   }
 }
 

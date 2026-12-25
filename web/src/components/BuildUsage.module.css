@@ -16,3 +16,9 @@
 .bar {
   width: 56px;
 }
+
+@media (max-width: 767px) {
+  .bar {
+    width: 48px;
+  }
+}
