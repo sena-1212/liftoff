@@ -102,8 +102,8 @@ const SQLAppDeployable = `(a.taken_down_at IS NULL AND a.deleted_at IS NULL)`
 const (
 	// sqlHasImage는 배포 d에 빌드 없이 띄울 이미지가 적혀 있는지다.
 	sqlHasImage = `(d.kind IN ` + SQLImageKinds + ` AND COALESCE(d.image, '') <> '')`
-	// SQLNeedsBuild는 앱 a의 배포 d가 빌드해야 하는지다. 환경 변수 변경은 시작할 때 서비스 중인 버전을 보고 이미지를 정한다.
-	SQLNeedsBuild = `(CASE WHEN d.kind = 'env_change' AND d.status = 'queued' THEN NOT ` + SQLServingImageFits + ` ELSE NOT ` + sqlHasImage + ` END)`
+	// SQLNeedsBuild는 앱 a의 배포 d가 빌드해야 하는지다. 환경 변수 변경은 시작할 때 SQLEnvBase의 이미지를 쓸 수 있는지 본다.
+	SQLNeedsBuild = `(CASE WHEN d.kind = 'env_change' AND d.status = 'queued' THEN NOT ` + SQLEnvBaseImageFits + ` ELSE NOT ` + sqlHasImage + ` END)`
 	// SQLResumable은 중단되면 이어받을 배포 d인지다. 앱 a의 차례를 누가 쥐고 있는지는 보지 않는다.
 	// verifying은 이 기능이 없던 서버가 빌드 중에 멈추며 남긴 것이다.
 	SQLResumable = `(d.status IN ('running', 'verifying') AND d.completed_stage IS NULL AND NOT ` + sqlHasImage + ` AND ` + SQLAppDeployable + `)`

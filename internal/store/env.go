@@ -17,14 +17,15 @@ const (
 	// SQLAppEnv와 SQLAppBuildEnv는 앱 a에 저장된 변수의 전체 지문과 빌드 지문이다. 변수가 없으면 빈 문자열이다.
 	SQLAppEnv      = `coalesce((SELECT e.fingerprint FROM app_env_versions e WHERE e.id = a.env_version_id), '')`
 	SQLAppBuildEnv = `coalesce((SELECT e.build_fingerprint FROM app_env_versions e WHERE e.id = a.env_version_id), '')`
-	// SQLServingEnv와 SQLServingBuildEnv는 앱 a가 서비스 중인 배포가 쓰는 변수의 지문이다.
-	SQLServingEnv      = `coalesce((SELECT e.fingerprint FROM deployments s JOIN app_env_versions e ON e.id = s.env_version_id WHERE s.id = a.serving_deployment_id), '')`
-	SQLServingBuildEnv = `coalesce((SELECT e.build_fingerprint FROM deployments s JOIN app_env_versions e ON e.id = s.env_version_id WHERE s.id = a.serving_deployment_id), '')`
+	// SQLServingEnv는 앱 a가 서비스 중인 배포가 쓰는 변수의 지문이다.
+	SQLServingEnv = `coalesce((SELECT e.fingerprint FROM deployments s JOIN app_env_versions e ON e.id = s.env_version_id WHERE s.id = a.serving_deployment_id), '')`
 	// SQLEnvUnapplied는 앱 a의 서비스 중인 버전에 적용되지 않은 변경이 있는지다. 서비스 중인 버전이 없으면 거짓이다.
 	SQLEnvUnapplied = `(a.serving_deployment_id IS NOT NULL AND ` + SQLAppEnv + ` <> ` + SQLServingEnv + `)`
-	// SQLServingImageFits는 앱 a의 서비스 중인 버전의 이미지를 저장된 변수로 다시 빌드하지 않고 쓸 수 있는지다.
-	SQLServingImageFits = `EXISTS (SELECT 1 FROM deployments s LEFT JOIN app_env_versions e ON e.id = s.env_version_id
-	     WHERE s.id = a.serving_deployment_id AND coalesce(s.image, '') <> '' AND coalesce(e.build_fingerprint, '') = ` + SQLAppBuildEnv + `)`
+	// SQLEnvBase는 앱 a의 환경 변수 변경이 커밋과 이미지를 따르는 배포의 ID다. 서비스 중인 버전이고, 없으면 재개하려던 버전이다. 둘 다 없으면 NULL이다.
+	SQLEnvBase = `coalesce(a.serving_deployment_id, CASE WHEN a.restore_wanted THEN a.restore_deployment_id END)`
+	// SQLEnvBaseImageFits는 그 배포의 이미지를 저장된 변수로 다시 빌드하지 않고 쓸 수 있는지다.
+	SQLEnvBaseImageFits = `EXISTS (SELECT 1 FROM deployments s LEFT JOIN app_env_versions e ON e.id = s.env_version_id
+	     WHERE s.id = ` + SQLEnvBase + ` AND coalesce(s.image, '') <> '' AND coalesce(e.build_fingerprint, '') = ` + SQLAppBuildEnv + `)`
 	// SQLStartEnv는 앱 a의 배포 d가 시작할 때 고정할 환경 변수의 버전이다.
 	SQLStartEnv = `(CASE WHEN d.kind IN ` + sqlSourceEnvKinds + ` THEN (SELECT s.env_version_id FROM deployments s WHERE s.id = d.source_deployment_id)
 	     ELSE a.env_version_id END)`

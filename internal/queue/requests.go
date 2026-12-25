@@ -409,7 +409,7 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 	return id, paused, nil
 }
 
-// RequestEnvDeploy는 서비스 중인 커밋을 저장된 환경 변수로 배포하도록 접수하고, 그 ID와 자동 배포가 멈췄는지를 돌려준다.
+// RequestEnvDeploy는 서비스 중이거나 재개하려던 커밋을 저장된 환경 변수로 배포하도록 접수하고, 그 ID와 자동 배포가 멈췄는지를 돌려준다.
 // 저장된 값을 쓰는 배포가 이미 대기 중이면 그 ID다. 끝나지 않은 롤백이 있으면 거절한다.
 func (q *Queue) RequestEnvDeploy(ctx context.Context, appID int64, conditions ...AppCondition) (int64, bool, error) {
 	tx, err := q.pool.Begin(ctx)
@@ -435,7 +435,7 @@ func (q *Queue) RequestEnvDeploy(ctx context.Context, appID int64, conditions ..
 	)
 	if err := tx.QueryRow(ctx, `
 		SELECT coalesce((SELECT max(d.id) FROM deployments d WHERE d.app_id = a.id AND d.status = 'queued' AND d.kind IN `+store.SQLSupersededKinds+`), 0),
-		       a.auto_deploy_paused, `+store.SQLServingImageFits+`
+		       a.auto_deploy_paused, `+store.SQLEnvBaseImageFits+`
 		FROM apps a WHERE a.id = $1`, appID).Scan(&id, &paused, &reuses); err != nil || id != 0 {
 		return id, paused, err
 	}
@@ -448,7 +448,7 @@ func (q *Queue) RequestEnvDeploy(ctx context.Context, appID int64, conditions ..
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO deployments (origin, app_id, commit_sha, kind, status, commit_message)
 		SELECT 'user', a.id, coalesce(s.commit_sha, ''), $2, 'queued', s.commit_message
-		FROM apps a LEFT JOIN deployments s ON s.id = a.serving_deployment_id WHERE a.id = $1
+		FROM apps a LEFT JOIN deployments s ON s.id = `+store.SQLEnvBase+` WHERE a.id = $1
 		RETURNING id`, appID, store.KindEnvChange).Scan(&id); err != nil {
 		return 0, false, err
 	}

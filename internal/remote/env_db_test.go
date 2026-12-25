@@ -72,7 +72,9 @@ func TestDeploymentWithoutEnvFails(t *testing.T) {
 		"build, old agent": func(fa *fakeAgent) {
 			fa.buildFailure = func(deploy.BuildRequest) *deploy.Failure { return deploy.Failf(`unknown command kind "build_env"`) }
 		},
-		"build, unreachable": func(fa *fakeAgent) { fa.buildFailure = func(deploy.BuildRequest) *deploy.Failure { return unreachable } },
+		"build, unreachable": func(fa *fakeAgent) {
+			fa.buildFailure = func(deploy.BuildRequest) *deploy.Failure { return unreachable }
+		},
 		"start, old agent":   func(fa *fakeAgent) { fa.startFailure = deploy.Failf(`unknown command kind "start_env"`) },
 		"start, unreachable": func(fa *fakeAgent) { fa.startFailure = unreachable },
 	} {

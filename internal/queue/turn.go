@@ -171,16 +171,16 @@ func (q *Queue) takeTurn(ctx context.Context, tx pgx.Tx, appID int64) (Turn, err
 func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID int64, sha, message string) (*Job, error) {
 	job := turn.Job()
 	var limited bool
-	var serving struct{ sha, message, image string }
+	var base struct{ sha, message, image string }
 	err := tx.QueryRow(ctx, `
 		SELECT d.id, d.commit_sha, d.kind, CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE coalesce(d.image, '') END,
 		       a.repo_url, a.branch, coalesce(d.origin <> 'token',false),
-		       coalesce(serving.commit_sha, ''), coalesce(serving.commit_message, ''), CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE coalesce(serving.image, '') END
+		       coalesce(base.commit_sha, ''), coalesce(base.commit_message, ''), CASE WHEN `+store.SQLNeedsBuild+` THEN '' ELSE coalesce(base.image, '') END
 		FROM deployments d JOIN apps a ON a.id = d.app_id
-		LEFT JOIN deployments serving ON serving.id = a.serving_deployment_id
+		LEFT JOIN deployments base ON base.id = `+store.SQLEnvBase+`
 		WHERE d.app_id = $1 AND a.generation=$2 AND `+sqlDue+` AND `+store.SQLAppDeployable+`
 		ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now()).Scan(&job.DeploymentID, &job.CommitSHA, &job.Kind, &job.Image,
-		&job.RepoURL, &job.Branch, &limited, &serving.sha, &serving.message, &serving.image)
+		&job.RepoURL, &job.Branch, &limited, &base.sha, &base.message, &base.image)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -191,10 +191,10 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 		return nil, nil
 	}
 	if job.Kind == store.KindEnvChange {
-		// 접수한 뒤 다른 배포가 끝났을 수 있어 지금 서비스 중인 버전으로 정한다. 없으면 넘겨받은 최신 커밋을 빌드한다.
-		job.CommitSHA, job.Image = "", serving.image
-		if serving.sha != "" {
-			sha, message = serving.sha, serving.message
+		// 접수한 뒤 다른 배포가 끝났을 수 있어 지금 서비스 중이거나 재개하려던 버전으로 정한다. 없으면 넘겨받은 최신 커밋을 빌드한다.
+		job.CommitSHA, job.Image = "", base.image
+		if base.sha != "" {
+			sha, message = base.sha, base.message
 		}
 	}
 	if limited && turn.OwnerID != 0 && job.Image == "" {
@@ -1044,13 +1044,15 @@ type Pending struct {
 	Kind                  store.Kind
 	OwnerID, DeploymentID int64
 	Branch, ServingSHA    string
+	// EnvBaseSHA는 환경 변수 변경이 따를 커밋이다. 서비스 중이거나 재개하려던 버전이 없으면 비어 있다.
+	EnvBaseSHA string
 	// EnvUnapplied는 서비스 중인 버전에 적용되지 않은 환경 변수의 변경이 있는지다.
 	EnvUnapplied bool
 }
 
 // NeedsBranchHead는 시작하기 전에 브랜치의 최신 커밋을 읽어야 하는지다.
 func (p Pending) NeedsBranchHead() bool {
-	return p.Kind.UsesBranchHead() || p.Kind == store.KindEnvChange && p.ServingSHA == ""
+	return p.Kind.UsesBranchHead() || p.Kind == store.KindEnvChange && p.EnvBaseSHA == ""
 }
 
 func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
@@ -1058,11 +1060,12 @@ func (q *Queue) Pending(ctx context.Context, turn Turn) (*Pending, error) {
 	defer cancel()
 	p := Pending{OwnerID: turn.OwnerID}
 	err := q.pool.QueryRow(ctx, `SELECT a.id,a.github_repo_id,a.github_installation_id,a.repo_full_name,
- coalesce($3::timestamptz, clock_timestamp()),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,''),`+store.SQLEnvUnapplied+`
+ coalesce($3::timestamptz, clock_timestamp()),a.branch,d.id,d.kind,d.check_attempts,COALESCE(serving.commit_sha,''),COALESCE(base.commit_sha,''),`+store.SQLEnvUnapplied+`
  FROM apps a JOIN deployments d ON d.app_id=a.id
  LEFT JOIN deployments serving ON serving.id=a.serving_deployment_id
+ LEFT JOIN deployments base ON base.id=`+store.SQLEnvBase+`
  WHERE a.id=$1 AND a.generation=$2 AND a.turn_holder=$4 AND `+sqlDue+`
- ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now(), q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA, &p.EnvUnapplied)
+ ORDER BY d.id LIMIT 1`, turn.AppID, turn.Generation, q.st.Now(), q.owner).Scan(&p.AppID, &p.RepoID, &p.InstallationID, &p.FullName, &p.Started, &p.Branch, &p.DeploymentID, &p.Kind, &p.Attempts, &p.ServingSHA, &p.EnvBaseSHA, &p.EnvUnapplied)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

@@ -14,8 +14,8 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
   - 헬스체크 대기를 고정하는 자리에서 버전과 포트를 함께 적는다. 롤백과 재개는 원본 배포의 버전을, 나머지는 `apps`의 버전을 쓴다. 이어받기와 다시 띄우기는 배포에 적힌 것을 쓴다.
   - 프록시 재등록은 서비스 중인 배포의 포트를 쓴다. 이 기능 전의 배포는 포트가 NULL이므로 `apps.port`를 쓴다.
 - [x] 3. **새 배포 종류 `env_change`**
-  - 접수: 지금 값을 쓰는 배포(push, 최신 커밋, 다시 배포, 환경 변수 변경)가 대기 중이면 그 ID를 돌려준다. 아니면 서비스 중인 버전의 커밋을 적어 새로 만든다(없으면 빈 값). 새 push나 최신 배포에 밀리는 것은 다시 배포와 같다. 빌드 시간 확인은 빌드가 필요할 때만 한다.
-  - 시작: `startNext`가 앱 행을 잠근 채 서비스 중인 배포에서 커밋과 커밋 메시지를 다시 읽고, 빌드 지문이 같으면 이미지도 적어 빌드를 건너뛴다. 서비스 중인 버전이 없으면 잠그기 전에 `BeforeBuild`가 읽어 넘긴 최신 커밋을 빌드한다.
+  - 접수: 지금 값을 쓰는 배포(push, 최신 커밋, 다시 배포, 환경 변수 변경)가 대기 중이면 그 ID를 돌려준다. 아니면 서비스 중인 버전(없으면 재개하려던 버전)의 커밋을 적어 새로 만든다(둘 다 없으면 빈 값). 새 push나 최신 배포에 밀리는 것은 다시 배포와 같다. 빌드 시간 확인은 빌드가 필요할 때만 한다.
+  - 시작: `startNext`가 앱 행을 잠근 채 서비스 중인 배포(없으면 재개하려던 배포)에서 커밋과 커밋 메시지를 다시 읽고, 빌드 지문이 같으면 이미지도 적어 빌드를 건너뛴다. 둘 다 없으면 잠그기 전에 `BeforeBuild`가 읽어 넘긴 최신 커밋을 빌드한다.
   - 빌드가 필요한지는 `store.SQLNeedsBuild` 한 곳에서 정한다. 대기 중인 `env_change`는 지문으로, 시작한 뒤에는 이미지가 적혔는지로 본다. 종류만 보던 빌드 줄 계산(`sqlAhead`)도 이 조건을 쓴다. 거기서는 배포와 앱의 별칭이 다르므로 `ahead()`의 치환으로 바꿔 넣는다. 서비스 중인 버전이 없으면 빌드가 필요하다고 본다(NULL이 되지 않게). 빌드가 필요 없어진 배포는 `wait_build_slot` 표시가 남아 있어도 바로 시작한다.
   - 적용되지 않은 변경(저장된 지문이 서비스 중인 배포의 지문과 다름)이 있으면 "이미 서비스 중"으로 건너뛰지 않는다. GitHub를 확인하는 동안 저장했을 수 있으므로 `DeferOrFinish`가 앱 행을 잠근 채 다시 보고, 변경이 있으면 대기로 둔 채 차례를 놓는다.
 - [x] 4. **롤백과 정리**
@@ -53,7 +53,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 변수마다 이력을 두지 않고 앱의 변수 전체를 한 버전으로 둔다 — 배포, 롤백, 정리가 ID 하나로 끝난다 — 틀렸을 때 비용: 저장할 때마다 최대 약 100KB를 새로 쓴다.
 - 변수 이름은 암호화하지 않는다 — spec 기준 23이 막는 것은 값이고, 키를 잃어도 이름을 보고 다시 넣을 수 있다 — 틀렸을 때 비용: DB를 읽는 사람은 이름을 본다.
 - `PORT` 번호는 평문으로 둔다 — 서버가 연결할 때 쓰고 지금도 명령 기록에 남는다. spec 기준 23에서 뺐다(12-25 승인) — 틀렸을 때 비용: 없음(비밀이 아니다).
-- 실패한 재개가 다음 재시도를 기다리는 동안 "저장하고 배포"를 누르면 재시도보다 먼저 시작한다. spec 요구 3과 기준 14에 이 예외를 적었다(12-25 승인) — 지금 push와 최신 커밋 배포도 그렇고, 재시도에는 횟수 제한이 없어 기다리게 하면 배포가 계속 막힐 수 있다 — 틀렸을 때 비용: 서비스 중인 버전이 없어 멈추기 전 커밋이 아니라 최신 커밋이 뜬다.
+- 실패한 재개가 다음 재시도를 기다리는 동안 "저장하고 배포"를 누르면 재시도보다 먼저, 재개하려던 버전의 커밋을 새 값으로 배포한다. spec 요구 3과 기준 14에 이 예외를 적었다(12-25 사용자 결정으로 최신 커밋에서 바꿈) — 재시도에는 횟수 제한이 없어 기다리게 하면 배포가 계속 막힐 수 있고, 환경 변수만 바꿨는데 새 코드까지 나가면 안 된다 — 틀렸을 때 비용: 재개하려던 버전의 코드 자체가 고장이면 이 배포도 실패해 최신 커밋 배포를 눌러야 한다.
 - 새 배포 종류를 켜고 끄는 설정을 두지 않는다(REVIEW.md R-06의 예외, 12-25 승인) — 화면이 모든 서버보다 뒤에 나와 그 전에는 API를 직접 부를 때만 생기고, 이전 서버는 모르는 종류를 적힌 커밋의 빌드로 끝낸다 — 틀렸을 때 비용: 이전 버전으로 되돌리면 그 배포가 변수 없이 뜬다.
 - 이전 버전은 (이미지, 버전) 쌍으로 센다 — spec 요구 7 — 틀렸을 때 비용: 비밀값만 자주 바꾸면 롤백할 수 있는 이전 이미지가 준다. 정리된 이미지는 보관 수를 늘려도 되살아나지 않아 다시 배포해야 한다.
 - 비밀값이 있는 에이전트 빌드는 `--no-cache`다 — Docker는 비밀값이 바뀌어도 캐시를 다시 쓴다 — 틀렸을 때 비용: 에이전트 빌드만 느려진다. 운영의 CodeBuild는 원래 캐시가 없다.
@@ -70,3 +70,4 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 3단계: `go test -race -tags liftoff_test ./internal/queue ./internal/remote ./internal/store ./internal/appaccess ./internal/api` 통과. `internal/queue/env_test.go`(기준 2~4, 6, 8~10, 12, 14, 28), `TestRunnerContinuesInterruptedDeployment/env_change*`(기준 12), `TestMigrateEnv`(기준 28).
 - 4단계: `go test -race -tags liftoff_test ./internal/queue ./internal/store ./cmd/liftoff-server`와 러너의 정리·롤백·삭제 시험 통과. `TestEnvRetentionAndRollback`(기준 14, 25), `TestEnvOfPausedAndDeletedApps`(기준 25).
 - 5단계: `go test -race -tags liftoff_test`로 `internal/{protocol,agent,dockerrt,deploy,buildscript,awsbuild,logship,api,remote}`, `cmd/liftoff-buildlog` 통과(remote 114개, api 154개, awsbuild 65개), `scripts/check.sh` 통과. `internal/api/deployenv_test.go`(기준 12, 24, 26, 27), `internal/agent/env_test.go`(기준 12, 23, 26, 27), `internal/dockerrt/env_test.go`와 `internal/awsbuild/script_env_test.go`(기준 5, 13, 17, 23, 26, 27), `TestDeploymentWithoutEnvFails`(기준 26, 27). CodeBuild의 빌드 스크립트를 실제 `docker build`로 한 번 돌려, 적은 변수만 보이고 이미지의 파일과 기록에 비밀값이 없는 것을 봤다.
+- 재개 재시도 중의 "저장하고 배포"(고친 기준 14): `go test -race -tags liftoff_test`로 `internal/queue`(200개), `internal/store`, `internal/appaccess` 통과, `scripts/check.sh` 통과. `TestEnvChangeAfterRestore`, `TestEnvChangeBeforeRestoreRetry`(비밀값과 일반 변수, 성공과 실패), `TestEnvChangeWhenRestoreRetryRunsFirst`, `TestEnvChangeAfterNewRestore`.

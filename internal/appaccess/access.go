@@ -157,7 +157,7 @@ func (w Worker) BeforeBuild(ctx context.Context, p queue.Pending) (queue.Decisio
 		}
 	}
 	if err == nil {
-		// 롤백과 다시 배포, 서비스 중인 커밋의 환경 변수 변경은 커밋이 정해져 있다.
+		// 롤백과 다시 배포, 서비스 중이거나 재개하려던 버전의 환경 변수 변경은 커밋이 정해져 있다.
 		if !p.NeedsBranchHead() {
 			return queue.Decision{}, nil
 		}

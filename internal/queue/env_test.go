@@ -456,29 +456,112 @@ func TestEnvChangeRejections(t *testing.T) {
 	}
 }
 
-// 기준 14: 재개가 대기 중이면 재개가 끝난 뒤 새 값으로 배포하고, 실패한 재개가 재시도를 기다리는 동안에는 최신 커밋을 먼저 배포한다.
-func TestEnvChangeAndRestore(t *testing.T) {
-	for _, fails := range []bool{false, true} {
+// failedRestore는 KEY=old로 서비스하다 멈춘 앱의 재개를 한 번 실패시켜 재시도를 기다리게 하고, 서비스하던 이미지를 돌려준다.
+func (f *fixture) failedRestore(admin, owner store.User) (store.App, string) {
+	f.t.Helper()
+	app, first := f.servingUserApp("blog", owner)
+	f.saveEnv(app, owner, secret("KEY", "old"))
+	f.finish(f.started(f.deployEnv(app, owner), "first", image(first)), deploy.Succeeded)
+	f.takeDown(app, admin)
+	f.goOffline(app)
+	f.finish(f.started(*f.restore(app), "first", image(first)), deploy.Failed)
+	return app, image(first)
+}
+
+// 기준 14: 재개가 대기 중이면 재개가 끝난 뒤 새 값으로 배포한다.
+func TestEnvChangeAfterRestore(t *testing.T) {
+	f := newTimedFixture(t)
+	admin, owner := f.people()
+	app, first := f.servingUserApp("blog", owner)
+	f.takeDown(app, admin)
+	f.goOffline(app)
+	f.saveEnv(app, owner, secret("KEY", "one"))
+	restore := f.restore(app)
+	id := f.deployEnv(app, owner)
+	job := f.started(*restore, "first", image(first))
+	f.wantEnv(app, job, ":80")
+	f.finish(job, deploy.Succeeded)
+	f.wantEnv(app, f.started(id, "first", image(first)), "KEY=one :80")
+}
+
+// 기준 14: 실패한 재개가 재시도를 기다리는 동안에는 재개하려던 커밋을 새 값으로 먼저 배포하고, 비밀값만 다르면 빌드하지 않는다.
+// 성공하면 재시도하지 않고, 실패하면 재시도가 멈추기 전 버전과 값으로 이어진다.
+func TestEnvChangeBeforeRestoreRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change appenv.Change
+		builds bool
+		want   string
+	}{{"secret", secret("KEY", "new"), false, "KEY=new :80"}, {"plain", plain("MODE", "dark"), true, "KEY=old MODE=dark :80"}} {
+		for _, outcome := range []deploy.Outcome{deploy.Succeeded, deploy.Failed} {
+			t.Run(tc.name+" "+string(outcome), func(t *testing.T) {
+				f := newTimedFixture(t)
+				ctx := t.Context()
+				admin, owner := f.people()
+				app, served := f.failedRestore(admin, owner)
+				f.saveEnv(app, owner, tc.change)
+				id := f.deployEnv(app, owner)
+				turn := f.claimWith(workOnly)
+				if turn == nil {
+					t.Fatalf("nothing to start among %v", f.recordsOf(app))
+				}
+				p, err := f.q.Pending(ctx, *turn)
+				if err != nil || p == nil || p.DeploymentID != id || p.NeedsBranchHead() {
+					t.Fatalf("pending = %+v, %v; want the environment change without the branch head", p, err)
+				}
+				job, err := f.q.StartChecked(ctx, *turn, id, "", "")
+				if err != nil || job == nil || job.CommitSHA != "first" || (job.Image == "") != tc.builds || !tc.builds && job.Image != served {
+					t.Fatalf("started %+v, %v; want the commit that was being restored, building %v", job, err, tc.builds)
+				}
+				f.wantEnv(app, *job, tc.want)
+				f.finish(*job, outcome)
+				f.clock.Advance(time.Hour)
+				f.connectAgent()
+				retry := f.claim()
+				if outcome == deploy.Succeeded {
+					if f.serving(app) != id || retry != nil {
+						t.Fatalf("serving %d and claimed %+v, want %d and no more restores", f.serving(app), retry, id)
+					}
+					return
+				}
+				if retry == nil || retry.Kind != store.KindRestore || retry.CommitSHA != "first" || retry.Image != served {
+					t.Fatalf("claimed %+v, want the restore again", retry)
+				}
+				f.wantEnv(app, *retry, "KEY=old :80")
+				f.finish(*retry, deploy.Succeeded)
+				if f.serving(app) != retry.DeploymentID {
+					t.Fatalf("serving %d, want the restored version: %v", f.serving(app), f.recordsOf(app))
+				}
+			})
+		}
+	}
+}
+
+// 기준 14: 접수한 뒤 재시도가 먼저 돌아 성공하면 되살아난 버전의 커밋을, 이미지가 없어 재개를 그만두면 최신 커밋을 새 값으로 배포한다.
+func TestEnvChangeWhenRestoreRetryRunsFirst(t *testing.T) {
+	for _, gone := range []bool{false, true} {
 		f := newTimedFixture(t)
 		ctx := t.Context()
 		admin, owner := f.people()
-		app, first := f.servingUserApp("blog", owner)
-		f.takeDown(app, admin)
-		f.goOffline(app)
-		f.saveEnv(app, owner, secret("KEY", "one"))
-		restore := f.restore(app)
+		app, served := f.failedRestore(admin, owner)
+		f.saveEnv(app, owner, secret("KEY", "new"))
 		id := f.deployEnv(app, owner)
-		job := f.started(*restore, "first", image(first))
-		f.wantEnv(app, job, ":80")
-		if !fails {
-			f.finish(job, deploy.Succeeded)
-			f.wantEnv(app, f.started(id, "first", image(first)), "KEY=one :80")
+		f.clock.Advance(time.Hour)
+		f.connectAgent()
+		retry := f.claim()
+		if retry == nil || retry.Kind != store.KindRestore {
+			t.Fatalf("claimed %+v, want the restore that is due", retry)
+		}
+		f.wantEnv(app, *retry, "KEY=old :80")
+		if !gone {
+			f.finish(*retry, deploy.Succeeded)
+			f.wantEnv(app, f.started(id, "first", served), "KEY=new :80")
 			continue
 		}
-		if err := f.q.Finish(ctx, job, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageSwitch, Reason: "unhealthy"}); err != nil {
+		if err := f.q.Finish(ctx, *retry, deploy.Result{Outcome: deploy.Failed, Stage: deploy.StageStart, Reason: "no image", Permanent: true}); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.q.Release(ctx, job); err != nil {
+		if err := f.q.Release(ctx, *retry); err != nil {
 			t.Fatal(err)
 		}
 		turn := f.claimWith(workOnly)
@@ -489,16 +572,31 @@ func TestEnvChangeAndRestore(t *testing.T) {
 		if err != nil || p == nil || p.DeploymentID != id || !p.NeedsBranchHead() {
 			t.Fatalf("pending = %+v, %v; want the environment change of the branch head", p, err)
 		}
-		started, err := f.q.StartChecked(ctx, *turn, id, "head", "head title")
-		if err != nil || started == nil || started.CommitSHA != "head" || started.Image != "" {
-			t.Fatalf("started = %+v, %v; want a build of the branch head", started, err)
+		job, err := f.q.StartChecked(ctx, *turn, id, "head", "head title")
+		if err != nil || job == nil || job.CommitSHA != "head" || job.Image != "" {
+			t.Fatalf("started = %+v, %v; want a build of the branch head", job, err)
 		}
-		f.wantEnv(app, *started, "KEY=one :80")
-		f.finish(*started, deploy.Succeeded)
-		if f.serving(app) != id {
-			t.Fatalf("serving %d, want %d: %v", f.serving(app), id, f.recordsOf(app))
-		}
+		f.wantEnv(app, *job, "KEY=new :80")
 	}
+}
+
+// 기준 14: 접수한 뒤 다시 멈췄다 재개하면 새 재개가 끝난 뒤 되살아난 버전의 커밋을 새 값으로 배포한다.
+func TestEnvChangeAfterNewRestore(t *testing.T) {
+	f := newTimedFixture(t)
+	admin, owner := f.people()
+	app, served := f.failedRestore(admin, owner)
+	f.saveEnv(app, owner, secret("KEY", "new"))
+	stopped := f.deployEnv(app, owner)
+	f.takeDown(app, admin)
+	restore := f.restore(app)
+	if got := f.status(stopped); got != store.StatusSkipped {
+		t.Fatalf("the environment change is %s after the app was paused, want skipped", got)
+	}
+	id := f.deployEnv(app, owner)
+	job := f.started(*restore, "first", served)
+	f.wantEnv(app, job, "KEY=old :80")
+	f.finish(job, deploy.Succeeded)
+	f.wantEnv(app, f.started(id, "first", served), "KEY=new :80")
 }
 
 // 기준 12: 환경 변수 변경도 중단되면 다른 서버가 같은 값, 커밋, 이미지로 이어 간다. 빌드하지 않는 배포는 이어받아도 빌드하지 않는다.
