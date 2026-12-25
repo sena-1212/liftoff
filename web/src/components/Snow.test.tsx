@@ -311,6 +311,52 @@ describe('눈덩이', () => {
     expect(balls()).toEqual([]);
   });
 
+  test.each([
+    ['화면에 있는 동안', 0],
+    ['화면 밖에 있는 동안에도', 2500],
+  ])('%s 눈덩이가 내리는 눈을 맞아 커지고, 눈 위에 그대로 있다', async (_, distance) => {
+    // 눈덩이의 둘레를 그린 점에서 반지름을 구한다.
+    const radii = new Map<HTMLCanvasElement, number>();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement,
+    ) {
+      const drawing: Record<string, unknown> = {
+        clearRect: () => radii.set(this, 0),
+        lineTo: (x: number, y: number) =>
+          radii.set(this, Math.max(radii.get(this) ?? 0, Math.hypot(x, y))),
+      };
+      return new Proxy(drawing, {
+        get: (target, name: string) => target[name] ?? (() => ({ addColorStop: () => undefined })),
+        set: () => true,
+      }) as never;
+    });
+    let scrolled = 0;
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => scrolled);
+    const scrollTo = (y: number) => {
+      scrolled = y;
+      window.dispatchEvent(new Event('scroll'));
+      advance(1 / 60);
+    };
+    const radius = () => {
+      const [drawn, ...more] = [...document.querySelectorAll('canvas')].slice(base);
+      if (!drawn || more.length > 0) throw new Error('not one ball');
+      return radii.get(drawn) ?? 0;
+    };
+    await openSnowy();
+    slide(300, 340, SURFACE - 4);
+    fireEvent.pointerMove(card(), at(340, 100));
+    advance(4);
+    const before = { radius: radius(), x: balls()[0]?.x ?? 0 };
+    scrollTo(distance);
+    advance(90);
+    scrollTo(0);
+    expect(radius()).toBeGreaterThan(before.radius + 3);
+    const [ball] = balls();
+    expect(ball?.x).toBeCloseTo(before.x, 0);
+    expect(ball?.y).toBeGreaterThan(SURFACE - 19 - radius());
+    expect(ball?.y).toBeLessThan(SURFACE - 0.8 * radius());
+  });
+
   test('카드 끝에서 떨어지는 중에도 눌러 흩뜨릴 수 있다', async () => {
     await openSnowy();
     slide(500, 700, SURFACE - 4);
