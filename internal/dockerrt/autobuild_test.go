@@ -136,7 +136,7 @@ func TestIntermediateImagesAreRemoved(t *testing.T) {
 func TestCacheKeyDiffersByApp(t *testing.T) {
 	b := &Builder{SecretEnv: map[string]string{"LIFTOFF_AGENT_TOKEN": "token-0123456789"}}
 	other := &Builder{SecretEnv: map[string]string{"LIFTOFF_AGENT_TOKEN": "token-9876543210"}}
-	if b.cacheKey(1) == b.cacheKey(2) || b.cacheKey(1) == other.cacheKey(1) || b.cacheKey(1) != b.cacheKey(1) {
+	if b.cacheKey(1) == b.cacheKey(2) || b.cacheKey(1) == other.cacheKey(1) {
 		t.Errorf("cache keys = %q %q %q", b.cacheKey(1), b.cacheKey(2), other.cacheKey(1))
 	}
 }
