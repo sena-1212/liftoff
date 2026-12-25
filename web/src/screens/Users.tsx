@@ -16,7 +16,7 @@ import { EmptyState } from '../components/EmptyState';
 import { closeDialog } from '../components/FormDialog';
 import { PageTabs } from '../components/PageTabs';
 import { SignedIn } from '../components/SignedIn';
-import { USER_STATUS, UserStatus } from '../components/StatusText';
+import { USER_STATUS } from '../components/StatusText';
 import { Pager, usePage, usePager } from '../components/usePager';
 import css from './Users.module.css';
 import { useChangeStatus, usersQuery } from './usersQueries';
@@ -78,7 +78,7 @@ function UserList({ status }: { status: Status }) {
           <Banner
             status="warning"
             title="사용자 목록을 새로 불러오지 못했습니다"
-            description="이전에 불러온 내용입니다. 방금 처리한 사용자는 목록을 새로 불러온 뒤에 누를 수 있습니다."
+            description="이전에 불러온 내용입니다."
             endContent={
               <Button
                 label="다시 시도"
@@ -112,7 +112,6 @@ function UserList({ status }: { status: Status }) {
             <thead>
               <tr>
                 <th scope="col">사용자</th>
-                <th scope="col">상태</th>
                 <th scope="col">가입일</th>
                 <th scope="col">
                   <VisuallyHidden>작업</VisuallyHidden>
@@ -206,9 +205,6 @@ function UserRow({ user, isStale, onMoved }: UserRowProps) {
           {user.admin && <Badge label="관리자" />}
         </div>
       </td>
-      <td>
-        <UserStatus status={user.status} />
-      </td>
       <td className={css.joined}>
         <span className={css.compactLabel}>가입일 </span>
         {day.format(new Date(user.created_at))}
@@ -230,8 +226,8 @@ function UserRow({ user, isStale, onMoved }: UserRowProps) {
             ref={dialog}
             isOpen={confirming}
             onOpenChange={setConfirming}
-            title="승인을 취소하시겠습니까?"
-            description={`${user.login} 사용자가 Liftoff를 이용할 수 없게 됩니다.`}
+            title={`${user.login} 사용자의 승인을 취소할까요?`}
+            description="새 앱을 만들거나 배포할 수 없게 됩니다."
             cancelLabel="닫기"
             actionLabel="승인 취소"
             isActionLoading={change.isPending}
@@ -251,9 +247,6 @@ function LoadingRows() {
           <Skeleton width={28} height={28} radius="rounded" index={i} />
           <Skeleton width={120} height={14} index={i} />
         </div>
-      </td>
-      <td>
-        <Skeleton width={56} height={14} index={i} />
       </td>
       <td>
         <Skeleton width={80} height={14} index={i} />

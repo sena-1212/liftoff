@@ -57,7 +57,7 @@ export function Home({ me, titleRef }: HomeProps) {
           <Banner
             status="warning"
             title="승인이 취소되어 새 앱을 만들거나 배포할 수 없습니다"
-            description="서비스 중인 앱은 계속 응답합니다."
+            description="서비스 중인 앱에는 계속 접속할 수 있습니다."
           />
         </div>
       )}
@@ -85,11 +85,6 @@ export function Home({ me, titleRef }: HomeProps) {
         />
       ) : (
         <>
-          {apps.data && !isRevoked && (
-            <p className={css.about}>
-              GitHub 저장소를 연결하면 push할 때마다 앱을 배포하고 접속 주소를 만듭니다.
-            </p>
-          )}
           {/* 앱을 모두 삭제했어도 쓴 시간은 남는다. */}
           {apps.data?.usage && apps.data.usage.used_minutes > 0 && (
             <div className={css.usage}>
@@ -300,7 +295,7 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
         <LastDeployment app={app} last={last} />
       ) : (
         <div className={css.deploy}>
-          <span className={css.label}>마지막 배포</span>
+          <span className={css.label}>최근 배포</span>
           <span className={css.result}>없음</span>
         </div>
       )}
@@ -342,7 +337,7 @@ function LastDeployment({ app, last }: { app: App; last: Deployment }) {
   const reason = reasonText(app, last)?.title;
   return (
     <Link to={`/deployments/${last.id}`} className={css.deploy}>
-      <span className={css.label}>마지막 배포</span>
+      <span className={css.label}>최근 배포</span>
       <span className={css.result}>
         <DeploymentStatus status={last.status} />
         {last.commit_sha && <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>}
@@ -359,28 +354,30 @@ function LastDeployment({ app, last }: { app: App; last: Deployment }) {
 
 function LoadingCards() {
   return (
-    <div className={`${css.apps} ${css.loading}`}>
+    <div className={css.loading}>
       <VisuallyHidden as="p" role="status">
         불러오는 중
       </VisuallyHidden>
-      {[0, 1].map((i) => (
-        <div key={i} className={css.card}>
-          <Skeleton width={120} height={16} index={i} />
-          <Skeleton width={200} height={12} index={i} />
-          <Skeleton width={160} height={12} index={i} />
-        </div>
-      ))}
+      <div className={css.toolbar}>
+        <Skeleton width={88} height={14} />
+      </div>
+      <div className={css.apps}>
+        {[0, 1].map((i) => (
+          <div key={i} className={css.card}>
+            <Skeleton width={120} height={16} index={i} />
+            <Skeleton width={200} height={12} index={i} />
+            <Skeleton width={160} height={12} index={i} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
 
-// 스크린 리더에도 예시라고 먼저 알린다.
 function Example({ login }: { login: string }) {
   return (
     <figure className={css.example} aria-labelledby="example">
-      <figcaption id="example">
-        <strong>예시</strong> 앱을 만들면 이렇게 표시됩니다.
-      </figcaption>
+      <figcaption id="example">예시</figcaption>
       <AppExample owner={login} />
     </figure>
   );

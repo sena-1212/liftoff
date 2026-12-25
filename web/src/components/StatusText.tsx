@@ -1,28 +1,19 @@
 import type { ReactNode } from 'react';
 import type { Deployment, Status } from '../api';
 import { deploymentStatus, type Tone } from '../status';
-import { Elapsed } from './Elapsed';
 import css from './StatusText.module.css';
 
 interface StatusTextProps {
   tone: Tone;
   /** 지금 서버가 일하고 있으면 점 대신 도는 고리를 보인다. */
   isMoving?: boolean;
-  /** 있으면 이때부터 지난 시간을 붙인다. */
-  since?: string | null;
   children: ReactNode;
 }
 
-export function StatusText({ tone, isMoving, since, children }: StatusTextProps) {
+export function StatusText({ tone, isMoving, children }: StatusTextProps) {
   return (
     <span className={css.status} data-tone={tone} data-moving={isMoving || undefined}>
       {children}
-      {since && (
-        <>
-          <span aria-hidden="true">·</span>
-          <Elapsed since={since} />
-        </>
-      )}
     </span>
   );
 }

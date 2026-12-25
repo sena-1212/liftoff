@@ -53,7 +53,7 @@ export function DeleteAppDialog({ app, isOpen, onOpenChange, onDeleted }: Delete
   return (
     <FormDialog
       dialogRef={dialog}
-      title="앱 삭제"
+      title={`${app.name} 앱을 삭제할까요?`}
       isOpen={isOpen}
       onOpenChange={(open) => (open ? onOpenChange(true) : close())}
       submitLabel="삭제"
@@ -62,12 +62,9 @@ export function DeleteAppDialog({ app, isOpen, onOpenChange, onDeleted }: Delete
       isSubmitting={remove.isPending}
       onSubmit={() => remove.mutate()}
     >
-      <p>
-        삭제하면 앱 주소가 더 이상 응답하지 않고, 컨테이너와 이미지가 삭제됩니다. 되돌릴 수
-        없습니다.
-      </p>
+      <p>삭제하면 앱에 더 이상 접속할 수 없고, 되돌릴 수 없습니다.</p>
       <TextInput
-        label={`삭제하려면 앱 이름(${app.name})을 입력해 주세요.`}
+        label="삭제하려면 앱 이름을 입력해 주세요."
         width="100%"
         autoComplete="off"
         hasSpellCheck={false}

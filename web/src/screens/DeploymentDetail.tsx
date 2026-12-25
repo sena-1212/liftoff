@@ -80,14 +80,21 @@ function Screen({ me, id }: { me: Me; id: string }) {
     );
   }
   const failed = deployment.errorUpdatedAt > 0 || app.errorUpdatedAt > 0;
+  const isLoading = !isMissing && !failed;
   return (
-    <AppFrame me={me} title="배포">
+    <AppFrame
+      me={me}
+      title="배포"
+      // 불러온 뒤에 제목과 아래가 밀리지 않게 자리를 둔다.
+      above={isLoading && <Path />}
+      beside={isLoading && <span className={css.state} />}
+    >
       <title>배포 | Liftoff</title>
       {isMissing ? (
         <div className={css.notice}>
           <EmptyState
             title="배포를 찾을 수 없습니다"
-            action={<Button label="배포 이력으로" as={Link} href="/deployments" />}
+            action={<Button label="배포 이력으로" size="sm" as={Link} href="/deployments" />}
           />
         </div>
       ) : failed ? (
@@ -111,6 +118,24 @@ function Screen({ me, id }: { me: Me; id: string }) {
   );
 }
 
+/** 배포 이력과 이 배포의 앱으로 가는 경로. */
+function Path({ app }: { app?: string }) {
+  return (
+    <div className={css.path}>
+      <Breadcrumbs variant="supporting" label="경로">
+        <BreadcrumbItem as={Link} href="/deployments">
+          배포 이력
+        </BreadcrumbItem>
+        {app && (
+          <BreadcrumbItem as={Link} href={`/app/${app}`}>
+            {app}
+          </BreadcrumbItem>
+        )}
+      </Breadcrumbs>
+    </div>
+  );
+}
+
 /** 단계가 놓일 자리. */
 function LoadingStages() {
   return (
@@ -118,7 +143,9 @@ function LoadingStages() {
       <VisuallyHidden as="p" role="status">
         불러오는 중
       </VisuallyHidden>
-      <Skeleton width={64} height={16} />
+      <div className={css.stagesHead}>
+        <Skeleton width={64} height={16} />
+      </div>
       <div className={css.rows}>
         {[0, 1, 2].map((i) => (
           <div key={i}>
@@ -171,16 +198,7 @@ function Overview({ me, deployment, app, isPartial, stale }: OverviewProps) {
     <AppFrame
       me={me}
       title={subject}
-      above={
-        <div className={css.path}>
-          <Breadcrumbs variant="supporting" label="경로">
-            <BreadcrumbItem as={Link} href="/deployments">
-              배포 이력
-            </BreadcrumbItem>
-            <BreadcrumbItem isCurrent>{app.name}</BreadcrumbItem>
-          </Breadcrumbs>
-        </div>
-      }
+      above={<Path app={app.name} />}
       beside={
         <span className={css.state}>
           <DeploymentStatus status={status} />
@@ -217,12 +235,6 @@ function Overview({ me, deployment, app, isPartial, stale }: OverviewProps) {
           </div>
         )}
         <dl className={css.facts}>
-          <div>
-            <dt>앱</dt>
-            <dd className={css.app}>
-              <Link to={`/app/${app.name}`}>{app.name}</Link>
-            </dd>
-          </div>
           <div>
             <dt>커밋</dt>
             <dd className={css.commit}>

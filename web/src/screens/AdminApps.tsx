@@ -22,7 +22,7 @@ import { Pager, usePage, usePager } from '../components/usePager';
 import css from './AdminApps.module.css';
 import { adminAppsQuery, useChangeApp } from './adminAppsQueries';
 
-const FILTER: Record<AdminAppFilter, string> = { all: '전체', taken_down: '일시 중지된 앱' };
+const FILTER: Record<AdminAppFilter, string> = { all: '전체', taken_down: '일시 중지됨' };
 const EMPTY: Record<AdminAppFilter, string> = {
   all: '앱이 없습니다',
   taken_down: '일시 중지된 앱이 없습니다',
@@ -87,7 +87,7 @@ function AppList({ filter }: { filter: AdminAppFilter }) {
           <Banner
             status="warning"
             title="앱 목록을 새로 불러오지 못했습니다"
-            description="이전에 불러온 내용입니다. 방금 처리한 앱은 목록을 새로 불러온 뒤에 누를 수 있습니다."
+            description="이전에 불러온 내용입니다."
             endContent={retry}
           />
         </div>
@@ -252,7 +252,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
         )}
         <FormDialog
           dialogRef={takedownRef}
-          title="앱을 일시 중지하시겠습니까?"
+          title={`${opened.current.name} 앱을 일시 중지할까요?`}
           isOpen={dialog === 'takedown'}
           onOpenChange={(isOpen) => (isOpen ? open('takedown') : close())}
           submitLabel="일시 중지"
@@ -263,10 +263,10 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
             change.mutate({ target: opened.current, type: 'takedown', reason: reason.trim() })
           }
         >
-          <p>{app.name} 앱의 주소가 응답하지 않고 컨테이너가 중지됩니다.</p>
+          <p>재개할 때까지 앱에 접속할 수 없습니다.</p>
           <TextArea
             label="이유"
-            description="앱 소유자에게 그대로 보입니다. 512자까지 쓸 수 있습니다."
+            labelTooltip="앱 소유자에게 그대로 보입니다. 512자까지 쓸 수 있습니다."
             width="100%"
             rows={3}
             controlClassName={css.reason}
@@ -277,7 +277,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
             }}
             status={
               invalidReason
-                ? { type: 'error', message: '이유를 512자 이내로 적어 주세요.' }
+                ? { type: 'error', message: '이유를 512자 이내로 입력해 주세요.' }
                 : undefined
             }
             statusVariant="detached"
@@ -287,9 +287,9 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
           ref={restoreRef}
           isOpen={dialog === 'restore'}
           onOpenChange={(isOpen) => (isOpen ? open('restore') : close())}
-          title="앱을 재개하시겠습니까?"
-          description={`${app.name} 앱이 일시 중지 전에 서비스하던 버전으로 다시 응답합니다.`}
-          cancelLabel="닫기"
+          title={`${opened.current.name} 앱을 재개할까요?`}
+          description="일시 중지하기 전에 서비스하던 버전으로 다시 접속할 수 있습니다."
+          cancelLabel="취소"
           actionLabel="재개"
           actionVariant="primary"
           isActionLoading={change.isPending}

@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'rea
 import type { DeploymentDetail, DeploymentStage, LogChunk, LogSummary } from '../api';
 import { DeploymentLog, isError, type LogRow, StageLog } from '../components/DeploymentLog';
 import { DeploymentReason } from '../components/DeploymentReason';
+import { Elapsed } from '../components/Elapsed';
 import { StatusText } from '../components/StatusText';
 import { useCopy } from '../components/useCopy';
 import { between, type ReasonText, stageName } from '../deploymentText';
@@ -140,8 +141,8 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
                               {log.data === undefined
                                 ? '로그를 불러오는 중입니다.'
                                 : stage.status === 'running'
-                                  ? '아직 출력이 없습니다.'
-                                  : '보여 줄 로그가 없습니다.'}
+                                  ? '아직 로그가 없습니다.'
+                                  : '로그가 없습니다.'}
                             </p>
                           )
                         )}
@@ -227,9 +228,14 @@ function Stage({
   const head = (
     <span className={css.summary}>
       <span className={css.name}>{stageName(name)}</span>
-      <StatusText tone={tone} isMoving={isMoving} since={isMoving ? started : null}>
-        {took ? `${label} · ${took}` : label}
-      </StatusText>
+      <span className={css.result}>
+        <StatusText tone={tone} isMoving={isMoving}>
+          {label}
+        </StatusText>
+        <span className={css.time}>
+          {took ?? (isMoving && started && <Elapsed since={started} />)}
+        </span>
+      </span>
     </span>
   );
   return (

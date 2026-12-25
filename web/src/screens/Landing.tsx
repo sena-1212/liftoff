@@ -103,10 +103,10 @@ const REPOSITORIES = [
 ];
 
 const PROGRESS = [
-  ['빌드', '완료'],
-  ['새 버전 실행', '완료'],
-  ['상태 확인', '진행 중'],
-  ['새 버전으로 전환', '대기'],
+  ['빌드', '성공'],
+  ['새 버전 실행', '성공'],
+  ['준비 확인', '진행 중'],
+  ['새 버전으로 전환', '대기 중'],
 ];
 
 function Steps() {
@@ -193,7 +193,7 @@ function Switching() {
           <p className={css.text}>새 버전으로 바꾸고 이전 버전은 종료해요.</p>
           <Example label="새 버전이 정상일 때">
             <Version name="새 버전" commit="3f9c1ab">
-              <StatusText tone="ok">실행 중</StatusText>
+              <StatusText tone="ok">서비스 중</StatusText>
             </Version>
             <Version name="이전 버전" commit="a81d04e">
               <StatusText tone="off">종료</StatusText>
@@ -208,7 +208,7 @@ function Switching() {
               <StatusText tone="error">배포 실패</StatusText>
             </Version>
             <Version name="이전 버전" commit="3f9c1ab">
-              <StatusText tone="ok">실행 중</StatusText>
+              <StatusText tone="ok">서비스 중</StatusText>
             </Version>
           </Example>
         </div>

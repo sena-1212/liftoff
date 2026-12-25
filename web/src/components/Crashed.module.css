@@ -4,7 +4,3 @@
   justify-items: start;
   margin-top: var(--spacing-1);
 }
-
-.crashed p {
-  color: var(--color-text-secondary);
-}
