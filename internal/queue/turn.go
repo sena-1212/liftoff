@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -776,6 +777,9 @@ func (q *Queue) FinishDelete(ctx context.Context, turn Turn) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM commands WHERE app_id=$1 AND deployment_id IS NULL AND status IN ('finished','void')`, turn.AppID); err != nil {
 		return err
 	}
+	if err := q.st.ClearAppEnv(ctx, tx, turn.AppID, nil); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -940,7 +944,8 @@ func (q *Queue) MarkContainersRemoved(ctx context.Context, turn Turn, plan Sweep
 	return err
 }
 
-// PrunePlan은 남길 이미지(keep)와 지울 이미지(retired)를 정한다. 서비스 중·복원·끝나지 않은 기록의 이미지와 최근 retain개를 남긴다.
+// PrunePlan은 남길 이미지(keep)와 지울 이미지(retired)를 정하고, 남기지 않는 환경 변수의 버전을 비운다.
+// 서비스 중·복원·끝나지 않은 기록의 것과, 이미지와 환경 변수의 쌍으로 최근 retain개를 남긴다.
 // 지울 이미지는 롤백할 수 없다고 적는다. 롤백 접수와 같은 앱 행 잠금을 쓴다.
 func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) (keep, retired []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, q.callTimeout)
@@ -955,32 +960,47 @@ func (q *Queue) PrunePlan(ctx context.Context, turn Turn, retain int) (keep, ret
 	}
 	rows, err := tx.Query(ctx, `
 		WITH serving AS (
-			SELECT d.image FROM apps a
+			SELECT d.image, d.env_version_id FROM apps a
 			JOIN deployments d ON d.id IN (a.serving_deployment_id, a.restore_deployment_id)
-			WHERE a.id = $1 AND d.image IS NOT NULL
+			WHERE a.id = $1
 		), previous AS (
-			SELECT d.image FROM deployments d
-			WHERE d.app_id = $1 AND d.status = 'succeeded' AND d.image IS NOT NULL
-			  AND d.image NOT IN (SELECT image FROM serving)
+			SELECT d.image, d.env_version_id FROM deployments d
+			LEFT JOIN app_env_versions e ON e.id = d.env_version_id
+			WHERE d.app_id = $1 AND d.status = 'succeeded' AND d.image IS NOT NULL AND e.cleared_at IS NULL
+			  AND NOT EXISTS (SELECT 1 FROM serving s WHERE s.image = d.image AND s.env_version_id IS NOT DISTINCT FROM d.env_version_id)
 			  AND d.image NOT IN (SELECT image FROM retired_images WHERE app_id = $1)
-			GROUP BY d.image
-			ORDER BY max(d.finished_at) DESC, d.image
+			GROUP BY d.image, d.env_version_id
+			ORDER BY max(d.finished_at) DESC, d.image, d.env_version_id
 			LIMIT $2
 		), pending AS (
-			SELECT d.image FROM deployments d
-			WHERE d.app_id = $1 AND d.status IN ('queued', 'running', 'verifying') AND d.image IS NOT NULL
+			SELECT d.image, d.env_version_id, source.env_version_id AS source_env FROM deployments d
+			LEFT JOIN deployments source ON source.id = d.source_deployment_id
+			WHERE d.app_id = $1 AND d.status IN ('queued', 'running', 'verifying')
 		)
-		SELECT image FROM serving UNION SELECT image FROM previous UNION SELECT image FROM pending
-		ORDER BY image`, turn.AppID, max(retain, 0))
+		SELECT image, env_version_id FROM serving UNION SELECT image, env_version_id FROM previous
+		UNION SELECT image, env_version_id FROM pending UNION SELECT NULL, source_env FROM pending
+		UNION SELECT NULL, env_version_id FROM apps WHERE id = $1`, turn.AppID, max(retain, 0))
 	if err != nil {
 		return nil, nil, err
 	}
-	keep, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	keep, envs := []string{}, []int64{}
+	var image *string
+	var env *int64
+	if _, err := pgx.ForEachRow(rows, []any{&image, &env}, func() error {
+		if image != nil {
+			keep = append(keep, *image)
+		}
+		if env != nil {
+			envs = append(envs, *env)
+		}
+		return nil
+	}); err != nil {
 		return nil, nil, err
 	}
-	if keep == nil {
-		keep = []string{}
+	slices.Sort(keep)
+	keep = slices.Compact(keep)
+	if err := q.st.ClearAppEnv(ctx, tx, turn.AppID, envs); err != nil {
+		return nil, nil, err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO retired_images (app_id, image)

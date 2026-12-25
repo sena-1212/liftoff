@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sena-1212/liftoff/internal/appenv"
 	"github.com/sena-1212/liftoff/internal/deploy"
@@ -591,5 +594,147 @@ func TestPreviousServerFinishesEnvChange(t *testing.T) {
 			f.connectAgent()
 			f.started(next.ID, next.CommitSHA, "")
 		})
+	}
+}
+
+// keptEnv는 앱에 남아 있는 버전들의 값을 배포 ID별로 돌려준다. 어느 배포도 쓰지 않은 버전은 0이다.
+func (f *fixture) keptEnv(app store.App) map[int64]bool {
+	f.t.Helper()
+	rows, _ := f.st.Pool().Query(f.t.Context(), `SELECT coalesce((SELECT max(d.id) FROM deployments d WHERE d.env_version_id = e.id), 0)
+		FROM app_env_versions e WHERE e.app_id = $1 AND e.vars <> '[]'`, app.ID)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	kept := map[int64]bool{}
+	for _, id := range ids {
+		kept[id] = true
+	}
+	return kept
+}
+
+// prune은 보관 수 retain으로 앱을 정리한다.
+func (f *fixture) prune(app store.App, retain int) (keep, retired []string) {
+	f.t.Helper()
+	turn := f.pruneTurn(app)
+	keep, retired, err := f.q.PrunePlan(f.t.Context(), turn, retain)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.q.MarkPruned(f.t.Context(), turn); err != nil {
+		f.t.Fatal(err)
+	}
+	f.releaseTurn(turn, 0)
+	return keep, retired
+}
+
+// 기준 14, 25: 이미지가 같아도 값이 다르면 다른 버전으로 세어 보관 수만큼만 남기고, 실패한 배포의 값은 비운다. 값이 다르면 같은 이미지로도 롤백할 수
+// 있고, 값을 비운 버전으로는 이미지가 정리된 버전처럼 롤백할 수 없다.
+func TestEnvRetentionAndRollback(t *testing.T) {
+	f := newTimedFixture(t)
+	ctx := t.Context()
+	_, owner := f.people()
+	app, first := f.servingUserApp("blog", owner)
+	var served []int64
+	for _, value := range []string{"one", "two", "three", "four"} {
+		f.saveEnv(app, owner, secret("KEY", value))
+		job := f.started(f.deployEnv(app, owner), "first", image(first))
+		f.clock.Advance(time.Second)
+		f.finish(job, deploy.Succeeded)
+		served = append(served, job.DeploymentID)
+	}
+	f.saveEnv(app, owner, secret("KEY", "broken"))
+	f.deployEnv(app, owner)
+	failed := *f.claim()
+	f.finish(failed, deploy.Failed)
+	f.saveEnv(app, owner, secret("KEY", "saved"))
+
+	keep, retired := f.prune(app, 2)
+	if len(keep) != 1 || keep[0] != image(first) || len(retired) != 0 {
+		t.Fatalf("keep = %v, retired = %v; want only the shared image kept", keep, retired)
+	}
+	kept := f.keptEnv(app)
+	if want := map[int64]bool{served[1]: true, served[2]: true, served[3]: true, 0: true}; !maps.Equal(kept, want) {
+		t.Fatalf("kept the variables of %v, want the serving, two previous and the saved ones %v", kept, want)
+	}
+	for id, want := range map[int64]error{served[0]: queue.ErrImageNotRetained, served[3]: queue.ErrAlreadyServing} {
+		if _, err := f.q.RequestRollback(ctx, app.ID, id); !errors.Is(err, want) {
+			t.Errorf("rollback to %d = %v, want %v", id, err, want)
+		}
+	}
+	rollback := f.rollbackTo(app, served[1])
+	f.pruneTurnKeeps(app, served[1])
+	job := f.started(rollback, "first", image(first))
+	f.wantEnv(app, job, "KEY=two :80")
+	f.finish(job, deploy.Succeeded)
+	if _, err := f.q.RequestRollback(ctx, app.ID, first); err != nil {
+		t.Errorf("rollback to the version without variables: %v", err)
+	}
+}
+
+// pruneTurnKeeps는 하나도 보관하지 않는 정리도 배포 id의 값을 비우지 않는지 본다.
+func (f *fixture) pruneTurnKeeps(app store.App, id int64) {
+	f.t.Helper()
+	turn := f.claimWith(everything)
+	if turn == nil || turn.AppID != app.ID {
+		f.t.Fatalf("turn = %+v, want %s", turn, app.Name)
+	}
+	if _, _, err := f.q.PrunePlan(f.t.Context(), *turn, 0); err != nil {
+		f.t.Fatal(err)
+	}
+	f.releaseTurn(*turn, 0)
+	if !strings.Contains(f.envOf(app, id), "=") {
+		f.t.Fatalf("the variables of deployment %d were cleared", id)
+	}
+}
+
+// 기준 25: 일시 중지한 앱은 재개할 버전의 값을 남긴다. 취소된 배포의 값은 비우고, 삭제가 끝나면 이름도 값도 남지 않는다.
+// 이전 서버가 끝낸 삭제에 남은 값은 매일 하는 정리가 비운다.
+func TestEnvOfPausedAndDeletedApps(t *testing.T) {
+	f := newTimedFixture(t)
+	ctx := t.Context()
+	admin, owner := f.people()
+	app, first := f.servingUserApp("blog", owner)
+	f.saveEnv(app, owner, secret("KEY", "one"))
+	f.finish(f.started(f.deployEnv(app, owner), "first", image(first)), deploy.Succeeded)
+	restored := f.serving(app)
+	f.saveEnv(app, owner, secret("KEY", "two"))
+	f.deployEnv(app, owner)
+	canceled := *f.claim()
+	f.saveEnv(app, owner, secret("KEY", "three"))
+	f.takeDown(app, admin)
+	f.expire()
+	f.goOffline(app)
+	f.restore(app)
+	f.pruneTurnKeeps(app, restored)
+	if kept := f.keptEnv(app); kept[canceled.DeploymentID] || !kept[restored] || !kept[0] {
+		t.Fatalf("kept the variables of %v, want the version to resume and the saved one", kept)
+	}
+
+	f.finish(*f.claim(), deploy.Succeeded)
+	if err := f.q.Delete(ctx, app.ID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	turn := f.offlineTurn(app)
+	if _, err := f.q.BeginOffline(ctx, turn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.MarkOffline(ctx, turn); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.FinishDelete(ctx, turn); err != nil {
+		t.Fatal(err)
+	}
+	if kept := f.keptEnv(app); len(kept) != 0 {
+		t.Fatalf("variables left after the deletion: %v", kept)
+	}
+	f.exec(`UPDATE app_env_versions SET vars = '[{"name":"KEY"}]', cleared_at = NULL WHERE app_id = $1`, app.ID)
+	other, _ := f.servingUserApp("other", owner)
+	f.saveEnv(other, owner, secret("KEY", "kept"))
+	if n, err := f.st.PruneDeletedEnv(ctx); err != nil || n == 0 {
+		t.Fatalf("PruneDeletedEnv = %d, %v", n, err)
+	}
+	if left, kept := f.keptEnv(app), f.keptEnv(other); len(left) != 0 || len(kept) != 1 {
+		t.Fatalf("after the daily prune the deleted app has %v and the other app %v", left, kept)
 	}
 }

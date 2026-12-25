@@ -16,11 +16,11 @@ var (
 	ErrLatestDisabled     = errors.New("queue: latest deployments disabled")
 	ErrDeploymentNotFound = errors.New("queue: the app has no such deployment")
 	ErrNeverServed        = errors.New("queue: the deployment has never served traffic")
-	ErrAlreadyServing     = errors.New("queue: the image of the deployment is serving now")
+	ErrAlreadyServing     = errors.New("queue: the image and the variables of the deployment are serving now")
 	ErrRollbackUnfinished = errors.New("queue: the app has a rollback that has not finished")
 	ErrSwitchSent         = errors.New("queue: the running deployment has already sent its switch command")
 	ErrVerifying          = errors.New("queue: the outcome of a deployment is being verified")
-	ErrImageNotRetained   = errors.New("queue: the image of the deployment is no longer kept for rollbacks")
+	ErrImageNotRetained   = errors.New("queue: the image or the variables of the deployment are no longer kept for rollbacks")
 
 	ErrTakenDown = errors.New("queue: an administrator took the app down")
 	ErrDeleting  = errors.New("queue: the app is being deleted")
@@ -156,12 +156,15 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 	servingID, proxyMismatch := app.servingID, app.proxyMismatch
 
 	var (
-		status    store.Status
-		image     *string
-		commitSHA string
+		status     store.Status
+		image      *string
+		commitSHA  string
+		env        string
+		envCleared bool
 	)
-	err = tx.QueryRow(ctx, `SELECT status, image, commit_sha FROM deployments WHERE id = $1 AND app_id = $2`,
-		targetID, appID).Scan(&status, &image, &commitSHA)
+	err = tx.QueryRow(ctx, `SELECT d.status, d.image, d.commit_sha, coalesce(e.fingerprint, ''), e.cleared_at IS NOT NULL
+		FROM deployments d LEFT JOIN app_env_versions e ON e.id = d.env_version_id WHERE d.id = $1 AND d.app_id = $2`,
+		targetID, appID).Scan(&status, &image, &commitSHA, &env, &envCleared)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrDeploymentNotFound
 	}
@@ -175,20 +178,22 @@ func (q *Queue) RequestRollback(ctx context.Context, appID, targetID int64, cond
 	// 프록시의 대상이 기록과 다르면 기록상 서비스 중인 버전으로도 되돌릴 수 있다.
 	if servingID != nil && !proxyMismatch {
 		var servingImage *string
-		if err := tx.QueryRow(ctx, `SELECT image FROM deployments WHERE id = $1`, *servingID).Scan(&servingImage); err != nil {
+		var servingEnv string
+		if err := tx.QueryRow(ctx, `SELECT d.image, coalesce(e.fingerprint, '') FROM deployments d
+			LEFT JOIN app_env_versions e ON e.id = d.env_version_id WHERE d.id = $1`, *servingID).Scan(&servingImage, &servingEnv); err != nil {
 			return 0, err
 		}
-		if servingImage != nil && *servingImage == *image {
+		if servingImage != nil && *servingImage == *image && servingEnv == env {
 			return 0, ErrAlreadyServing
 		}
 	}
-	// 정리 대상 이미지는 지워졌을 수 있다. PrunePlan과 같은 앱 행 잠금으로 직렬화된다.
+	// 정리 대상 이미지는 지워졌을 수 있고, 비운 환경 변수로는 띄울 수 없다. PrunePlan과 같은 앱 행 잠금으로 직렬화된다.
 	var retired bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM retired_images WHERE app_id = $1 AND image = $2)`,
 		appID, *image).Scan(&retired); err != nil {
 		return 0, err
 	}
-	if retired {
+	if retired || envCleared {
 		return 0, ErrImageNotRetained
 	}
 	if unfinished, err := hasUnfinishedRollback(ctx, tx, appID); err != nil {

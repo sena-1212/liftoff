@@ -18,7 +18,7 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
   - 시작: `startNext`가 앱 행을 잠근 채 서비스 중인 배포에서 커밋과 커밋 메시지를 다시 읽고, 빌드 지문이 같으면 이미지도 적어 빌드를 건너뛴다. 서비스 중인 버전이 없으면 잠그기 전에 `BeforeBuild`가 읽어 넘긴 최신 커밋을 빌드한다.
   - 빌드가 필요한지는 `store.SQLNeedsBuild` 한 곳에서 정한다. 대기 중인 `env_change`는 지문으로, 시작한 뒤에는 이미지가 적혔는지로 본다. 종류만 보던 빌드 줄 계산(`sqlAhead`)도 이 조건을 쓴다. 거기서는 배포와 앱의 별칭이 다르므로 `ahead()`의 치환으로 바꿔 넣는다. 서비스 중인 버전이 없으면 빌드가 필요하다고 본다(NULL이 되지 않게). 빌드가 필요 없어진 배포는 `wait_build_slot` 표시가 남아 있어도 바로 시작한다.
   - 적용되지 않은 변경(저장된 지문이 서비스 중인 배포의 지문과 다름)이 있으면 "이미 서비스 중"으로 건너뛰지 않는다. GitHub를 확인하는 동안 저장했을 수 있으므로 `DeferOrFinish`가 앱 행을 잠근 채 다시 보고, 변경이 있으면 대기로 둔 채 차례를 놓는다.
-- [ ] 4. **롤백과 정리**
+- [x] 4. **롤백과 정리**
   - 이미지와 지문이 모두 같을 때만 "이미 서비스 중"으로 거절한다. 내용을 비운 버전은 `ErrImageNotRetained`로 거절한다.
   - `PrunePlan`은 (이미지, 버전) 쌍으로 최근 보관 수만큼 남기고, 남긴 쌍의 이미지와 값을 지킨다. 이미 정리한 이미지나 비운 버전의 쌍은 세지 않는다. 서비스 중, 재개할 버전, 끝나지 않은 배포와 그 원본, 저장된 버전도 지킨다. 나머지는 같은 트랜잭션에서 비운다.
   - `FinishDelete`에서 그 앱의 값을 모두 비운다. 이전 서버가 삭제를 끝냈을 수 있어, 매일 도는 정리에서도 삭제가 끝난 앱의 값을 비운다.
@@ -66,3 +66,4 @@ PR 두 개로 나눈다. PR 1은 서버·에이전트·빌드(1~6), PR 2는 화�
 - 1단계: `go test -race -tags liftoff_test ./internal/appenv ./internal/store` 통과(기준 8, 11, 15, 17, 18, 21의 저장 부분).
 - 2단계: `go test -race -tags liftoff_test ./internal/queue ./internal/remote ./internal/store` 통과. `TestDeploymentsKeepTheirEnv`, `TestRunnerRegistersServingPort`(기준 7, 12, 14의 고정 부분).
 - 3단계: `go test -race -tags liftoff_test ./internal/queue ./internal/remote ./internal/store ./internal/appaccess ./internal/api` 통과. `internal/queue/env_test.go`(기준 2~4, 6, 8~10, 12, 14, 28), `TestRunnerContinuesInterruptedDeployment/env_change*`(기준 12), `TestMigrateEnv`(기준 28).
+- 4단계: `go test -race -tags liftoff_test ./internal/queue ./internal/store ./cmd/liftoff-server`와 러너의 정리·롤백·삭제 시험 통과. `TestEnvRetentionAndRollback`(기준 14, 25), `TestEnvOfPausedAndDeletedApps`(기준 25).

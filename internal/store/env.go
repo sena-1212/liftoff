@@ -88,7 +88,7 @@ func (s *Store) SaveAppEnv(ctx context.Context, box *secretbox.Box, owner, appID
 		return appenv.Version{}, err
 	}
 	if versionID != nil {
-		if _, err := tx.Exec(ctx, `UPDATE app_env_versions e SET vars = '[]', cleared_at = coalesce($3::timestamptz, now())
+		if _, err := tx.Exec(ctx, `UPDATE app_env_versions e SET `+sqlClearEnv+`
 			WHERE e.id = $1 AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = $2 AND d.env_version_id = e.id)`,
 			*versionID, appID, s.Now()); err != nil {
 			return appenv.Version{}, err
@@ -113,4 +113,21 @@ func (s *Store) setAppEnv(ctx context.Context, tx pgx.Tx, appID int64, v appenv.
 		UPDATE apps SET env_version_id = v.id FROM v WHERE apps.id = $1`,
 		appID, v.Vars, v.Fingerprint, v.BuildFingerprint, v.Port, s.Now())
 	return err
+}
+
+// sqlClearEnv는 버전의 변수를 비운다. 비운 시각은 변수가 없던 버전과 구별하는 데 쓴다. $3은 시험 시각이다.
+const sqlClearEnv = `vars = '[]', cleared_at = coalesce($3::timestamptz, now())`
+
+// ClearAppEnv는 keep에 없는 앱의 버전을 모두 비운다. 앱 행을 잠근 뒤 부른다.
+func (s *Store) ClearAppEnv(ctx context.Context, tx pgx.Tx, appID int64, keep []int64) error {
+	_, err := tx.Exec(ctx, `UPDATE app_env_versions SET `+sqlClearEnv+`
+		WHERE app_id = $1 AND cleared_at IS NULL AND id <> ALL(coalesce($2::bigint[], '{}'))`, appID, keep, s.Now())
+	return err
+}
+
+// PruneDeletedEnv는 삭제가 끝난 앱에 남은 환경 변수를 비우고 비운 버전의 수를 돌려준다. 이 기능 전의 서버가 끝낸 삭제가 남길 수 있다.
+func (s *Store) PruneDeletedEnv(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE app_env_versions e SET vars = '[]', cleared_at = coalesce($1::timestamptz, now())
+		FROM apps a WHERE a.id = e.app_id AND a.delete_finished_at IS NOT NULL AND e.cleared_at IS NULL`, s.Now())
+	return tag.RowsAffected(), err
 }
