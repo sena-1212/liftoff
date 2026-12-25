@@ -7,25 +7,27 @@ import { DeploymentLog, isError, type LogRow, StageLog } from '../components/Dep
 import { DeploymentReason } from '../components/DeploymentReason';
 import { StatusText } from '../components/StatusText';
 import { useCopy } from '../components/useCopy';
-import { between, type ReasonText, STAGE } from '../deploymentText';
+import { between, type ReasonText, stageName } from '../deploymentText';
 import { stageStatus } from '../status';
 import css from './DeploymentStages.module.css';
 import { buildLogQuery } from './deploymentsQueries';
 
-type Rows = Record<LogChunk['stage'], LogRow[]>;
+type Rows = Partial<Record<DeploymentStage['name'], LogRow[]>>;
 
 /** 조각을 단계별 줄로 나눈다. 줄 번호가 건너뛰면 생략했다고 알린다. */
 function stageRows(chunks: LogChunk[]): Rows {
-  const rows: Rows = { source: [], build: [] };
+  const rows: Rows = {};
   let expected = 1;
   for (const { stage, first_line: first, text } of chunks) {
+    rows[stage] ??= [];
+    const stageLines = rows[stage];
     if (first > expected) {
       const range = first - 1 === expected ? `${expected}` : `${expected}~${first - 1}`;
-      rows[stage].push({ number: null, text: `${range}번 줄은 생략했습니다` });
+      stageLines.push({ number: null, text: `${range}번 줄은 생략했습니다` });
     }
     const lines = text.split('\n');
     lines.forEach((line, index) => {
-      rows[stage].push({ number: first + index, text: line });
+      stageLines.push({ number: first + index, text: line });
     });
     expected = first + lines.length;
   }
@@ -33,10 +35,14 @@ function stageRows(chunks: LogChunk[]): Rows {
 }
 
 const allText = (rows: Rows) =>
-  (['source', 'build'] as const)
-    .filter((name) => rows[name].length)
-    .map((name) => [`=== ${STAGE[name]} ===`, ...rows[name].map((row) => row.text)].join('\n'))
+  (Object.keys(rows) as (keyof Rows)[])
+    .map((name) =>
+      [`=== ${stageName(name)} ===`, ...(rows[name] ?? []).map((row) => row.text)].join('\n'),
+    )
     .join('\n\n');
+
+/** 로그를 남기는 단계. */
+const LOGGED = new Set<DeploymentStage['name']>(['source', 'build']);
 
 interface Props {
   deployment: DeploymentDetail;
@@ -70,7 +76,7 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
       failed === 'deploy' ||
       // 로그를 읽지 못했을 때도 이유를 둔다.
       ((log.data !== undefined || log.errorUpdatedAt > 0) &&
-        !rows[failed].some((row) => isError(row.text))));
+        !rows[failed]?.some((row) => isError(row.text))));
   const banner = reason && (
     <Reason
       status={status}
@@ -78,7 +84,7 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
       canCopy={status === 'failed' && (reasonInStage || failed === undefined)}
     />
   );
-  const hasLines = rows.source.length + rows.build.length > 0;
+  const hasLines = Object.keys(rows).length > 0;
 
   return (
     <>
@@ -101,24 +107,26 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
         <div className={css.list}>
           {stages.map((stage) => {
             const { name } = stage;
-            const lines = name === 'deploy' ? null : rows[name];
+            const lines = rows[name] ?? [];
             const here = reasonInStage && name === failed ? banner : null;
             const hasLog =
               isStored &&
-              lines !== null &&
-              (lines.length > 0 || !['waiting', 'skipped'].includes(stage.status));
+              (lines.length > 0 ||
+                (LOGGED.has(name) && !['waiting', 'skipped'].includes(stage.status)));
             return (
               <Stage key={name} stage={stage}>
                 {hasLog || here ? (
                   <>
                     {here}
-                    {hasLog && lines && (
+                    {hasLog && (
                       <>
                         {lines.length > 0 ? (
                           <StageLog
                             // 다시 빌드한 로그는 처음 연 것처럼 보인다.
                             key={log.data?.generation}
-                            copyLabel={name === 'source' ? '소스 로그 복사' : '빌드 로그 복사'}
+                            copyLabel={
+                              name === 'source' ? '소스 로그 복사' : `${stageName(name)} 로그 복사`
+                            }
                             rows={lines}
                             fromEnd={stage.status === 'running' || stage.status === 'failed'}
                             markErrors={stage.status === 'failed'}
@@ -204,12 +212,12 @@ function Stage({
   const took = ran && started && finished ? between(started, finished) : null;
   const head = (
     <span className={css.summary}>
-      <span className={css.name}>{STAGE[name]}</span>
+      <span className={css.name}>{stageName(name)}</span>
       <StatusText tone={tone}>{took ? `${label} · ${took}` : label}</StatusText>
     </span>
   );
   return (
-    <section className={css.stage} aria-label={`${STAGE[name]} 단계`}>
+    <section className={css.stage} aria-label={`${stageName(name)} 단계`}>
       {children ? (
         <Collapsible
           trigger={head}

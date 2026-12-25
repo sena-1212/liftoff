@@ -1735,7 +1735,9 @@ describe('저장소 선택', () => {
       expect((await branch()).textContent).toContain('main');
       release();
       fireEvent.click(await branch());
-      fireEvent.click(await screen.findByRole('option', { name: 'branch-1499' }));
+      // 역할과 이름으로 찾으면 선택지 1,500개의 이름을 모두 계산해 몇 초가 걸린다.
+      const last = (await screen.findByText('branch-1499')).closest('[role="option"]');
+      fireEvent.click(last as HTMLElement);
       await waitFor(async () => expect((await branch()).textContent).toContain('branch-1499'));
     });
 
@@ -5461,6 +5463,33 @@ describe('화면이 모르는 상태', () => {
     expect(build.getByText('알 수 없음')).toBeTruthy();
     fireEvent.click(build.getByRole('button'));
     await screen.findByText('build line');
+  });
+
+  test.each([
+    ['로그가 있으면 펼쳐 볼 수 있다', ['new line']],
+    ['로그가 없으면 이름과 상태만 있다', []],
+  ])('배포 상세에서 모르는 단계는 기타로 보이고 다른 단계는 그대로다. %s', async (_, lines) => {
+    const newStage = 'scan' as DeploymentStage['name'];
+    const last = failed('build_failed');
+    server.stages.set(last.id, [
+      { name: 'source', status: 'succeeded', started_at: null, finished_at: null },
+      { name: newStage, status: 'succeeded', started_at: null, finished_at: null },
+      { name: 'build', status: 'failed', started_at: null, finished_at: null },
+      { name: 'deploy', status: 'skipped', started_at: null, finished_at: null },
+    ]);
+    if (lines.length) server.log(last.id, newStage as 'build', lines);
+    server.log(last.id, 'build', ['ERROR: build line'], { complete: true });
+    await openDetail({ last_deployment: last });
+    await screen.findByText('ERROR: build line');
+    const unknown = within(screen.getByRole('region', { name: '기타 단계' }));
+    expect(unknown.getByText('성공')).toBeTruthy();
+    expect(screen.getByRole('region', { name: '소스 가져오기 단계' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: '배포 단계' })).toBeTruthy();
+    const header = unknown.queryByRole('button');
+    expect(header !== null).toBe(lines.length > 0);
+    if (!header) return;
+    fireEvent.click(header);
+    expect(unknown.getByText('new line')).toBeTruthy();
   });
 
   test('사용자 앱 관리에서는 그 앱만 알 수 없다고 보인다', async () => {

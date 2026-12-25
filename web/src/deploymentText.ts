@@ -75,11 +75,15 @@ export function commitSummary(message: string | undefined): string {
     : characters.join('');
 }
 
-export const STAGE: Record<StageName, string> = {
+const STAGE: Record<StageName, string> = {
   source: '소스 가져오기',
   build: '빌드',
   deploy: '배포',
 };
+
+/** 단계 이름. 서버가 먼저 출시돼 화면이 모르는 단계면 "기타"다. */
+export const stageName = (name: StageName): string =>
+  Object.hasOwn(STAGE, name) ? STAGE[name] : '기타';
 
 export const noCommit = (status: DeploymentStatus): string =>
   deploymentStatus(status).inProgress ? '커밋 정하는 중' : '커밋 없음';
