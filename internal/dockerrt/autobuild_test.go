@@ -56,7 +56,7 @@ func emptyRepo(t *testing.T) (dir, sha string) {
 func TestBuildWithoutDockerfile(t *testing.T) {
 	isolateGit(t)
 	repo, sha := emptyRepo(t)
-	calls := stubRailpack(t, "", `echo "RUN npm start"`)
+	calls := stubRailpack(t, "", `ls -A "$context"; echo "RUN npm start"`)
 	log := &memoryLog{}
 	b := &Builder{WorkDir: t.TempDir(), Scope: "server"}
 	req := deploy.BuildRequest{RepoURL: repo, Branch: "main", AppName: "blog", AppID: 3, DeploymentID: 7, Log: log, Env: fixedEnv(testEnv)}
@@ -71,6 +71,9 @@ func TestBuildWithoutDockerfile(t *testing.T) {
 	}
 	if text := log.String(); !strings.Contains(text, "Detected Node") || !strings.Contains(text, "RUN npm start") {
 		t.Errorf("log = %q", text)
+	}
+	if strings.Contains(log.String(), ".git") {
+		t.Errorf("the image is built from the repository history: %q", log)
 	}
 	if left, _ := os.ReadDir(b.WorkDir); len(left) != 0 {
 		t.Errorf("left after the build: %v", left)

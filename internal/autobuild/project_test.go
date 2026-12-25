@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -30,16 +28,18 @@ func TestProjectSettings(t *testing.T) {
 	for name, tc := range map[string]struct {
 		files, previous, want map[string]string
 	}{
-		"Kotlin Gradle toolchain":   {files: map[string]string{"gradlew": "", "build.gradle.kts": "java {\n toolchain {\n languageVersion = JavaLanguageVersion.of(17)\n}\n}"}, want: jdk("17")},
-		"Groovy Gradle toolchain":   {files: map[string]string{"gradlew": "", "build.gradle": "java { toolchain { languageVersion = JavaLanguageVersion.of('25') } }"}, want: jdk("25")},
-		"Kotlin jvmToolchain":       {files: map[string]string{"gradlew": "", "build.gradle.kts": "kotlin { jvmToolchain(17) }"}, want: jdk("17")},
-		"toolchain of a module":     {files: map[string]string{"gradlew": "", "build.gradle.kts": "", "app/build.gradle.kts": "kotlin { jvmToolchain(17) }"}, want: jdk("17")},
-		"Gradle without toolchain":  {files: map[string]string{"gradlew": "", "build.gradle": "plugins {}"}},
-		"Maven newer than default":  {files: map[string]string{"pom.xml": "<properties><java.version>25</java.version></properties>"}, want: jdk("25")},
-		"Maven the default can run": {files: map[string]string{"pom.xml": "<properties><java.version>17</java.version></properties>"}},
-		"Rust":                      {files: map[string]string{"Cargo.toml": ""}, want: map[string]string{rustVersion: "latest"}},
-		"Rust built before":         {files: map[string]string{"Cargo.toml": ""}, previous: map[string]string{"rust": "1.98.0"}, want: map[string]string{rustVersion: "1.98.0"}},
-		"another language":          {files: map[string]string{"package.json": "{}"}},
+		"Kotlin Gradle toolchain":    {files: map[string]string{"gradlew": "", "build.gradle.kts": "java {\n toolchain {\n languageVersion = JavaLanguageVersion.of(17)\n}\n}"}, want: jdk("17")},
+		"Groovy Gradle toolchain":    {files: map[string]string{"gradlew": "", "build.gradle": "java { toolchain { languageVersion = JavaLanguageVersion.of('25') } }"}, want: jdk("25")},
+		"Kotlin jvmToolchain":        {files: map[string]string{"gradlew": "", "build.gradle.kts": "kotlin { jvmToolchain(17) }"}, want: jdk("17")},
+		"toolchain deep in the tree": {files: map[string]string{"gradlew": "", "buildSrc/src/main/kotlin/java-conventions.gradle.kts": "kotlin { jvmToolchain(17) }"}, want: jdk("17")},
+		"toolchain of a module":      {files: map[string]string{"gradlew": "", "build.gradle.kts": "", "app/build.gradle.kts": "kotlin { jvmToolchain(17) }"}, want: jdk("17")},
+		"Gradle without toolchain":   {files: map[string]string{"gradlew": "", "build.gradle": "plugins {}"}},
+		"Maven newer than default":   {files: map[string]string{"pom.xml": "<properties><java.version>25</java.version></properties>"}, want: jdk("25")},
+		"Maven the default can run":  {files: map[string]string{"pom.xml": "<properties><java.version>17</java.version></properties>"}},
+		"Maven module":               {files: map[string]string{"pom.xml": "", "apps/api/pom.xml": "<maven.compiler.release>25</maven.compiler.release>"}, want: jdk("25")},
+		"Rust":                       {files: map[string]string{"Cargo.toml": ""}, want: map[string]string{rustVersion: "latest"}},
+		"Rust built before":          {files: map[string]string{"Cargo.toml": ""}, previous: map[string]string{"rust": "1.98.0"}, want: map[string]string{rustVersion: "1.98.0"}},
+		"another language":           {files: map[string]string{"package.json": "{}"}},
 	} {
 		dir := t.TempDir()
 		writeFiles(t, dir, tc.files)
@@ -73,22 +73,5 @@ func TestVariableOverridesProjectSettings(t *testing.T) {
 		if string(args) != want || !slices.Equal(plan.Secrets, secrets) {
 			t.Errorf("%s: arguments = %q, plan secrets = %q; want %q, %q", name, args, plan.Secrets, want, secrets)
 		}
-	}
-}
-
-// 기준 1: Gradle 앱의 시작 명령이 모듈이 하나든 여럿이든 실행할 JAR를 찾는다. 다른 시작 명령은 그대로다.
-func TestGradleStartCommand(t *testing.T) {
-	const railpack = "echo $(ls -1 */build/libs/*jar | grep -v plain)"
-	for _, jar := range []string{"build/libs/demo.jar", "app/build/libs/demo.jar"} {
-		dir := t.TempDir()
-		writeFiles(t, dir, map[string]string{jar: "", strings.Replace(jar, "demo", "demo-plain", 1): ""})
-		cmd := exec.Command("sh", "-c", fixStartCommand(railpack))
-		cmd.Dir = dir
-		if out, err := cmd.Output(); err != nil || strings.TrimSpace(string(out)) != jar {
-			t.Errorf("the start command finds %q, %v; want %s", out, err, jar)
-		}
-	}
-	if got := fixStartCommand("node server.js"); got != "node server.js" {
-		t.Errorf("start command = %q", got)
 	}
 }

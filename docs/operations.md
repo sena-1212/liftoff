@@ -143,8 +143,8 @@ Dockerfile이 없는 저장소는 Railpack으로 빌드한다. 버전은 `intern
 ### Railpack 올리기
 1. `Image`의 태그와 다이제스트를 바꾼다(`docker buildx imagetools inspect ghcr.io/railwayapp/railpack-frontend:<버전>`).
 2. 실패를 Railpack과 mise의 문구로 가르므로(`internal/autobuild/classify.go`) `make e2e RUN='^TestAutoBuild'`로 사유가 그대로인지 본다. 네트워크가 끊겼을 때의 문구는 시험이 만들 수 없으니, 감지 컨테이너에서 `mise-versions.jdx.dev`와 `nodejs.org`를 함께 끊어 직접 본다.
-3. 모든 언어를 배포해 본다: `LIFTOFF_E2E_ALL_LANGUAGES=1 make e2e VERBOSE=1 RUN='^TestAutoBuild(Languages|Rails)$'`.
-4. `internal/autobuild/project.go`의 보완이 아직 필요한지 본다. 새 언어가 생겼으면 이어 쓸 언어 목록(`languageNames`)에 더한다.
+3. 모든 언어를 배포해 본다: `LIFTOFF_E2E_ALL_LANGUAGES=1 make e2e VERBOSE=1 RUN='^TestAutoBuild(Languages|Rails|JavaProjects)$'`. Railpack이 새 기본 이미지를 쓰면 이 시험이 알린다. 그러면 `classify.go`의 `railpackImages`에 더한다. 빠뜨리면 그 이미지를 받지 못한 것이 다시 시도되지 않는다.
+4. `internal/autobuild`의 `project.go`와 `java.go`의 보완이 아직 필요한지 본다. 새 언어가 생겼으면 이어 쓸 언어 목록(`languageNames`)에 더한다.
 
 언어 버전을 저장소에 적지 않은 앱은 Railpack을 올려도 전에 쓰던 버전(패치 번호까지)을 쓴다. **언어의 보안 패치를 받으려면 저장소에 버전을 적어야 한다**(예: `package.json`의 `engines.node`를 `24`로 적으면 빌드할 때마다 그 안의 최신 패치를 쓴다). 앱이 쓰는 버전은 `deployments.build_packages`에 있다.
 

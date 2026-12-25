@@ -12,7 +12,9 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,7 +23,7 @@ import (
 
 // 이 파일은 Dockerfile이 없는 저장소의 자동 빌드(spec/user-onboarding-9-auto-build.md)를 실제 Railpack과 Docker로 시험한다.
 // 평소에는 JavaScript, Python, 정적 사이트만 빌드한다. 모든 언어는 Railpack을 올릴 때 본다:
-// LIFTOFF_E2E_ALL_LANGUAGES=1 make e2e VERBOSE=1 RUN='^TestAutoBuild(Languages|Rails)$'
+// LIFTOFF_E2E_ALL_LANGUAGES=1 make e2e VERBOSE=1 RUN='^TestAutoBuild(Languages|Rails|JavaProjects)$'
 
 const autoBuildWait = 15 * time.Minute
 
@@ -139,13 +141,50 @@ func TestAutoBuildLanguages(t *testing.T) {
 			if c.path != "" {
 				s.wantPage(app, c.path, c.body)
 			}
+			if status, body := s.page(app, "/.git/HEAD"); strings.Contains(body, "ref: ") || strings.Contains(body, sha) {
+				t.Errorf("GET /.git/HEAD: %d %.200q, want nothing of the repository", status, body)
+			}
+			s.wantNoHistory(app, id)
 			log := s.buildLog(id)
+			s.wantRailpackImages(log)
 			for _, want := range c.log {
 				if !strings.Contains(log, want) {
 					t.Errorf("the build log does not show %q:\n%s", want, lastLines(log, 80))
 				}
 			}
 		})
+	}
+}
+
+// wantNoHistory는 이미지의 앱 폴더에 저장소의 이력이 없는지 본다.
+func (s *system) wantNoHistory(app string, id int64) {
+	s.t.Helper()
+	images, err := deploymentImages(app, id)
+	if err != nil || len(images) != 1 {
+		s.t.Fatalf("images of deployment %d: %v, %v", id, images, err)
+	}
+	container := docker(s.t, "create", images[0])
+	defer tryDocker("rm", "--force", container)
+	list := exec.Command("sh", "-c", `docker export "$1" | tar -t | grep -E '^(app/)?\.git(/|$)' | head -n 5`, "sh", container)
+	if out, _ := list.Output(); len(out) != 0 {
+		s.t.Errorf("the image of %s has the repository history:\n%s", app, out)
+	}
+}
+
+var pulledImage = regexp.MustCompile(`docker-image://(\S+)`)
+
+// wantRailpackImages는 Railpack이 쓰는 이미지가 internal/autobuild/classify.go의 railpackImages에 있는지 본다.
+// Railpack을 올린 뒤 실패하면 그 목록에 새 이미지를 더한다.
+func (s *system) wantRailpackImages(log string) {
+	s.t.Helper()
+	found := pulledImage.FindAllStringSubmatch(log, -1)
+	if len(found) == 0 {
+		s.t.Errorf("the build log shows no image:\n%s", lastLines(log, 40))
+	}
+	for _, m := range found {
+		if !strings.HasPrefix(m[1], "ghcr.io/railwayapp/") && !strings.HasPrefix(m[1], "docker.io/dunglas/frankenphp:") {
+			s.t.Errorf("the build uses %s, which railpackImages does not have", m[1])
+		}
 	}
 }
 

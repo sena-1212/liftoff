@@ -51,16 +51,19 @@ func seen(t *testing.T, r scriptLogRun, name string) string {
 }
 
 // 기준 1·8·10·14·16: CodeBuild도 Dockerfile이 없으면 감지해 이미지를 만들고, 라벨을 붙이고, 언어 버전을 돌려준다.
-// 로그에는 감지 결과와 명령이 보이고 비밀값은 가려진다. 모든 단계에서 자격 증명 주소가 막혀 있다.
+// 이미지에 저장소의 .git은 들어가지 않는다. 로그에는 감지 결과와 명령이 보이고 비밀값은 가려진다. 모든 단계에서 자격 증명 주소가 막혀 있다.
 func TestBuildScriptWithoutDockerfile(t *testing.T) {
 	logs, env := newScriptLogServer(t), newEnvScript(t, envGiven(t, scriptEnv))
-	got := runAutoBuild(t, logs, "", `echo "RUN npm start env-secret-0123"`, "LIFTOFF_ENV_URL="+env.URL+"/build/v1/env",
+	got := runAutoBuild(t, logs, "", `ls -A "${!#}" > "$dir/context"; echo "RUN npm start env-secret-0123"`, "LIFTOFF_ENV_URL="+env.URL+"/build/v1/env",
 		`LIFTOFF_PREVIOUS_PACKAGES={"node":"22.1.0"}`)
 	if got.result != "succeeded" || got.packages != `{"node":"26.15.0"}` {
 		t.Fatalf("result = %q %q %q, packages = %q\n%s", got.result, got.code, got.reason, got.packages, got.raw)
 	}
 	if builds := seen(t, got, "builds"); builds != "detect\nimage\nlabel\n" {
 		t.Errorf("builds = %q", builds)
+	}
+	if context := seen(t, got, "context"); context != "" {
+		t.Errorf("the image is built from %q, want the empty repository without .git", context)
 	}
 	labels := seen(t, got, "label-args")
 	for _, want := range []string{"--provenance=false\n", "--tag\nregistry.example.com/3-blog:7-a\n", "dev.liftoff.app=blog\n", "dev.liftoff.app-id=3\n", "dev.liftoff.deployment-id=7\n"} {

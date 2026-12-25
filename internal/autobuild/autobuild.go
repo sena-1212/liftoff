@@ -4,6 +4,7 @@ package autobuild
 
 import (
 	"context"
+	"crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -61,7 +62,7 @@ type Var struct {
 
 // Options는 빌드 하나의 설정이다.
 type Options struct {
-	// 저장소를 받은 폴더와, 이 빌드만 쓰는 아직 없는 폴더.
+	// 저장소를 받은 폴더(.git을 지운다)와, 이 빌드만 쓰는 아직 없는 폴더.
 	Source, Dir string
 	// 감지부터 라벨 붙이기까지 모두 합친 제한 시간.
 	Timeout time.Duration
@@ -94,6 +95,10 @@ func Build(ctx context.Context, runner Runner, opts Options) (map[string]string,
 	info, err := b.detect(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// Railpack은 소스를 통째로 이미지에 넣는다. PHP처럼 그 폴더를 웹에 내보내는 앱이 저장소의 이력을 공개하지 않게 한다.
+	if err := os.RemoveAll(filepath.Join(b.Source, ".git")); err != nil {
+		return nil, fmt.Errorf("remove the repository history: %w", err)
 	}
 	defer func() {
 		// 취소된 빌드도 이미지를 남겼을 수 있다.
@@ -151,7 +156,7 @@ func (b *build) writeArgs() error {
 	args := slices.Clone(b.settings)
 	settings := projectSettings(b.Source, b.Previous)
 	for _, name := range slices.Sorted(maps.Keys(settings)) {
-		if !slices.ContainsFunc(b.Vars, func(v Var) bool { return v.Name == name && !v.Secret && v.Value != "" }) {
+		if !b.hasSetting(name) {
 			args = append(args, "--env", name+"="+settings[name])
 		}
 	}
@@ -161,13 +166,18 @@ func (b *build) writeArgs() error {
 	return os.WriteFile(b.path("args", "args"), []byte(strings.Join(append(args, ""), "\x00")), 0o600)
 }
 
+// hasSetting은 앱의 일반 변수로 정한 설정인지다.
+func (b *build) hasSetting(name string) bool {
+	return slices.ContainsFunc(b.Vars, func(v Var) bool { return v.Name == name && !v.Secret && v.Value != "" })
+}
+
 // detect는 docker build 안에서 railpack prepare를 실행해 이미지 계획을 만든다.
 func (b *build) detect(ctx context.Context) (*buildInfo, error) {
 	b.runner.Log("==> railpack prepare")
 	var info *buildInfo
-	err := b.retry(ctx, func() (reason string, err error) {
-		info, reason, err = b.detectOnce(ctx)
-		return reason, err
+	err := b.retry(ctx, func() (missed *unavailable, err error) {
+		info, missed, err = b.detectOnce(ctx)
+		return missed, err
 	})
 	if err != nil {
 		return nil, err
@@ -175,49 +185,49 @@ func (b *build) detect(ctx context.Context) (*buildInfo, error) {
 	return info, b.editPlan()
 }
 
-// detectOnce는 한 번 감지한다. 받지 못한 것이 있으면 그 출력을 까닭으로 돌려준다.
-func (b *build) detectOnce(ctx context.Context) (*buildInfo, string, error) {
+// detectOnce는 한 번 감지한다. 받지 못한 것이 있으면 unavailable을 돌려준다.
+func (b *build) detectOnce(ctx context.Context) (*buildInfo, *unavailable, error) {
 	out := b.path("out")
 	if err := os.RemoveAll(out); err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	// 버전 목록은 바뀌고 실패도 캐시에 남으므로 캐시를 쓰지 않는다.
 	r, err := b.docker(ctx, false, "build", "--progress=plain", "--no-cache", "--build-arg", "RAILPACK_IMAGE="+Image,
 		"--file", b.path("detect", "Dockerfile"), "--build-context", "liftoff="+b.path("args"),
 		"--output", "type=local,dest="+out, b.Source)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	if r.Failed {
-		return nil, r.Summary, nil
+		return nil, &unavailable{r.Summary}, nil
 	}
 	d, err := readDetection(out)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	if name := d.missingVersion(b.Previous); name != "" {
 		// 저장소가 정한 버전이 아니라 이어 쓰던 버전이 없어졌다. 그것만 빼고 다시 감지한다.
 		b.runner.Log(fmt.Sprintf("%s %s is no longer available. Choosing another version.", name, b.Previous[name]))
 		delete(b.Previous, name)
 		if err := b.writeArgs(); err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		return b.detectOnce(ctx)
 	}
 	summary := b.runner.Log(d.output)
-	unavailable, failure := d.verdict()
+	missed, failure := d.verdict()
 	switch {
-	case unavailable:
-		return nil, summary, nil
+	case missed:
+		return nil, &unavailable{summary}, nil
 	case failure == nil:
-		return &d.info, "", nil
+		return &d.info, nil, nil
 	case failure.Code == deploy.BuildFailed:
 		failure = deploy.BuildFailure("", summary)
 	}
-	return nil, "", failure
+	return nil, nil, failure
 }
 
-// editPlan은 모든 변수가 빌드 명령에 보이게 이미지 계획에 이름을 더하고 시작 명령을 보완한다.
+// editPlan은 모든 변수가 빌드 명령에 보이게 이미지 계획에 이름을 더하고, Railpack이 빌드하지 못하는 Java 프로젝트를 보완한다.
 // 감지에는 비밀값의 이름도 주지 않아, 비밀값으로 넣은 RAILPACK_… 이 설정으로 쓰이지 않는다.
 func (b *build) editPlan() error {
 	path := b.path("out", "plan.json")
@@ -227,7 +237,6 @@ func (b *build) editPlan() error {
 	}
 	var known struct {
 		Secrets []string
-		Deploy  struct{ StartCommand string }
 	}
 	var plan map[string]any
 	if err := errors.Join(json.Unmarshal(data, &known), json.Unmarshal(data, &plan)); err != nil {
@@ -240,36 +249,61 @@ func (b *build) editPlan() error {
 		}
 	}
 	plan["secrets"] = names
-	if deployment, ok := plan["deploy"].(map[string]any); ok && known.Deploy.StartCommand != "" {
-		deployment["startCommand"] = fixStartCommand(known.Deploy.StartCommand)
-	}
+	b.fixJavaPlan(plan)
+	separateLayers(plan)
 	if data, err = json.Marshal(plan); err != nil {
 		return err
 	}
 	return os.WriteFile(path, data, 0o600)
 }
 
+// separateLayers는 모든 단계를 빌드마다 다른 파일로 시작하게 해 빌드 명령이 늘 실행되게 한다. Docker의 층 캐시는 CacheKey로 나뉘지 않아
+// 소스가 같은 다른 앱의 결과가 들어오고, 비밀값이 바뀌어도 다시 쓰인다. --no-cache는 앱의 캐시 폴더까지 비운다.
+func separateLayers(plan map[string]any) {
+	id := rand.Text()
+	steps, _ := plan["steps"].([]any)
+	for _, s := range steps {
+		if step, ok := s.(map[string]any); ok {
+			commands, _ := step["commands"].([]any)
+			step["commands"] = slices.Concat([]any{addFile(step, "/liftoff/build-id", id)}, commands)
+		}
+	}
+}
+
+// addFile은 단계에 파일의 내용을 더하고 그것을 만드는 명령을 돌려준다.
+func addFile(step map[string]any, path, content string) map[string]any {
+	assets, _ := step["assets"].(map[string]any)
+	if assets == nil {
+		assets = map[string]any{}
+		step["assets"] = assets
+	}
+	assets[path] = content
+	return map[string]any{"path": path, "name": path, "customName": "create " + path}
+}
+
 // image는 이미지 계획대로 이미지를 만든다. 캐시 폴더는 CacheKey로 앱마다 나뉜다.
 func (b *build) image(ctx context.Context) error {
-	config, _ := readFile(filepath.Join(b.Source, "railpack.json"))
 	args := []string{"build", "--progress=plain", "--provenance=false", "--tag", b.Intermediate,
 		"--build-arg", "BUILDKIT_SYNTAX=" + Image, "--build-arg", "cache-key=" + b.CacheKey,
 		"--file", b.path("out", "plan.json")}
 	args = append(args, b.secrets...)
-	if len(b.Vars) > 0 {
-		// Docker는 비밀값이 바뀌어도 캐시를 다시 쓴다.
-		args = append(args, "--no-cache")
-	}
 	b.runner.Log("==> docker build")
-	return b.retry(ctx, func() (string, error) {
+	return b.retry(ctx, func() (*unavailable, error) {
 		r, err := b.docker(ctx, true, append(args, b.Source)...)
 		if err != nil || !r.Failed {
-			return "", err
+			return nil, err
 		}
-		if imageUnavailable(r.Raw, string(config)) {
-			return r.Summary, nil
+		missed, denied := imageFailure(r.Raw)
+		if missed {
+			return &unavailable{r.Summary}, nil
 		}
-		return "", deploy.BuildFailure(r.Raw, r.Summary)
+		if denied {
+			return nil, deploy.BuildFailure("", r.Summary)
+		}
+		if strings.Contains(r.Raw, noExecutableJAR) {
+			return nil, deploy.Failf("could not find an executable JAR").WithCode(deploy.StartCommandMissing)
+		}
+		return nil, deploy.BuildFailure(r.Raw, r.Summary)
 	})
 }
 
@@ -306,13 +340,16 @@ func (b *build) timeout() error {
 	return f
 }
 
-// retry는 attempt가 까닭(받지 못한 것의 출력)을 돌려주는 동안 다시 부른다. 끝내 안 되면 Liftoff의 실패다.
-func (b *build) retry(ctx context.Context, attempt func() (string, error)) error {
+// unavailable은 Liftoff가 정해 받아 오는 것을 받지 못했다는 결과다. 로그를 보낼 수 없으면 가린 출력(reason)이 비어 있을 수 있다.
+type unavailable struct{ reason string }
+
+// retry는 attempt가 unavailable을 돌려주는 동안 다시 부른다. 끝내 안 되면 Liftoff의 실패다.
+func (b *build) retry(ctx context.Context, attempt func() (*unavailable, error)) error {
 	var failedAt time.Time
 	delay := firstDelay
 	for n := 1; ; n++ {
-		reason, err := attempt()
-		if err != nil || reason == "" {
+		missed, err := attempt()
+		if err != nil || missed == nil {
 			return err
 		}
 		if failedAt.IsZero() {
@@ -320,8 +357,8 @@ func (b *build) retry(ctx context.Context, attempt func() (string, error)) error
 		}
 		wait := time.Now().Add(delay)
 		if n == maxAttempts || wait.Sub(failedAt) >= retryWindow || wait.After(b.deadline) {
-			b.runner.Log(reason)
-			return deploy.Failf("could not download what the build needs: %s", reason).WithCode(deploy.Liftoff)
+			b.runner.Log(missed.reason)
+			return deploy.Failf("could not download what the build needs: %s", missed.reason).WithCode(deploy.Liftoff)
 		}
 		b.runner.Log(fmt.Sprintf("Could not download what the build needs. Trying again in %s.", delay))
 		select {

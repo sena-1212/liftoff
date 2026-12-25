@@ -27,6 +27,10 @@ const (
 	refused     = `ERROR: failed to build: failed to solve: failed to load cache key: failed to do request: Head "https://ghcr.io/v2/railwayapp/railpack-builder/manifests/mise-2026.12.12": dial tcp 127.0.0.1:1: connect: connection refused`
 	syntaxLost  = "#1 resolve image config for docker-image://ghcr.io/railwayapp/railpack-frontend:v0.46.2\nERROR: failed to build: failed to solve: failed to resolve source metadata for ghcr.io/railwayapp/railpack-frontend:v0.46.2: ghcr.io/railwayapp/railpack-frontend:v0.46.2: not found"
 	ownBase     = "ERROR: failed to build: failed to solve: example/base:gone: failed to resolve source metadata for docker.io/example/base:gone: docker.io/example/base:gone: not found"
+	ownUntagged = "#1 resolve image config for docker-image://ghcr.io/railwayapp/railpack-frontend:v0.46.2\n#1 DONE 0.8s\nERROR: failed to build: failed to solve: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Aexample%2Fnone%3Apull&service=ghcr.io: 403 Forbidden"
+	ownDenied   = "ERROR: failed to build: failed to solve: example/none: failed to resolve source metadata for docker.io/example/none:latest: pull access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed"
+	phpRefused  = `ERROR: failed to build: failed to solve: failed to do request: Head "https://registry-1.docker.io/v2/dunglas/frankenphp/manifests/php8.4.3-trixie": dial tcp 127.0.0.1:1: connect: connection refused`
+	noJAR       = "#20 0.311 No executable JAR found: no JAR in target or build/libs has a Main-Class.\nERROR: failed to build: failed to solve: process \"sh /liftoff/start-jar.sh\" did not complete successfully: exit code: 1"
 	stepFailed  = "#9 npm error network connection refused\nERROR: failed to build: failed to solve: process \"sh -c npm run build\" did not complete successfully: exit code: 1"
 )
 
@@ -53,6 +57,9 @@ func built(output string) step {
 	return step{result: Result{Failed: true, Raw: output, Summary: output}}
 }
 
+// silent는 로그를 보낼 수 없어 가린 출력이 빈 실패다.
+func silent(output string) step { return step{result: Result{Failed: true, Raw: output}} }
+
 // fakeDocker는 감지·이미지·라벨 빌드에 차례로 답하고 마지막 답을 되풀이한다.
 type fakeDocker struct {
 	t                    *testing.T
@@ -60,6 +67,7 @@ type fakeDocker struct {
 	calls                []string
 	args                 map[string][]string
 	log                  strings.Builder
+	onImage              func()
 }
 
 func (f *fakeDocker) Log(text string) string { f.log.WriteString(text + "\n"); return text }
@@ -77,6 +85,9 @@ func (f *fakeDocker) Docker(ctx context.Context, logged bool, _ time.Duration, a
 		kind, steps = "detect", &f.detect
 	case slices.Contains(args, "BUILDKIT_SYNTAX="+Image):
 		kind, steps = "image", &f.image
+		if f.onImage != nil {
+			f.onImage()
+		}
 	}
 	if logged != (kind == "image") {
 		f.t.Errorf("%s: logged = %v", kind, logged)
@@ -123,7 +134,6 @@ func TestBuildOutcomes(t *testing.T) {
 	ok := detected("0", infoOK)
 	for name, tc := range map[string]struct {
 		detect, image []step
-		config        string
 		code          deploy.ReasonCode
 		attempts      int
 	}{
@@ -147,17 +157,18 @@ func TestBuildOutcomes(t *testing.T) {
 		"build tool comes back":                  {detect: []step{ok}, image: []step{built(syntaxLost), {}}},
 		"base image unreachable":                 {detect: []step{ok}, image: []step{built(refused)}, code: deploy.Liftoff, attempts: 5},
 		"base image comes back":                  {detect: []step{ok}, image: []step{built(refused), built(refused), built(refused), built(refused), {}}},
-		"base image of the repository not found": {detect: []step{ok}, image: []step{built(ownBase)}, config: `{"deploy":{"base":{"image":"example/base:gone"}}}`, code: deploy.BuildFailed, attempts: 1},
+		"base image of the repository not found": {detect: []step{ok}, image: []step{built(ownBase)}, code: deploy.BuildFailed, attempts: 1},
+		"base image without a tag not found":     {detect: []step{ok}, image: []step{built(ownUntagged)}, code: deploy.BuildFailed, attempts: 1},
+		"private base image of the repository":   {detect: []step{ok}, image: []step{built(ownDenied)}, code: deploy.BuildFailed, attempts: 1},
+		"PHP image unreachable":                  {detect: []step{ok}, image: []step{built(phpRefused)}, code: deploy.Liftoff, attempts: 5},
+		"no executable JAR":                      {detect: []step{ok}, image: []step{built(noJAR)}, code: deploy.StartCommandMissing, attempts: 1},
+		"unreachable without logs":               {detect: []step{silent(refused), ok}, image: []step{silent(refused), {}}},
+		"never reachable without logs":           {detect: []step{silent(refused)}, code: deploy.Liftoff, attempts: 5},
 		"build command failed":                   {detect: []step{ok}, image: []step{built(stepFailed)}, code: deploy.BuildFailed, attempts: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeDocker{detect: tc.detect, image: tc.image}
 			opts := newBuild(t, f)
-			if tc.config != "" {
-				if err := os.WriteFile(filepath.Join(opts.Source, "railpack.json"), []byte(tc.config), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
 			packages, err := Build(t.Context(), f, opts)
 			if tc.code == "" {
 				if want := map[string]string{"node": "26.15.0"}; err != nil || !maps.Equal(packages, want) {
@@ -243,13 +254,57 @@ func TestBuildPassesVariables(t *testing.T) {
 	if want := map[string]string{"RAILPACK_START_CMD": opts.Vars[0].Value, "BLANK": "", "API_KEY": "hidden-value", "RAILPACK_BUILD_CMD": "hidden-value"}; !maps.Equal(values, want) {
 		t.Errorf("build secrets = %q, want %q", values, want)
 	}
-	if !slices.Contains(f.args["image"], "--no-cache") || !slices.Contains(f.args["image"], "cache-key=key") {
+	if !slices.Contains(f.args["image"], "cache-key=key") {
 		t.Errorf("image arguments = %q", f.args["image"])
 	}
 	var plan struct{ Secrets []string }
 	data, _ := os.ReadFile(filepath.Join(opts.Dir, "out", "plan.json"))
 	if err := json.Unmarshal(data, &plan); err != nil || !slices.Equal(plan.Secrets, []string{"PLAN", "RAILPACK_START_CMD", "BLANK", "API_KEY", "RAILPACK_BUILD_CMD"}) {
 		t.Errorf("plan secrets = %q, %v", plan.Secrets, err)
+	}
+}
+
+// 자동 빌드는 이미지를 만들기 전에 저장소의 .git을 지운다. 앱이 자기 폴더를 웹에 내보내도 이력이 공개되지 않는다.
+func TestBuildLeavesOutRepositoryHistory(t *testing.T) {
+	f := &fakeDocker{detect: []step{detected("0", infoOK)}}
+	opts := newBuild(t, f)
+	writeFiles(t, opts.Source, map[string]string{".git/HEAD": "ref", "index.php": ""})
+	f.onImage = func() {
+		entries, err := os.ReadDir(opts.Source)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "index.php" {
+			t.Errorf("the image is built from %v, %v; want index.php only", entries, err)
+		}
+	}
+	if _, err := Build(t.Context(), f, opts); err != nil || count(f.calls, "image") != 1 {
+		t.Fatalf("Build = %v after %q", err, f.calls)
+	}
+}
+
+// 기준 10·15: 소스가 같아도 빌드마다 모든 단계의 명령을 다시 실행한다. 다른 앱의 층이나 바뀌기 전 비밀값의 결과가 들어오지 않는다.
+func TestBuildRunsEveryStep(t *testing.T) {
+	seen := map[string]bool{}
+	for range 2 {
+		f := &fakeDocker{detect: []step{detected("0", infoOK)}}
+		f.detect[0].files["plan.json"] = `{"steps":[{"name":"packages","commands":[{"cmd":"install"}]},{"name":"build","assets":{"a":"b"},"commands":[{"cmd":"build"}]}]}`
+		opts := newBuild(t, f)
+		if _, err := Build(t.Context(), f, opts); err != nil {
+			t.Fatal(err)
+		}
+		var plan struct {
+			Steps []struct {
+				Assets   map[string]string
+				Commands []struct{ Cmd, Name string }
+			}
+		}
+		data, _ := os.ReadFile(filepath.Join(opts.Dir, "out", "plan.json"))
+		if err := json.Unmarshal(data, &plan); err != nil || len(plan.Steps) != 2 {
+			t.Fatalf("plan = %s, %v", data, err)
+		}
+		id := plan.Steps[0].Assets[plan.Steps[0].Commands[0].Name]
+		if id == "" || seen[id] || plan.Steps[1].Assets[plan.Steps[1].Commands[0].Name] != id || plan.Steps[1].Commands[1].Cmd != "build" {
+			t.Errorf("steps = %+v, want each to begin with a file that differs in every build", plan.Steps)
+		}
+		seen[id] = true
 	}
 }
 
@@ -265,6 +320,13 @@ func TestBuildReplacesMissingPreviousVersion(t *testing.T) {
 	args, _ := os.ReadFile(filepath.Join(opts.Dir, "args", "args"))
 	if string(args) != "--previous\x00python@3.13.1\x00" || opts.Previous["node"] == "" {
 		t.Errorf("railpack arguments = %q, given versions = %v", args, opts.Previous)
+	}
+
+	f = &fakeDocker{detect: []step{phpUnreachable(), detected("1", failedInfo(noPHP)), detected("0", infoOK)}}
+	opts = newBuild(t, f)
+	opts.Previous = map[string]string{"php": "8.0.1"}
+	if _, err := Build(t.Context(), f, opts); err != nil || count(f.calls, "detect") != 3 {
+		t.Errorf("Build after PHP 8.0.1 disappeared = %v after %q", err, f.calls)
 	}
 
 	f = &fakeDocker{detect: []step{detected("1", failedInfo(noVersion))}}

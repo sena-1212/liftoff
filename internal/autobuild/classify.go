@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
@@ -58,8 +60,8 @@ func readDetection(dir string) (detection, error) {
 	return d, nil
 }
 
-// verdict는 감지의 결과를 가른다. unavailable이면 Liftoff가 정해 받아 오는 것을 받지 못했으므로 다시 시도한다.
-func (d detection) verdict() (unavailable bool, failure *deploy.Failure) {
+// verdict는 감지의 결과를 가른다. missed면 Liftoff가 정해 받아 오는 것을 받지 못했으므로 다시 시도한다.
+func (d detection) verdict() (missed bool, failure *deploy.Failure) {
 	if d.code == 0 && d.hasInfo {
 		return false, nil
 	}
@@ -83,18 +85,24 @@ func (d detection) verdict() (unavailable bool, failure *deploy.Failure) {
 }
 
 // missingVersion은 이어 쓰던 버전(previous)이 없어서 실패한 언어의 이름이다. 아니면 빈 문자열이다.
+// 문구는 언어마다 달라, 목록을 받지 못한 것이 아닌 오류에 그 언어와 버전이 함께 있는지로 본다.
 func (d detection) missingVersion(previous map[string]string) string {
-	if d.code == 0 {
+	if missed, failure := d.verdict(); missed || failure == nil || failure.Code != deploy.BuildFailed {
 		return ""
 	}
-	for name, version := range previous {
+	for _, name := range slices.Sorted(maps.Keys(previous)) {
 		for _, log := range d.info.Logs {
-			if log.Level == "error" && log.Msg == "failed to resolve version "+version+" of "+name {
+			if log.Level == "error" && hasWord(log.Msg, name) && hasWord(log.Msg, previous[name]) {
 				return name
 			}
 		}
 	}
 	return ""
+}
+
+func hasWord(text, word string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("`'\"@:,()", r) }),
+		func(field string) bool { return strings.TrimRight(field, ".") == word })
 }
 
 // miseNetworkError는 mise가 버전 목록을 받지 못했을 때 마지막 오류에 쓰는 문구다. 없는 버전은 오류 없이 빈 목록으로 온다.
@@ -112,23 +120,34 @@ func versionsUnavailable(message string) bool {
 // 이미지를 받지 못했을 때 BuildKit이 쓰는 문구.
 var pullErrors = []string{"failed to resolve source metadata", "failed to do request", "failed to copy: ", "failed to authorize", "failed to fetch anonymous token", "failed to fetch oauth token", "unexpected status from", "toomanyrequests", "tls handshake timeout", "i/o timeout", "connection reset by peer", "unexpected eof"}
 
-var imageRef = regexp.MustCompile(`docker-image://([^\s:]+(?::\d+/[^\s:@]+)?(?::[\w.-]+)?)|source metadata for ([^\s:]+(?::\d+/[^\s:@]+)?(?::[\w.-]+)?)`)
+// railpackImages는 Liftoff와 Railpack이 정한 이미지의 앞부분이다. 바뀌면 TestAutoBuildLanguages가 알린다.
+var railpackImages = []string{"ghcr.io/railwayapp/", "docker.io/dunglas/frankenphp/"}
 
-// imageUnavailable은 Liftoff나 Railpack이 정한 이미지를 받지 못한 실패인지다. 빌드 명령이 실패했거나,
-// 받지 못한 이미지를 저장소의 railpack.json(config)이 정했으면 아니다.
-func imageUnavailable(output, config string) bool {
+// 받지 못한 이미지는 이름이나 레지스트리 주소, 토큰 주소 가운데 하나로 오류에 나온다.
+var imageRef = regexp.MustCompile(`source metadata for ([^\s:]+(?::\d+/[^\s:]+)?)|https?://([^/\s]+)/v2/([^\s"?]+)/(?:manifests|blobs)/|https?://([^/\s]+)/token\?\S*scope=repository%3A(\S+?)%3Apull`)
+
+// imageDenied는 레지스트리가 이미지가 없거나 볼 수 없다고 답한 문구다.
+var imageDenied = regexp.MustCompile(`: not found|pull access denied|unexpected status from .*: 40[134]\b`)
+
+// imageFailure는 이미지를 받지 못한 실패를 가른다. missed면 Liftoff나 Railpack이 정한 이미지여서 다시 시도한다.
+// denied면 저장소가 정한 이미지가 없거나 비공개다. 어느 이미지인지 없는 오류는 이미지를 찾은 뒤 내려받다 끊긴 것이다.
+func imageFailure(output string) (missed, denied bool) {
 	lower := strings.ToLower(output)
 	if strings.Contains(lower, "did not complete successfully: exit code") ||
 		!slices.ContainsFunc(pullErrors, func(phrase string) bool { return strings.Contains(lower, phrase) }) {
-		return false
+		return false, false
 	}
 	for _, m := range imageRef.FindAllStringSubmatch(output, -1) {
-		ref := strings.TrimPrefix(strings.TrimPrefix(m[1]+m[2], "docker.io/"), "library/")
-		if strings.Contains(config, `"`+ref) || strings.Contains(config, "/"+ref) {
-			return false
+		ref := m[1]
+		if ref == "" {
+			ref = m[2] + m[4] + "/" + strings.ReplaceAll(m[3]+m[5], "%2F", "/")
+			ref = strings.NewReplacer("registry-1.docker.io/", "docker.io/", "auth.docker.io/", "docker.io/").Replace(ref)
+		}
+		if !slices.ContainsFunc(railpackImages, func(prefix string) bool { return strings.HasPrefix(ref+"/", prefix) }) {
+			return false, imageDenied.MatchString(output)
 		}
 	}
-	return true
+	return true, false
 }
 
 // languages는 이어 쓸 언어의 버전이다.
