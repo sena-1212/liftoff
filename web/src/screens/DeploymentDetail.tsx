@@ -259,7 +259,7 @@ function Overview({ me, deployment, app, isPartial, stale }: OverviewProps) {
           {(took || since) && (
             <div aria-hidden={since ? true : undefined}>
               <dt>소요 시간</dt>
-              <dd className={css.took}>{since ? <Elapsed since={since} /> : took}</dd>
+              <dd>{since ? <Elapsed since={since} /> : took}</dd>
             </div>
           )}
         </dl>
