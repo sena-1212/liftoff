@@ -211,10 +211,23 @@ export class Snowfall {
         sway * (Math.sin(phase) - Math.sin(before));
       if (flake.x < -MARGIN) flake.x += this.width + 2 * MARGIN;
       else if (flake.x > this.width + MARGIN) flake.x -= this.width + 2 * MARGIN;
-      if (!this.#touch(flake, ledges)) continue;
-      if (this.flakes.length > this.count) this.flakes.splice(i, 1);
-      else this.flakes[i] = this.#create(-MARGIN * this.#random() - 8);
+      if (this.#touch(flake, ledges)) this.#renew(i);
     }
+  }
+
+  /** (x, y)에서 reach 안에 보이는 가장 가까운 눈송이를 없애고 돌려준다. */
+  pick(x: number, y: number, reach: number): Flake | undefined {
+    let nearest = -1;
+    let least = reach;
+    this.flakes.forEach((flake, i) => {
+      const distance = Math.hypot(flake.x - x, flake.y - y) - flake.radius;
+      if (flake.age <= 0 || distance > least) return;
+      nearest = i;
+      least = distance;
+    });
+    const picked = this.flakes[nearest];
+    if (picked) this.#renew(nearest);
+    return picked;
   }
 
   /**
@@ -243,6 +256,12 @@ export class Snowfall {
     while (this.flakes.length < count) this.flakes.push(this.#create());
   }
 
+  /** 사라진 눈송이 대신 위에서 새로 내린다. 수가 넘치면 없애기만 한다. */
+  #renew(i: number) {
+    if (this.flakes.length > this.count) this.flakes.splice(i, 1);
+    else this.flakes[i] = this.#create(-MARGIN * this.#random() - 8);
+  }
+
   /** 눈송이가 쌓인 눈에 완전히 묻혔으면 그 자리에 쌓고 true. */
   #touch(flake: Flake, ledges: readonly Ledge[]) {
     for (const { x, y, pile, isFloor } of ledges) {
@@ -267,7 +286,7 @@ export class Snowfall {
       depth,
       radius: (0.9 + 3.1 * depth) * between(random, 0.85, 1.15),
       speed: (20 + 62 * depth) * between(random, 0.82, 1.18),
-      opacity: (0.5 + 0.45 * depth) * between(random, 0.85, 1),
+      opacity: (0.66 + 0.32 * depth) * between(random, 0.88, 1),
       sway: (3 + 11 * depth) * between(random, 0.5, 1.5),
       pace: between(random, 0.5, 1.5),
       phase: random() * Math.PI * 2,
@@ -288,6 +307,8 @@ export interface Grain {
   age: number;
   life: number;
   phase: number;
+  /** 쌓인 눈이 아니라 내리던 눈송이의 조각이다. */
+  isFlake?: boolean;
 }
 
 const MAX_GRAINS = 360;
@@ -326,6 +347,29 @@ export class Grains {
           phase: random() * Math.PI * 2,
         });
       }
+    }
+  }
+
+  /** 눈송이 하나가 그 자리에서 부서져 고운 가루로 흩어진다. */
+  puff({ x, y, radius }: Pick<Flake, 'x' | 'y' | 'radius'>) {
+    const random = this.#random;
+    const pieces = Math.round(6 + radius * 2);
+    for (let i = 0; i < pieces && this.list.length < MAX_GRAINS; i++) {
+      const angle = random() * Math.PI * 2;
+      const away = Math.sqrt(random());
+      // 가운데의 큰 조각은 제자리에서 녹고, 바깥의 작은 조각은 멀리 날린다.
+      const push = away * (30 + radius * 14) * between(random, 0.4, 1.3);
+      this.list.push({
+        x: x + Math.cos(angle) * away * radius,
+        y: y + Math.sin(angle) * away * radius,
+        vx: Math.cos(angle) * push,
+        vy: Math.sin(angle) * push - 25,
+        radius: between(random, 0.7, 0.9) + radius * 0.3 * (1 - away),
+        age: 0,
+        life: between(random, 0.35, 0.95),
+        phase: random() * Math.PI * 2,
+        isFlake: true,
+      });
     }
   }
 

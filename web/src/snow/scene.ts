@@ -164,7 +164,9 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
     // 터치는 스크롤이 아닌 것이 분명해진 뒤에 턴다.
     if ((event.pointerType === 'touch') !== (event.type === 'pointerup')) return;
     const { clientX: x, clientY: y, target } = event;
-    const reach = event.pointerType === 'touch' ? 46 : 40;
+    const isTouch = event.pointerType === 'touch';
+    const reach = isTouch ? 46 : 40;
+    let isShaken = false;
     for (const spot of spots) {
       const at = x - spot.x;
       if (at < 0 || at > spot.pile.width) continue;
@@ -178,7 +180,14 @@ export function startSnow(page: HTMLElement, layer: HTMLElement): () => void {
       if (!isOnSnow && !isPressed) continue;
       resizeCanvas(front, width, height, 1.5);
       grains.burst(x, spot.x, surface, spot.pile.shake(at, reach), spot.isFloor ? 190 : 0);
+      isShaken = true;
     }
+    // 눈이 쌓이는 카드와 버튼은 그 뒤로 내리는 눈을 가린다.
+    if (isShaken || (target instanceof Element && target.closest('[data-snow]'))) return;
+    const flake = snowfall.pick(x, y, isTouch ? 24 : 14);
+    if (!flake) return;
+    resizeCanvas(front, width, height, 1.5);
+    grains.puff(flake);
   };
 
   // 배치가 끝난 뒤 프레임마다 많아야 한 번 불린다.
@@ -327,18 +336,19 @@ function createSprites(): Sprites {
   return {
     // 아주 가까운 눈은 초점이 맞지 않아 흐리다.
     near: draw(32, [
-      [0, 'rgb(255 255 255 / 0.85)'],
-      [0.45, 'rgb(255 255 255 / 0.6)'],
+      [0, 'rgb(255 255 255 / 0.95)'],
+      [0.5, 'rgb(255 255 255 / 0.72)'],
       [1, 'rgb(255 255 255 / 0)'],
     ]),
     mid: draw(12, [
       [0, '#ffffff'],
-      [0.55, 'rgb(255 255 255 / 0.95)'],
+      [0.66, '#ffffff'],
       [1, 'rgb(255 255 255 / 0)'],
     ]),
     // 큰 그림을 몇 px로 줄이면 움직일 때 깜빡여서 작게 따로 그린다.
     far: draw(6, [
       [0, '#ffffff'],
+      [0.35, '#ffffff'],
       [1, 'rgb(255 255 255 / 0)'],
     ]),
     // 흰 카드 앞에서도 보이게 옅은 푸른빛을 넣는다.
@@ -355,7 +365,7 @@ function drawSky({ context }: Drawing, { flakes, width, height }: Snowfall, spri
   for (const { x, y, radius, depth, opacity, age } of flakes) {
     if (age <= 0) continue;
     const [sprite, spread] =
-      depth > 0.82 ? [sprites.near, 3.4] : depth > 0.35 ? [sprites.mid, 2.6] : [sprites.far, 3.9];
+      depth > 0.82 ? [sprites.near, 3.4] : depth > 0.35 ? [sprites.mid, 2.9] : [sprites.far, 4.8];
     const size = radius * spread;
     context.globalAlpha = opacity * Math.min(1, age / 1.2);
     context.drawImage(sprite, x - size / 2, y - size / 2, size, size);
@@ -366,15 +376,15 @@ function drawSky({ context }: Drawing, { flakes, width, height }: Snowfall, spri
 function drawGrains(
   { context }: Drawing,
   { list }: Grains,
-  { grain: sprite }: Sprites,
+  { grain, mid }: Sprites,
   width: number,
   height: number,
 ) {
   context.clearRect(0, 0, width, height);
-  for (const { x, y, radius, age, life } of list) {
+  for (const { x, y, radius, age, life, isFlake } of list) {
     const size = radius * 2.6;
     context.globalAlpha = Math.min(1, ((life - age) / life) * 2.2);
-    context.drawImage(sprite, x - size / 2, y - size / 2, size, size);
+    context.drawImage(isFlake ? mid : grain, x - size / 2, y - size / 2, size, size);
   }
   context.globalAlpha = 1;
 }
