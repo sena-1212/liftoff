@@ -7,6 +7,7 @@ import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-q
 import type { MouseEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import type { Apps, DeploymentFilter, DeploymentFilterStatus, HistoryDeployment, Me } from '../api';
+import { Ago } from '../components/Ago';
 import { AppFrame } from '../components/AppFrame';
 import { BuildUsage } from '../components/BuildUsage';
 import { Elapsed } from '../components/Elapsed';
@@ -15,15 +16,7 @@ import { Icon } from '../components/Icon';
 import { Select } from '../components/Select';
 import { SignedIn } from '../components/SignedIn';
 import { DeploymentStatus } from '../components/StatusText';
-import {
-  commitSummary,
-  elapsed,
-  formatTime,
-  noCommit,
-  relativeTime,
-  runningSince,
-  TRIGGER,
-} from '../deploymentText';
+import { commitSummary, elapsed, noCommit, runningSince, TRIGGER } from '../deploymentText';
 import type { Tone } from '../status';
 import css from './Deployments.module.css';
 import { historyAppsQuery, historyQuery, useMoreDeployments } from './deploymentsQueries';
@@ -218,13 +211,7 @@ function List({ filter, apps, canCreate, onReset }: ListProps) {
           </tr>
         </thead>
         <tbody>
-          {rows ? (
-            rows.map((each) => (
-              <Row key={each.id} deployment={each} now={list.dataUpdatedAt || Date.now()} />
-            ))
-          ) : (
-            <LoadingRows />
-          )}
+          {rows ? rows.map((each) => <Row key={each.id} deployment={each} />) : <LoadingRows />}
         </tbody>
       </table>
       {(!rows || list.isPlaceholderData) && (
@@ -246,7 +233,7 @@ function List({ filter, apps, canCreate, onReset }: ListProps) {
   );
 }
 
-function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }) {
+function Row({ deployment }: { deployment: HistoryDeployment }) {
   const { id, app, status, trigger, commit_sha: sha, created_at: createdAt } = deployment;
   const navigate = useNavigate();
   const message = commitSummary(deployment.commit_message);
@@ -283,9 +270,7 @@ function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }
         </div>
       </td>
       <td>
-        <time dateTime={createdAt} title={formatTime(createdAt)}>
-          {relativeTime(createdAt, now)}
-        </time>
+        <Ago at={createdAt} />
       </td>
     </tr>
   );

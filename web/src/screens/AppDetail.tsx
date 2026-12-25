@@ -9,6 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import type { Deployment, AppDetail as Detail, Me } from '../api';
+import { Ago } from '../components/Ago';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
 import { BuildUsage } from '../components/BuildUsage';
@@ -23,10 +24,8 @@ import {
   type DeployBlock,
   deployBlock,
   formatResetTime,
-  formatTime,
   noCommit,
   reasonText,
-  relativeTime,
   runningSince,
   TRIGGER,
 } from '../deploymentText';
@@ -100,7 +99,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
         <Overview
           key={detail.id}
           app={detail}
-          now={app.dataUpdatedAt || Date.now()}
+          updatedAt={app.dataUpdatedAt}
           block={block}
           stale={stale}
           isPlaceholder={app.isPlaceholderData}
@@ -158,8 +157,8 @@ function Links({ app }: { app: Detail }) {
 
 interface OverviewProps {
   app: Detail;
-  /** 앱을 읽은 시각. */
-  now: number;
+  /** 앱을 읽은 때. 앱 목록에서 온 값이면 0이다. */
+  updatedAt: number;
   block: DeployBlock | null;
   stale: ReactNode;
   /** 앱 목록에서 읽은 값을 먼저 보이고 있다. */
@@ -169,7 +168,7 @@ interface OverviewProps {
 }
 
 function Overview(props: OverviewProps) {
-  const { app, now, block, stale, isPlaceholder, isSending, onRedeploy } = props;
+  const { app, updatedAt, block, stale, isPlaceholder, isSending, onRedeploy } = props;
   const last = app.last_deployment;
   // 그사이 새 배포가 생겼을 수 있어, 지금의 마지막 배포를 읽은 뒤에만 다시 배포한다.
   const canRedeploy = !isPlaceholder && block === null && last?.redeployable === true;
@@ -186,7 +185,7 @@ function Overview(props: OverviewProps) {
 
       <Recent
         app={app}
-        now={now}
+        updatedAt={updatedAt}
         canRedeploy={canRedeploy}
         isSending={isSending}
         onRedeploy={onRedeploy}
@@ -197,20 +196,25 @@ function Overview(props: OverviewProps) {
 
 interface RecentProps {
   app: Detail;
-  now: number;
+  updatedAt: number;
   canRedeploy: boolean;
   isSending: boolean;
   onRedeploy: (deploymentId: number) => void;
 }
 
 /** 최근 배포와, 지금 주소에서 응답하는 버전. */
-function Recent({ app, now, canRedeploy, isSending, onRedeploy }: RecentProps) {
+function Recent({ app, updatedAt, canRedeploy, isSending, onRedeploy }: RecentProps) {
   const list = useQuery(recentQuery(app.id));
   const last = app.last_deployment;
   const read = list.data?.deployments;
+  const newest = read?.[0]?.id ?? 0;
   // 두 조회의 시점이 엇갈리거나 이력을 읽지 못해도 마지막 배포는 보인다.
-  const isBehind = last && last.id > (read?.[0]?.id ?? 0);
-  const rows = isBehind ? [{ ...last, serving: false }, ...(read ?? [])] : (read ?? []);
+  const all = last && last.id > newest ? [{ ...last, serving: false }, ...(read ?? [])] : read;
+  // 두 조회에 다 있는 배포는 나중에 읽은 값을 보인다.
+  const isAppFresher = updatedAt > list.dataUpdatedAt;
+  const rows = (all ?? [])
+    .slice(0, RECENT)
+    .map((each) => (isAppFresher && each.id === last?.id ? { ...each, ...last } : each));
 
   const version = app.state === 'active' && app.service_state !== 'none' && app.serving_version;
   // 앱 정보와 이력이 모두 그렇다고 할 때만 서비스 중으로 표시한다.
@@ -223,7 +227,8 @@ function Recent({ app, now, canRedeploy, isSending, onRedeploy }: RecentProps) {
     <section className={css.card} aria-labelledby="recent">
       <div className={css.head}>
         <h2 id="recent">최근 배포</h2>
-        {last && canRedeploy && (
+        {/* 이력에 더 새 배포가 있으면 맨 윗줄이 아닌 배포를 다시 배포하게 된다. */}
+        {last && canRedeploy && last.id >= newest && (
           <div className={css.menu}>
             <MoreMenu
               label="마지막 배포 메뉴"
@@ -253,11 +258,10 @@ function Recent({ app, now, canRedeploy, isSending, onRedeploy }: RecentProps) {
       {last ? (
         <>
           <ul className={css.recent}>
-            {rows.slice(0, RECENT).map((each) => (
+            {rows.map((each) => (
               <li key={each.id}>
                 <Row
                   deployment={each}
-                  now={now}
                   isServing={each === serving}
                   why={each.id === last.id ? reasonText(app, each)?.title : undefined}
                 />
@@ -281,12 +285,11 @@ function Recent({ app, now, canRedeploy, isSending, onRedeploy }: RecentProps) {
 
 interface RowProps {
   deployment: Deployment;
-  now: number;
   isServing: boolean;
   why: string | undefined;
 }
 
-function Row({ deployment, now, isServing, why }: RowProps) {
+function Row({ deployment, isServing, why }: RowProps) {
   const { id, status, trigger, commit_sha: sha, created_at: createdAt } = deployment;
   const message = commitSummary(deployment.commit_message);
   const short = sha.slice(0, 7);
@@ -310,9 +313,7 @@ function Row({ deployment, now, isServing, why }: RowProps) {
           {why && <span>{why}</span>}
         </span>
       </span>
-      <time dateTime={createdAt} title={formatTime(createdAt)}>
-        {relativeTime(createdAt, now)}
-      </time>
+      <Ago at={createdAt} />
     </Link>
   );
 }

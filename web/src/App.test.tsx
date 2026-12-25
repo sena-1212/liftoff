@@ -3928,6 +3928,57 @@ describe('앱 화면', () => {
       ]);
     });
 
+    test('이력에 더 새 배포가 있으면 다시 배포를 고를 수 없고, 앱 정보도 따라오면 고를 수 있다', async () => {
+      vi.useFakeTimers();
+      const [before, after] = [version(1), version(2)];
+      const target = openRecent([before], before);
+      await button('마지막 배포 메뉴');
+      server.record(target, after);
+      await advance(10_000);
+      expect(await shown()).toEqual([
+        ['변경 2', false],
+        ['변경 1', true],
+      ]);
+      expect(redeployMenu()).toBeNull();
+
+      server.history = [{ app: target, deployment: before }];
+      target.last_deployment = after;
+      await advance(10_000);
+      await clickRedeploy();
+      await screen.findByText('배포를 요청했습니다.');
+      expect(server.requests).toContain(
+        `POST /api/apps/my-app/deployments/${after.id}/redeploy?id=${target.id}`,
+      );
+    });
+
+    test('배포가 끝났는데 이력만 읽지 못하면 앱 정보의 결과를 보인다', async () => {
+      vi.useFakeTimers();
+      const last = version(1, { status: 'running', finished_at: null });
+      openRecent([last], null);
+      await waitFor(() => expect(recentReads()).toHaveLength(1));
+      expect((await lastRow()).getByText(/경과$/)).toBeTruthy();
+      server.fail('GET /api/deployments', 500);
+      Object.assign(last, { status: 'failed', reason: { code: 'build_failed' } });
+      await advance(10_000);
+      expect((await lastRow()).getByText('실패')).toBeTruthy();
+      expect((await lastRow()).getByText('빌드에 실패했습니다')).toBeTruthy();
+      expect((await lastRow()).queryByText(/경과$/)).toBeNull();
+    });
+
+    test('새 배포에 밀려 서비스 중인 배포가 다섯 줄 밖으로 나가면 따로 알린다', async () => {
+      vi.useFakeTimers();
+      const made = [1, 2, 3, 4, 5].map((n) => version(n, n === 1 ? {} : { status: 'failed' }));
+      const target = openRecent(made, made[0] ?? null);
+      expect(await screen.findByText('서비스 중', { selector: 'li *' })).toBeTruthy();
+      expect((await shown()).at(-1)).toEqual(['변경 1', true]);
+      const late = await (await fetch(`/api/deployments?app=${target.id}&limit=5`)).json();
+      server.override.set('GET /api/deployments', () => ({ status: 200, body: late }));
+      target.last_deployment = version(6, { status: 'failed' });
+      await advance(10_000);
+      expect(await shown()).toEqual([6, 5, 4, 3, 2].map((n) => [`변경 ${n}`, false]));
+      expect((await servingLine()).getByRole('link', { name: /^1111111/ })).toBeTruthy();
+    });
+
     test('이력을 읽지 못해도 마지막 배포와 서비스 중인 버전은 보이고, 지난 배포가 없다고 하지 않는다', async () => {
       const before = version(1);
       server.fail('GET /api/deployments', 500);
@@ -5140,6 +5191,17 @@ describe('이미 읽은 값을 먼저 보이기', () => {
     await waitFor(async () => expect((await lastRow()).getByText('성공')).toBeTruthy());
   });
 
+  test('앱을 다 읽기 전이라도 이력에서 읽은 결과를 목록의 지난 결과로 덮지 않는다', async () => {
+    const target = many(1, { status: 'running' });
+    open();
+    await screen.findByRole('link', { name: 'blog' });
+    server.hold('GET /api/apps/blog');
+    Object.assign(target.last_deployment as object, { status: 'succeeded' });
+    fireEvent.click(screen.getByRole('link', { name: 'blog' }));
+    await heading('blog');
+    await waitFor(async () => expect((await lastRow()).getByText('성공')).toBeTruthy());
+  });
+
   test('앱을 다 읽기 전에는 지난 배포를 다시 배포할 수 없다', async () => {
     many(1);
     open();
@@ -5618,6 +5680,24 @@ describe('배포 상세', () => {
     server.override.clear();
     await click('다시 시도');
     await heading('변경 1');
+  });
+});
+
+describe.each([
+  ['앱 화면', '/app/blog'],
+  ['배포 이력', '/deployments'],
+])('%s의 배포 시각', (_, path) => {
+  test.each([
+    ['10분 빨라도', -600_000],
+    ['10분 늦어도', 600_000],
+  ])('기기의 시계가 %s 서버의 시계로 지난 시간을 보인다', async (_, clockAhead) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+    server.me = me('approved');
+    server.clockAhead = clockAhead;
+    many(1, { created_at: new Date(NOW_MS + clockAhead - 210_000).toISOString() });
+    open(path);
+    expect(await screen.findByText('3분 전')).toBeTruthy();
   });
 });
 
