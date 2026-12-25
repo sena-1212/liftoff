@@ -27,4 +27,4 @@
 - 한도를 5초로 늘린 뒤 다시 망가뜨린 3건: 예정 시각 무시와 명령 결과 알림 제거는 그대로 잡았다. 돌아온 에이전트의 알림을 빼는 것은 놓쳤다. 서버가 쉬기 전에 막힘을 풀어 마지막 찾기가 일을 잡았기 때문이고, `TestWaitingDeploymentStartsWhenUnblocked`가 쉬기를 기다린 뒤 풀게 고쳐 잡았다.
 - 리뷰 뒤: `ReleaseTurn`의 알림을 없애면 `TestWaitingDeploymentStartsWhenUnblocked`의 "same app on a stopping server"가 잡았다.
 - 앱 2천 개·배포 20만 건에서 다음 예정 시각 조회는 7~12ms로, 차례 찾기(12~17ms)보다 짧다. 색인을 더하지 않았다.
-- 운영 확인(배포, 트랜잭션 수, 연결 수, LISTEN 연결 30분)은 출시 뒤에 한다.
+- 운영(2026-12-25, Cloud SQL): 쉬는 LISTEN 연결 두 개가 31분 동안 끊기지 않았다. 나머지 운영 결과는 3단위 plan에 있다.
