@@ -5,6 +5,7 @@ import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { type UseQueryResult, useIsMutating, useQuery } from '@tanstack/react-query';
 import {
   type FormEvent,
@@ -15,7 +16,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
   ApiError,
   type Installation,
@@ -29,12 +30,13 @@ import { AppFrame } from '../components/AppFrame';
 import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
-import { Loading } from '../components/Loading';
 import { Select } from '../components/Select';
+import { SignedIn } from '../components/SignedIn';
+import { Pager } from '../components/usePager';
 import { formatResetTime, isExhausted } from '../deploymentText';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import type { Listing, ListPage } from '../listing';
-import { appsQuery, installationsQuery, meQuery, repositoriesQuery } from '../queries';
+import { appsQuery, installationsQuery, repositoriesQuery } from '../queries';
 import css from './NewApp.module.css';
 import {
   branchesQuery,
@@ -43,7 +45,6 @@ import {
   useCheckCreate,
   useCreateApp,
 } from './newAppQueries';
-import { Pager } from './usePager';
 
 type Repositories = Listing<ListPage<Repository>>;
 type Branches = Listing<ListPage<string>>;
@@ -57,22 +58,17 @@ const OTHER_LOGIN_ERROR = 'GitHub에 연결하지 못했습니다. 잠시 후 �
 
 /** `/apps/new`. 승인된 사용자만 볼 수 있다. */
 export function NewApp() {
-  const me = useQuery(meQuery);
   const [params] = useSearchParams();
-
-  if (me.data === null) {
-    const next = new URLSearchParams({ to: 'new-app' });
-    const error = params.get('login_error');
-    if (error !== null) next.set('login_error', error);
-    return <Navigate to={`/login?${next}`} replace />;
-  }
-  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
-  if (me.data === undefined ? me.isError : me.data.status !== 'approved') {
-    return <Navigate to="/" replace />;
-  }
-  if (!me.data) return <Loading />;
-  // 앞사람이 고른 계정과 저장소가 남지 않게 한다.
-  return <Source key={me.data.login} me={me.data} />;
+  // 로그인이 실패해 돌아왔으면 이유를 로그인 화면으로 넘긴다.
+  const login = new URLSearchParams({ to: 'new-app' });
+  const error = params.get('login_error');
+  if (error !== null) login.set('login_error', error);
+  return (
+    <SignedIn allow="approved" loginPath={`/login?${login}`}>
+      {/* 앞사람이 고른 계정과 저장소가 남지 않게 한다. */}
+      {(me) => <Source key={me.login} me={me} />}
+    </SignedIn>
+  );
 }
 
 function Source({ me }: { me: Me }) {
@@ -200,7 +196,7 @@ function useArrival(): { loginError: string | null; isRequested: boolean } {
   }));
   const hasParams = params.size > 0;
   useEffect(() => {
-    if (hasParams) setParams({}, { replace: true });
+    if (hasParams) setParams({}, { replace: true, preventScrollReset: true });
   }, [hasParams, setParams]);
 
   if (code === null) return { loginError: null, isRequested };
@@ -920,9 +916,9 @@ function BranchPicker({
 function LoadingRows() {
   return (
     <div className={`${css.list} ${css.loading}`}>
-      <p className={css.hidden} role="status">
+      <VisuallyHidden as="p" role="status">
         불러오는 중
-      </p>
+      </VisuallyHidden>
       {[0, 1, 2].map((i) => (
         <div key={i} className={css.row}>
           <Skeleton width={160} height={14} index={i} />

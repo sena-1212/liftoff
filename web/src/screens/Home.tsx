@@ -3,6 +3,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { type UseQueryResult, useQuery } from '@tanstack/react-query';
 import { lazy, type MouseEvent, type ReactNode, type RefObject, Suspense, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -14,8 +15,8 @@ import { BuildUsage } from '../components/BuildUsage';
 import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
-import { StatusText } from '../components/StatusText';
-import { formatTime, reasonText, STATUS } from '../deploymentText';
+import { DeploymentStatus } from '../components/StatusText';
+import { formatTime, reasonText } from '../deploymentText';
 import { usePrefetchSource } from '../githubSource';
 import { appsQuery } from '../queries';
 import css from './Home.module.css';
@@ -226,7 +227,7 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
         <div>
           <dt>
             <Icon name="globe" />
-            <span className={css.hidden}>주소</span>
+            <VisuallyHidden>주소</VisuallyHidden>
           </dt>
           <dd>
             <TextLink href={app.url} isExternalLink newTabLabel="(새 탭에서 열림)">
@@ -237,7 +238,7 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
         <div>
           <dt>
             <GitHubMark />
-            <span className={css.hidden}>저장소</span>
+            <VisuallyHidden>저장소</VisuallyHidden>
           </dt>
           <dd className={css.source}>
             <TextLink href={app.repository.html_url} isExternalLink newTabLabel="(새 탭에서 열림)">
@@ -245,7 +246,7 @@ function AppCard({ app, isRevoked, onDeleted }: AppCardProps) {
             </TextLink>
             <span className={css.branch}>
               <Icon name="branch" />
-              <span className={css.hidden}>브랜치</span>
+              <VisuallyHidden>브랜치</VisuallyHidden>
               <span className={css.branchName}>{app.branch}</span>
             </span>
           </dd>
@@ -314,13 +315,12 @@ function Notice({ title, action, children }: NoticeProps) {
 }
 
 function LastDeployment({ app, last }: { app: App; last: Deployment }) {
-  const { label, tone } = STATUS[last.status];
   const reason = reasonText(app, last);
   return (
     <Link to={`/deployments/${last.id}`} className={css.deploy}>
       <span className={css.label}>마지막 배포</span>
       <span className={css.result}>
-        <StatusText tone={tone}>{label}</StatusText>
+        <DeploymentStatus status={last.status} />
         {last.commit_sha && <code title={last.commit_sha}>{last.commit_sha.slice(0, 7)}</code>}
         <time dateTime={last.created_at}>{formatTime(last.created_at)}</time>
       </span>
@@ -332,9 +332,9 @@ function LastDeployment({ app, last }: { app: App; last: Deployment }) {
 function LoadingCards() {
   return (
     <div className={`${css.apps} ${css.loading}`}>
-      <p className={css.hidden} role="status">
+      <VisuallyHidden as="p" role="status">
         불러오는 중
-      </p>
+      </VisuallyHidden>
       {[0, 1].map((i) => (
         <div key={i} className={css.card}>
           <Skeleton width={120} height={16} index={i} />

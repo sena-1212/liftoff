@@ -1,5 +1,4 @@
 import { Button } from '@astryxdesign/core/Button';
-import { useToast } from '@astryxdesign/core/Toast';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   type CSSProperties,
@@ -11,6 +10,7 @@ import {
   useState,
 } from 'react';
 import css from './DeploymentLog.module.css';
+import { useCopy } from './useCopy';
 
 // 뒤의 두 문구는 서버의 `deploy.BuildError`와 같다.
 const ERROR_MARKS = [
@@ -23,23 +23,6 @@ export const isError = (line: string) => {
   const lower = line.toLowerCase();
   return ERROR_MARKS.some((mark) => lower.includes(mark));
 };
-
-/** 클립보드에 복사하고 결과를 알린다. `what`은 조사를 붙인 대상이다. */
-export function useCopy(what: string) {
-  const toast = useToast();
-  return async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      toast({ body: `${what} 복사했습니다.` });
-    } catch {
-      toast({
-        type: 'error',
-        isAutoHide: true,
-        body: `${what} 복사하지 못했습니다. 다시 시도해 주세요.`,
-      });
-    }
-  };
-}
 
 /** 저장된 빌드 출력의 끝부분. */
 export function DeploymentLog({ output }: { output: string }) {

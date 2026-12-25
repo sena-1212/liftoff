@@ -3,33 +3,25 @@ import koKR from '@astryxdesign/core/locales/ko-KR.generated.js';
 import { ToastViewport } from '@astryxdesign/core/Toast';
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ComponentProps } from 'react';
-import { Navigate, Outlet, type RouteObject, useNavigation } from 'react-router';
+import { Navigate, Outlet, type RouteObject, ScrollRestoration, useNavigation } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { ColorMode } from './components/ColorMode';
+import { Crashed, ScreenCrashed } from './components/Crashed';
 import { Loading, LoadingOver } from './components/Loading';
-import { Problem } from './components/Problem';
+import { useTitleFocus } from './components/titleFocus';
 import { Login } from './screens/Login';
 import { loadNewApp } from './screens/loaders';
 import { Root } from './screens/Root';
 
-function Crashed() {
-  return (
-    <Problem
-      title="페이지를 표시할 수 없습니다"
-      body="페이지를 새로고침해 주세요."
-      actionLabel="새로고침"
-      onAction={() => window.location.reload()}
-    />
-  );
-}
-
 // 다른 화면의 파일을 받는 동안 보던 화면을 남겨 깜박이지 않게 한다.
 function Screens() {
   const isLoading = useNavigation().state === 'loading';
+  useTitleFocus();
   return (
     <>
       <Outlet />
       {isLoading && <LoadingOver />}
+      <ScrollRestoration />
     </>
   );
 }
@@ -41,36 +33,41 @@ export const routes: RouteObject[] = [
     // 새 버전이 배포돼 옛 파일이 없어졌을 때도 새로고침하면 된다.
     errorElement: <Crashed />,
     children: [
-      { path: '/', element: <Root /> },
-      { path: '/login', element: <Login /> },
       {
-        path: '/apps/new',
-        lazy: async () => ({ Component: (await loadNewApp()).NewApp }),
+        errorElement: <ScreenCrashed />,
+        children: [
+          { path: '/', element: <Root /> },
+          { path: '/login', element: <Login /> },
+          {
+            path: '/apps/new',
+            lazy: async () => ({ Component: (await loadNewApp()).NewApp }),
+          },
+          {
+            // `/apps/new`와 겹치지 않아야 `new`라는 앱도 열 수 있다.
+            path: '/app/:name',
+            lazy: async () => ({ Component: (await import('./screens/AppDetail')).AppDetail }),
+          },
+          {
+            path: '/deployments',
+            lazy: async () => ({ Component: (await import('./screens/Deployments')).Deployments }),
+          },
+          {
+            path: '/deployments/:id',
+            lazy: async () => ({
+              Component: (await import('./screens/DeploymentDetail')).DeploymentDetail,
+            }),
+          },
+          {
+            path: '/admin/users',
+            lazy: async () => ({ Component: (await import('./screens/Users')).Users }),
+          },
+          {
+            path: '/admin/apps',
+            lazy: async () => ({ Component: (await import('./screens/AdminApps')).AdminApps }),
+          },
+          { path: '*', element: <Navigate to="/" replace /> },
+        ],
       },
-      {
-        // `/apps/new`와 겹치지 않아야 `new`라는 앱도 열 수 있다.
-        path: '/app/:name',
-        lazy: async () => ({ Component: (await import('./screens/AppDetail')).AppDetail }),
-      },
-      {
-        path: '/deployments',
-        lazy: async () => ({ Component: (await import('./screens/Deployments')).Deployments }),
-      },
-      {
-        path: '/deployments/:id',
-        lazy: async () => ({
-          Component: (await import('./screens/DeploymentDetail')).DeploymentDetail,
-        }),
-      },
-      {
-        path: '/admin/users',
-        lazy: async () => ({ Component: (await import('./screens/Users')).Users }),
-      },
-      {
-        path: '/admin/apps',
-        lazy: async () => ({ Component: (await import('./screens/AdminApps')).AdminApps }),
-      },
-      { path: '*', element: <Navigate to="/" replace /> },
     ],
   },
 ];

@@ -6,21 +6,21 @@ import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { Tab } from '@astryxdesign/core/TabList';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { useToast } from '@astryxdesign/core/Toast';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
-import { Navigate, useSearchParams } from 'react-router';
-import { type AdminApp, type AdminAppFilter, ApiError, PAGE_SIZE } from '../api';
+import { useSearchParams } from 'react-router';
+import { type AdminApp, type AdminAppFilter, ApiError, type Me, PAGE_SIZE } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
 import { EmptyState } from '../components/EmptyState';
 import { closeDialog, FormDialog } from '../components/FormDialog';
 import { Icon } from '../components/Icon';
-import { Loading } from '../components/Loading';
 import { PageTabs } from '../components/PageTabs';
-import { meQuery } from '../queries';
+import { SignedIn } from '../components/SignedIn';
+import { Pager, usePage, usePager } from '../components/usePager';
 import css from './AdminApps.module.css';
 import { adminAppsQuery, useChangeApp } from './adminAppsQueries';
-import { Pager, usePage, usePager } from './usePager';
 
 const FILTER: Record<AdminAppFilter, string> = { all: '전체', taken_down: '일시 중지된 앱' };
 const EMPTY: Record<AdminAppFilter, string> = {
@@ -31,27 +31,28 @@ const ORDER: AdminAppFilter[] = ['all', 'taken_down'];
 
 /** `/admin/apps`. 관리자만 볼 수 있다. */
 export function AdminApps() {
-  const me = useQuery(meQuery);
+  return <SignedIn allow="admin">{(me) => <Screen me={me} />}</SignedIn>;
+}
+
+function Screen({ me }: { me: Me }) {
   const [params, setParams] = useSearchParams();
   const filter = ORDER.find((each) => each === params.get('filter')) ?? 'all';
 
-  if (me.data === null) return <Navigate to="/login" replace />;
-  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
-  if (me.data === undefined ? me.isError : !me.data.admin) return <Navigate to="/" replace />;
-  if (!me.data) return <Loading />;
   return (
-    <AppFrame me={me.data} title="사용자 앱">
+    <AppFrame me={me} title="사용자 앱">
       <title>사용자 앱 | Liftoff</title>
       <PageTabs
         aria-label="구분"
         value={filter}
-        onChange={(next) => setParams(next === 'all' ? {} : { filter: next })}
+        onChange={(next) =>
+          setParams(next === 'all' ? {} : { filter: next }, { preventScrollReset: true })
+        }
       >
         {ORDER.map((each) => (
           <Tab key={each} value={each} label={FILTER[each]} panelId="admin-apps" />
         ))}
       </PageTabs>
-      <AppList key={`${me.data.login}/${filter}`} filter={filter} />
+      <AppList key={`${me.login}/${filter}`} filter={filter} />
     </AppFrame>
   );
 }
@@ -107,7 +108,7 @@ function AppList({ filter }: { filter: AdminAppFilter }) {
                 <th scope="col">저장소</th>
                 <th scope="col">상태</th>
                 <th scope="col">
-                  <span className={css.hidden}>작업</span>
+                  <VisuallyHidden>작업</VisuallyHidden>
                 </th>
               </tr>
             </thead>
@@ -128,9 +129,9 @@ function AppList({ filter }: { filter: AdminAppFilter }) {
             </tbody>
           </table>
           {apps === undefined && (
-            <p className={css.hidden} role="status">
+            <VisuallyHidden as="p" role="status">
               불러오는 중
-            </p>
+            </VisuallyHidden>
           )}
         </>
       )}
@@ -224,7 +225,7 @@ function AppRow({ app, isStale, onMoved }: AppRowProps) {
           </TextLink>
           <span className={css.branch}>
             <Icon name="branch" />
-            <span className={css.hidden}>브랜치</span>
+            <VisuallyHidden>브랜치</VisuallyHidden>
             <span className={css.branchName}>{app.branch}</span>
           </span>
         </div>

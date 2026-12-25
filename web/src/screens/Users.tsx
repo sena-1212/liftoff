@@ -6,18 +6,19 @@ import { Button } from '@astryxdesign/core/Button';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { Tab } from '@astryxdesign/core/TabList';
 import { useToast } from '@astryxdesign/core/Toast';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
-import { Navigate, useSearchParams } from 'react-router';
-import { ApiError, PAGE_SIZE, type Status, type User } from '../api';
+import { useSearchParams } from 'react-router';
+import { ApiError, type Me, PAGE_SIZE, type Status, type User } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { EmptyState } from '../components/EmptyState';
-import { Loading } from '../components/Loading';
+import { closeDialog } from '../components/FormDialog';
 import { PageTabs } from '../components/PageTabs';
+import { SignedIn } from '../components/SignedIn';
 import { USER_STATUS, UserStatus } from '../components/StatusText';
-import { meQuery } from '../queries';
+import { Pager, usePage, usePager } from '../components/usePager';
 import css from './Users.module.css';
-import { Pager, usePage, usePager } from './usePager';
 import { useChangeStatus, usersQuery } from './usersQueries';
 
 const EMPTY: Record<Status, string> = {
@@ -29,27 +30,28 @@ const ORDER: Status[] = ['pending', 'approved', 'revoked'];
 
 /** `/admin/users`. 관리자만 볼 수 있다. */
 export function Users() {
-  const me = useQuery(meQuery);
+  return <SignedIn allow="admin">{(me) => <Screen me={me} />}</SignedIn>;
+}
+
+function Screen({ me }: { me: Me }) {
   const [params, setParams] = useSearchParams();
   const status = ORDER.find((s) => s === params.get('status')) ?? 'pending';
 
-  if (me.data === null) return <Navigate to="/login" replace />;
-  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
-  if (me.data === undefined ? me.isError : !me.data.admin) return <Navigate to="/" replace />;
-  if (!me.data) return <Loading />;
   return (
-    <AppFrame me={me.data} title="사용자">
+    <AppFrame me={me} title="사용자">
       <title>사용자 | Liftoff</title>
       <PageTabs
         aria-label="상태"
         value={status}
-        onChange={(next) => setParams(next === 'pending' ? {} : { status: next })}
+        onChange={(next) =>
+          setParams(next === 'pending' ? {} : { status: next }, { preventScrollReset: true })
+        }
       >
         {ORDER.map((s) => (
           <Tab key={s} value={s} label={USER_STATUS[s]} panelId="users" />
         ))}
       </PageTabs>
-      <UserList key={`${me.data.login}/${status}`} status={status} />
+      <UserList key={`${me.login}/${status}`} status={status} />
     </AppFrame>
   );
 }
@@ -113,7 +115,7 @@ function UserList({ status }: { status: Status }) {
                 <th scope="col">상태</th>
                 <th scope="col">가입일</th>
                 <th scope="col">
-                  <span className={css.hidden}>작업</span>
+                  <VisuallyHidden>작업</VisuallyHidden>
                 </th>
               </tr>
             </thead>
@@ -134,9 +136,9 @@ function UserList({ status }: { status: Status }) {
             </tbody>
           </table>
           {users === undefined && (
-            <p className={css.hidden} role="status">
+            <VisuallyHidden as="p" role="status">
               불러오는 중
-            </p>
+            </VisuallyHidden>
           )}
         </>
       )}
@@ -173,14 +175,7 @@ function UserRow({ user, isStale, onMoved }: UserRowProps) {
   const change = useChangeStatus(user, revoking ? 'revoke' : 'approve', {
     onSuccess: async () => {
       setHandled(true);
-      // 확인창이 닫힐 때 초점이 곧 사라질 버튼으로 돌아가므로, 다 닫힌 뒤에 옮긴다.
-      const closed =
-        dialog.current?.open &&
-        new Promise((resolve) =>
-          dialog.current?.addEventListener('close', resolve, { once: true }),
-        );
-      setConfirming(false);
-      await closed;
+      await closeDialog(dialog.current, () => setConfirming(false));
       onMoved();
       toast({
         body: revoking

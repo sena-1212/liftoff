@@ -20,19 +20,19 @@ import {
   type Me,
 } from './api';
 import { GITHUB_FRESH_MS, readListing } from './listing';
+import { appStatus, deploymentStatus } from './status';
 
 export const meQuery = queryOptions({
   queryKey: ['me'],
   queryFn: ({ signal }) => getMe(signal),
 });
 
-/** 이 상태의 배포나 앱이 있으면 결과가 나올 때까지 다시 읽는다. */
-const IN_PROGRESS = new Set(['queued', 'running', 'verifying']);
-const SETTLING = new Set(['taking_down', 'restoring', 'deleting']);
-export const isChanging = (apps: Pick<App, 'state' | 'last_deployment'>[] | undefined) =>
+/** 상태가 진행 중인 앱이나 배포가 있는지. 있으면 결과가 나올 때까지 다시 읽는다. */
+export const isChanging = (apps: App[] | undefined): boolean =>
   apps?.some(
-    ({ state, last_deployment: last }) =>
-      SETTLING.has(state) || (last && IN_PROGRESS.has(last.status)),
+    (app) =>
+      appStatus(app).inProgress ||
+      (app.last_deployment && deploymentStatus(app.last_deployment.status).inProgress),
   ) ?? false;
 
 /** 목록에서 같은 ID의 앱을 바뀐 앱으로 바꾼다. */

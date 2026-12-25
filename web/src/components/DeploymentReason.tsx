@@ -1,17 +1,8 @@
 import { Banner } from '@astryxdesign/core/Banner';
 import type { DeploymentStatus } from '../api';
 import type { ReasonText } from '../deploymentText';
+import { deploymentStatus } from '../status';
 import css from './DeploymentReason.module.css';
-
-const BANNER = {
-  failed: 'error',
-  queued: 'info',
-  verifying: 'info',
-  running: 'info',
-  succeeded: 'info',
-  skipped: 'info',
-  canceled: 'info',
-} as const;
 
 /** 배포가 왜 그렇게 됐는지와 다음에 할 일. */
 export function DeploymentReason({
@@ -22,7 +13,12 @@ export function DeploymentReason({
   reason: ReasonText;
 }) {
   return (
-    <Banner status={BANNER[status]} title={title} description={body} collapsible={false}>
+    <Banner
+      status={deploymentStatus(status).tone === 'error' ? 'error' : 'info'}
+      title={title}
+      description={body}
+      collapsible={false}
+    >
       {/* 빈 값을 넘기면 Banner가 빈 상자를 그린다. */}
       {checks ? (
         <div className={css.more}>

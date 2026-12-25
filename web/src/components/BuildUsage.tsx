@@ -1,4 +1,5 @@
 import { ProgressBar } from '@astryxdesign/core/ProgressBar';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import type { Usage } from '../api';
 import { formatDay, isExhausted } from '../deploymentText';
 import css from './BuildUsage.module.css';
@@ -23,7 +24,7 @@ export function BuildUsage({ usage }: { usage: Usage }) {
           variant={isExhausted(usage) ? 'warning' : 'accent'}
         />
       </div>
-      <span className={css.hidden}> · </span>
+      <VisuallyHidden> · </VisuallyHidden>
       <span>{formatDay(resetAt)} 초기화</span>
     </section>
   );

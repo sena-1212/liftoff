@@ -4,6 +4,7 @@ import { BreadcrumbItem, Breadcrumbs } from '@astryxdesign/core/Breadcrumbs';
 import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
@@ -11,10 +12,10 @@ import type { AppDetail, DeploymentDetail as Detail, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { DeploymentLog } from '../components/DeploymentLog';
 import { DeploymentReason } from '../components/DeploymentReason';
-import { DeploymentStages } from '../components/DeploymentStages';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
-import { StatusText } from '../components/StatusText';
+import { SignedIn } from '../components/SignedIn';
+import { DeploymentStatus } from '../components/StatusText';
 import {
   commitSummary,
   deployBlock,
@@ -22,18 +23,21 @@ import {
   formatTime,
   noCommit,
   reasonText,
-  STATUS,
   TRIGGER,
 } from '../deploymentText';
 import { appDetailQuery, useDeploy } from './appDetailQueries';
 import css from './DeploymentDetail.module.css';
-import { SignedIn } from './Deployments';
+import { DeploymentStages } from './DeploymentStages';
 import { deploymentQuery } from './deploymentsQueries';
 
 /** `/deployments/:id`. */
 export function DeploymentDetail() {
   const { id = '' } = useParams();
-  return <SignedIn>{(me) => <Screen key={`${me.login}/${id}`} me={me} id={id} />}</SignedIn>;
+  return (
+    <SignedIn allow="owner">
+      {(me) => <Screen key={`${me.login}/${id}`} me={me} id={id} />}
+    </SignedIn>
+  );
 }
 
 function Screen({ me, id }: { me: Me; id: string }) {
@@ -85,9 +89,9 @@ function Screen({ me, id }: { me: Me; id: string }) {
         </div>
       ) : (
         <div className={`${css.facts} ${css.loading}`}>
-          <p className={css.hidden} role="status">
+          <VisuallyHidden as="p" role="status">
             불러오는 중
-          </p>
+          </VisuallyHidden>
           <Skeleton width={160} height={14} />
           <Skeleton width={220} height={14} index={1} />
         </div>
@@ -145,7 +149,7 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
       }
       beside={
         <span className={css.state}>
-          <StatusText tone={STATUS[status].tone}>{STATUS[status].label}</StatusText>
+          <DeploymentStatus status={status} />
           {deployment.serving && <Badge variant="green" label="서비스 중" />}
         </span>
       }
@@ -202,7 +206,7 @@ function Overview({ me, deployment, app, stale }: OverviewProps) {
               )}
               <span className={css.branch}>
                 <Icon name="branch" />
-                <span className={css.hidden}>브랜치</span>
+                <VisuallyHidden>브랜치</VisuallyHidden>
                 {deployment.app.branch}
               </span>
             </dd>

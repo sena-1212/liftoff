@@ -26,7 +26,7 @@
 }
 
 .page code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--lift-mono);
   font-size: 13px;
 }
 

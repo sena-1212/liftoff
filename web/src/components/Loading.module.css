@@ -19,11 +19,6 @@
 
 .message,
 .over {
-  animation: appear 200ms 400ms both;
-}
-
-@keyframes appear {
-  from {
-    opacity: 0;
-  }
+  animation: var(--lift-appear);
+  animation-delay: 400ms;
 }

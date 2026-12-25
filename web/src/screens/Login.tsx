@@ -5,11 +5,11 @@ import { useQuery } from '@tanstack/react-query';
 import { type MouseEvent, useEffect, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
 import { LOGIN_URL, NEW_APP_LOGIN_URL } from '../api';
+import { Disconnected } from '../components/Disconnected';
 import { EntryPage, Tile } from '../components/EntryPage';
 import { GitHubMark } from '../components/GitHubMark';
 import { Loading } from '../components/Loading';
 import { Logo } from '../components/Logo';
-import { Problem } from '../components/Problem';
 import { SiteHeader } from '../components/SiteHeader';
 import { meQuery } from '../queries';
 import css from './Login.module.css';
@@ -31,15 +31,7 @@ export function Login() {
   if (me.data === null) return <LoginForm />;
   // 다시 확인하는 동안에는 isError가 풀린다.
   if (me.errorUpdatedAt === 0) return <Loading />;
-  return (
-    <Problem
-      title="서버에 연결할 수 없습니다"
-      body="잠시 후 다시 시도해 주세요."
-      actionLabel="다시 시도"
-      isLoading={me.isFetching}
-      onAction={() => me.refetch()}
-    />
-  );
+  return <Disconnected me={me} />;
 }
 
 function LoginForm() {

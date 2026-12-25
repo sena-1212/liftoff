@@ -33,11 +33,14 @@ export function usePager(page: number, list: UseQueryResult<{ total: number }>) 
   if (isCurrent && list.data.total !== total) setTotal(list.data.total);
 
   const goTo = (next: number, options?: { replace: boolean }) =>
-    setParams((now) => {
-      if (next === 1) now.delete('page');
-      else now.set('page', String(next));
-      return now;
-    }, options);
+    setParams(
+      (now) => {
+        if (next === 1) now.delete('page');
+        else now.set('page', String(next));
+        return now;
+      },
+      { ...options, preventScrollReset: true },
+    );
 
   const last = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const isPastEnd = isCurrent && page > last;

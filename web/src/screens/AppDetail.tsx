@@ -3,9 +3,10 @@ import { Button } from '@astryxdesign/core/Button';
 import { Link as TextLink } from '@astryxdesign/core/Link';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import { Link, Navigate, useParams } from 'react-router';
+import { Link, useParams } from 'react-router';
 import type { Deployment, AppDetail as Detail, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { AppStatus } from '../components/AppStatus';
@@ -13,8 +14,8 @@ import { BuildUsage } from '../components/BuildUsage';
 import { EmptyState } from '../components/EmptyState';
 import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
-import { Loading } from '../components/Loading';
-import { StatusText } from '../components/StatusText';
+import { SignedIn } from '../components/SignedIn';
+import { DeploymentStatus, StatusText } from '../components/StatusText';
 import {
   commitSummary,
   type DeployBlock,
@@ -23,25 +24,19 @@ import {
   formatTime,
   noCommit,
   reasonText,
-  STATUS,
   TRIGGER,
 } from '../deploymentText';
-import { meQuery } from '../queries';
 import css from './AppDetail.module.css';
 import { appDetailQuery, useDeploy } from './appDetailQueries';
 
 /** `/app/:name`. 승인된 사용자와 승인이 취소된 주인이 본다. */
 export function AppDetail() {
-  const me = useQuery(meQuery);
   const { name = '' } = useParams();
-
-  if (me.data === null) return <Navigate to="/login" replace />;
-  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
-  if (me.data === undefined ? me.isError : me.data.status === 'pending' && !me.data.admin) {
-    return <Navigate to="/" replace />;
-  }
-  if (!me.data) return <Loading />;
-  return <Screen key={`${me.data.login}/${name}`} me={me.data} name={name} />;
+  return (
+    <SignedIn allow="owner">
+      {(me) => <Screen key={`${me.login}/${name}`} me={me} name={name} />}
+    </SignedIn>
+  );
 }
 
 function Screen({ me, name }: { me: Me; name: string }) {
@@ -146,7 +141,7 @@ function Links({ app }: { app: Detail }) {
       </li>
       <li>
         <Icon name="branch" />
-        <span className={css.hidden}>브랜치</span>
+        <VisuallyHidden>브랜치</VisuallyHidden>
         {app.branch}
       </li>
     </ul>
@@ -223,7 +218,7 @@ function LastDeployment({ app, last }: { app: Detail; last: Deployment }) {
   return (
     <Link to={`/deployments/${id}`} className={css.last}>
       <span className={css.result}>
-        <StatusText tone={STATUS[status].tone}>{STATUS[status].label}</StatusText>
+        <DeploymentStatus status={status} />
         <span className={css.subject}>{message || short || noCommit(status)}</span>
       </span>
       <span className={css.meta}>
@@ -360,9 +355,9 @@ function Time({ label, at }: { label: string; at: string }) {
 function LoadingCards() {
   return (
     <div className={`${css.screen} ${css.loading}`}>
-      <p className={css.hidden} role="status">
+      <VisuallyHidden as="p" role="status">
         불러오는 중
-      </p>
+      </VisuallyHidden>
       {[0, 1].map((i) => (
         <div key={i} className={css.card}>
           <Skeleton width={120} height={16} index={i} />

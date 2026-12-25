@@ -2,52 +2,31 @@ import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { MouseEvent, ReactNode } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
-import type {
-  Apps,
-  DeploymentFilter,
-  DeploymentFilterStatus,
-  DeploymentStatus,
-  HistoryDeployment,
-  Me,
-} from '../api';
+import type { MouseEvent } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import type { Apps, DeploymentFilter, DeploymentFilterStatus, HistoryDeployment, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { BuildUsage } from '../components/BuildUsage';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
-import { Loading } from '../components/Loading';
 import { Select } from '../components/Select';
-import { StatusText } from '../components/StatusText';
+import { SignedIn } from '../components/SignedIn';
+import { DeploymentStatus } from '../components/StatusText';
 import {
   commitSummary,
   elapsed,
   formatTime,
   noCommit,
   relativeTime,
-  STATUS,
   TRIGGER,
 } from '../deploymentText';
-import { meQuery } from '../queries';
+import type { Tone } from '../status';
 import css from './Deployments.module.css';
 import { historyAppsQuery, historyQuery, useMoreDeployments } from './deploymentsQueries';
 
-/** 로그인하지 않았으면 `/login`으로, 승인 전이면 `/`로 보낸다. */
-export function SignedIn({ children }: { children: (me: Me) => ReactNode }) {
-  const me = useQuery(meQuery);
-  if (me.data === null) return <Navigate to="/login" replace />;
-  // 내 정보를 읽지 못했을 때의 안내는 `/`에 있다.
-  if (me.data === undefined ? me.isError : me.data.status === 'pending' && !me.data.admin) {
-    return <Navigate to="/" replace />;
-  }
-  return me.data ? children(me.data) : <Loading />;
-}
-
-const STATUS_FILTER: Record<
-  DeploymentFilterStatus,
-  { label: string; tone: (typeof STATUS)[DeploymentStatus]['tone'] }
-> = {
+const STATUS_FILTER: Record<DeploymentFilterStatus, { label: string; tone: Tone }> = {
   in_progress: { label: '진행 중', tone: 'waiting' },
   succeeded: { label: '성공', tone: 'ok' },
   failed: { label: '실패', tone: 'error' },
@@ -62,7 +41,7 @@ const ALL = 'all';
 
 /** `/deployments`. 거른 조건은 주소의 `app`과 `status`다. */
 export function Deployments() {
-  return <SignedIn>{(me) => <History key={me.login} me={me} />}</SignedIn>;
+  return <SignedIn allow="owner">{(me) => <History key={me.login} me={me} />}</SignedIn>;
 }
 
 function History({ me }: { me: Me }) {
@@ -78,11 +57,14 @@ function History({ me }: { me: Me }) {
       : null,
   };
   const choose = (name: 'app' | 'status', value: string) =>
-    setParams((now) => {
-      if (value === ALL) now.delete(name);
-      else now.set(name, value);
-      return now;
-    });
+    setParams(
+      (now) => {
+        if (value === ALL) now.delete(name);
+        else now.set(name, value);
+        return now;
+      },
+      { preventScrollReset: true },
+    );
   const count = apps.data?.apps.length;
 
   return (
@@ -133,7 +115,7 @@ function History({ me }: { me: Me }) {
         filter={filter}
         apps={apps}
         canCreate={me.status !== 'revoked'}
-        onReset={() => setParams({})}
+        onReset={() => setParams({}, { preventScrollReset: true })}
       />
     </AppFrame>
   );
@@ -235,9 +217,9 @@ function List({ filter, apps, canCreate, onReset }: ListProps) {
         </tbody>
       </table>
       {!rows && (
-        <p className={css.hidden} role="status">
+        <VisuallyHidden as="p" role="status">
           불러오는 중
-        </p>
+        </VisuallyHidden>
       )}
       {typeof before === 'number' && (
         <div className={css.more}>
@@ -264,7 +246,7 @@ function Row({ deployment, now }: { deployment: HistoryDeployment; now: number }
   return (
     <tr onClick={openRow}>
       <td>
-        <StatusText tone={STATUS[status].tone}>{STATUS[status].label}</StatusText>
+        <DeploymentStatus status={status} />
         {took && <span className={css.took}>{took}</span>}
       </td>
       <td>
