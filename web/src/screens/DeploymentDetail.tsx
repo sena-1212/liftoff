@@ -151,6 +151,8 @@ function Overview({ me, deployment, app, isPartial, stale }: OverviewProps) {
   const canRedeploy = latest && block === null && deployment.redeployable;
   const serving = app.state === 'active' && app.serving ? deployment.serving_version : null;
   const version = serving?.commit_sha.slice(0, 7);
+  // 앱 정보와 배포 정보를 모두 읽었고 둘 다 그렇다고 할 때만 앱을 열게 한다.
+  const isServing = !isPartial && serving !== null && deployment.serving;
   const reason = reasonText(app, deployment, {
     block,
     canDeployLatest: latest && block === null && app.deploy_latest_enabled,
@@ -188,18 +190,32 @@ function Overview({ me, deployment, app, isPartial, stale }: OverviewProps) {
         </span>
       }
       aside={
-        canRedeploy && (
-          <Button
-            label="다시 배포"
-            isLoading={deploy.isPending}
-            isDisabled={isPartial}
-            onClick={() =>
-              deploy.mutate(
-                { type: 'redeploy', app, deploymentId: deployment.id },
-                { onSuccess: (next) => next && navigate(`/deployments/${next}`) },
-              )
-            }
-          />
+        (canRedeploy || isServing) && (
+          <div className={css.actions}>
+            {canRedeploy && (
+              <Button
+                label="다시 배포"
+                isLoading={deploy.isPending}
+                isDisabled={isPartial}
+                onClick={() =>
+                  deploy.mutate(
+                    { type: 'redeploy', app, deploymentId: deployment.id },
+                    { onSuccess: (next) => next && navigate(`/deployments/${next}`) },
+                  )
+                }
+              />
+            )}
+            {isServing && (
+              <Button
+                label="앱 열기"
+                aria-label="앱 열기 (새 탭에서 열림)"
+                variant="primary"
+                href={app.url}
+                target="_blank"
+                rel="noreferrer"
+              />
+            )}
+          </div>
         )
       }
     >
@@ -219,9 +235,6 @@ function Overview({ me, deployment, app, isPartial, stale }: OverviewProps) {
           <div>
             <dt>앱</dt>
             <dd className={css.app}>
-              <span className={css.mark}>
-                <Icon name="app" />
-              </span>
               <Link to={`/app/${app.name}`}>{app.name}</Link>
             </dd>
           </div>

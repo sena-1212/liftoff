@@ -1,7 +1,8 @@
 import { Button } from '@astryxdesign/core/Button';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
+import { type AnimatedLayout, useAnimatedLayout } from '@astryxdesign/core/hooks';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { type ReactNode, useEffect, useId, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { DeploymentDetail, DeploymentStage, LogChunk, LogSummary } from '../api';
 import { DeploymentLog, isError, type LogRow, StageLog } from '../components/DeploymentLog';
 import { DeploymentReason } from '../components/DeploymentReason';
@@ -54,6 +55,8 @@ interface Props {
 /** 진행 단계별 결과와 로그. */
 export function DeploymentStages({ deployment: { id, status }, stages, logs, reason }: Props) {
   const title = useId();
+  const area = useRef<HTMLElement>(null);
+  const animatedLayout = useAnimatedLayout({ containerRef: area });
   const client = useQueryClient();
   const isStored = logs.state === 'stored';
   const log = useQuery({ ...buildLogQuery(client, id), enabled: isStored });
@@ -89,7 +92,7 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
   return (
     <>
       {!reasonInStage && banner}
-      <section className={css.stages} aria-labelledby={title}>
+      <section ref={area} className={css.stages} aria-labelledby={title}>
         <div className={css.head}>
           <h2 id={title}>진행 단계</h2>
           {hasLines && (
@@ -114,7 +117,7 @@ export function DeploymentStages({ deployment: { id, status }, stages, logs, rea
               (lines.length > 0 ||
                 (LOGGED.has(name) && !['waiting', 'skipped'].includes(stage.status)));
             return (
-              <Stage key={name} stage={stage}>
+              <Stage key={name} stage={stage} animatedLayout={animatedLayout}>
                 {hasLog || here ? (
                   <>
                     {here}
@@ -190,15 +193,26 @@ function Reason({
   );
 }
 
+/** 접히는 움직임(`--duration-medium`)이 끝날 때까지 내용을 남기는 시간. */
+const FOLD_MS = 400;
+
 /** 진행 중이거나 실패한 단계는 펼쳐진 채 보인다. */
 function Stage({
   stage: { name, status, started_at: started, finished_at: finished },
+  animatedLayout,
   children,
 }: {
   stage: DeploymentStage;
+  animatedLayout: AnimatedLayout;
   children: ReactNode;
 }) {
   const [isOpen, setOpen] = useState<boolean | null>(null);
+  const [isFolding, setFolding] = useState(false);
+  useEffect(() => {
+    if (!isFolding) return;
+    const timer = setTimeout(() => setFolding(false), FOLD_MS);
+    return () => clearTimeout(timer);
+  }, [isFolding]);
   const [seen, setSeen] = useState(status);
   // 읽던 로그가 사라지지 않게, 저절로 펼친 단계는 끝나도 접지 않는다.
   if (isOpen === null && (status === 'running' || status === 'failed')) setOpen(true);
@@ -225,9 +239,13 @@ function Stage({
           trigger={head}
           chevronPosition="start"
           isOpen={isOpen === true}
-          onOpenChange={setOpen}
+          onOpenChange={(next) => {
+            setOpen(next);
+            setFolding(!next);
+          }}
+          animatedLayout={animatedLayout}
         >
-          {isOpen && <div className={css.body}>{children}</div>}
+          {(isOpen || isFolding) && <div className={css.body}>{children}</div>}
         </Collapsible>
       ) : (
         <div className={css.plain}>{head}</div>

@@ -6029,6 +6029,9 @@ describe('배포 상세의 단계와 로그', () => {
     await openStages(last, RUNNING_BUILD, (id) => server.log(id, 'build', ['step 1']));
     await advance(100);
     fireEvent.click(header('빌드'));
+    expect(header('빌드').getAttribute('aria-expanded')).toBe('false');
+    // 접히는 움직임이 끝나면 로그는 화면에 없다.
+    await advance(1000);
     expect(lineTexts('빌드')).toEqual([]);
     server.log(last.id, 'build', ['error: boom'], { complete: true });
     Object.assign(last, { status: 'failed', finished_at: NOW_AT });
@@ -6039,6 +6042,72 @@ describe('배포 상세의 단계와 로그', () => {
     fireEvent.click(header('빌드'));
     await advance(30_000);
     expect(header('빌드').getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
+describe('배포 상세의 앱 열기', () => {
+  beforeEach(() => {
+    server.me = me('approved');
+  });
+
+  const openLink = () => page().queryByRole('link', { name: /^앱 열기/ });
+
+  /** 서비스 중인 배포 `served` 뒤에 `last`가 마지막 배포인 앱을 두고 `served`의 상세를 연다. */
+  const openServed = async (more: Parameters<typeof app>[3] = {}) => {
+    const served = deployment({ commit_message: '응답하는 버전' });
+    const last = deployment({ status: 'failed', commit_message: '실패한 변경' });
+    const target = app('my-app', 'haneul-dev/my-app', 'main', { last_deployment: last, ...more });
+    server.apps = [target];
+    server.record(target, served);
+    server.serving.add(served.id);
+    open(`/deployments/${served.id}`);
+    await heading('응답하는 버전');
+    return { target, served, last };
+  };
+
+  test('지금 서비스 중인 배포에서 앱을 새 탭으로 연다', async () => {
+    const { target } = await openServed();
+    const link = await screen.findByRole('link', { name: '앱 열기 (새 탭에서 열림)' });
+    expect(link.getAttribute('href')).toBe(target.url);
+    expect(link.getAttribute('target')).toBe('_blank');
+  });
+
+  test('실패한 마지막 배포에는 앱이 서비스 중이어도 없다', async () => {
+    const { last } = await openServed();
+    cleanup();
+    open(`/deployments/${last.id}`);
+    await heading('실패한 변경');
+    await button('다시 배포');
+    expect(openLink()).toBeNull();
+  });
+
+  test.each([
+    ['일시 중지된', { state: 'down', serving: false } as const],
+    ['삭제 중인', { state: 'deleting' } as const],
+    ['상태를 확인하는 중인', { serving: false, service_state: 'checking' } as const],
+  ])('%s 앱의 배포에는 없다', async (_, more) => {
+    await openServed(more);
+    expect(openLink()).toBeNull();
+  });
+
+  test('배포가 끝나 서비스를 시작하면 나오고, 다른 버전이 서비스되면 사라진다', async () => {
+    vi.useFakeTimers();
+    const target = app('my-app', 'haneul-dev/my-app', 'main', {
+      last_deployment: deployment({ status: 'running', finished_at: null, redeployable: false }),
+    });
+    server.apps = [target];
+    const running = target.last_deployment;
+    if (!running) throw new Error('배포가 없습니다');
+    open(`/deployments/${running.id}`);
+    await heading('첫 화면 문구 수정');
+    expect(openLink()).toBeNull();
+    Object.assign(running, { status: 'succeeded', finished_at: ago(0) });
+    server.serving.add(running.id);
+    await advance(10_000);
+    expect(openLink()).toBeTruthy();
+    server.serving = new Set([push(target, { commit_message: '다음 변경' }).id]);
+    await advance(10_000);
+    expect(openLink()).toBeNull();
   });
 });
 

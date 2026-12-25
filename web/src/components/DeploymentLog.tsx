@@ -61,6 +61,8 @@ export interface LogRow {
 }
 
 const LINE_HEIGHT = 20;
+/** 첫 줄과 끝 줄이 테두리에 붙지 않게 한다. */
+const LOG_PADDING = 8;
 
 interface StageLogProps {
   copyLabel: string;
@@ -85,6 +87,8 @@ export function StageLog({ copyLabel, rows, fromEnd, markErrors }: StageLogProps
     estimateSize: () => LINE_HEIGHT,
     getItemKey,
     overscan: 20,
+    paddingStart: LOG_PADDING,
+    paddingEnd: LOG_PADDING,
     anchorTo: 'end',
     followOnAppend: true,
     scrollEndThreshold: 2 * LINE_HEIGHT,
@@ -118,9 +122,12 @@ export function StageLog({ copyLabel, rows, fromEnd, markErrors }: StageLogProps
   return (
     <div className={css.stage}>
       <div className={css.tools}>
-        {firstError >= 0 && <Button label="첫 오류로 이동" size="sm" onClick={showFirstError} />}
+        {firstError >= 0 && (
+          <Button label="첫 오류로 이동" variant="ghost" size="sm" onClick={showFirstError} />
+        )}
         <Button
           label={copyLabel}
+          variant="ghost"
           size="sm"
           onClick={() => copy(rows.map((row) => row.text).join('\n'))}
         />

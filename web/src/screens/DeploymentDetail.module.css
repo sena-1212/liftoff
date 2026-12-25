@@ -5,9 +5,15 @@
 .state {
   display: inline-flex;
   /* 버튼이 나오거나 사라져도 아래가 밀리지 않는다. */
-  min-height: 32px;
+  min-height: 36px;
   align-items: center;
   gap: var(--spacing-3);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
 }
 
 .notice {
@@ -51,28 +57,7 @@
 }
 
 .app {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  min-width: 0;
   font-weight: 500;
-}
-
-.mark {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--lift-edge);
-  border-radius: var(--radius-inner);
-  background: var(--lift-canvas);
-  color: var(--lift-icon);
-}
-
-.mark svg {
-  width: 12px;
-  height: 12px;
 }
 
 .app a {
