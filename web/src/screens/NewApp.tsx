@@ -31,6 +31,7 @@ import { GitHubMark } from '../components/GitHubMark';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
 import { Select } from '../components/Select';
+import { Pager } from '../components/usePager';
 import { formatResetTime, isExhausted } from '../deploymentText';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import type { Listing, ListPage } from '../listing';
@@ -43,7 +44,6 @@ import {
   useCheckCreate,
   useCreateApp,
 } from './newAppQueries';
-import { Pager } from './usePager';
 
 type Repositories = Listing<ListPage<Repository>>;
 type Branches = Listing<ListPage<string>>;

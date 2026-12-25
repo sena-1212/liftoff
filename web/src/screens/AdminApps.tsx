@@ -17,10 +17,10 @@ import { closeDialog, FormDialog } from '../components/FormDialog';
 import { Icon } from '../components/Icon';
 import { Loading } from '../components/Loading';
 import { PageTabs } from '../components/PageTabs';
+import { Pager, usePage, usePager } from '../components/usePager';
 import { meQuery } from '../queries';
 import css from './AdminApps.module.css';
 import { adminAppsQuery, useChangeApp } from './adminAppsQueries';
-import { Pager, usePage, usePager } from './usePager';
 
 const FILTER: Record<AdminAppFilter, string> = { all: '전체', taken_down: '일시 중지된 앱' };
 const EMPTY: Record<AdminAppFilter, string> = {

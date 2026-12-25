@@ -3,12 +3,13 @@ import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useId, useMemo, useState } from 'react';
 import type { DeploymentDetail, DeploymentStage, LogChunk, LogSummary } from '../api';
+import { DeploymentLog, isError, type LogRow, StageLog } from '../components/DeploymentLog';
+import { DeploymentReason } from '../components/DeploymentReason';
+import { StatusText } from '../components/StatusText';
+import { useCopy } from '../components/useCopy';
 import { between, type ReasonText, STAGE, STAGE_STATUS } from '../deploymentText';
-import { buildLogQuery } from '../screens/deploymentsQueries';
-import { DeploymentLog, isError, type LogRow, StageLog, useCopy } from './DeploymentLog';
-import { DeploymentReason } from './DeploymentReason';
 import css from './DeploymentStages.module.css';
-import { StatusText } from './StatusText';
+import { buildLogQuery } from './deploymentsQueries';
 
 type Rows = Record<LogChunk['stage'], LogRow[]>;
 

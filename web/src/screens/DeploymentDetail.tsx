@@ -11,7 +11,6 @@ import type { AppDetail, DeploymentDetail as Detail, Me } from '../api';
 import { AppFrame } from '../components/AppFrame';
 import { DeploymentLog } from '../components/DeploymentLog';
 import { DeploymentReason } from '../components/DeploymentReason';
-import { DeploymentStages } from '../components/DeploymentStages';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
 import { StatusText } from '../components/StatusText';
@@ -27,6 +26,7 @@ import {
 } from '../deploymentText';
 import { appDetailQuery, useDeploy } from './appDetailQueries';
 import css from './DeploymentDetail.module.css';
+import { DeploymentStages } from './DeploymentStages';
 import { SignedIn } from './Deployments';
 import { deploymentQuery } from './deploymentsQueries';
 

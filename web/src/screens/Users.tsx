@@ -15,9 +15,9 @@ import { EmptyState } from '../components/EmptyState';
 import { Loading } from '../components/Loading';
 import { PageTabs } from '../components/PageTabs';
 import { USER_STATUS, UserStatus } from '../components/StatusText';
+import { Pager, usePage, usePager } from '../components/usePager';
 import { meQuery } from '../queries';
 import css from './Users.module.css';
-import { Pager, usePage, usePager } from './usePager';
 import { useChangeStatus, usersQuery } from './usersQueries';
 
 const EMPTY: Record<Status, string> = {
