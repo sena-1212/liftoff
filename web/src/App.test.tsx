@@ -2418,12 +2418,6 @@ describe('저장소 선택', () => {
     });
 
     test.each([
-      [
-        400,
-        'dockerfile_missing',
-        '저장소 루트에 Dockerfile이 없습니다',
-        'main 브랜치에 Dockerfile을 추가한 뒤',
-      ],
       [404, 'branch_not_found', '브랜치를 찾을 수 없습니다', '다른 브랜치를 선택해 주세요.'],
       [503, 'github_unavailable', 'GitHub에 연결할 수 없습니다', '잠시 후 다시 시도해 주세요.'],
       [500, 'internal', '앱을 만들지 못했습니다', '잠시 후 다시 시도해 주세요.'],
@@ -4333,8 +4327,23 @@ describe('배포 결과의 이유', () => {
       'failed',
       'dockerfile_missing',
       undefined,
-      'Dockerfile이 없습니다',
-      [/Dockerfile을 추가한 뒤 푸시/],
+      'Dockerfile이 없어 배포하지 못했습니다',
+      [/지금은 Dockerfile 없이도 배포할 수 있습니다\. .*‘다시 배포’를 눌러/],
+    ],
+    // spec/user-onboarding-9-auto-build.md 기준 7.
+    [
+      'failed',
+      'build_method_missing',
+      undefined,
+      '빌드 방법을 찾지 못했습니다',
+      [/루트에 package\.json, requirements\.txt 같은 언어 파일이나 Dockerfile/],
+    ],
+    [
+      'failed',
+      'start_command_missing',
+      undefined,
+      '시작 명령을 찾지 못했습니다',
+      [/package\.json의 start 스크립트에 .*Variables에 RAILPACK_START_CMD/],
     ],
     [
       'failed',

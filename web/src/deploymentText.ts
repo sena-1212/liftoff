@@ -191,15 +191,26 @@ function duration(seconds: number): string {
 }
 
 const REASONS: Record<string, (source: Source) => ReasonText> = {
-  dockerfile_missing: () => ({
-    title: 'Dockerfile이 없습니다',
-    body: '저장소 루트에 Dockerfile을 추가한 뒤 푸시해 주세요.',
+  // Dockerfile 없이 배포할 수 있기 전의 기록에만 있다.
+  dockerfile_missing: ({ context }) => ({
+    title: 'Dockerfile이 없어 배포하지 못했습니다',
+    body: `지금은 Dockerfile 없이도 배포할 수 있습니다.${
+      context?.canRedeploy ? ` 다시 배포하려면 ${REDEPLOY}` : ''
+    }`,
+  }),
+  build_method_missing: () => ({
+    title: '빌드 방법을 찾지 못했습니다',
+    body: '저장소 루트에 package.json, requirements.txt 같은 언어 파일이나 Dockerfile을 추가한 뒤 푸시해 주세요.',
+  }),
+  start_command_missing: () => ({
+    title: '시작 명령을 찾지 못했습니다',
+    body: 'package.json의 start 스크립트에 시작 명령을 적어 푸시하거나, Variables에 RAILPACK_START_CMD로 추가한 뒤 다시 배포해 주세요.',
   }),
   build_failed: ({ detail }) => ({
     title: '빌드에 실패했습니다',
     body: detail.output
       ? '아래 빌드 로그에서 원인을 확인하고, 고친 뒤 푸시해 주세요.'
-      : '코드와 Dockerfile을 확인하고, 고친 뒤 푸시해 주세요.',
+      : '코드와 빌드 설정을 확인하고, 고친 뒤 푸시해 주세요.',
     output: detail.output,
   }),
   build_timeout: ({ detail }) => ({
@@ -208,11 +219,11 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
       detail.timeout_seconds
         ? `빌드는 ${duration(detail.timeout_seconds)} 안에 끝나야 합니다. `
         : ''
-    }빌드 시간이 줄도록 Dockerfile을 고친 뒤 푸시해 주세요.`,
+    }빌드 시간이 줄도록 고친 뒤 푸시해 주세요.`,
   }),
   start_failed: () => ({
     title: '앱을 시작하지 못했습니다',
-    body: 'Dockerfile의 CMD 또는 ENTRYPOINT에 적은 시작 명령을 확인해 주세요.',
+    body: '시작 명령을 확인해 주세요. Dockerfile이 있으면 CMD 또는 ENTRYPOINT에 적은 명령입니다.',
   }),
   health_failed: ({ app, detail, context }) => ({
     title: '준비 확인에 실패했습니다',
