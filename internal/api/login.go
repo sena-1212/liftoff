@@ -84,7 +84,12 @@ func (s *Server) requireLoginConfig(h http.HandlerFunc) http.HandlerFunc {
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	state, verifier := rand.Text(), oauth2.GenerateVerifier()
 	login := state + "." + verifier
-	if to := loginReturnPath(r.URL.Query().Get("to")); to != "/" {
+	to := r.URL.Query().Get("to")
+	// 이전 버전의 서버가 로그인을 끝내도 알아보게 loginToNewApp은 그대로 둔다.
+	if to != loginToNewApp {
+		to = loginReturnPath(to)
+	}
+	if to != "/" {
 		login += "." + to
 	}
 	s.setCookie(w, loginCookie, login, int(loginTimeout.Seconds()))

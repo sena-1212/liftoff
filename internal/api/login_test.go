@@ -471,6 +471,12 @@ func TestLoginReturnsToChosenScreen(t *testing.T) {
 			t.Errorf("mismatched login%s: Location %q, want %s", c.query, resp.header.Get("Location"), c.want)
 		}
 	}
+	// 서버를 한 대씩 바꾸는 동안 이전 버전의 서버가 로그인을 끝낼 수 있다. 다시 연결은 이전 버전도 아는 값으로 남긴다.
+	reconnect := newBrowser(t)
+	reconnect.send(srv, "GET", "/api/auth/github/login?to=new-app", nil)
+	if got := reconnect.cookies[prodLoginCookie]; !strings.HasSuffix(got, ".new-app") {
+		t.Errorf("login cookie for a reconnect = %q, want it to end with .new-app", got)
+	}
 	// 쿠키를 고쳐도 화면으로만 간다. 이전 버전의 서버가 만든 쿠키(new-app)도 받는다.
 	for cookie, want := range map[string]string{
 		"https://evil.test/":     "/",
