@@ -14,6 +14,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -710,6 +711,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const [isPortValid, setPortValid] = useState(true);
   const form = useRef<HTMLFormElement>(null);
   const animatedLayout = useAnimatedLayout({ containerRef: form });
+  const adviceId = useId();
 
   // 누른 줄이 사라지므로 새로 나온 설정으로 초점을 옮긴다.
   const heading = useRef<HTMLHeadingElement>(null);
@@ -853,7 +855,19 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
           />
           <div className={css.advanced}>
             <Collapsible
-              trigger={<span className={css.trigger}>고급 설정</span>}
+              trigger={
+                <span className={css.summary}>
+                  <span className={css.summaryName}>고급 설정</span>{' '}
+                  <span className={css.values} aria-hidden={isAdvancedOpen || undefined}>
+                    <span>
+                      포트 <strong>{port.trim() || '없음'}</strong>
+                    </span>{' '}
+                    <span>
+                      준비 확인 경로 <strong title={path.trim()}>{path.trim() || '없음'}</strong>
+                    </span>
+                  </span>
+                </span>
+              }
               chevronPosition="start"
               isOpen={isAdvancedOpen}
               onOpenChange={setAdvancedOpen}
@@ -863,7 +877,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                 <TextInput
                   label="포트"
                   isDisabled={isLocked}
-                  description="앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다."
+                  aria-describedby={adviceId}
                   width="100%"
                   inputMode="numeric"
                   autoComplete="off"
@@ -875,7 +889,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                 <TextInput
                   label="준비 확인 경로"
                   isDisabled={isLocked}
-                  description="새 버전이 이 경로에서 정상 응답하면 주소를 새 버전으로 바꿉니다."
+                  aria-describedby={adviceId}
                   width="100%"
                   autoComplete="off"
                   hasSpellCheck={false}
@@ -885,6 +899,10 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
                   status={fieldError('path')}
                   statusVariant="detached"
                 />
+                <p id={adviceId}>
+                  앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다. 준비 확인 경로가 정상
+                  응답하면 주소를 새 버전으로 바꿉니다.
+                </p>
               </div>
             </Collapsible>
           </div>

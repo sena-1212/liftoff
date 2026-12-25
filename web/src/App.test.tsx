@@ -1541,7 +1541,7 @@ describe('저장소 선택', () => {
       await pick('my-app');
       fireEvent.click(await branch());
       fireEvent.click(await screen.findByRole('option', { name: 'develop' }));
-      await click('고급 설정');
+      await click(/^고급 설정/);
       fireEvent.change(text('앱 이름'), { target: { value: 'my-site' } });
       fireEvent.change(text('포트'), { target: { value: '3000' } });
       await reopen();
@@ -1553,7 +1553,7 @@ describe('저장소 선택', () => {
       await reopen();
       await pick('blog');
       expect(text('앱 이름').value).toBe('blog');
-      await click('고급 설정');
+      await click(/^고급 설정/);
       expect(text('포트').value).toBe('8080');
       await waitFor(async () => expect((await branch()).textContent).toContain('main'));
     });
@@ -2082,8 +2082,8 @@ describe('저장소 선택', () => {
       fireEvent.click(await branch());
       fireEvent.click(await screen.findByRole('option', { name: 'develop' }));
       await waitFor(async () => expect((await branch()).textContent).toContain('develop'));
-      expect(screen.getByRole('button', { name: '고급 설정' }).ariaExpanded).toBe('false');
-      await click('고급 설정');
+      expect(screen.getByRole('button', { name: /^고급 설정/ }).ariaExpanded).toBe('false');
+      await click(/^고급 설정/);
       expect(
         ((await screen.findByRole('textbox', { name: '포트' })) as HTMLInputElement).value,
       ).toBe('8080');
@@ -2094,6 +2094,82 @@ describe('저장소 선택', () => {
       expect(server.posted).toEqual([
         posted({ branch: 'develop', port: 3000, health_path: '/healthz' }),
       ]);
+    });
+
+    describe('고급 설정', () => {
+      const advanced = () => screen.getByRole('button', { name: /^고급 설정/ });
+      const field = (name: string) => screen.getByRole('textbox', { name });
+      const describedBy = (element: HTMLElement) =>
+        (element.getAttribute('aria-describedby') ?? '')
+          .split(' ')
+          .map((id) => document.getElementById(id)?.textContent ?? '');
+      const ADVICE =
+        '앱은 PORT 환경 변수로 받은 포트에서 요청을 받아야 합니다. 준비 확인 경로가 정상 응답하면 주소를 새 버전으로 바꿉니다.';
+
+      test('접혀 있으면 지금 값을, 펼치면 이름만 읽고, 바꾸고 접으면 바꾼 값을 보인다', async () => {
+        open('/apps/new');
+        await pick('my-app');
+        await button('고급 설정 포트 8080 준비 확인 경로 /');
+        fireEvent.click(advanced());
+        await button('고급 설정');
+        await type('포트', '3000');
+        await type('준비 확인 경로', '/healthz');
+        await button('고급 설정');
+        fireEvent.click(advanced());
+        await button('고급 설정 포트 3000 준비 확인 경로 /healthz');
+        // 긴 경로는 줄여 보일 수 있어 마우스를 올리면 전체가 나온다.
+        expect(within(advanced()).getByText('/healthz').title).toBe('/healthz');
+      });
+
+      test('비운 값은 없음으로 보인다', async () => {
+        open('/apps/new');
+        await pick('my-app');
+        fireEvent.click(advanced());
+        await type('포트', '');
+        await type('준비 확인 경로', ' ');
+        fireEvent.click(advanced());
+        await button('고급 설정 포트 없음 준비 확인 경로 없음');
+      });
+
+      test('설명은 한 번만 보이고, 두 칸이 모두 그 설명으로 이어진다', async () => {
+        open('/apps/new');
+        await pick('my-app');
+        fireEvent.click(advanced());
+        expect(screen.getAllByText(ADVICE)).toHaveLength(1);
+        for (const name of ['포트', '준비 확인 경로']) {
+          expect(describedBy(field(name))).toEqual([ADVICE]);
+        }
+      });
+
+      test.each([
+        ['포트', 'invalid_port', '1~65535 사이의 숫자를 입력해 주세요.', '준비 확인 경로'],
+        ['준비 확인 경로', 'invalid_health_path', '/로 시작하는 경로를 입력해 주세요.', '포트'],
+      ])(
+        '접은 채 만들다 %s 오류가 나면 펼쳐지고, 그 칸만 설명과 오류를 함께 읽는다',
+        async (name, code, text, other) => {
+          server.fail('POST /api/apps', 400, code);
+          open('/apps/new');
+          await pick('my-app');
+          expect(advanced().ariaExpanded).toBe('false');
+          await create();
+          await screen.findByText(text);
+          expect(advanced().ariaExpanded).toBe('true');
+          expect(describedBy(field(name))).toEqual([ADVICE, expect.stringContaining(text)]);
+          expect(describedBy(field(other))).toEqual([ADVICE]);
+        },
+      );
+
+      test('잘못된 포트를 적고 접은 채 만들어도 펼쳐서 알린다', async () => {
+        open('/apps/new');
+        await pick('my-app');
+        fireEvent.click(advanced());
+        await type('포트', '80a');
+        fireEvent.click(advanced());
+        await create();
+        await screen.findByText('1~65535 사이의 숫자를 입력해 주세요.');
+        expect(advanced().ariaExpanded).toBe('true');
+        expect(server.posted).toEqual([]);
+      });
     });
 
     test('비공개 저장소도 공개 저장소처럼 브랜치를 고르고 앱을 만든다', async () => {
@@ -2131,7 +2207,7 @@ describe('저장소 선택', () => {
       async (value) => {
         open('/apps/new');
         await pick('my-app');
-        await click('고급 설정');
+        await click(/^고급 설정/);
         await type('포트', value);
         await create();
         await screen.findByText('1~65535 사이의 숫자를 입력해 주세요.');
