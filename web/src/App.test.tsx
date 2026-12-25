@@ -1599,6 +1599,18 @@ describe('저장소 선택', () => {
       },
     );
 
+    test('저장소 변경에서 누른 Enter를 떼지 않고 있어도, 편 목록이 바로 접히지 않는다', async () => {
+      open('/apps/new');
+      await pick('my-app');
+      await reopen();
+      // 누르고 있으면 초점이 옮겨 간 줄에 같은 키가 반복해서 온다.
+      const held = { key: 'Enter', repeat: true };
+      expect(fireEvent.keyDown(document.activeElement as HTMLElement, held)).toBe(false);
+      expect(isFolded()).toBe(false);
+      press('Enter');
+      expect(isFolded()).toBe(true);
+    });
+
     test('다시 폈을 때 화살표로 둘러봐도 고른 저장소의 표시는 그대로다', async () => {
       open('/apps/new');
       await pick('my-app');

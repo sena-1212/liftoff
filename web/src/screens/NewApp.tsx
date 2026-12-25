@@ -611,7 +611,8 @@ function browse(event: KeyboardEvent<HTMLElement>) {
     radios.at((at + step) % radios.length)?.focus();
   } else if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
-    radios[at]?.click();
+    // "저장소 변경"에서 누르고 있던 키가 이어서 오면 편 목록이 바로 접힌다.
+    if (!event.repeat) radios[at]?.click();
   }
 }
 
