@@ -236,10 +236,10 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	return &job, nil
 }
 
-// lastPackages는 앱에서 이미지까지 만든 마지막 자동 빌드의 언어 버전이다. 없으면 nil이다.
+// lastPackages는 앱에서 배포까지 성공한 마지막 자동 빌드의 언어 버전이다. 없으면 nil이다.
 func lastPackages(ctx context.Context, tx pgx.Tx, appID int64) (map[string]string, error) {
 	var packages map[string]string
-	err := tx.QueryRow(ctx, `SELECT build_packages FROM deployments WHERE app_id = $1 AND build_packages IS NOT NULL ORDER BY id DESC LIMIT 1`, appID).Scan(&packages)
+	err := tx.QueryRow(ctx, `SELECT build_packages FROM deployments WHERE app_id = $1 AND build_packages IS NOT NULL AND status = 'succeeded' ORDER BY id DESC LIMIT 1`, appID).Scan(&packages)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}

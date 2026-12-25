@@ -223,7 +223,7 @@ func TestBuildPackagesCarryOver(t *testing.T) {
 		f.pushUser(app)
 		job := *f.claim()
 		started := job
-		if outcome == deploy.Succeeded {
+		if packages != nil {
 			job.Packages = packages
 			f.built(job)
 		}
@@ -239,7 +239,8 @@ func TestBuildPackagesCarryOver(t *testing.T) {
 	node := map[string]string{"node": "22.1.0"}
 	want("the first automatic build", build(node, deploy.Succeeded), nil)
 	want("the next build", build(map[string]string{"node": "24.0.0"}, deploy.Failed), node)
-	want("the build after a failed one", build(nil, deploy.Succeeded), node)
+	want("the build after one that failed with an image", build(nil, deploy.Failed), node)
+	want("the build after one that failed without an image", build(nil, deploy.Succeeded), node)
 	want("the build after one with a Dockerfile", build(map[string]string{}, deploy.Succeeded), node)
 	want("the build after one without languages", build(node, deploy.Succeeded), map[string]string{})
 
