@@ -37,13 +37,15 @@
 
 .list {
   overflow: hidden;
+  padding: 0;
   border: 1px solid var(--lift-edge);
   border-radius: var(--radius-container);
   background: var(--color-background-card);
+  list-style: none;
 }
 
-.list [role="radiogroup"] {
-  gap: 0;
+.list > li + li {
+  border-top: 1px solid var(--color-border);
 }
 
 .pages {
@@ -63,12 +65,49 @@
   border-top: 1px solid var(--color-border);
 }
 
-.row:hover {
+button.row {
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  width: 100%;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms;
+}
+
+button.row:hover {
   background: var(--color-background-muted);
 }
 
-.row:has(input:checked) {
+button.row[aria-current] {
   background: var(--color-background-gray);
+}
+
+button.row:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+  outline-offset: -2px;
+}
+
+.row time {
+  flex: none;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chosen {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-3) var(--spacing-3) var(--spacing-5);
+  border: 1px solid var(--lift-edge);
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+}
+
+.chosen > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 
 .name {
@@ -77,6 +116,11 @@
   align-items: center;
   gap: 0 var(--spacing-3);
   font-weight: 500;
+}
+
+.chosen > .name {
+  flex: 1;
+  min-width: 0;
 }
 
 .private {
@@ -140,13 +184,23 @@
 }
 
 .form {
-  display: grid;
   gap: var(--spacing-5);
-  margin-top: var(--spacing-2);
   padding: var(--spacing-5);
   border: 1px solid var(--lift-edge);
   border-radius: var(--radius-container);
   background: var(--color-background-card);
+  animation: settle 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes settle {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.form:not([hidden]) {
+  display: grid;
 }
 
 .form > * {
@@ -159,6 +213,7 @@
 }
 
 .formHead h2 {
+  outline: none;
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
@@ -169,8 +224,12 @@
 }
 
 .advanced {
-  padding-top: var(--spacing-4);
+  padding-top: var(--spacing-2);
   border-top: 1px solid var(--color-border);
+}
+
+.advanced button[aria-expanded] {
+  min-height: 32px;
 }
 
 .advancedFields {
@@ -208,5 +267,15 @@
 
   .form {
     padding: var(--spacing-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .form {
+    animation: none;
+  }
+
+  button.row {
+    transition: none;
   }
 }

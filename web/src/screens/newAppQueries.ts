@@ -1,5 +1,5 @@
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ApiError, createApp, getApp, listBranches, type NewApp } from '../api';
+import { ApiError, type App, createApp, getApp, listBranches, type NewApp } from '../api';
 import { readListing } from '../listing';
 import { appsQuery, GITHUB } from '../queries';
 
@@ -40,7 +40,14 @@ export function useCreateApp() {
   });
 }
 
-export type CreateCheck = 'created' | 'absent' | 'other';
+/** 앱을 만들며 시작한 배포의 ID. 그 뒤에 다른 배포가 있었으면 없다. */
+export const firstDeployment = ({ last_deployment: last }: App): number | undefined =>
+  last?.trigger === 'app_create' ? last.id : undefined;
+
+export interface CreateCheck {
+  result: 'created' | 'absent' | 'other';
+  deploymentId?: number;
+}
 
 /** 만들기 응답을 받지 못했을 때, 서버에 그 이름의 내 앱이 있는지 물어 결과를 가린다. */
 export function useCheckCreate() {
@@ -48,16 +55,18 @@ export function useCheckCreate() {
   return useMutation({
     mutationFn: async (sent: NewApp): Promise<CreateCheck> => {
       const found = await getApp(sent.name);
-      if (!found) return 'absent';
+      if (!found) return { result: 'absent' };
       // 포트나 경로가 다르면 다른 설정으로 다시 가져오려는 것이라 만들어진 것으로 보지 않는다.
       const same =
         found.repository.full_name.toLowerCase() === `${sent.owner}/${sent.repo}`.toLowerCase() &&
         found.branch === sent.branch &&
         found.port === sent.port &&
         found.health_path === sent.health_path;
-      return same ? 'created' : 'other';
+      return same
+        ? { result: 'created', deploymentId: firstDeployment(found) }
+        : { result: 'other' };
     },
-    onSuccess: (result) =>
+    onSuccess: ({ result }) =>
       result === 'created'
         ? client.invalidateQueries({ ...appsQuery, refetchType: 'all' })
         : undefined,

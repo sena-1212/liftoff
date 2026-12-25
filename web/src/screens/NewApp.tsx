@@ -2,7 +2,7 @@ import { Avatar } from '@astryxdesign/core/Avatar';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
-import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
+import { useAnimatedLayout } from '@astryxdesign/core/hooks';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
@@ -33,7 +33,7 @@ import { Icon } from '../components/Icon';
 import { Select } from '../components/Select';
 import { SignedIn } from '../components/SignedIn';
 import { Pager } from '../components/usePager';
-import { formatResetTime, isExhausted } from '../deploymentText';
+import { formatResetTime, isExhausted, relativeTime } from '../deploymentText';
 import { firstAccount, readSeen, SEEN_KEY } from '../githubSource';
 import type { Listing, ListPage } from '../listing';
 import { appsQuery, installationsQuery, repositoriesQuery } from '../queries';
@@ -41,6 +41,7 @@ import css from './NewApp.module.css';
 import {
   branchesQuery,
   CREATE_APP_KEY,
+  firstDeployment,
   isOutcomeUnknown,
   useCheckCreate,
   useCreateApp,
@@ -74,12 +75,17 @@ function Source({ me }: { me: Me }) {
   const installUrl = installations.data?.pages[0]?.installUrl ?? '';
   const [account, chooseAccount] = useAccount(installations);
   const [repositoryId, setRepositoryId] = useState<number>();
+  // 저장소를 다시 고르는 동안에도 적던 설정은 숨긴 채 남긴다.
+  const [isPicking, setPicking] = useState(true);
 
   const repositories = useQuery({
     ...repositoriesQuery(account?.id ?? 0),
     enabled: account !== undefined,
   });
   const repository = repositories.data?.items.find(({ id }) => id === repositoryId);
+  const isGone =
+    repositoryId !== undefined && !repository && repositories.data?.isComplete === true;
+  if (isGone && !isPicking) setPicking(true);
   const branches = useQuery({
     ...branchesQuery(repository?.full_name ?? ''),
     enabled: repository !== undefined,
@@ -159,15 +165,27 @@ function Source({ me }: { me: Me }) {
                   onAccount={(id) => {
                     chooseAccount(id);
                     setRepositoryId(undefined);
+                    setPicking(true);
                   }}
                   query={repositories}
                   value={repositoryId}
-                  onChange={setRepositoryId}
+                  chosen={isPicking ? undefined : repository}
+                  isGone={isGone}
+                  onChange={(id) => {
+                    setRepositoryId(id);
+                    setPicking(false);
+                  }}
+                  onReopen={() => setPicking(true)}
                   isDisabled={isCreating}
                 />
-                <Help url={installUrl} />
+                {(isPicking || !repository) && <Help url={installUrl} />}
                 {repository && (
-                  <CreateForm key={repository.id} repository={repository} query={branches} />
+                  <CreateForm
+                    key={repository.id}
+                    repository={repository}
+                    query={branches}
+                    isHidden={isPicking}
+                  />
                 )}
               </>
             ) : installations.data?.isComplete ? (
@@ -377,7 +395,7 @@ type Order = 'name' | 'pushed';
 
 const ORDERS: { value: Order; label: string }[] = [
   { value: 'name', label: '이름순' },
-  { value: 'pushed', label: '최근 푸시순' },
+  { value: 'pushed', label: '최근 업데이트순' },
 ];
 
 /** 푸시한 시각이 없는 저장소는 마지막에 둔다. */
@@ -396,7 +414,11 @@ interface RepositoryPickerProps {
   onAccount: (id: number) => void;
   query: UseQueryResult<Repositories>;
   value: number | undefined;
+  /** 고르기를 마친 저장소. 있으면 목록 대신 한 줄로 보인다. */
+  chosen: Repository | undefined;
+  isGone: boolean;
   onChange: (id: number) => void;
+  onReopen: () => void;
   isDisabled: boolean;
 }
 
@@ -406,7 +428,10 @@ function RepositoryPicker({
   onAccount,
   query,
   value,
+  chosen,
+  isGone,
   onChange,
+  onReopen,
   isDisabled,
 }: RepositoryPickerProps) {
   const [search, setSearch] = useState('');
@@ -419,12 +444,44 @@ function RepositoryPicker({
   const sorted = useMemo(() => all && sortRepositories(all, order), [all, order]);
   const word = search.trim().toLowerCase();
   const found = sorted?.filter(({ name }) => name.toLowerCase().includes(word));
-  const isGone = value !== undefined && isComplete && !all?.some(({ id }) => id === value);
 
   // 다 읽기 전에도 GitHub가 알려 준 전체 개수로 정한다.
   const total = found && (word || isComplete ? found.length : Math.max(count, found.length));
   const page = Math.min(chosenPage, Math.max(1, Math.ceil((total ?? 0) / PAGE_SIZE)));
   const shown = found?.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  // 다시 고르러 돌아오면 고른 줄로 초점을 옮긴다.
+  const isReopening = useRef(false);
+  useEffect(() => {
+    if (chosen || !isReopening.current) return;
+    isReopening.current = false;
+    const row = region.current?.querySelector<HTMLElement>('[aria-current]');
+    (row ?? region.current)?.focus();
+  }, [chosen]);
+
+  const failure = error && (
+    <Failure error={error} what="저장소를" query={query} region={region} isList />
+  );
+  if (chosen) {
+    return (
+      <div className={css.section} ref={region} tabIndex={-1}>
+        {failure}
+        <div className={css.chosen}>
+          <GitHubMark />
+          <RepositoryName repository={chosen} name={chosen.full_name} />
+          <Button
+            label="저장소 변경"
+            size="sm"
+            isDisabled={isDisabled}
+            onClick={() => {
+              isReopening.current = true;
+              onReopen();
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={css.section} ref={region} tabIndex={-1}>
@@ -476,7 +533,7 @@ function RepositoryPicker({
           isDisabled={isDisabled}
         />
       </div>
-      {error && <Failure error={error} what="저장소를" query={query} region={region} isList />}
+      {failure}
       {isGone && (
         <div role="status">
           <Banner
@@ -489,34 +546,26 @@ function RepositoryPicker({
       {!shown || (shown.length === 0 && !isComplete) ? (
         !error && <LoadingRows />
       ) : shown.length > 0 ? (
-        <div className={css.list}>
-          <RadioList
-            label="저장소"
-            isLabelHidden
-            size="sm"
-            value={String(value ?? '')}
-            onChange={(id) => onChange(Number(id))}
-            isDisabled={isDisabled}
-          >
-            {shown.map(({ id, name, private: isPrivate }) => (
-              <RadioListItem
-                key={id}
+        <ul className={css.list} aria-label="저장소">
+          {shown.map((repository) => (
+            <li key={repository.id}>
+              <button
+                type="button"
                 className={css.row}
-                value={String(id)}
-                label={
-                  <span className={css.name}>
-                    <span>{name}</span>
-                    {isPrivate && (
-                      <span className={css.private}>
-                        <Icon name="lock" /> 비공개
-                      </span>
-                    )}
-                  </span>
-                }
-              />
-            ))}
-          </RadioList>
-        </div>
+                disabled={isDisabled}
+                aria-current={repository.id === value ? 'true' : undefined}
+                onClick={() => onChange(repository.id)}
+              >
+                <RepositoryName repository={repository} name={repository.name} />
+                {repository.pushed_at && (
+                  <time dateTime={repository.pushed_at}>
+                    {relativeTime(repository.pushed_at, query.dataUpdatedAt)}
+                  </time>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
       ) : (
         <div role="status">
           <EmptyState title={word ? '검색 결과가 없습니다' : '표시할 저장소가 없습니다'} />
@@ -533,6 +582,19 @@ function RepositoryPicker({
         </p>
       )}
     </div>
+  );
+}
+
+function RepositoryName({ repository, name }: { repository: Repository; name: string }) {
+  return (
+    <span className={css.name}>
+      <span>{name}</span>
+      {repository.private && (
+        <span className={css.private}>
+          <Icon name="lock" /> 비공개
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -603,9 +665,10 @@ function explainCreate(
 interface CreateFormProps {
   repository: Repository;
   query: UseQueryResult<Branches>;
+  isHidden: boolean;
 }
 
-function CreateForm({ repository, query }: CreateFormProps) {
+function CreateForm({ repository, query, isHidden }: CreateFormProps) {
   const navigate = useNavigate();
   const apps = useQuery(appsQuery);
   const create = useCreateApp();
@@ -616,6 +679,17 @@ function CreateForm({ repository, query }: CreateFormProps) {
   const [path, setPath] = useState('/');
   const [isAdvancedOpen, setAdvancedOpen] = useState(false);
   const [isPortValid, setPortValid] = useState(true);
+  const form = useRef<HTMLFormElement>(null);
+  const animatedLayout = useAnimatedLayout({ containerRef: form });
+
+  // 누른 줄이 사라지므로 새로 나온 설정으로 초점을 옮긴다.
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!isHidden) heading.current?.focus();
+  }, [isHidden]);
+  // 뒤로 가면 만들기 화면이 아니라 그 앞 화면이 나오게 한다.
+  const leave = (deploymentId: number | undefined) =>
+    navigate(deploymentId === undefined ? '/' : `/deployments/${deploymentId}`, { replace: true });
 
   const options = branchOptions(repository, query.data);
   // 고른 브랜치가 없어졌으면 기본 브랜치로 바꾸지 않고 다시 고르게 한다.
@@ -634,7 +708,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
   const error = create.error;
   const code = error instanceof ApiError ? error.code : undefined;
   const [field, message] =
-    (check.data === 'other' && FIELD_ERRORS.name_taken) ||
+    (check.data?.result === 'other' && FIELD_ERRORS.name_taken) ||
     (code && Object.hasOwn(FIELD_ERRORS, code) && FIELD_ERRORS[code]) ||
     [];
   const fieldError = (which: Field) =>
@@ -674,7 +748,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
         health_path: path.trim(),
       },
       {
-        onSuccess: () => navigate('/'),
+        onSuccess: (app) => leave(firstDeployment(app)),
         onError: (failed, sent) => {
           const failedCode = failed instanceof ApiError ? failed.code : undefined;
           if (failedCode === 'invalid_port' || failedCode === 'invalid_health_path') {
@@ -682,7 +756,9 @@ function CreateForm({ repository, query }: CreateFormProps) {
           }
           // 응답을 놓친 요청이 뒤늦게 저장됐으면 이름이 이미 쓰이는 것으로 온다. 같은 앱이면 만들어진 것이다.
           if (failedCode === 'name_taken') {
-            check.mutate(sent, { onSuccess: (result) => result === 'created' && navigate('/') });
+            check.mutate(sent, {
+              onSuccess: ({ result, deploymentId }) => result === 'created' && leave(deploymentId),
+            });
           }
         },
       },
@@ -693,8 +769,8 @@ function CreateForm({ repository, query }: CreateFormProps) {
   const verify = () => {
     if (!create.variables) return;
     check.mutate(create.variables, {
-      onSuccess: (result) => {
-        if (result === 'created') navigate('/');
+      onSuccess: ({ result, deploymentId }) => {
+        if (result === 'created') leave(deploymentId);
         else if (result === 'other') create.reset();
       },
     });
@@ -705,9 +781,18 @@ function CreateForm({ repository, query }: CreateFormProps) {
   };
 
   return (
-    <form className={css.form} onSubmit={submit} noValidate aria-labelledby="app-settings">
+    <form
+      ref={form}
+      className={css.form}
+      hidden={isHidden}
+      onSubmit={submit}
+      noValidate
+      aria-labelledby="app-settings"
+    >
       <div className={css.formHead}>
-        <h2 id="app-settings">앱 설정</h2>
+        <h2 id="app-settings" ref={heading} tabIndex={-1}>
+          앱 설정
+        </h2>
         <p>저장소 루트의 Dockerfile로 빌드합니다.</p>
       </div>
       <BranchPicker
@@ -743,6 +828,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
               chevronPosition="start"
               isOpen={isAdvancedOpen}
               onOpenChange={setAdvancedOpen}
+              animatedLayout={animatedLayout}
             >
               <div className={css.advancedFields}>
                 <TextInput
@@ -781,7 +867,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
                 description={
                   check.isError
                     ? '확인하지 못했습니다. 잠시 후 다시 확인해 주세요.'
-                    : check.data === 'absent'
+                    : check.data?.result === 'absent'
                       ? '아직 찾지 못했습니다. 서버가 처리 중일 수 있으니 잠시 후 다시 확인해 주세요.'
                       : '응답을 받지 못했습니다. 확인한 뒤 다시 시도해 주세요.'
                 }
@@ -793,7 +879,7 @@ function CreateForm({ repository, query }: CreateFormProps) {
                       isLoading={check.isPending}
                       onClick={verify}
                     />
-                    {check.data === 'absent' && (
+                    {check.data?.result === 'absent' && (
                       <Button label="다시 만들기" size="sm" onClick={retry} />
                     )}
                   </>
@@ -818,13 +904,13 @@ function CreateForm({ repository, query }: CreateFormProps) {
             <Button
               type="submit"
               label="배포하기"
-              size="sm"
+              variant="primary"
               isLoading={isSending}
               isDisabled={!branch || isUnsure}
             />
             {branch && (
               <p>
-                {`${repository.full_name} · ${branch} 브랜치의 최신 커밋을 바로 배포하고, 이후 push할 때마다 다시 배포합니다.`}
+                {`${branch} 브랜치의 최신 커밋을 배포하고, 이후 push할 때마다 다시 배포합니다.`}
               </p>
             )}
           </div>
@@ -880,7 +966,6 @@ function BranchPicker({
         (query.data || !error) && (
           <Select
             label="브랜치"
-            description={fullName}
             width="100%"
             startIcon={<Icon name="branch" />}
             placeholder="브랜치 선택"
