@@ -22,13 +22,13 @@ const infoJava = `{"metadata":{"providers":"java"},"resolvedPackages":{"java":{"
 // mise의 실제 목록에서 배포사와 변형마다 몇 개를 옮겼다.
 const jdkList = "8.0.482+8\n8.0.514+1\n11.0.33+1\n17.0.9+9\n17.0.21+2\n21.0.13+1.0.LTS\n25.0.5+1.0.LTS\n" +
 	"temurin-17.0.9+9\ntemurin-17.0.21+2\ntemurin-jre-17.0.21+2\ncorretto-17.0.21.1.2\ncorretto-musl-17.0.21.1.2\nzulu-crac-17.62.17\nzulu-17.62.17\n" +
-	"semeru-openj9-17.0.18+8.1_openj9-0.57.0\nsemeru-openj9-17.0.21.10\nsemeru-openj9-21.0.7+5_openj9-0.51.0-m2\n"
+	"semeru-openj9-17.0.18+8.1_openj9-0.57.0\nsemeru-openj9-17.0.21.10\nsemeru-jre-openj9-17.0.21.10\nsemeru-openj9-21.0.7+5_openj9-0.51.0-m2\n"
 
 // javaDetected는 mise가 저장소의 버전 파일에서 file을 읽은 Java 프로젝트의 감지다.
 func javaDetected(info, file string) step {
 	s := detected("0", info)
 	s.files["jdks"], s.files["jdk"] = jdkList, file
-	s.files["plan.json"] = `{"deploy":{"startCommand":"x"},"steps":[{"name":"packages:mise"},{"name":"build","commands":[{"cmd":"chmod +x gradlew"},{"cmd":"./gradlew build"}]},{"name":"packages:mise:runtime"}]}`
+	s.files["plan.json"] = `{"deploy":{"startCommand":"x","inputs":[{"step":"packages:mise:runtime","include":["/mise/installs"]},{"step":"build","include":["."]}]},"steps":[{"name":"packages:mise"},{"name":"build","commands":[{"cmd":"chmod +x gradlew"},{"cmd":"./gradlew build"}]},{"name":"packages:mise:runtime"}]}`
 	return s
 }
 
@@ -159,8 +159,8 @@ case " ${CANNOT:-none} " in *" ${n%%.*} "*) echo "failed with ${JAVA_HOME##*/}" 
 case "$*" in *ask.gradle*) ;; *help) exit 0;; esac
 `
 	writeFiles(t, dir, map[string]string{
-		"java/config": config, "java/jdks": "", "java/java.sh": javaScript, "java/ask.gradle": "", "app/gradlew": gradlew + ask, "bin/mvn": "#!/bin/sh" + ask,
-		"bin/mise": "#!/bin/sh\nroot=$ROOT/jdks v=${2#java@}\ncase $1 in where) echo \"$root/$v\"; exit;; esac\n[ \"$v\" != \"$BROKEN\" ] || exit 1\n" + fakeJDK,
+		"java/config": config, "java/jdks": "", "java/jres": "", "java/java.sh": javaScript, "java/ask.gradle": "", "app/gradlew": gradlew + ask, "bin/mvn": "#!/bin/sh" + ask,
+		"bin/mise": "#!/bin/sh\nroot=$ROOT/installs/java v=${2#java@}\ncase $1 in where) echo \"$root/$v\"; exit;; esac\n[ \"$v\" != \"$BROKEN\" ] || exit 1\n" + fakeJDK,
 	})
 	var jdks strings.Builder
 	for name, version := range newestJDKs(jdkList) {
@@ -173,7 +173,7 @@ case "$*" in *ask.gradle*) ;; *help) exit 0;; esac
 		}
 	}
 	tools := &javaTools{t: t, dir: dir, app: filepath.Join(dir, "app"), env: append(os.Environ(), "ROOT="+dir, "ANSWER="+answer, "BROKEN="+broken, "CANNOT="+cannot,
-		"LIFTOFF_JAVA_DIR="+filepath.Join(dir, "java"), "JAVA_HOME=", "PATH="+filepath.Join(dir, "jdks", base, "bin")+":"+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))}
+		"LIFTOFF_JAVA_DIR="+filepath.Join(dir, "java"), "JAVA_HOME=", "PATH="+filepath.Join(dir, "installs/java", base, "bin")+":"+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))}
 	if out, err := tools.run("mise", "install", "java@"+base); err != nil {
 		t.Fatalf("install the first JDK: %v\n%s", err, out)
 	}
@@ -275,6 +275,27 @@ func TestJavaScript(t *testing.T) {
 	}
 }
 
+// 시작한 JDK와 다른 JDK로 띄우면 같은 버전의 JRE를 넣는다. JRE가 없거나 설치하지 못하면 JDK를 넣는다. 이어 쓸 버전은 어느 쪽이든 JDK다.
+func TestJavaScriptCopiesJRE(t *testing.T) {
+	const jdk, jre = "17.0.21+2", "temurin-jre-17.0.21+2"
+	for name, tc := range map[string]struct{ jres, broken, want string }{
+		"JRE":                 {jres: "11.0.33+1 temurin-jre-11.0.33+1\n" + jdk + " " + jre + "\n", want: jre},
+		"no JRE":              {jres: "11.0.33+1 temurin-jre-11.0.33+1\n", want: jdk},
+		"cannot be installed": {jres: jdk + " " + jre + "\n", broken: jre, want: jdk},
+	} {
+		j := newJavaTools(t, "21.0.13+1.0.LTS", "GRADLE_JDK=21\nMAVEN=\nPINNED=\nFIXED=\n", "missing 17 any", tc.broken, "")
+		writeFiles(t, j.dir, map[string]string{"java/jres": tc.jres})
+		for _, args := range [][]string{{"build", "sh", "./gradlew", "build"}, {"finish"}} {
+			if out, err := j.script(args...); err != nil {
+				t.Fatalf("%s: %v: %v\n%s", name, args, err, out)
+			}
+		}
+		if copied := j.read("app/.liftoff/java/bin/java"); !strings.Contains(copied, "java.runtime.version = "+tc.want+`"`) || j.read("app/"+runtimeJDKFile) != jdk {
+			t.Errorf("%s: copied %s and recorded %q, want %s recorded as %s", name, copied, j.read("app/"+runtimeJDKFile), tc.want, jdk)
+		}
+	}
+}
+
 // 요구 2: 빌드 도구가 말하지 않아도 배포할 클래스가 더 새 JDK로 컴파일됐으면 그 JDK로 띄운다. 앱의 변수로 정했으면 이유를 알리고 실패한다.
 func TestJavaScriptChecksClasses(t *testing.T) {
 	if _, err := exec.LookPath("unzip"); err != nil {
@@ -326,6 +347,20 @@ func TestJDKDownloadFailures(t *testing.T) {
 		if code != tc.code || (err != nil) != (tc.code != "") || count(f.calls, "detect") != tc.detects {
 			t.Errorf("%s: Build = %v after %q, want code %q after %d detections", name, err, f.calls, tc.code, tc.detects)
 		}
+	}
+}
+
+// 요구 8: 이어 쓰던 JDK와 짝인 JRE의 설치 파일이 없어졌으면 버전을 다시 골라 한 번 더 빌드한다.
+func TestBuildReplacesJDKWithoutItsJRE(t *testing.T) {
+	const gone = "1.2 core:java@temurin-jre-17.0.21+2: HTTP status client error (404 Not Found) for url (https://github.com/adoptium)\n" +
+		"ERROR: failed to build: failed to solve: process \"mise install\" did not complete successfully: exit code: 1"
+	last := strings.NewReplacer("21.0.13+1.0.LTS", "17.0.21+2", "railpack default", previousVersion).Replace(infoJava)
+	f := &fakeDocker{detect: []step{javaDetected(last, ""), javaDetected(infoJava, "")}, image: []step{built(gone), {}}}
+	opts := newBuild(t, f)
+	opts.Previous = map[string]string{"java": "17.0.21+2"}
+	packages, err := Build(t.Context(), f, opts)
+	if err != nil || packages["java"] != "21.0.13+1.0.LTS" || count(f.calls, "image") != 2 {
+		t.Errorf("Build = %v, %v after %q; want a second build with the default JDK", packages, err, f.calls)
 	}
 }
 
@@ -512,6 +547,72 @@ func TestJavaPlan(t *testing.T) {
 		}
 		if plan.Deploy.StartCommand != want || plan.Deploy.Inputs[0].Include[0] != "." || !slices.Equal(commands, wantCommands) || plan.Deploy.Paths[0] != "/app/.liftoff/java/bin" {
 			t.Errorf("%q becomes %+v, want start command %q with every module", start, plan, want)
+		}
+	}
+}
+
+// 만들어 둔 앱만 실행하는 Java 앱은 JDK로 빌드하고 같은 배포사와 버전의 JRE로 띄운다. 명령에 빌드 도구가 필요할 수 있거나,
+// JRE가 없거나, 앱의 변수로 JDK를 정했으면 JDK로 띄운다.
+func TestJavaRunsOnJRE(t *testing.T) {
+	const jar = "java -jar server.jar"
+	for name, tc := range map[string]struct {
+		start, file, fixed, builds, runs string
+		layer                            string // railpack.json의 deploy.inputs로 정한 언어 층
+	}{
+		"Temurin":            {start: jar, file: "temurin-17.0.21+2", builds: "temurin-17.0.21+2", runs: "temurin-jre-17.0.21+2"},
+		"no vendor":          {start: jar, file: "17.0.21", builds: "17.0.21+2", runs: "temurin-jre-17.0.21+2"},
+		"Railpack's command": {start: "java $JAVA_OPTS -jar target/*jar", file: "17", builds: "17.0.21+2", runs: "temurin-jre-17.0.21+2"},
+		"exec":               {start: "exec " + jar, file: "17", builds: "17.0.21+2", runs: "temurin-jre-17.0.21+2"},
+		"Semeru":             {start: jar, file: "semeru-openj9-17", builds: "semeru-openj9-17.0.21.10", runs: "semeru-jre-openj9-17.0.21.10"},
+		"source file":        {start: "java -cp lib Main.java", file: "17", builds: "17.0.21+2", runs: "17.0.21+2"},
+		"second line":        {start: jar + `\n./gradlew run`, file: "17", builds: "17.0.21+2", runs: "17.0.21+2"},
+		"JDK of the build":   {start: jar, file: "17", layer: "packages:mise", builds: "17.0.21+2", runs: "17.0.21+2"},
+		"vendor without JRE": {start: jar, file: "corretto-17", builds: "corretto-17.0.21.1.2", runs: "corretto-17.0.21.1.2"},
+		"patch without JRE":  {start: jar, file: "17.0.9", builds: "17.0.9+9", runs: "17.0.9+9"},
+		"build tool":         {start: "./gradlew bootRun", file: "17", builds: "17.0.21+2", runs: "17.0.21+2"},
+		"app variable":       {start: jar, fixed: "17", builds: "17.0.21+2", runs: "17.0.21+2"},
+	} {
+		info := infoJava
+		if tc.fixed != "" {
+			info = strings.Replace(info, "21.0.13+1.0.LTS", tc.builds, 1)
+		}
+		f := &fakeDocker{detect: []step{javaDetected(info, tc.file)}}
+		f.detect[0].files["plan.json"] = strings.Replace(f.detect[0].files["plan.json"], `"x"`, `"`+tc.start+`"`, 1)
+		if tc.layer != "" { // Railpack은 쓰지 않는 실행 단계를 계획에서 뺀다.
+			f.detect[0].files["plan.json"] = strings.NewReplacer(`,{"name":"packages:mise:runtime"}`, "", "packages:mise:runtime", tc.layer).Replace(f.detect[0].files["plan.json"])
+		}
+		opts := newBuild(t, f)
+		if tc.fixed != "" {
+			opts.Vars = []Var{{Name: jdkVersion, Value: tc.fixed}}
+		}
+		packages, err := Build(t.Context(), f, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type variables struct {
+			Name      string
+			Variables map[string]string
+		}
+		var plan struct {
+			Deploy variables
+			Steps  []variables
+		}
+		data, _ := os.ReadFile(filepath.Join(opts.Dir, "out", "plan.json"))
+		if err := json.Unmarshal(data, &plan); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, s := range plan.Steps {
+			got[s.Name] = s.Variables["MISE_JAVA_VERSION"]
+		}
+		// 실행할 때의 변수를 정하지 않으면 build 단계의 것이 남는다.
+		runs := cmp.Or(plan.Deploy.Variables["MISE_JAVA_VERSION"], got["build"])
+		want := map[string]string{"packages:mise": tc.builds, "build": tc.builds, "packages:mise:runtime": tc.runs}
+		if tc.layer != "" {
+			delete(want, "packages:mise:runtime")
+		}
+		if !maps.Equal(got, want) || runs != tc.runs || packages["java"] != tc.builds {
+			t.Errorf("%s: steps use %v, the app runs on %q and %v is recorded; want %v and %s", name, got, runs, packages, want, tc.runs)
 		}
 	}
 }

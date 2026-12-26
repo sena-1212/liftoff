@@ -1,5 +1,5 @@
 # build <명령>: 빌드 도구에 물어 고른 JDK로 명령을 실행한다.
-# finish: 앱을 띄울 JDK를 정해 시작한 JDK와 다르면 .liftoff/java에 넣고 버전을 .liftoff-jdk에 적는다.
+# finish: 앱을 띄울 JDK를 정해 시작한 JDK와 다르면 그 JRE(jres에 없으면 JDK)를 .liftoff/java에 넣고 버전을 .liftoff-jdk에 적는다.
 LIFTOFF_JAVA_DIR=${LIFTOFF_JAVA_DIR:-/liftoff/java}
 export LIFTOFF_JAVA_DIR
 dir=$LIFTOFF_JAVA_DIR
@@ -8,12 +8,15 @@ dir=$LIFTOFF_JAVA_DIR
 property() { "$1" -XshowSettings:properties -version 2>&1 | sed -n "s/^ *$2 = //p"; }
 major() { property "$1/bin/java" java.specification.version | sed 's/^1\.//'; }
 
+# fetch는 mise의 이름으로 JDK나 JRE를 설치하고 home에 그 폴더를 적는다.
+fetch() { mise install "java@$1" && home=$(mise where "java@$1") && [ -x "$home/bin/java" ]; }
+
 # install은 jdks에 있는 이름(17, corretto-17)의 JDK를 설치하고 home에 그 폴더를 적는다.
 install() {
     version=$(sed -n "s/^$1 //p" "$dir/jdks")
     [ -n "$version" ] || return 1
     echo "Installing JDK $version"
-    mise install "java@$version" && home=$(mise where "java@$version") && [ -x "$home/bin/java" ] || {
+    fetch "$version" || {
         echo "Could not install JDK $version."
         return 1
     }
@@ -152,12 +155,19 @@ finish)
         done
     fi
     if [ "$want" != "$base" ]; then
-        rm -rf .liftoff/java
-        mkdir -p .liftoff/java && cp -a "$want/." .liftoff/java/ || exit 1
+        copy=$want
         case $want in
-        */installs/java/*) basename "$(readlink -f "$want")" ;;
-        *) property "$want/bin/java" java.runtime.version ;; # Gradle이 받은 JDK
-        esac >.liftoff-jdk
+        */installs/java/*)
+            version=$(basename "$(readlink -f "$want")")
+            while read -r jdk jre; do
+                [ "$jdk" != "$version" ] || ! fetch "$jre" || copy=$home
+            done <"$dir/jres"
+            ;;
+        *) version=$(property "$want/bin/java" java.runtime.version) ;; # Gradle이 받은 JDK
+        esac
+        echo "$version" >.liftoff-jdk
+        rm -rf .liftoff/java
+        mkdir -p .liftoff/java && cp -a "$copy/." .liftoff/java/ || exit 1
     fi
     echo "Runtime JDK: $(property "$want/bin/java" java.runtime.version)"
     ;;

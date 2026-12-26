@@ -2,7 +2,9 @@ package autobuild
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
+	"strings"
 )
 
 // 이 파일은 Railpack이 흔한 프로젝트를 빌드하지 못하는 곳을 보완한다. Railpack을 올릴 때 아직 필요한지 본다.
@@ -29,4 +31,36 @@ func withoutSettings(names []string, vars []Var) []string {
 	return slices.DeleteFunc(names, func(name string) bool {
 		return name == rustVersion && !slices.ContainsFunc(vars, func(v Var) bool { return v.Name == name })
 	})
+}
+
+var (
+	// builtApp은 만들어 둔 앱만 실행하는 시작 명령이다. 명령이 더 이어지거나 스크립트를 부르면 빌드 도구가 필요할 수 있다.
+	builtApp = regexp.MustCompile(`^(?:\w+=\S*[ \t]+)*(?:exec[ \t]+)?(?:java|\./out/\S+|dotnet[ \t]+\S+\.dll)(?:[ \t][^;&|\n]*)?$`)
+	// javaSource는 소스 파일을 컴파일하며 실행하는 java 명령의 인자다.
+	javaSource = regexp.MustCompile(`\s(?:--source\b|\S+\.java(?:\s|$))`)
+)
+
+// runsBuiltApp은 이미지에 컴파일러나 SDK 없이 실행 환경만 있어도 되는 시작 명령인지다.
+func runsBuiltApp(startCommand string) bool {
+	return builtApp.MatchString(strings.TrimSpace(startCommand)) && !javaSource.MatchString(startCommand)
+}
+
+// dropDotnetSDK는 .NET 앱의 실행 이미지에서 SDK를 빼고 런타임만 남긴다.
+func dropDotnetSDK(plan map[string]any) {
+	deployment, _ := plan["deploy"].(map[string]any)
+	if startCommand, _ := deployment["startCommand"].(string); !runsBuiltApp(startCommand) {
+		return
+	}
+	inputs, _ := deployment["inputs"].([]any)
+	for _, input := range inputs {
+		layer, _ := input.(map[string]any)
+		include, _ := layer["include"].([]any)
+		if slices.ContainsFunc(include, func(path any) bool {
+			p, _ := path.(string)
+			return strings.HasPrefix(p, "/mise/installs/dotnet/")
+		}) {
+			exclude, _ := layer["exclude"].([]any)
+			layer["exclude"] = append(exclude, "sdk", "sdk-manifests", "packs", "templates")
+		}
+	}
 }
