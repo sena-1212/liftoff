@@ -115,3 +115,18 @@ JDK를 빌드 도구에 묻게 바꾼 뒤, 2026-12-26.
 - 망가뜨려 보기 2건: 더 새 JDK로 빌드하기 빼기 → `TestJavaScript` FAIL, JDK 목록을 받지 못한 것을 가르기 빼기 → `TestJDKDownloadFailures` FAIL.
 - 전체: `bash scripts/check.sh` 모든 검사 통과, `make lint` 0 issues, `make test` 모두 ok, `make e2e` 51건 PASS(31분), `LIFTOFF_E2E_ALL_LANGUAGES=1 … RUN='^TestAutoBuild(Languages|Rails)$'` 모두 PASS.
 - 남은 것: 위 "남은 것"과 같다. 실제 CodeBuild에서 JDK를 고르는 것은 운영 자원을 켤 때 본다.
+
+새 리뷰의 지적을 고친 뒤, 2026-12-26.
+- 1(Java): `LIFTOFF_E2E_ALL_LANGUAGES=1 … RUN='^TestAutoBuildJavaProjects$'`의 22개 예제 PASS. 새로 더한 것은 Gradle 8.4와 `options.release` 21(Java 21로 뜬다), Gradle 9.1의 Groovy 스크립트와 `.java-version` 26(Gradle은 21, 앱은 26), 두 번 배포해도 Java 17로 뜨는 Gradle 7.6(요구 8)이다. `TestAutoBuildGradleAnswers` PASS.
+- 1, 2, 8(로그), 15(`.git`): `TestAutoBuildLanguages` 11개, `TestAutoBuildRails` PASS. 로그의 언어 이름·버전과 실제로 띄우는 JDK를 이미지와 맞춘다.
+- 요구 2(버전 파일): `TestFindJDK`, `TestStartJDK`, `TestJavaScript` PASS. 요구 8(이어 쓰기): `TestSameSourceKeepsJDK`, `TestBuildReplacesUninstallableVersion` PASS. 문구는 없는 버전을 실제로 설치해 얻었다.
+- 5(큐의 대기 사유): `TestEnvDeployWithoutBuildStopsWaitingForSlot` PASS. 9(저장소가 정한 이미지): `TestImagesOfRepositoryConfig` PASS.
+- 두 빌더: `TestBuildScriptAutomaticFailures`(커밋 SHA와 빈 이미지), `TestBuildScriptAutomaticIgnoreLinks`, `TestBuildScriptAutomaticFailureHidesCutLogin`, `TestRemoveIntermediateImagesContinues` PASS.
+- 11(브라우저 코드): `TestAutoBuildViteVariable` PASS. 7: `TestFailureKeepsCurrentVersion` PASS(자동 감지만 15분, 나머지는 90초).
+- 3, 4, 6, 7, 8, 10~12, 15, 16: `TestAutoBuildEnv`, `TestAutoBuildFollowsCommit`, `TestAutoBuildFailures`, `TestAutoBuildIsolation` PASS.
+- 처음에 실패한 e2e 둘과 원인: Windows의 C:가 가득 차 Docker 디스크가 읽기 전용이 되어 DB 연결이 끊겼다(비운 뒤 한 묶음씩 다시 돌림). `Quarkus`는 본 빌드의 Maven이 Maven Central에서 플러그인 하나를 받다 연결이 끊겨 실패했고(요구 7대로 빌드 실패), 다시 돌려 PASS.
+- 끊긴 내려받기가 다음 배포까지 막지는 않는다(실측): 같은 버전의 Maven(3.10.2)과 Gradle에서 연결을 끊어 실패시킨 뒤 네트워크만 되돌리면 다음 실행이 성공한다. Maven이 남기는 `*.lastUpdated`는 그 실행 안에서만 다시 받기를 막고, Railpack의 Maven 캐시(`/app/.m2/repository`)는 Maven이 쓰는 `/root/.m2`가 아니어서 남지도 않는다.
+- Java 예제가 22개가 되어 이 PC에서 45분을 거의 다 쓴다. 정리하다 제한에 걸려 `GradleAnswers`는 따로 돌렸고, `docs/operations.md`의 명령을 둘로 나누고 `Makefile`의 제한을 60분으로 늘렸다(멈춘 시험을 끊는 용도다).
+- 망가뜨려 보기 2건: 고른 JDK 기록 빼기 → `TestSameSourceKeepsJDK` FAIL, 잘린 줄 버리기 빼기 → `TestBuildScriptAutomaticFailureHidesCutLogin` FAIL.
+- 전체: `bash scripts/check.sh` 모든 검사 통과, `make lint` 0 issues, `make test` 모두 ok. 바꾼 코드를 지나지 않는 다른 e2e는 다시 돌리지 않았다.
+- 남은 것: 위 "남은 것"과 같다. Zig의 없는 버전 문구는 확인하지 못했다.

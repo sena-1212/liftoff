@@ -23,8 +23,8 @@ import (
 	"github.com/sena-1212/liftoff/internal/autobuild"
 )
 
-// 자동 빌드를 실제 Railpack과 Docker로 시험한다. 평소에는 일부 언어만 빌드하고, 모든 언어는 Railpack을 올릴 때 본다:
-// LIFTOFF_E2E_ALL_LANGUAGES=1 make e2e VERBOSE=1 RUN='^TestAutoBuild(Languages|Rails|JavaProjects)$'
+// 자동 빌드를 실제 Railpack과 Docker로 시험한다. 평소에는 일부 언어만 빌드하고, 모든 언어는 Railpack을 올릴 때 본다
+// (docs/operations.md의 "Railpack 올리기").
 
 const autoBuildWait = 15 * time.Minute
 
