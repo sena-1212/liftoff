@@ -163,8 +163,6 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 			head = advancedHead
 		}
 		fmt.Fprintf(w, `{"commit":{"sha":%q,"commit":{"message":%q}}}`, head, testCommitTitle+"\n\nbody "+testInstallToken)
-	case strings.Contains(path, "/contents/Dockerfile"):
-		fmt.Fprint(w, `{"type":"file"}`)
 	case mode == githubRemoved && strings.HasPrefix(path, "/repositories/"):
 		http.NotFound(w, r)
 	default:

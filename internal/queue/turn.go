@@ -224,11 +224,26 @@ func (q *Queue) startNext(ctx context.Context, tx pgx.Tx, turn Turn, checkedID i
 	if err != nil {
 		return nil, err
 	}
+	if job.Image == "" {
+		if job.PreviousPackages, err = lastPackages(ctx, tx, job.AppID); err != nil {
+			return nil, err
+		}
+	}
 	job.BuildGeneration = job.Generation
 	job.Containers = containersOf(job.AppName, job.DeploymentID)
 	job.DeployTimeout = time.Duration(deploySeconds) * time.Second
 	job.StopTimeout = time.Duration(stopSeconds) * time.Second
 	return &job, nil
+}
+
+// lastPackages는 앱에서 배포까지 성공한 마지막 자동 빌드의 언어 버전이다. 없으면 nil이다.
+func lastPackages(ctx context.Context, tx pgx.Tx, appID int64) (map[string]string, error) {
+	var packages map[string]string
+	err := tx.QueryRow(ctx, `SELECT build_packages FROM deployments WHERE app_id = $1 AND build_packages IS NOT NULL AND status = 'succeeded' ORDER BY id DESC LIMIT 1`, appID).Scan(&packages)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return packages, err
 }
 
 const sqlTurnFrom = ` FROM apps a JOIN machines m ON m.id = a.machine_id WHERE `

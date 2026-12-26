@@ -675,6 +675,11 @@ func (s *system) commandCount(deploymentID int64, kind string) int {
 	return len(s.sent(deploymentID, kind))
 }
 
+// buildCount는 에이전트가 받은 그 배포 기록의 빌드 명령 수다. 환경 변수가 있는 빌드는 종류가 다르다.
+func (s *system) buildCount(deploymentID int64) int {
+	return s.commandCount(deploymentID, "build") + s.commandCount(deploymentID, "build_env")
+}
+
 // waitAgentTimeout은 에이전트를 멈춘 뒤 서버가 그 에이전트를 연결되지 않은 것으로 볼 때까지 기다린다.
 // 대기 기록이 생기기 전에는 연결 상태가 API에 보이지 않아, 마지막 폴링에서 연결 기한이 지나기를 기다린다.
 // 멈춘 에이전트는 다시 폴링하지 않으므로 더 늦어져도 결과는 같다. 판정은 그 뒤에 만든 기록의 대기 사유로 한다.
@@ -962,7 +967,11 @@ func (r *gitRepo) commitApp(cfg sampleConfig) string {
 
 func (r *gitRepo) write(name, content string) {
 	r.t.Helper()
-	if err := os.WriteFile(filepath.Join(r.dir, name), []byte(content), 0o644); err != nil {
+	path := filepath.Join(r.dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		r.t.Fatal(err)
 	}
 }

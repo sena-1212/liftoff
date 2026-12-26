@@ -77,7 +77,8 @@ type fakeAgent struct {
 	// refused는 허락을 요청했지만 받지 못한 명령이다.
 	refused []queue.Command
 	// buildFailure가 있으면 빌드마다 불러, nil이 아닌 실패를 실제 에이전트처럼 코드·세부값과 함께 실패로 답한다.
-	buildFailure func(req deploy.BuildRequest) *deploy.Failure
+	buildFailure  func(req deploy.BuildRequest) *deploy.Failure
+	buildPackages map[string]string // 빌드 결과에 담을 언어 버전. nil이면 이 값을 모르는 이전 에이전트와 같다.
 	// buildTiming이 있으면 빌드 결과에 그 실행 시각을 담는다(빌드 시간 세기).
 	buildTiming func() *deploy.BuildTiming
 	// startFailure가 있으면 컨테이너 시작을 그 실패로 답한다(실제 에이전트처럼 코드만 결과에 담는다).
@@ -384,6 +385,7 @@ func (a *fakeAgent) handle(ctx context.Context, t *testing.T, cmd queue.Command)
 		} else {
 			built.Image = "sha256:" + cmd.ID
 			a.mu.Lock()
+			built.Packages = a.buildPackages
 			a.images[req.AppID] = append(a.images[req.AppID], built.Image)
 			a.mu.Unlock()
 		}

@@ -81,20 +81,6 @@ func TestBuildLatestRequiresBranch(t *testing.T) {
 	}
 }
 
-// Dockerfile이 없으면 빌드 단계 실패이고, 실패 기록에 남길 커밋을 함께 돌려준다.
-func TestBuildWithoutDockerfileReportsCommit(t *testing.T) {
-	isolateGit(t)
-	repo := filepath.Join(t.TempDir(), "repo")
-	git(t, "", "init", "--quiet", "--initial-branch=main", repo)
-	sha := commit(t, repo, "empty")
-
-	got, err := (&Builder{WorkDir: t.TempDir()}).Build(t.Context(), deploy.BuildRequest{RepoURL: repo, Branch: "main", AppName: "blog", DeploymentID: 1})
-	var failure *deploy.Failure
-	if !errors.As(err, &failure) || failure.Code != deploy.DockerfileMissing || got.CommitSHA != sha || got.Image != "" {
-		t.Fatalf("build without Dockerfile = %+v, %v; want failure with commit %s", got, err, sha)
-	}
-}
-
 // stubDockerRecordingContext는 build가 받은 문맥 폴더의 커밋을 적는 시험용 docker를 두고, 그 커밋을 읽는 함수를 돌려준다.
 func stubDockerRecordingContext(t *testing.T) (head func() string) {
 	t.Helper()

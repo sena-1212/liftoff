@@ -23,7 +23,6 @@ func TestBuildScript(t *testing.T) {
 	gitScriptTest(t, "", "init", "-q", "--initial-branch=main", repo)
 	noDocker := commitScriptTest(t, repo)
 	gitScriptTest(t, repo, "tag", "tag-only")
-	gitScriptTest(t, repo, "branch", "no-docker")
 	writeScriptFile(t, repo, "Dockerfile", "FROM scratch\n", 0o600)
 	writeScriptFile(t, repo, ".gitattributes", "Dockerfile filter=outside\nexample.bin filter=lfs\n", 0o600)
 	writeScriptFile(t, repo, ".gitmodules", "[submodule \"example\"]\n path = example\n url = ext::false\n update = !false\n", 0o600)
@@ -68,7 +67,6 @@ func TestBuildScript(t *testing.T) {
 		sha, reason                string
 		calls                      []string
 	}{
-		{"no Dockerfile", "no-docker", "", "", noDocker, "Dockerfile not found at commit", nil},
 		{"missing branch", "absent", "", "", "", `branch "absent" not found on remote`, nil},
 		{"same name tag", "tag-only", "", "", "", `branch "tag-only" not found on remote`, nil},
 		{"missing commit", "main", strings.Repeat("1", 40), "", "", "fetch commit " + strings.Repeat("1", 40) + " failed:", nil},

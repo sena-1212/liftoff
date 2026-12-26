@@ -296,7 +296,7 @@ func TestDrainFinishesRequestsDuringDeploy(t *testing.T) {
 	}
 }
 
-// 기준 8: 빌드 실패, Dockerfile 없음, 헬스체크 실패를 첫 배포와 기존 버전이 있는 배포에서 일으킨다.
+// 기준 8: 빌드 실패, 빌드 방법을 찾지 못함(자동 빌드), 헬스체크 실패를 첫 배포와 기존 버전이 있는 배포에서 일으킨다.
 func TestFailureKeepsCurrentVersion(t *testing.T) {
 	s := newSystem(t, systemOptions{deployTimeout: "4s"})
 
@@ -304,20 +304,21 @@ func TestFailureKeepsCurrentVersion(t *testing.T) {
 		name      string
 		breakRepo func(*gitRepo) string // 실패할 커밋을 만들고 SHA를 돌려준다
 		wantStage string
+		wantCode  string
 	}{
 		{"build fails", func(r *gitRepo) string {
 			r.commitApp(sampleConfig{})
 			r.write("Dockerfile", "FROM scratch\nCOPY does-not-exist /x\n")
 			return r.commit("broken Dockerfile")
-		}, "build"},
-		{"no Dockerfile", func(r *gitRepo) string {
+		}, "build", "build_failed"},
+		{"no build method", func(r *gitRepo) string {
 			r.commitApp(sampleConfig{})
 			r.remove("Dockerfile")
 			return r.commit("remove Dockerfile")
-		}, "build"},
+		}, "build", "build_method_missing"},
 		{"health check fails", func(r *gitRepo) string {
 			return r.commitApp(sampleConfig{HealthFail: true})
-		}, "switch"},
+		}, "switch", "health_failed"},
 	}
 	for _, f := range failures {
 		for _, existing := range []bool{false, true} {
@@ -341,7 +342,13 @@ func TestFailureKeepsCurrentVersion(t *testing.T) {
 				}
 				host := app + ".localhost"
 
-				rec := s.waitStatus(app, s.push(repo, bad), "failed", 90*time.Second)
+				id := s.push(repo, bad)
+				limit := 90 * time.Second
+				if f.wantCode == "build_method_missing" {
+					limit = autoBuildWait
+				}
+				rec := s.waitStatus(app, id, "failed", limit)
+				s.wantReason(id, f.wantCode)
 				if rec.Failure == nil || rec.Failure.Stage != f.wantStage || rec.Failure.Reason == "" {
 					t.Fatalf("failure = %+v, want stage %s with a reason", rec.Failure, f.wantStage)
 				}

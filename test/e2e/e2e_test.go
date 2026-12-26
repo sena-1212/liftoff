@@ -286,7 +286,7 @@ type appResponse struct {
 	Deployment string // 이미지를 빌드한 배포 기록의 ID(빌드 표식)
 }
 
-// appClient는 시험의 요청에 쓰는 클라이언트다. 프록시가 응답하지 않아도 시험이 30분 제한까지 멈추지 않게 제한 시간을 둔다.
+// appClient는 시험의 요청에 쓰는 클라이언트다. 프록시가 응답하지 않아도 시험이 전체 제한 시간까지 멈추지 않게 제한 시간을 둔다.
 // 제한 시간은 본문을 다 읽을 때까지의 전체 시간이므로, 일부러 오래 걸리는 요청에는 쓰지 않는다.
 var appClient = &http.Client{Timeout: 30 * time.Second}
 

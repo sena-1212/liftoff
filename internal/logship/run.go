@@ -36,9 +36,12 @@ const (
 type RunOptions struct {
 	// serve의 소켓 경로. 그 폴더가 로그 폴더이며 소켓에는 연결하지 않는다.
 	// 폴더의 파일을 읽지 못하면 가릴 값을 모르므로 로그와 요약을 남기지 않는다.
-	Socket  string
-	Stage   deploy.LogStage
-	What    string
+	Socket string
+	Stage  deploy.LogStage
+	// 머리 줄과 분류에 쓰는 이름. 비면 머리 줄을 쓰지 않고 분류하지 않는다.
+	What string
+	// 출력을 로그에 남기지 않는다. 요약과 원문의 끝부분만 돌려준다.
+	Quiet   bool
 	Timeout time.Duration
 	Args    []string
 }
@@ -50,6 +53,8 @@ type RunResult struct {
 	Code deploy.ReasonCode
 	// 가린 출력의 끝부분. 가릴 값을 몰랐으면 비어 있다.
 	Summary string
+	// 가리지 않은 출력의 끝부분. 분류에만 쓴다.
+	Raw string
 	// 로그를 스풀에 끝까지 쓰고 개인 키 상태를 다음 명령에 넘겼다는 뜻이다. false면 빌드 스크립트는 남은 명령의 로그를 넘기지 않는다.
 	Shipped bool
 }
@@ -63,11 +68,17 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	link := open(opts.Socket)
 	out := &output{link: link, stage: opts.Stage}
 	if link != nil {
-		out.stream = deploy.NewLogStream(link.secrets, out.emit)
+		emit := out.emit
+		if opts.Quiet {
+			emit = nil
+		}
+		out.stream = deploy.NewLogStream(link.secrets, emit)
 		out.stream.SetInKey(link.inKey)
-		// 머리 줄은 요약에 넣지 않으므로 LogStream을 거치지 않는다.
-		out.emit(logHeader + link.secrets.Redact(opts.What))
-		out.spill()
+		if opts.What != "" {
+			// 머리 줄은 요약에 넣지 않으므로 LogStream을 거치지 않는다.
+			out.emit(logHeader + link.secrets.Redact(opts.What))
+			out.spill()
+		}
 	}
 
 	cmd := exec.Command(opts.Args[0], opts.Args[1:]...) // #nosec G204 G702 -- 빌드 스크립트가 정한 명령을 셸 없이 실행한다.
@@ -154,6 +165,7 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 		return RunResult{}, ctx.Err()
 	}
 	raw := out.raw.String()
+	res.Raw = raw
 	if res.Outcome == OutcomeFailed {
 		switch {
 		case opts.What == "docker build":
@@ -168,6 +180,20 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 		res.Shipped = link.finish(message{Op: opDone, Stage: opts.Stage, Lines: out.lines, InKey: out.stream.InKey()})
 	}
 	return res, nil
+}
+
+// WriteText는 글을 가려 스풀에 덧붙이고, 가린 끝부분과 끝까지 썼는지를 돌려준다. 가릴 값을 모르면 남기지 않는다.
+func WriteText(socket string, stage deploy.LogStage, text string) (summary string, shipped bool) {
+	link := open(socket)
+	if link == nil {
+		return "", false
+	}
+	out := &output{link: link, stage: stage}
+	out.stream = deploy.NewLogStream(link.secrets, out.emit)
+	out.stream.SetInKey(link.inKey)
+	_, _ = out.Write([]byte(text))
+	summary = out.stream.Summary()
+	return summary, link.finish(message{Op: opDone, Stage: stage, Lines: out.lines, InKey: out.stream.InKey()})
 }
 
 // output은 명령의 표준 출력과 오류를 함께 받는다.

@@ -18,10 +18,11 @@ import (
 
 // fakeBuilder는 시험용 외부 빌더다. hold에 있는 앱의 빌드는 채널이 닫히거나 ctx가 끝날 때까지 끝내지 않는다.
 type fakeBuilder struct {
-	mu   sync.Mutex
-	head string // 요청에 커밋이 없을 때 빌드하는 커밋
-	fail bool
-	hold map[string]chan struct{}
+	mu       sync.Mutex
+	head     string // 요청에 커밋이 없을 때 빌드하는 커밋
+	fail     bool
+	packages map[string]string // 빌드가 쓴 언어 버전
+	hold     map[string]chan struct{}
 	// ignoreCancel이 참이면 ctx가 끝나도 채널이 닫힐 때까지 기다렸다가 성공으로 답한다(취소보다 먼저 끝난 빌드).
 	ignoreCancel bool
 	calls        []deploy.BuildRequest
@@ -36,7 +37,7 @@ func (b *fakeBuilder) Build(ctx context.Context, req deploy.BuildRequest) (deplo
 	b.mu.Lock()
 	b.calls = append(b.calls, req)
 	gate, ignoreCancel, fail := b.hold[req.AppName], b.ignoreCancel, b.fail
-	res := deploy.BuildResult{CommitSHA: b.head}
+	res := deploy.BuildResult{CommitSHA: b.head, Packages: b.packages}
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()

@@ -192,6 +192,8 @@ func hang(t *testing.T) func(http.ResponseWriter, *http.Request, logChunk) bool 
 type scriptLogRun struct {
 	raw                  string
 	result, code, reason string
+	packages             string
+	head, commit         string // 저장소의 커밋과 빌드가 알린 커밋
 	classified           string
 	// helperFailure는 build 단계가 처리기 없이 돈 까닭으로 내보낸 값이고, exportedFailure는 post_build까지 끝난 뒤 내보낸
 	// 값이다(CodeBuild는 post_build 끝까지 내보낸 값을 바꿀 수 있다).
@@ -216,14 +218,20 @@ func (r scriptLogRun) failure(t *testing.T) *deploy.Failure {
 // readError는 서버가 이 빌드의 내보낸 값을 읽어 돌려주는 오류다.
 func (r scriptLogRun) readError(t *testing.T) error {
 	t.Helper()
-	exported := map[string]string{"LIFTOFF_RESULT": r.result, "LIFTOFF_FAILURE_CODE": r.code,
+	_, err := r.read(t)
+	return err
+}
+
+// read는 서버가 이 빌드의 내보낸 값을 읽은 결과다.
+func (r scriptLogRun) read(t *testing.T) (deploy.BuildResult, error) {
+	t.Helper()
+	exported := map[string]string{"LIFTOFF_RESULT": r.result, "LIFTOFF_FAILURE_CODE": r.code, "LIFTOFF_COMMIT": r.commit,
 		"LIFTOFF_FAILURE_CLASSIFIED": r.classified, "LIFTOFF_FAILURE": base64.StdEncoding.EncodeToString([]byte(r.reason))}
 	build := cb.Build{BuildStatus: cb.StatusTypeSucceeded}
 	for name, value := range exported {
 		build.ExportedEnvironmentVariables = append(build.ExportedEnvironmentVariables, cb.ExportedEnvironmentVariable{Name: aws.String(name), Value: aws.String(value)})
 	}
-	_, err := testBuilder(fakeBuilds{}, fakeImages{}).readResult(build, testRequest)
-	return err
+	return testBuilder(fakeBuilds{}, fakeImages{}).readResult(build, testRequest)
 }
 
 // warning은 서버가 이 빌드의 내보낸 값을 읽고 남긴 로그 처리 경고의 메시지와 까닭이다. 없으면 빈 값이다.
@@ -307,6 +315,9 @@ type scriptConfig struct {
 	env   []string
 	// stubs는 PATH 앞에 더 두는 bash 명령의 내용이다. DIR은 시험 폴더로 바뀐다.
 	stubs map[string]string
+	// noDockerfile이면 저장소에 Dockerfile을 두지 않는다.
+	noDockerfile bool
+	links        map[string]string // 저장소에 둘 심볼릭 링크와 그 대상
 	// iptables는 소스 시험이 방화벽 명령 대신 실행할 bash 명령이다.
 	iptables string
 	// image는 가짜 레지스트리의 처리기 이미지에 든 바이너리다. nil이면 실제 처리기, 빈 값이 아닌 함수가 nil을 돌려주면
@@ -333,8 +344,15 @@ func runScript(t *testing.T, cfg scriptConfig) scriptLogRun {
 	t.Helper()
 	repo := filepath.Join(t.TempDir(), "repo")
 	gitScriptTest(t, "", "init", "-q", "--initial-branch=main", repo)
-	writeScriptFile(t, repo, "Dockerfile", "FROM scratch\n", 0o600)
-	commitScriptTest(t, repo)
+	if !cfg.noDockerfile {
+		writeScriptFile(t, repo, "Dockerfile", "FROM scratch\n", 0o600)
+	}
+	for name, target := range cfg.links {
+		if err := os.Symlink(target, filepath.Join(repo, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head := commitScriptTest(t, repo)
 	// 유닉스 소켓 경로 길이 제한(108바이트) 안에 들도록 짧은 폴더를 쓴다.
 	dir, err := os.MkdirTemp("", "lt")
 	if err != nil {
@@ -433,6 +451,8 @@ esac
 		cfg.beforeBuild(t, serve)
 	}
 	raw, buildElapsed := phase(phases["build"] + `
+bash -c 'printf "\nPACKAGES:%s" "${LIFTOFF_PACKAGES:-}"'
+bash -c 'printf "\nCOMMIT:%s" "${LIFTOFF_COMMIT:-}"'
 bash -c 'printf "\nHELPER:%s" "${LIFTOFF_LOG_HELPER_FAILURE:-}"'
 bash -c 'printf "\nRESULT:%s:%s:%s:%s\n" "${LIFTOFF_RESULT:-}" "${LIFTOFF_FAILURE_CODE:-}" "${LIFTOFF_FAILURE_CLASSIFIED:-}" "${LIFTOFF_FAILURE:-}"'
 `)
@@ -451,6 +471,10 @@ bash -c 'printf "\nEXPORTED:%s\n" "${LIFTOFF_LOG_HELPER_FAILURE:-}"'
 		_, exportedFailure, _ = strings.Cut(flushRaw, "\nEXPORTED:")
 		exportedFailure, _, _ = strings.Cut(exportedFailure, "\n")
 	}
+	_, packages, _ := strings.Cut(raw, "\nPACKAGES:")
+	packages, _, _ = strings.Cut(packages, "\n")
+	_, commit, _ := strings.Cut(raw, "\nCOMMIT:")
+	commit, _, _ = strings.Cut(commit, "\n")
 	_, status, found := strings.Cut(raw, "\nRESULT:")
 	fields := strings.Split(strings.TrimSpace(status), ":")
 	if !found || len(fields) != 4 {
@@ -460,7 +484,7 @@ bash -c 'printf "\nEXPORTED:%s\n" "${LIFTOFF_LOG_HELPER_FAILURE:-}"'
 	if err != nil {
 		t.Fatal(err)
 	}
-	return scriptLogRun{helperFailure: helperFailure, exportedFailure: exportedFailure, preElapsed: preElapsed, raw: preRaw + raw + flushRaw, result: fields[0], code: fields[1], classified: fields[2], reason: string(reason),
+	return scriptLogRun{packages: packages, head: head, commit: commit, helperFailure: helperFailure, exportedFailure: exportedFailure, preElapsed: preElapsed, raw: preRaw + raw + flushRaw, result: fields[0], code: fields[1], classified: fields[2], reason: string(reason),
 		dir: dir, buildElapsed: buildElapsed, flushElapsed: flushElapsed}
 }
 

@@ -24,7 +24,7 @@ e2e: ## 실행마다 PostgreSQL과 kamal-proxy를 띄우는 시험. 일부만: m
 	go vet -tags e2e ./test/e2e/
 	mkdir -p "$(E2E_BIN_DIR)"
 	go build -tags liftoff_test -o "$(E2E_BIN_DIR)/" ./cmd/...
-	LIFTOFF_E2E_BIN_DIR="$(E2E_BIN_DIR)" go test -tags e2e -count=1 -timeout 30m $(if $(VERBOSE),-v) $(if $(RUN),-run '$(RUN)') ./test/e2e/
+	LIFTOFF_E2E_BIN_DIR="$(E2E_BIN_DIR)" go test -tags e2e -count=1 -timeout 60m $(if $(VERBOSE),-v) $(if $(RUN),-run '$(RUN)') ./test/e2e/
 
 e2e-proxyfacts: ## 기본 e2e에서 건너뛰는 kamal-proxy·Docker 동작 확인. 돌릴 때는 test/e2e/proxyfacts_test.go 주석에 있다
 	LIFTOFF_E2E_PROXY_FACTS=1 $(MAKE) e2e RUN='^TestProxyFacts'

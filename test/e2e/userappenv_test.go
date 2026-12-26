@@ -147,7 +147,7 @@ RUN --mount=type=secret,id=API_KEY --mount=type=secret,id=PEM ["/sampleapp", "re
 	secretOnly := deployEnv("succeeded")
 	s.wantAnswer(app, sha, first)
 	s.wantAppEnv(app, map[string]string{"API_KEY": nextKey, "PEM": pem, "VITE_COLOR": color, "PORT": port})
-	if n := s.commandCount(secretOnly, "build"); n != 0 {
+	if n := s.buildCount(secretOnly); n != 0 {
 		t.Fatalf("a change of a secret sent %d build commands", n)
 	}
 
@@ -174,11 +174,19 @@ RUN --mount=type=secret,id=API_KEY --mount=type=secret,id=PEM ["/sampleapp", "re
 	s.wantAnswer(app, sha, back)
 	s.wantAppEnv(app, map[string]string{"PORT": port, "PEM": pem}, "SAMPLE_HEALTH_FAIL")
 
-	s.wantNoEnv(app, append([]string{key, nextKey}, pemLines...), hidden)
+	secrets := append([]string{key, nextKey}, pemLines...)
+	s.wantNoEnv(app, secrets, hidden, func(image string) {
+		search := []string{"run", "--rm", "--network", "none", "--entrypoint", "/sampleapp", image, "search", "/declared.json"}
+		for _, value := range secrets {
+			search = append(search, base32.StdEncoding.EncodeToString([]byte(value)))
+		}
+		docker(t, search...)
+	})
 }
 
 // wantNoEnv는 비밀값이 DB의 모든 표, 서버와 에이전트의 로그, 앱의 이미지에 없고, plain이 DB와 로그에 없는지 본다.
-func (s *system) wantNoEnv(app string, secrets []string, plain string) {
+// searchFiles는 이미지의 파일에 비밀값이 있으면 시험을 멈춘다.
+func (s *system) wantNoEnv(app string, secrets []string, plain string, searchFiles func(image string)) {
 	s.t.Helper()
 	ctx, db := testContext(s.t), s.st.Pool()
 	var forms []string
@@ -222,10 +230,6 @@ func (s *system) wantNoEnv(app string, secrets []string, plain string) {
 			s.t.Errorf("a value is in %d places of %s", n, table)
 		}
 	}
-	search := []string{"search", "/declared.json"}
-	for _, value := range secrets {
-		search = append(search, base32.StdEncoding.EncodeToString([]byte(value)))
-	}
 	images := labeledImages(s.t, app)
 	if len(images) == 0 {
 		s.t.Fatal("no app image")
@@ -237,6 +241,6 @@ func (s *system) wantNoEnv(app string, secrets []string, plain string) {
 				s.t.Errorf("a secret is in the history or settings of image %s", image)
 			}
 		}
-		docker(s.t, append([]string{"run", "--rm", "--network", "none", "--entrypoint", "/sampleapp", image}, search...)...)
+		searchFiles(image)
 	}
 }

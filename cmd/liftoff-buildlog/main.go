@@ -7,6 +7,12 @@
 //
 //	명령을 실행하고 가린 출력을 스풀에 쓴다. 결과 파일의 줄: 결과(ok|failed|timeout), 사유 코드, 로그를 끝까지 넘겼는지(1|0), 가린 요약.
 //
+// auto-build --socket S --timeout 1200s --result 파일 --source 폴더 --dir 폴더 --intermediate 이미지 --cache-key 키 [--previous JSON] [--raw]
+// [--build-arg 이름=값]... [--secret id=이름,src=파일]... [--tag 이미지] [--label 이름=값]... -- docker 명령
+//
+//	Dockerfile이 없는 저장소를 감지해 이미지를 만든다. 결과 파일의 줄: run과 같은 세 줄, 쓴 언어 버전(JSON), 실패 이유.
+//	--raw면 이유에 가리지 않은 출력을 담는다. 가릴 값을 셸만 아는, 로그를 끈 빌드에서 쓰고 셸이 가린다.
+//
 // secret --socket S [--user U]
 //
 //	표준 입력의 값을 가릴 값에 더한다. 로그인 암호면 그 사용자를 --user로 준다.
@@ -48,7 +54,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: liftoff-buildlog serve|run|secret|flush --socket S, or script start|build|finish")
+		return errors.New("usage: liftoff-buildlog serve|run|auto-build|secret|flush --socket S, or script start|build|finish")
 	}
 	if args[0] == "script" {
 		var script string
@@ -103,6 +109,8 @@ func run(args []string) error {
 			shipped = "1"
 		}
 		return writeFile(*result, fmt.Sprintf("%s\n%s\n%s\n%s", r.Outcome, r.Code, shipped, r.Summary))
+	case "auto-build":
+		return autoBuild(flags, args[1:], socket)
 	case "secret":
 		user := flags.String("user", "", "login user of the value")
 		if err := parse(flags, args, socket); err != nil {

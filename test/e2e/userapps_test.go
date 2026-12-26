@@ -88,8 +88,6 @@ func testUserApp(t *testing.T, c userAppCase) {
 		case "/repos/o/r/branches/main":
 			sha := head.Load().(string)
 			fmt.Fprintf(w, `{"commit":{"sha":%q,"commit":{"message":%q}}}`, sha, "title "+sha+"\nbody")
-		case "/repos/o/r/contents/Dockerfile":
-			fmt.Fprint(w, `{"type":"file"}`)
 		default:
 			t.Error(r.URL.Path)
 			http.NotFound(w, r)

@@ -10,6 +10,8 @@ type ReasonCode string
 
 const (
 	DockerfileMissing     ReasonCode = "dockerfile_missing"
+	BuildMethodMissing    ReasonCode = "build_method_missing"  // 자동 빌드가 언어를 찾지 못했다.
+	StartCommandMissing   ReasonCode = "start_command_missing" // 자동 빌드가 시작 명령을 찾지 못했다.
 	BuildFailed           ReasonCode = "build_failed"
 	BuildTimeout          ReasonCode = "build_timeout"
 	StartFailed           ReasonCode = "start_failed"

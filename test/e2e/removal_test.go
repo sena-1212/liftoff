@@ -49,8 +49,6 @@ func removalSystem(t *testing.T, repo *gitRepo, head *atomic.Value, proxy ...*ow
 			fmt.Fprint(w, `{"token":"test-installation-token"}`)
 		case "/repos/o/r/branches/main":
 			fmt.Fprintf(w, `{"commit":{"sha":%q}}`, head.Load())
-		case "/repos/o/r/contents/Dockerfile":
-			fmt.Fprint(w, `{"type":"file"}`)
 		default:
 			t.Error(r.URL.Path)
 			http.NotFound(w, r)

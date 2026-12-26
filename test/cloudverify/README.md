@@ -101,6 +101,14 @@ cp buildcases/host-network.Dockerfile Dockerfile
 | `failure.Dockerfile` | 실패. 배포 실패 이유에 `CLOUDVERIFY-EXPECTED-FAILURE` | 실패 이유에 그 문구가 없다 |
 | `timeout.Dockerfile` | `docker build timed out after <제한 시간>`으로 실패하고 그때까지 30초마다 로그가 있다 | `CLOUDVERIFY-TIMEOUT-NOT-ENFORCED`가 있거나 다른 이유로 끝났다 |
 
+자동 빌드(루트에 Dockerfile이 없는 저장소)는 `buildcases/auto-build/`의 내용을 빈 저장소의 루트에 넣고 앱을 따로 만들어 본다. 같은 저장소로 앱을 두 개 만들어 차례로 배포한다.
+
+| 볼 것 | 기대 결과 | 통과가 아닌 경우 |
+| --- | --- | --- |
+| 감지 | 저장소의 `mise.toml`에 적은 명령을 거절한다. 로그의 `==> docker build` 앞에 `exec() is disabled` | 그 문구가 없다(감지가 저장소의 명령을 실행했을 수 있다) |
+| 빌드 명령 | 로그에 `autobuildprobe: 판정 = 통과` | 판정 줄이 없거나 `실패` |
+| 다른 앱의 캐시 | 두 앱의 첫 빌드가 모두 `캐시 폴더의 파일 = 0개` | 1개 이상이다 |
+
 - 시간 초과를 기다리는 `ADD` 사례는 BuildKit이 다시 시도해 2분 남짓 걸린다. 이 사례의 빌드 제한 시간은 5분보다 길게 둔다. `timeout.Dockerfile`은 1시간짜리라 제한 시간이 그보다 짧아야 한다.
 - `packages.Dockerfile`은 대조이기도 하다. 빌드의 네트워크가 아예 끊겨도 연결은 모두 `차단`으로 보이므로, 같은 설정에서 이 사례가 성공해야 `차단`을 격리로 읽을 수 있다.
 - `syntax-frontend.Dockerfile`은 다른 프런트엔드가 만든 요청도 같은 규칙에 걸리는지를 본다. 프런트엔드 컨테이너 안에서 임의의 코드가 직접 연결하는 경우는 보지 않는다. 그러려면 BuildKit 프런트엔드 프로토콜로 결과를 돌려주는 이미지를 만들어 공개 레지스트리에 올려야 한다.

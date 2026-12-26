@@ -135,6 +135,9 @@ func (q *Queue) claimResume(ctx context.Context, tx pgx.Tx) (_ *Turn, clean bool
 		}
 		return &turn, false, tx.Commit(ctx)
 	}
+	if job.PreviousPackages, err = lastPackages(ctx, tx, appID); err != nil {
+		return nil, false, err
+	}
 	if retry {
 		if err := q.startRetry(ctx, tx, *job); err != nil {
 			return nil, false, err

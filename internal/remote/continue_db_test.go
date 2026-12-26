@@ -79,7 +79,7 @@ func envChange(secret bool) func(f *runnerFixture) (store.App, func() int64) {
 		f.waitReleased(app)
 		return app, func() int64 {
 			f.saveEnv(app, owner, "KEY", "one", secret)
-			id, _, err := f.agent.q.RequestEnvDeploy(f.t.Context(), app.ID)
+			id, _, err := f.agent.q.RequestEnvDeploy(f.t.Context(), app.ID, nil)
 			f.accepted(id, err)
 			f.eventually("the environment change starts", func() bool { return f.status(id) != "queued" })
 			f.saveEnv(app, owner, "KEY", "two", secret)

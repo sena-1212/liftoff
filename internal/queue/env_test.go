@@ -156,7 +156,7 @@ func ownedBy(app store.App, owner store.User) queue.AppCondition {
 // deployEnv는 주인이 "저장하고 배포"의 배포를 요청한 것으로 만들고 배포 ID를 돌려준다.
 func (f *fixture) deployEnv(app store.App, owner store.User) int64 {
 	f.t.Helper()
-	id, _, err := f.q.RequestEnvDeploy(f.t.Context(), app.ID, ownedBy(app, owner))
+	id, _, err := f.q.RequestEnvDeploy(f.t.Context(), app.ID, nil, ownedBy(app, owner))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestEnvChangeBuildsOnlyForPlainVariables(t *testing.T) {
 	f.saveEnv(app, owner, plain("MODE", "dark"))
 	f.saveEnv(app, owner, secret("KEY", "two"))
 	var exhausted *store.ErrBuildMinutesExhausted
-	if _, _, err := f.q.RequestEnvDeploy(ctx, app.ID, ownedBy(app, owner)); !errors.As(err, &exhausted) {
+	if _, _, err := f.q.RequestEnvDeploy(ctx, app.ID, nil, ownedBy(app, owner)); !errors.As(err, &exhausted) {
 		t.Fatalf("request that needs a build = %v, want the build minutes to be used up", err)
 	}
 	f.exec(`UPDATE deployments SET build_charge = NULL WHERE id = $1`, first)
@@ -437,7 +437,7 @@ func TestEnvChangeRejections(t *testing.T) {
 	f.pushUser(app)
 	f.finish(*f.claim(), deploy.Succeeded)
 	request := func(by store.User) error {
-		_, _, err := f.q.RequestEnvDeploy(ctx, app.ID, ownedBy(app, by))
+		_, _, err := f.q.RequestEnvDeploy(ctx, app.ID, nil, ownedBy(app, by))
 		return err
 	}
 	rollback := f.rollbackTo(app, first)

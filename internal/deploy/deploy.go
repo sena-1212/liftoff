@@ -73,6 +73,8 @@ type BuildRequest struct {
 	HasEnv bool `json:"HasEnv,omitempty"`
 	// 이미지를 만들기 직전에 환경 변수를 받는다. nil이면 변수가 없다.
 	Env func(context.Context) ([]EnvVar, error) `json:"-"`
+	// 이 앱의 마지막 자동 빌드가 쓴 언어 버전. 저장소에 버전을 적지 않은 언어는 이 버전으로 빌드한다.
+	Packages map[string]string `json:"Packages,omitempty"`
 }
 
 // SourceUser는 자격 증명을 쓸 때 git에 주는 사용자 이름이다.
@@ -99,6 +101,8 @@ type BuildResult struct {
 	Detail    *ReasonDetail `json:"detail,omitempty"`
 	Image     string        `json:"image"`
 	CommitSHA string        `json:"commit_sha,omitempty"`
+	// 자동 빌드가 쓴 언어 버전. nil이면 자동 빌드가 아니거나 이 값을 모르는 이전 빌더다.
+	Packages map[string]string `json:"packages,omitzero"`
 }
 
 // Builder는 저장소의 한 커밋으로 이미지를 만들고 전체 커밋 SHA를 돌려준다.
