@@ -26,7 +26,7 @@ PR 두 개로 나눈다. PR 1은 서버·빌더·에이전트(1~7), PR 2는 화�
   - 빌드할지는 지금처럼 `store.SQLNeedsBuild` 한 곳에서 정하고 `rebuild`를 먼저 본다. 쓸 이미지가 없으면 `rebuild`가 거짓이어도 빌드한다. 접수의 빌드 시간 확인과 `startNext`도 이것을 쓴다.
   - 앱 응답에 `env_needs_build`(주 버튼을 누르면 빌드하는지)를 더한다.
 - [x] 7. **앱 만들기와 문서:** 앱 만들기의 Dockerfile 확인과 이제 쓰지 않는 `github.Login.Dockerfile`을 지운다. `docs/design.md`, `docs/operations.md`는 spec 요구 13대로 고친다.
-- [ ] 8. **화면:** 시안 승인 없이 별도 세션에서 구현하고 그림을 남긴다. "지금 배포"와 옆 메뉴, 실패 안내 두 가지, 환경 변수 도움말, 첫 화면이 들어간다.
+- [x] 8. **화면:** 시안 승인 없이 별도 세션에서 구현하고 그림을 남긴다. "지금 배포"와 옆 메뉴, 실패 안내 두 가지, 환경 변수 도움말, 첫 화면이 들어간다.
 
 ## 테스트
 - 기대값은 구현이 아니라 spec의 완료 기준에서 쓰고, 명령은 spec의 `## 검증 방법`을 따른다. Dockerfile 빌드, 환경 변수, 이어받기, 이미지 정리의 지금 시험은 고치지 않고 통과해야 한다. 동작이 바뀌는 것(Dockerfile이 없으면 거절·실패)만 spec에서 다시 쓴다.
@@ -135,3 +135,8 @@ JDK를 빌드 도구에 묻게 바꾼 뒤, 2026-12-26.
 - 8, 9: `TestBuildReplacesUninstallableVersion`(앱의 패키지가 없는 실패), `TestBuildKeepsVersionWhenImageIsDenied`, `TestImagesOfRepositoryConfig`(저장소 안팎을 가리키는 링크, 명령에 나온 이미지 이름) PASS.
 - 1, 2, 8(로그), 15(`.git`): `TestAutoBuildLanguages` 11개, `TestAutoBuildJavaProjects`의 5개(다중 모듈, 배포사를 적은 버전 파일, toolchain보다 오래된 버전 파일, foojay, 오래된 Gradle) PASS. 저장된 언어 버전이 비었거나 띄우는 JDK와 주 버전이 다르면 실패하게 했다.
 - 전체: `bash scripts/check.sh` 모든 검사 통과, `make lint` 0 issues, `make test` 모두 ok.
+
+화면, 2026-12-26.
+- 7, 19: `make web-check` 통과(실패 안내, 전에 "Dockerfile 없음"으로 실패한 기록, 환경 변수 도움말, 첫 화면, 앱 만들기). 데스크톱 라이트·다크와 휴대폰 390px 그림으로 확인했다.
+- 11, 12(화면): 주 버튼 옆에 어느 쪽으로 배포하는지 보이고 메뉴에서 고른 `rebuild`를 보낸다(`env.test.tsx`). `env_needs_build`, `rebuild`, 새 사유 두 가지의 이름을 머지된 서버 코드와 맞춰 봤다.
+- 남은 것: 운영에서의 CodeBuild와 실제 휴대폰 확인.
