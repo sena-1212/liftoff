@@ -22,13 +22,3 @@ if [ "$(wc -l <"$jars")" -gt 1 ]; then
     tail -n +2 "$jars"
     echo "To start another one, set RAILPACK_START_CMD or add a Procfile."
 fi
-# Gradle이 스스로 받은 더 새 JDK로 컴파일했으면 앱을 띄울 JDK로는 실행되지 않는다.
-main=$(unzip -p "$jar" META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^Start-Class: //p; s/^Main-Class: //p' | tr . /)
-for class in $main; do
-    needs=$(unzip -p "$jar" "$class.class" "BOOT-INF/classes/$class.class" 2>/dev/null | head -c 8 | od -An -tu1 | awk 'NF == 8 { print $7 * 256 + $8 - 44 }')
-    runs=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = \(1\.\)\{0,1\}//p')
-    if [ "${needs:-0}" -gt "${runs:-99}" ]; then
-        echo "The app is compiled for release version $needs, but it would run on Java $runs."
-        exit 1
-    fi
-done

@@ -22,28 +22,19 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// 기준 1·14: 저장소가 요구하는 JDK와, 버전을 적지 않은 Rust 앱의 최신판(다음부터는 마지막에 쓴 버전)으로 감지한다.
+// 기준 14: 버전을 적지 않은 Rust 앱은 최신판(다음부터는 마지막에 쓴 버전)으로 감지한다. 다른 언어에는 설정을 더하지 않는다.
 func TestProjectSettings(t *testing.T) {
-	jdk := func(v string) map[string]string { return map[string]string{jdkVersion: v} }
 	for name, tc := range map[string]struct {
 		files, previous, want map[string]string
 	}{
-		"Kotlin Gradle toolchain":    {files: map[string]string{"gradlew": "", "build.gradle.kts": "java {\n toolchain {\n languageVersion = JavaLanguageVersion.of(17)\n}\n}"}, want: jdk("17")},
-		"Groovy Gradle toolchain":    {files: map[string]string{"gradlew": "", "build.gradle": "java { toolchain { languageVersion = JavaLanguageVersion.of('25') } }"}, want: jdk("25")},
-		"Kotlin jvmToolchain":        {files: map[string]string{"gradlew": "", "build.gradle.kts": "kotlin { jvmToolchain(17) }"}, want: jdk("17")},
-		"toolchain deep in the tree": {files: map[string]string{"gradlew": "", "buildSrc/src/main/kotlin/java-conventions.gradle.kts": "kotlin { jvmToolchain(17) }"}, want: jdk("17")},
-		"toolchain of a module":      {files: map[string]string{"gradlew": "", "build.gradle.kts": "", "app/build.gradle.kts": "kotlin { jvmToolchain(17) }"}, want: jdk("17")},
-		"Gradle without toolchain":   {files: map[string]string{"gradlew": "", "build.gradle": "plugins {}"}},
-		"Maven newer than default":   {files: map[string]string{"pom.xml": "<properties><java.version>25</java.version></properties>"}, want: jdk("25")},
-		"Maven the default can run":  {files: map[string]string{"pom.xml": "<properties><java.version>17</java.version></properties>"}},
-		"Maven module":               {files: map[string]string{"pom.xml": "", "apps/api/pom.xml": "<maven.compiler.release>25</maven.compiler.release>"}, want: jdk("25")},
-		"Rust":                       {files: map[string]string{"Cargo.toml": ""}, want: map[string]string{rustVersion: "latest"}},
-		"Rust built before":          {files: map[string]string{"Cargo.toml": ""}, previous: map[string]string{"rust": "1.98.0"}, want: map[string]string{rustVersion: "1.98.0"}},
-		"another language":           {files: map[string]string{"package.json": "{}"}},
+		"Rust":              {files: map[string]string{"Cargo.toml": ""}, want: map[string]string{rustVersion: "latest"}},
+		"Rust built before": {files: map[string]string{"Cargo.toml": ""}, previous: map[string]string{"rust": "1.98.0"}, want: map[string]string{rustVersion: "1.98.0"}},
+		"another language":  {files: map[string]string{"package.json": "{}"}},
+		"Java":              {files: map[string]string{"pom.xml": "<properties><java.version>25</java.version></properties>"}},
 	} {
 		dir := t.TempDir()
 		writeFiles(t, dir, tc.files)
-		if got := projectSettings(dir, tc.previous, jdkNeeds{}); !maps.Equal(got, tc.want) {
+		if got := projectSettings(dir, tc.previous); !maps.Equal(got, tc.want) {
 			t.Errorf("%s: settings = %v, want %v", name, got, tc.want)
 		}
 	}
@@ -51,12 +42,12 @@ func TestProjectSettings(t *testing.T) {
 
 // 기준 6·10: 앱의 일반 변수가 저장소에서 읽은 설정보다 먼저고, 읽은 설정은 빌드 명령에 변수로 보이지 않는다.
 func TestVariableOverridesProjectSettings(t *testing.T) {
-	for name, vars := range map[string][]Var{"set by the app": {{Name: jdkVersion, Value: "21"}}, "read from the project": nil} {
+	for name, vars := range map[string][]Var{"set by the app": {{Name: rustVersion, Value: "1.90"}}, "read from the project": nil} {
 		f := &fakeDocker{detect: []step{detected("0", infoOK)}}
-		f.detect[0].files["plan.json"] = `{"secrets":["` + jdkVersion + `"],"steps":[]}`
+		f.detect[0].files["plan.json"] = `{"secrets":["` + rustVersion + `"],"steps":[]}`
 		opts := newBuild(t, f)
 		opts.Vars = vars
-		writeFiles(t, opts.Source, map[string]string{"gradlew": "", "build.gradle.kts": "jvmToolchain(17)"})
+		writeFiles(t, opts.Source, map[string]string{"Cargo.toml": ""})
 		if _, err := Build(t.Context(), f, opts); err != nil {
 			t.Fatal(err)
 		}
@@ -66,9 +57,9 @@ func TestVariableOverridesProjectSettings(t *testing.T) {
 		if err := json.Unmarshal(data, &plan); err != nil {
 			t.Fatal(err)
 		}
-		want, secrets := "--env\x00"+jdkVersion+"=17\x00", []string{}
+		want, secrets := "--env\x00"+rustVersion+"=latest\x00", []string{}
 		if vars != nil {
-			want, secrets = "--env\x00"+jdkVersion+"=21\x00", []string{jdkVersion}
+			want, secrets = "--env\x00"+rustVersion+"=1.90\x00", []string{rustVersion}
 		}
 		if string(args) != want || !slices.Equal(plan.Secrets, secrets) {
 			t.Errorf("%s: arguments = %q, plan secrets = %q; want %q, %q", name, args, plan.Secrets, want, secrets)

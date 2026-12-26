@@ -64,6 +64,7 @@ func silent(output string) step { return step{result: Result{Failed: true, Raw: 
 type fakeDocker struct {
 	t                    *testing.T
 	detect, image, label []step
+	jdk                  []step
 	calls                []string
 	args                 map[string][]string
 	log                  strings.Builder
@@ -83,6 +84,8 @@ func (f *fakeDocker) Docker(ctx context.Context, logged bool, _ time.Duration, a
 		return Result{}, nil
 	case slices.Contains(args, "RAILPACK_IMAGE="+Image):
 		kind, steps = "detect", &f.detect
+	case filepath.Base(args[len(args)-1]) == "jdk":
+		kind, steps = "jdk", &f.jdk
 	case slices.Contains(args, "BUILDKIT_SYNTAX="+Image):
 		kind, steps = "image", &f.image
 		if f.onImage != nil {

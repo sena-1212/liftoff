@@ -56,10 +56,14 @@ PR 두 개로 나눈다. PR 1은 서버·빌더·에이전트(1~7), PR 2는 화�
 - 자동 빌드는 감지가 끝나면 소스의 `.git`을 지운다 — Railpack이 소스를 통째로 이미지에 넣어, PHP처럼 앱 폴더를 내보내는 앱이 이력을 공개한다 — 틀렸을 때 비용: 빌드 명령이 git 이력에서 버전을 읽는 저장소는 버전을 변수로 주거나 Dockerfile을 써야 한다.
 - 실행할 JAR는 빌드 끝에 Main-Class가 있는 것을 얕은 모듈, 이름순, 큰 파일 순서로 골라 파일에 적는다. Maven도 Gradle처럼 앱 폴더를 모두 이미지에 넣는다 — 두 도구의 규칙이 같고 고르지 못한 것을 띄우기 전에 안다 — 틀렸을 때 비용: 앱이 여럿이면 다른 것이 뜰 수 있어 로그에 목록과 바꾸는 방법을 보인다. Maven 이미지에 소스가 더 들어간다.
 - 실행할 JAR가 없으면 `start_command_missing`으로 끝낸다 — 시작 명령을 정하면 풀리는 실패다 — 틀렸을 때 비용: 없음(전에는 띄운 뒤에 실패했다).
-- JDK는 저장소가 요구하는 것 가운데 가장 새것 하나로 컴파일하고 실행한다 — 새 JDK는 옛 코드를 실행하지만 반대는 안 된다. `.java-version`은 Gradle을 돌리는 JDK이고 toolchain이 더 새로운 저장소가 흔해, 버전 파일을 먼저 두면 실행되지 않았다(실측) — 틀렸을 때 비용: 버전 파일보다 새 JDK로 뜰 수 있다. `RAILPACK_JDK_VERSION`이 가장 먼저다.
-- 속성, 버전 카탈로그, 부모 pom에 적은 JDK는 풀어 읽지 않고, 실패한 빌드의 오류(javac, Gradle)가 알려 준 버전으로 다시 빌드한다 — 도구가 아는 것이 정확하고 표기를 늘리지 않아도 된다 — 틀렸을 때 비용: 첫 빌드가 길어진다. 성공하면 다음부터는 이어 쓰는 버전으로 한 번에 된다. 오류 문구가 바뀌면 전처럼 빌드 실패다.
-- 실행할 JAR가 앱을 띄울 JDK보다 새 버전으로 컴파일됐으면 빌드에서 실패시켜 같은 방법으로 다시 빌드한다 — foojay-resolver는 JDK를 스스로 받아 빌드는 성공하고 실행만 실패한다 — 틀렸을 때 비용: 없음.
-- Gradle이 앱의 JDK에서 돌 수 없을 때만 Gradle을 돌릴 JDK를 더 설치한다. 짝은 Gradle 문서의 호환표를 따른다 — foojay-resolver가 없어도 된다 — 틀렸을 때 비용: 표에 없는 새 Gradle은 JDK를 하나 더 받는다.
+- 빌드 파일이 요구하는 JDK는 해석하지 않고 빌드 전에 Gradle과 Maven에 묻는다(Gradle은 init script로 `help`, Maven은 `effective-pom`) — 속성, 버전 카탈로그, 부모 pom, 플러그인이 정한 것까지 도구가 정확히 안다 — 틀렸을 때 비용: 빌드마다 묻는 시간이 든다(아래 확인한 결과).
+- 묻는 것은 빌드와 따로 실행하고 본 빌드에는 init script를 넣지 않는다. 답을 얻지 못하면 묻지 않은 것처럼 기본 JDK로 빌드한다 — 우리 스크립트가 되던 빌드를 깨지 않게 한다 — 틀렸을 때 비용: 묻기가 실패하는 프로젝트는 요구한 JDK를 버전 파일이나 `RAILPACK_JDK_VERSION`으로 적어야 할 수 있다. 로그에 남는다.
+- 저장소가 정한 toolchain 저장소(foojay 등)가 먼저 찾고, 못 찾은 것만 mise로 설치한다. 배포사(Amazon, Azul, IBM 등)를 요구하면 mise의 그 배포사 것을 쓴다 — 이미 있는 mise의 목록으로 되고 새로 받는 곳이 생기지 않는다 — 틀렸을 때 비용: 이름을 모르는 배포사는 기본 배포사를 설치하고, Gradle이 받아들이지 않으면 전처럼 빌드 실패다.
+- 버전 파일은 mise가 읽은 값(정확한 버전과 배포사)을 그대로 쓴다. mise가 설치하지 못하는 표기(`1.8`, `openjdk64-11.0.2`)와 `system.properties`만 주 버전의 최신으로 바꾼다 — Railpack이 쓰는 도구와 같은 값이 된다 — 틀렸을 때 비용: 없음.
+- 앱을 띄울 JDK는 빌드 뒤에 정한다. 가장 새 toolchain(버전 파일이 더 새로우면 그것), 없으면 빌드를 시작한 JDK이고, 최소 버전이나 배포할 클래스가 더 새로우면 올린다. `RAILPACK_JDK_VERSION`이 가장 먼저다 — 새 JDK는 옛 코드를 실행하지만 반대는 안 된다 — 틀렸을 때 비용: 버전 파일보다 새 JDK로 뜰 수 있다. 로그의 `Runtime JDK`에 보인다.
+- 앱을 띄울 JDK가 시작한 JDK와 다르면 앱 폴더(`.liftoff/java`)에 복사하고, 그 버전을 이어 쓸 버전으로 적는다 — 다음 빌드는 그 JDK로 시작해 이미지에 JDK가 하나만 든다 — 틀렸을 때 비용: 첫 이미지가 JDK 하나만큼 크다. 배포사를 요구한 toolchain은 이어 쓸 버전에 배포사를 적지 않아 늘 둘이 든다.
+- 고를 수 있는 JDK의 목록은 감지에서 받고, 못 받으면 요구 7대로 다시 시도하고 Liftoff 쪽 문제로 끝낸다. JDK를 설치하지 못한 것은 다른 언어의 설치 실패처럼 빌드 실패다 — 요구 7이 언어 설치 실패를 지금의 분류에 둔다 — 틀렸을 때 비용: JDK를 내려받는 곳이 잠시 멈추면 사용자의 실패로 보인다.
+- Gradle이 시작한 JDK에서 돌 수 없을 때만 Gradle을 돌릴 JDK를 더 설치한다. 짝은 Gradle 문서의 호환표를 따른다 — 물으려면 Gradle이 먼저 돌아야 한다 — 틀렸을 때 비용: 호환표가 바뀌면 고쳐야 한다. 9.1부터는 위쪽 한도를 두지 않았다.
 - toolchain이 없는 오래된 Gradle(8.4 이하)은 돌 수 있는 LTS JDK로 빌드한다 — Railpack의 기본 JDK 21에서 돌지 못한다 — 틀렸을 때 비용: 앱도 그 JDK로 뜬다.
 - 이어 쓰던 버전이 없어졌는지는 정해진 문구가 아니라 오류에 그 언어와 버전이 함께 있는지로 본다 — Railpack의 문구가 언어마다 다르다 — 틀렸을 때 비용: 감지를 한 번 더 한다.
 
@@ -83,16 +87,26 @@ PR 1(서버·빌더·에이전트), 2026-12-26. 실제 Docker로 한 시험은 `
 1차 로컬 리뷰의 지적을 고친 뒤, 2026-12-26.
 - 1, 15(`.git`): `TestAutoBuildLanguages`, `TestAutoBuildJavaProjects`가 모든 예제의 이미지에 `.git`이 없고 `/.git/HEAD`로 저장소의 내용이 나오지 않는 것을 본다. 두 빌더는 `TestBuildWithoutDockerfile`, `TestBuildScriptWithoutDockerfile` PASS. Dockerfile 빌드가 `.git`을 받는 것은 두 빌더의 지금 시험이 본다.
 - 1(Java): `LIFTOFF_E2E_ALL_LANGUAGES=1 … RUN='^TestAutoBuildJavaProjects$'` PASS. Maven 다중 모듈, 루트에 빈 JAR가 있는 Gradle 다중 모듈, 앱이 둘인 프로젝트(기본, `Procfile`), Quarkus, toolchain 11(foojay 있음, 없음), Gradle 8.14와 toolchain 25, Gradle 7.6.
-- 6(실행할 JAR): `TestStartJAR`, `TestJavaPlan`, `TestProjectJDKs` PASS.
+- 6(실행할 JAR): `TestStartJAR`, `TestJavaPlan` PASS.
 - 7, 9: `TestBuildOutcomes`(태그 없는 이미지, 비공개 이미지, PHP 이미지, 로그가 없는 재시도), `TestFailureKeepsCurrentVersion`(`build_method_missing`) PASS.
 - 14: `TestBuildPackagesCarryOver`(이미지는 만들고 배포가 실패한 빌드), `TestBuildReplacesMissingPreviousVersion`(PHP) PASS.
 - 15(캐시): `.git`을 뺀 뒤 `TestAutoBuildIsolation`이 소스가 같은 다른 앱의 층을 다시 쓰는 것을 잡았다. 고친 뒤 PASS(같은 앱은 자기 캐시 폴더를 쓰고 다른 앱은 비어 있다).
 - 전체: `bash scripts/check.sh`, `make lint`, `make test`, 자동 빌드 e2e 전부 통과(두 묶음을 함께 돌릴 때 Java 예제가 이 PC의 메모리 부족으로 한 번 실패해 단독으로 다시 확인). 다른 e2e는 고친 코드를 지나지 않아 다시 돌리지 않았다.
 
 2차 로컬 리뷰의 지적을 고친 뒤, 2026-12-26.
-- 1(JDK 표기): `TestReadsDeclaredJDK`(표기마다), `TestJDKFileAndBuildFile`, `TestBuildLearnsJDK`, `TestPreviousJDK` PASS.
 - 1(Java): `LIFTOFF_E2E_ALL_LANGUAGES=1 … RUN='^TestAutoBuildJavaProjects$'` 13건 PASS. Maven source·target 25, 속성으로 적은 25, 버전 카탈로그의 25와 foojay, `.java-version` 21과 toolchain 25를 더했고 모두 Java 25로 뜬다. `TestAutoBuildLanguages/(java|kotlin)` PASS.
 - 13건을 처음 돌렸을 때 2건이 15분을 넘겼다. 빌드 자리 3개에 한꺼번에 넣어 줄 선 시간까지 쟀고, 먼저 온 앱이 뒤로 밀렸다. 빌드 자리만큼만 함께 돌게 고쳐 제한 시간은 그대로 두고 통과했다.
 - 먼저 온 앱이 밀리는 것은 main에 있던 큐의 동작이다(에이전트 빌더만). 두 앱이 마지막 빌드 자리를 두고 겹치면 놓친 앱에 다음 점검 시각이 적혀, `sqlClaim`이 나중에 온 새 앱을 먼저 고른다. 임시 시험으로 재현했고 이번에는 고치지 않았다.
 - 6(실행할 JAR): `TestStartJAR`를 세 프로세스에서 10번씩 동시에 돌려 PASS, 남은 파일 없음.
 - 전체: `bash scripts/check.sh` 모든 검사 통과, `make lint` 0 issues, `make test` 모두 ok.
+
+JDK를 빌드 도구에 묻게 바꾼 뒤, 2026-12-26.
+- 1(Java): `LIFTOFF_E2E_ALL_LANGUAGES=1 … RUN='^TestAutoBuildJavaProjects$'` 20건 PASS. Spring Boot 다중 모듈, 속성과 버전 카탈로그의 25, `sourceCompatibility` 25, `.sdkmanrc`의 `17.0.9-tem`(그대로 17.0.9), `.java-version`의 `corretto-17`과 배포사를 요구한 toolchain(Amazon으로 뜬다), Gradle 6.9·7.6·8.14, 묻기에 답하지 않는 Gradle(기본 JDK로 배포된다)이 들어 있다. 이 가운데 Gradle 6.9와 7.6은 처음에 이 PC의 문제로 실패해(`~/.docker/contexts`가 Windows 드라이브의 링크라 커널이 메모리를 얻지 못함) Docker 설정 폴더를 리눅스 디스크에 두고 다시 돌렸다.
+- 1(JDK 표기): `TestAutoBuildGradleAnswers` PASS. 표기 11가지를 모듈마다 다른 버전으로 적고 실제 Gradle의 답과 맞춘다. Maven의 표기와 답을 얻지 못한 경우는 `TestJavaScript`가 본다.
+- 6, 8(JDK): `TestStartJDK`, `TestBuildRecordsRuntimeJDK`, `TestJavaScriptChecksClasses` PASS. 9(JDK 목록): `TestJDKDownloadFailures` PASS.
+- 14(이어 쓰는 JDK): JDK 25를 요구하는 앱의 첫 이미지는 1.44GB, 그 버전으로 시작한 두 번째 이미지는 873MB이고 JDK가 하나만 든다(Gradle 8.14, Maven). 17을 이어 쓰던 앱이 21을 요구하면 21로 빌드되고 뜬다.
+- 묻는 시간(내려받는 시간 제외): Maven은 약 2.4초 는다. Gradle은 묻는 데 5.1초가 들지만 그만큼 이어지는 빌드가 빨라져 합해서 약 1.8초 는다.
+- 호환: `build_packages`에 적는 값은 전과 같은 버전 문자열이라 이전 서버와 에이전트도 그대로 읽는다.
+- 망가뜨려 보기 2건: 더 새 JDK로 빌드하기 빼기 → `TestJavaScript` FAIL, JDK 목록을 받지 못한 것을 가르기 빼기 → `TestJDKDownloadFailures` FAIL.
+- 전체: `bash scripts/check.sh` 모든 검사 통과, `make lint` 0 issues, `make test` 모두 ok, `make e2e` 51건 PASS(31분), `LIFTOFF_E2E_ALL_LANGUAGES=1 … RUN='^TestAutoBuild(Languages|Rails)$'` 모두 PASS.
+- 남은 것: 위 "남은 것"과 같다. 실제 CodeBuild에서 JDK를 고르는 것은 운영 자원을 켤 때 본다.

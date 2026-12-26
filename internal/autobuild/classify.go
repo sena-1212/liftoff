@@ -20,8 +20,14 @@ import (
 type buildInfo struct {
 	ResolvedPackages map[string]struct {
 		ResolvedVersion string `json:"resolvedVersion"`
+		Source          string `json:"source"`
 	} `json:"resolvedPackages"`
-	Logs []struct{ Level, Msg string } `json:"logs"`
+	Logs     []struct{ Level, Msg string } `json:"logs"`
+	Metadata struct{ Providers string }    `json:"metadata"`
+}
+
+func (i buildInfo) isJava() bool {
+	return slices.Contains(strings.Split(i.Metadata.Providers, ","), "java")
 }
 
 // detection은 감지 한 번의 결과다.
@@ -31,6 +37,8 @@ type detection struct {
 	info           buildInfo
 	hasInfo        bool
 	phpUnavailable bool
+	// Java면 mise가 설치할 수 있는 JDK의 목록과, 저장소의 버전 파일에서 mise가 읽은 버전.
+	jdks, jdk string
 }
 
 func readDetection(dir string) (detection, error) {
@@ -57,13 +65,16 @@ func readDetection(dir string) (detection, error) {
 	}
 	_, err = os.Lstat(filepath.Join(dir, "php-unavailable"))
 	d.phpUnavailable = err == nil
+	jdks, _ := readFile(filepath.Join(dir, "jdks"))
+	jdk, _ := readFile(filepath.Join(dir, "jdk"))
+	d.jdks, d.jdk = string(jdks), string(jdk)
 	return d, nil
 }
 
 // verdict는 감지의 결과를 가른다. missed면 Liftoff가 정해 받아 오는 것을 받지 못했으므로 다시 시도한다.
 func (d detection) verdict() (missed bool, failure *deploy.Failure) {
 	if d.code == 0 && d.hasInfo {
-		return false, nil
+		return d.info.isJava() && strings.TrimSpace(d.jdks) == "", nil
 	}
 	if !d.hasInfo {
 		return true, nil

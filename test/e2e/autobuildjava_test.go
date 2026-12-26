@@ -3,8 +3,10 @@
 package e2e
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -44,7 +46,7 @@ public class Main {
 	public static void main(String[] args) throws Exception {
 		HttpServer server = HttpServer.create(new InetSocketAddress(Integer.parseInt(System.getenv("PORT"))), 0);
 		server.createContext("/", exchange -> {
-			byte[] body = ("hello from NAME on Java " + System.getProperty("java.specification.version")).getBytes();
+			byte[] body = ("hello from NAME on Java " + System.getProperty("java.version") + " of " + System.getProperty("java.vendor")).getBytes();
 			exchange.sendResponseHeaders(200, body.length);
 			exchange.getResponseBody().write(body);
 			exchange.close();
@@ -71,7 +73,7 @@ func toolchain(version string) string {
 }
 
 // 기준 1·6: 모듈이 여러 개인 Maven·Gradle 프로젝트는 실행할 수 있는 JAR를 찾아 뜨고, 다른 것은 시작 명령으로 고른다.
-// Gradle은 프로젝트가 요구하는 JDK에서 돌 수 없어도 빌드되고, 앱은 요구한 JDK로 뜬다.
+// Gradle은 프로젝트가 요구하는 JDK에서 돌 수 없어도 빌드되고, 앱은 요구한 JDK와 배포사로 뜬다. 빌드 도구가 답하지 않아도 빌드된다.
 func TestAutoBuildJavaProjects(t *testing.T) {
 	if !allLanguages() {
 		t.Skip("set LIFTOFF_E2E_ALL_LANGUAGES=1")
@@ -128,6 +130,11 @@ dependencies {
 		"src/main/resources/application.properties": "quarkus.http.host=0.0.0.0\nquarkus.http.port=${PORT}\n",
 		"src/main/java/com/example/Hello.java":      "package com.example;\n\n@jakarta.ws.rs.Path(\"/\")\npublic class Hello {\n\t@jakarta.ws.rs.GET\n\tpublic String hello() {\n\t\treturn \"hello from quarkus\";\n\t}\n}\n",
 	}
+	withBuild := func(more string) map[string]string {
+		files := single("", "", "")
+		files["build.gradle.kts"] += more
+		return files
+	}
 	catalog := single("", "libs.versions.java.get()", foojay)
 	catalog["gradle/libs.versions.toml"] = "[versions]\njava = \"25\"\n"
 	plainMaven := func(properties string) map[string]string {
@@ -145,16 +152,23 @@ dependencies {
 		"Maven modules":                     {"java", mavenModules, "hello from modules on Java 21", "Start JAR: services/server/target/server-1.jar"},
 		"Gradle modules with a root JAR":    {"kotlin", gradleModules, "hello from modules on Java 21", "Start JAR: services/server/build/libs/server.jar"},
 		"Quarkus":                           {"java", quarkus, "hello from quarkus", "Start JAR: target/quarkus-app/quarkus-run.jar"},
-		"Maven source and target":           {"java", plainMaven("<maven.compiler.source>25</maven.compiler.source><maven.compiler.target>25</maven.compiler.target>"), "on Java 25", ""},
-		"Maven property reference":          {"java", plainMaven("<jdk>25</jdk><maven.compiler.release>${jdk}</maven.compiler.release>"), "on Java 25", "Building again"},
-		"Gradle version catalog and foojay": {"kotlin", catalog, "on Java 25", "Building again"},
+		"Maven source and target":           {"java", plainMaven("<maven.compiler.source>25</maven.compiler.source><maven.compiler.target>25</maven.compiler.target>"), "on Java 25", "Runtime JDK: 25"},
+		"Maven property reference":          {"java", plainMaven("<jdk>25</jdk><maven.compiler.release>${jdk}</maven.compiler.release>"), "on Java 25", "Runtime JDK: 25"},
+		"old Maven target":                  {"java", plainMaven("<maven.compiler.source>1.8</maven.compiler.source><maven.compiler.target>1.8</maven.compiler.target>"), "on Java 21", ""},
+		"Gradle version catalog and foojay": {"kotlin", catalog, "on Java 25", "Runtime JDK: 25"},
+		"minimum newer than the default":    {"kotlin", withBuild("java { sourceCompatibility = JavaVersion.VERSION_25 }\n"), "on Java 25", ""},
 		"JDK file older than the toolchain": {"kotlin", with(single("", "25", ""), ".java-version", "21\n"), "on Java 25", ""},
+		"exact JDK of a vendor":             {"kotlin", with(single("", "", ""), ".sdkmanrc", "java=17.0.9-tem\n"), "on Java 17.0.9 of Eclipse Adoptium", "Runtime JDK: 17.0.9+9"},
+		"JDK file of a vendor":              {"java", with(plainMaven("<maven.compiler.release>17</maven.compiler.release>"), ".java-version", "corretto-17\n"), "of Amazon.com Inc.", "Runtime JDK: 17"},
+		"toolchain of a vendor":             {"kotlin", withBuild("java { toolchain { languageVersion = JavaLanguageVersion.of(17); vendor = JvmVendorSpec.AMAZON } }\n"), "of Amazon.com Inc.", "Runtime JDK: 17"},
+		"Gradle that does not answer":       {"kotlin", withBuild("if (\"help\" in gradle.startParameter.taskNames) throw GradleException(\"no\")\n"), "on Java 21", "Could not ask Gradle"},
 		"first of two apps":                 {"kotlin", twoApps, "hello from alpha", "beta/build/libs/beta.jar"},
 		"the other app":                     {"kotlin", with(twoApps, "Procfile", "web: java -jar beta/build/libs/beta.jar\n"), "hello from beta", ""},
 		"toolchain older than Gradle runs":  {"kotlin", single("", "11", ""), "on Java 11", ""},
 		"the same with foojay":              {"kotlin", single("", "11", foojay), "on Java 11", ""},
 		"toolchain newer than Gradle runs":  {"kotlin", single("8.14.3", "25", ""), "on Java 25", ""},
 		"old Gradle":                        {"kotlin", single("7.6.4", "", ""), "on Java 17", ""},
+		"older Gradle":                      {"kotlin", single("6.9.4", "", ""), "on Java 11", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -180,6 +194,62 @@ dependencies {
 				t.Errorf("the build log does not show %q:\n%s", c.log, lastLines(log, 40))
 			}
 		})
+	}
+}
+
+// 기준 1: JDK를 적는 흔한 표기를 Gradle이 풀어 답한다. 모듈마다 다른 버전을 적어 어느 표기가 빠졌는지 보인다.
+func TestAutoBuildGradleAnswers(t *testing.T) {
+	if !allLanguages() {
+		t.Skip("set LIFTOFF_E2E_ALL_LANGUAGES=1")
+	}
+	repo := newRepo(t)
+	repo.copyExample("kotlin")
+	const kotlin = "plugins { kotlin(\"jvm\") }\n"
+	files := map[string]string{
+		"settings.gradle.kts":                                  `include("constant", "string", "number", "converted", "release", "lazy", "target", "ktoolchain", "convention", "catalog", "property", "tests")`,
+		"build.gradle.kts":                                     "plugins { kotlin(\"jvm\") version \"2.4.21\" apply false }\n",
+		"gradle.properties":                                    "jdk=15\n",
+		"gradle/libs.versions.toml":                            "[versions]\njdk = \"16\"\n",
+		"constant/build.gradle":                                "plugins { id 'java' }\njava { sourceCompatibility = JavaVersion.VERSION_1_8; targetCompatibility = JavaVersion.VERSION_1_8 }\n",
+		"string/build.gradle":                                  "plugins { id 'java' }\njava { sourceCompatibility = '25' }\n",
+		"number/build.gradle":                                  "plugins { id 'java' }\njava { targetCompatibility = 24 }\n",
+		"converted/build.gradle.kts":                           "plugins { java }\njava { sourceCompatibility = JavaVersion.toVersion(\"23\") }\n",
+		"release/build.gradle":                                 "plugins { id 'java' }\ntasks.withType(JavaCompile) { options.release = 22 }\n",
+		"lazy/build.gradle.kts":                                "plugins { java }\ntasks.compileJava { options.release.set(20) }\n",
+		"target/build.gradle.kts":                              kotlin + "kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_19) } }\n",
+		"ktoolchain/build.gradle.kts":                          kotlin + "kotlin { jvmToolchain(17) }\n",
+		"buildSrc/build.gradle.kts":                            "plugins { `kotlin-dsl` }\nrepositories { gradlePluginPortal() }\n",
+		"buildSrc/src/main/kotlin/java-conventions.gradle.kts": "plugins { java }\n" + toolchain("11"),
+		"convention/build.gradle.kts":                          "plugins { id(\"java-conventions\") }\n",
+		"catalog/build.gradle.kts":                             "plugins { java }\n" + toolchain("libs.versions.jdk.get()"),
+		"property/build.gradle.kts":                            "plugins { java }\n" + toolchain("property(\"jdk\").toString()"),
+		"tests/build.gradle.kts":                               "plugins { java }\ntasks.compileTestJava { options.release = 14 }\n",
+	}
+	for file, content := range files {
+		repo.write(file, content)
+	}
+	script, err := filepath.Abs("../../internal/autobuild/ask.gradle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := docker(t, "run", "--rm", "-v", repo.dir+":/src:ro", "-v", script+":/ask.gradle:ro", "--entrypoint", "sh", "ghcr.io/railwayapp/railpack-builder:mise-2026.12.12", "-c",
+		`mise install java@21 >&2 && export JAVA_HOME=$(mise where java@21) LIFTOFF_JAVA_DIR=/tmp && cp -r /src /app && cd /app && sh ./gradlew -q -I /ask.gradle help >&2 && cat /tmp/answer`)
+	got := map[string]bool{}
+	for _, line := range strings.Split(answer, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !slices.Contains([]string{"release", "missing", "toolchain"}, fields[0]) {
+			continue // docker는 도구의 다른 출력도 돌려준다.
+		}
+		if fields[1] != "0" && line != "release 21" {
+			got[fields[0]+" "+fields[1]] = true
+		}
+	}
+	want := map[string]bool{}
+	for _, line := range []string{"release 8", "release 25", "release 24", "release 23", "release 22", "release 20", "release 19", "missing 17", "missing 11", "missing 16", "missing 15"} {
+		want[line] = true
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("Gradle answers %v, want %v:\n%s", got, want, answer)
 	}
 }
 

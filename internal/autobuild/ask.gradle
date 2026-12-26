@@ -1,0 +1,44 @@
+// 프로젝트가 요구하는 JDK를 answer 파일에 적는다. 빌드와 따로 실행하므로 빌드에는 영향이 없다. Gradle 4부터 읽을 수 있게 새 클래스 이름은 쓰지 않는다.
+// toolchain <버전> <경로>: 프로젝트의 설정으로 찾거나 받은 것. missing <버전> <배포사>: 찾지 못한 것. release <버전>: Gradle을 돌리는 JDK가 이 버전 이상이어야 한다.
+def attempt = { Closure read -> try { read() } catch (Throwable ignored) { null } }
+def number = { value ->
+    def found = value.toString() =~ /^(?:1[._])?(\d+)$/
+    found.find() ? found.group(1).toInteger() : 0
+}
+gradle.projectsEvaluated {
+    def current = number(JavaVersion.current())
+    def answers = [] as LinkedHashSet
+    rootProject.allprojects { p ->
+        def toolchain = attempt { p.extensions.getByName('java').toolchain }
+        def version = attempt { toolchain.languageVersion.orNull?.asInt() }
+        if (version) {
+            def home = attempt { p.extensions.getByName('javaToolchains').launcherFor(toolchain).get().metadata.installationPath.asFile.path }
+            answers << (home ? "toolchain $version $home" : "missing $version ${attempt { toolchain.vendor.orNull }}").toString()
+        }
+        p.tasks.names.findAll { it =~ /(?i)compile/ && !(it =~ /(?i)test/) }.each { name ->
+            def task = attempt { p.tasks.getByName(name) }
+            def compiler = null
+            try {
+                compiler = task.javaCompiler.orNull?.metadata
+            } catch (MissingPropertyException ignored) {
+            } catch (Throwable e) { // 작업이 따로 정한 toolchain은 오류로만 알 수 있다.
+                for (def cause = e; cause != null; cause = cause.cause) {
+                    def wanted = cause.message =~ /languageVersion=(\d+), vendor=([^,}]*)/
+                    if (wanted.find()) {
+                        answers << "missing ${wanted.group(1)} ${wanted.group(2)}".toString()
+                        return
+                    }
+                }
+            }
+            if (compiler && compiler.languageVersion.asInt() != current) {
+                answers << "toolchain ${compiler.languageVersion.asInt()} ${compiler.installationPath.asFile.path}".toString()
+            } else if (!version) {
+                [{ task.options.release.orNull }, { task.sourceCompatibility }, { task.targetCompatibility },
+                 { task.compilerOptions.jvmTarget.orNull?.target }, { task.kotlinOptions.jvmTarget }].each { read ->
+                    answers << "release ${number(attempt(read))}".toString()
+                }
+            }
+        }
+    }
+    new File(System.getenv('LIFTOFF_JAVA_DIR'), 'answer').text = answers.join('\n') + '\n'
+}

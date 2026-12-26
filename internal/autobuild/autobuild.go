@@ -83,7 +83,6 @@ type build struct {
 	deadline time.Time
 	secrets  []string // 모든 변수를 주는 --secret 인자
 	settings []string // 일반 변수를 주는 railpack의 인자
-	told     jdkNeeds // 앞선 빌드가 실패하며 알려 준 JDK
 }
 
 // Build는 이미지를 만들고, 쓴 언어 버전을 돌려준다. 실패와 시간 초과는 deploy.Failure다.
@@ -97,36 +96,27 @@ func Build(ctx context.Context, runner Runner, opts Options) (map[string]string,
 		// 취소된 빌드도 이미지를 남겼을 수 있다.
 		_, _ = runner.Docker(context.WithoutCancel(ctx), false, cleanupTimeout, "image", "rm", "--force", b.Intermediate)
 	}()
-	info, err := b.detectAndBuild(ctx)
+	d, err := b.detect(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// Railpack은 소스를 통째로 이미지에 넣는다. PHP처럼 그 폴더를 웹에 내보내는 앱이 저장소의 이력을 공개하지 않게 한다.
+	if err := os.RemoveAll(filepath.Join(b.Source, ".git")); err != nil {
+		return nil, fmt.Errorf("remove the repository history: %w", err)
+	}
+	if err := b.image(ctx); err != nil {
+		return nil, err
+	}
+	languages := d.info.languages()
+	if d.info.isJava() {
+		if err := b.readRuntimeJDK(ctx, languages); err != nil {
+			return nil, err
+		}
 	}
 	if err := b.label(ctx); err != nil {
 		return nil, err
 	}
-	return info.languages(), nil
-}
-
-// detectAndBuild는 감지하고 이미지를 만든다. 빌드가 다른 JDK를 요구하며 실패하면 그 JDK로 다시 한다.
-func (b *build) detectAndBuild(ctx context.Context) (*buildInfo, error) {
-	for {
-		info, err := b.detect(ctx)
-		if err != nil {
-			return nil, err
-		}
-		// Railpack은 소스를 통째로 이미지에 넣는다. PHP처럼 그 폴더를 웹에 내보내는 앱이 저장소의 이력을 공개하지 않게 한다.
-		if err := os.RemoveAll(filepath.Join(b.Source, ".git")); err != nil {
-			return nil, fmt.Errorf("remove the repository history: %w", err)
-		}
-		output, err := b.image(ctx)
-		if err == nil || !b.learnJDK(output) {
-			return info, err
-		}
-		b.runner.Log("The project needs another JDK. Building again with it.")
-		if err := b.writeArgs(); err != nil {
-			return nil, err
-		}
-	}
+	return languages, nil
 }
 
 func (b *build) path(names ...string) string {
@@ -135,7 +125,7 @@ func (b *build) path(names ...string) string {
 
 // prepare는 감지용 Dockerfile과 Railpack의 인자, 변수의 값을 소스 밖에 쓴다.
 func (b *build) prepare() error {
-	for _, dir := range []string{"", "detect", "args", "label", "vars"} {
+	for _, dir := range []string{"", "detect", "args", "label", "vars", "jdk"} {
 		if err := os.Mkdir(b.path(dir), 0o700); err != nil {
 			return err
 		}
@@ -158,6 +148,7 @@ func (b *build) prepare() error {
 		// 앱의 .dockerignore가 감지에 필요한 파일을 빼지 않게 한다.
 		"detect/Dockerfile.dockerignore": ".git\n",
 		"label/Dockerfile":               "FROM " + b.Intermediate + "\n",
+		"jdk/Dockerfile":                 "FROM scratch\nCOPY --from=" + b.Intermediate + " /app/" + runtimeJDKFile + " /\n",
 	}
 	for name, content := range files {
 		if err := os.WriteFile(b.path(name), []byte(content), 0o600); err != nil {
@@ -170,7 +161,7 @@ func (b *build) prepare() error {
 // writeArgs는 railpack prepare의 인자를 쓴다.
 func (b *build) writeArgs() error {
 	args := slices.Clone(b.settings)
-	settings := projectSettings(b.Source, b.Previous, b.told)
+	settings := projectSettings(b.Source, b.Previous)
 	for _, name := range slices.Sorted(maps.Keys(settings)) {
 		if !b.hasSetting(name) {
 			args = append(args, "--env", name+"="+settings[name])
@@ -188,21 +179,21 @@ func (b *build) hasSetting(name string) bool {
 }
 
 // detect는 docker build 안에서 railpack prepare를 실행해 이미지 계획을 만든다.
-func (b *build) detect(ctx context.Context) (*buildInfo, error) {
+func (b *build) detect(ctx context.Context) (*detection, error) {
 	b.runner.Log("==> railpack prepare")
-	var info *buildInfo
+	var d *detection
 	err := b.retry(ctx, func() (missed *unavailable, err error) {
-		info, missed, err = b.detectOnce(ctx)
+		d, missed, err = b.detectOnce(ctx)
 		return missed, err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return info, b.editPlan()
+	return d, b.editPlan(d)
 }
 
 // detectOnce는 한 번 감지한다. 받지 못한 것이 있으면 unavailable을 돌려준다.
-func (b *build) detectOnce(ctx context.Context) (*buildInfo, *unavailable, error) {
+func (b *build) detectOnce(ctx context.Context) (*detection, *unavailable, error) {
 	out := b.path("out")
 	if err := os.RemoveAll(out); err != nil {
 		return nil, nil, err
@@ -236,7 +227,7 @@ func (b *build) detectOnce(ctx context.Context) (*buildInfo, *unavailable, error
 	case missed:
 		return nil, &unavailable{summary}, nil
 	case failure == nil:
-		return &d.info, nil, nil
+		return &d, nil, nil
 	case failure.Code == deploy.BuildFailed:
 		failure = deploy.BuildFailure("", summary)
 	}
@@ -245,7 +236,7 @@ func (b *build) detectOnce(ctx context.Context) (*buildInfo, *unavailable, error
 
 // editPlan은 모든 변수가 빌드 명령에 보이게 이미지 계획에 이름을 더하고, Railpack이 빌드하지 못하는 Java 프로젝트를 보완한다.
 // 감지에는 비밀값의 이름도 주지 않아, 비밀값으로 넣은 RAILPACK_… 이 설정으로 쓰이지 않는다.
-func (b *build) editPlan() error {
+func (b *build) editPlan(d *detection) error {
 	path := b.path("out", "plan.json")
 	data, err := readFile(path)
 	if err != nil {
@@ -265,7 +256,7 @@ func (b *build) editPlan() error {
 		}
 	}
 	plan["secrets"] = names
-	b.fixJavaPlan(plan)
+	b.fixJavaPlan(plan, d)
 	separateLayers(plan)
 	if data, err = json.Marshal(plan); err != nil {
 		return err
@@ -297,16 +288,15 @@ func addFile(step map[string]any, path, content string) map[string]any {
 	return map[string]any{"path": path, "name": path, "customName": "create " + path}
 }
 
-// image는 이미지 계획대로 이미지를 만들고, 실패하면 출력의 원문도 돌려준다. 캐시 폴더는 CacheKey로 앱마다 나뉜다.
-func (b *build) image(ctx context.Context) (output string, err error) {
+// image는 이미지 계획대로 이미지를 만든다. 캐시 폴더는 CacheKey로 앱마다 나뉜다.
+func (b *build) image(ctx context.Context) error {
 	args := []string{"build", "--progress=plain", "--provenance=false", "--tag", b.Intermediate,
 		"--build-arg", "BUILDKIT_SYNTAX=" + Image, "--build-arg", "cache-key=" + b.CacheKey,
 		"--file", b.path("out", "plan.json")}
 	args = append(args, b.secrets...)
 	b.runner.Log("==> docker build")
-	err = b.retry(ctx, func() (*unavailable, error) {
+	return b.retry(ctx, func() (*unavailable, error) {
 		r, err := b.docker(ctx, true, append(args, b.Source)...)
-		output = r.Raw
 		if err != nil || !r.Failed {
 			return nil, err
 		}
@@ -322,7 +312,6 @@ func (b *build) image(ctx context.Context) (output string, err error) {
 		}
 		return nil, deploy.BuildFailure(r.Raw, r.Summary)
 	})
-	return output, err
 }
 
 // label은 Railpack이 무시하는 라벨을 이미지에 붙인다.
