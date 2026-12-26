@@ -191,7 +191,7 @@ function duration(seconds: number): string {
 }
 
 const REASONS: Record<string, (source: Source) => ReasonText> = {
-  // Dockerfile 없이 배포할 수 있기 전의 기록에만 있다.
+  // Dockerfile 없이 배포할 수 있기 전의 기록이다. 서버나 에이전트를 그 전 버전으로 되돌린 동안에도 생긴다.
   dockerfile_missing: ({ context }) => ({
     title: 'Dockerfile이 없어 배포하지 못했습니다',
     body: `지금은 Dockerfile 없이도 배포할 수 있습니다.${
@@ -202,9 +202,16 @@ const REASONS: Record<string, (source: Source) => ReasonText> = {
     title: '빌드 방법을 찾지 못했습니다',
     body: '저장소 루트에 package.json, requirements.txt 같은 언어 파일이나 Dockerfile을 추가한 뒤 푸시해 주세요.',
   }),
-  start_command_missing: () => ({
+  // 변수를 추가하면 보이는 ‘지금 배포’는 서비스 중인 커밋을 배포하므로 누를 버튼을 이름으로 말한다.
+  start_command_missing: ({ context }) => ({
     title: '시작 명령을 찾지 못했습니다',
-    body: 'Variables에 RAILPACK_START_CMD로 시작 명령을 추가한 뒤 다시 배포해 주세요. Node.js 앱은 package.json의 start 스크립트에 적고 푸시해도 됩니다.',
+    body: `Variables에 RAILPACK_START_CMD로 시작 명령을 추가한 뒤 ${
+      context?.canRedeploy
+        ? REDEPLOY
+        : context?.canDeployLatest
+          ? '앱 화면에서 ‘최신 커밋 배포’를 눌러 주세요.'
+          : '다시 배포해 주세요.'
+    } Node.js 앱은 package.json의 start 스크립트에 적고 푸시해도 됩니다.`,
   }),
   build_failed: ({ detail }) => ({
     title: '빌드에 실패했습니다',

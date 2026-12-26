@@ -4343,7 +4343,11 @@ describe('배포 결과의 이유', () => {
       'start_command_missing',
       undefined,
       '시작 명령을 찾지 못했습니다',
-      [/package\.json의 start 스크립트에/, /Variables에 RAILPACK_START_CMD로/],
+      [
+        /package\.json의 start 스크립트에/,
+        // ‘지금 배포’는 서비스 중인 커밋을 배포하므로 실패한 커밋을 배포할 버튼을 말한다.
+        /RAILPACK_START_CMD로 시작 명령을 추가한 뒤 위의 ‘다시 배포’를 눌러/,
+      ],
     ],
     [
       'failed',

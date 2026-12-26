@@ -686,6 +686,8 @@ describe('빌드 없이 배포하거나 새로 빌드해서 배포하기', () =>
       open('/app/my-app');
       await findText(`${how}합니다`);
       expect(page().queryByText(`${other}합니다`)).toBeNull();
+      const described = (await button('지금 배포')).getAttribute('aria-describedby') ?? '';
+      expect(document.getElementById(described)?.textContent).toBe(`${how}합니다`);
       await click('지금 배포');
       await findText(DEPLOYING);
       expect(sentTo(DEPLOY)).toBe(1);
@@ -706,12 +708,13 @@ describe('빌드 없이 배포하거나 새로 빌드해서 배포하기', () =>
     expect(server.bodies.get(DEPLOY)).toEqual({ rebuild });
   });
 
-  test('빌드 시간을 다 썼어도 빌드 없이 배포할 수 있다', async () => {
+  test('빌드 시간을 다 썼어도 빌드 없이 배포할 수 있고, 거절될 때 그 방법을 알린다', async () => {
     server.usage = { ...server.usage, used_minutes: server.usage.limit_minutes };
     changePlain();
     openTab('variables');
     await click('지금 배포');
     await findText(NOT_DEPLOYED);
+    expect(page().getByText(/옆 메뉴의 ‘빌드 없이 배포’/)).toBeTruthy();
     await choose(REUSE);
     await findText(DEPLOYING);
   });
@@ -722,17 +725,6 @@ describe('빌드 없이 배포하거나 새로 빌드해서 배포하기', () =>
     expect(await helpOf('환경 변수 적용 정보')).toMatch(
       /새 값이 반영되지 않았으면 ‘다시 배포’로 새로 빌드/,
     );
-  });
-
-  test('서비스 중인 버전이 없으면 메뉴 없이 배포한다', async () => {
-    changePlain();
-    Object.assign(target, { serving_version: null });
-    openTab('variables');
-    await button('지금 배포');
-    expect(screen.queryByRole('button', { name: MENU })).toBeNull();
-    await click('지금 배포');
-    await findText(DEPLOYING);
-    expect(server.bodies.has(DEPLOY)).toBe(false);
   });
 
   test('빌드하는지 알려 주지 않는 서버에서도 배포할 수 있다', async () => {

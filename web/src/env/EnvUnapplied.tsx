@@ -4,7 +4,7 @@ import { ButtonGroup } from '@astryxdesign/core/ButtonGroup';
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import { Icon } from '@astryxdesign/core/Icon';
 import { InfoTip } from '@astryxdesign/core/InfoTip';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { AppDetail } from '../api';
 import { StatusText } from '../components/StatusText';
@@ -45,8 +45,15 @@ export function EnvUnapplied(props: EnvUnappliedProps) {
   }, [isApplying]);
   const sha = app.serving_version?.commit_sha.slice(0, 7);
   const builds = app.env_needs_build;
+  const how = useId();
   const deployNow = (
-    <Button label="지금 배포" size="sm" isLoading={isSending} onClick={() => onDeploy()} />
+    <Button
+      label="지금 배포"
+      size="sm"
+      isLoading={isSending}
+      aria-describedby={builds === undefined ? undefined : how}
+      onClick={() => onDeploy()}
+    />
   );
   return (
     <>
@@ -68,7 +75,7 @@ export function EnvUnapplied(props: EnvUnappliedProps) {
         {isWaiting && (
           <div className={css.how}>
             {canDeploy && builds !== undefined && (
-              <span>{builds ? DEPLOY_WITH.rebuild : DEPLOY_WITH.reuse}합니다</span>
+              <span id={how}>{builds ? DEPLOY_WITH.rebuild : DEPLOY_WITH.reuse}합니다</span>
             )}
             <InfoTip
               label="환경 변수 적용 정보"
@@ -78,7 +85,7 @@ export function EnvUnapplied(props: EnvUnappliedProps) {
         )}
         {isWaiting &&
           canDeploy &&
-          (sha && builds !== undefined ? (
+          (builds !== undefined ? (
             <ButtonGroup label="환경 변수 배포" size="sm">
               {deployNow}
               <DropdownMenu

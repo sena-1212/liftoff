@@ -2,6 +2,7 @@ import { useToast } from '@astryxdesign/core/Toast';
 import { type QueryClient, queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiError, type AppDetail, deployEnv, deployLatest, getApp, redeploy } from '../api';
 import { formatResetTime } from '../deploymentText';
+import { DEPLOY_WITH } from '../env/envText';
 import { appsQuery, isNotWaiting, pollInterval, untilRead } from '../queries';
 
 // 앱 목록을 다시 읽을 때 함께 읽히도록 목록의 키를 앞에 둔다.
@@ -47,6 +48,14 @@ const REFUSED: Record<string, string> = {
   app_deleting: '삭제 중인 앱은 배포할 수 없습니다.',
   deploy_latest_disabled: '지금은 최신 커밋 배포를 쓸 수 없습니다.',
 };
+
+/** 환경 변수를 배포하지 못한 이유. 빌드 시간이 없어도 할 수 있는 것을 함께 알린다. */
+export function explainEnvRefusal(error: Error, canReuse: boolean): string {
+  const reason = explainRefusal(error);
+  return canReuse && error instanceof ApiError && error.code === 'build_minutes_exhausted'
+    ? `${reason} 앱이 실행할 때 읽는 값은 ‘지금 배포’ 옆 메뉴의 ‘${DEPLOY_WITH.reuse}’로 적용할 수 있습니다.`
+    : reason;
+}
 
 export function explainRefusal(error: Error): string {
   if (error instanceof ApiError && error.code === 'build_minutes_exhausted') {
