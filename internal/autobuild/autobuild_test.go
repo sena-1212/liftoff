@@ -341,6 +341,83 @@ func TestBuildReplacesMissingPreviousVersion(t *testing.T) {
 	}
 }
 
+// 요구 8: 이어 쓰던 버전의 설치 파일이 없어졌으면 그 언어만 다시 골라 한 번 더 빌드한다. 네트워크 오류와 저장소가 적은 버전은 빌드 실패다.
+// 출력은 mise와 mise가 부르는 설치 도구의 실제 문구다.
+func TestBuildReplacesUninstallableVersion(t *testing.T) {
+	const failed = "\nERROR: failed to build: failed to solve: process \"mise install\" did not complete successfully: exit code: 1"
+	for name, tc := range map[string]struct {
+		language, version, source, output string
+		vars                              []Var
+		kept                              bool
+	}{
+		"node":              {language: "node", version: "22.99.99", output: "1.7 core:node@22.99.99: HTTP status client error (404 Not Found) for url (https://nodejs.org/dist/v22.99.99/node-v22.99.99.tar.gz)" + failed},
+		"java":              {language: "java", version: "corretto-17.0.99+9", output: "1.2 mise ✗ java@corretto-17.0.99+9  118ms · failed: no metadata found for version corretto-17.0.99+9 on linux-x64" + failed},
+		"python":            {language: "python", version: "3.13.99", output: "core:python@3.13.99: python-build: definition not found: 3.13.99" + failed},
+		"dotnet":            {language: "dotnet", version: "9.0.999", output: "mise dotnet@9.0.999 dotnet_install: Error: Could not find `.NET Core SDK` with version = 9.0.999" + failed},
+		"rust":              {language: "rust", version: "1.80.99", source: rustVersion, output: "mise rust@1.80.99 error: could not download nonexistent rust version `1.80.99`" + failed},
+		"gleam":             {language: "gleam", version: "1.5.99", output: "aqua:gleam-lang/gleam@1.5.99: GitHub release v1.5.99 not found (404 from mise-versions.jdx.dev)" + failed},
+		"php":               {language: "php", version: "8.4.99", output: "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/dunglas/frankenphp:php8.4.99-trixie: docker.io/dunglas/frankenphp:php8.4.99-trixie: not found"},
+		"network":           {kept: true, language: "node", version: "22.99.99", output: "core:node@22.99.99: HTTP status server error (503 Service Unavailable) for url (https://nodejs.org/)" + failed},
+		"another language":  {kept: true, language: "node", version: "22.99.99", output: "core:node@22.99.99: error sending request\ncore:go@1.24.99: HTTP status client error (404 Not Found) for url (https://dl.google.com/go)" + failed},
+		"longer version":    {kept: true, language: "node", version: "22.9", output: "core:node@22.99.99: HTTP status client error (404 Not Found)" + failed},
+		"repository's own":  {kept: true, language: "node", version: "22.99.99", source: "package.json > engines > node", output: "core:node@22.99.99: HTTP status client error (404 Not Found)" + failed},
+		"app variable":      {kept: true, language: "rust", version: "1.80.99", source: rustVersion, vars: []Var{{Name: rustVersion, Value: "1.80.99"}}, output: "mise rust@1.80.99 error: could not download nonexistent rust version" + failed},
+		"command of an app": {kept: true, language: "node", version: "22.99.99", output: "npm error 404 Not Found - GET https://registry.npmjs.org/none" + failed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := tc.source
+			if source == "" {
+				source = previousVersion
+			}
+			info, err := json.Marshal(map[string]any{"success": true, "resolvedPackages": map[string]any{tc.language: map[string]string{"resolvedVersion": tc.version, "source": source}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &fakeDocker{detect: []step{detected("0", string(info)), detected("0", infoOK)}, image: []step{built(tc.output), {}}}
+			opts := newBuild(t, f)
+			opts.Vars, opts.Previous = tc.vars, map[string]string{tc.language: tc.version, "ruby": "3.4.1"}
+			packages, err := Build(t.Context(), f, opts)
+			if tc.kept {
+				var failure *deploy.Failure
+				if !errors.As(err, &failure) || failure.Code != deploy.BuildFailed || count(f.calls, "detect") != 1 {
+					t.Fatalf("Build = %v, %v after %q; want one attempt that fails", packages, err, f.calls)
+				}
+				return
+			}
+			args, _ := os.ReadFile(filepath.Join(opts.Dir, "args", "args"))
+			if err != nil || packages["node"] != "26.15.0" || count(f.calls, "detect") != 2 || count(f.calls, "image") != 2 ||
+				strings.Contains(string(args), tc.version) || !strings.Contains(string(args), "ruby@3.4.1") {
+				t.Fatalf("Build = %v, %v after %q with %q; want a second build without %s only", packages, err, f.calls, args, tc.language)
+			}
+		})
+	}
+}
+
+// 기준 9: 저장소의 Railpack 설정에 적은 이미지는 이름이 Railpack의 것과 같아도 사용자가 정한 이미지다.
+func TestImagesOfRepositoryConfig(t *testing.T) {
+	const missing = "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/dunglas/frankenphp:gone: docker.io/dunglas/frankenphp:gone: not found"
+	const config = `{"deploy":{"base":{"image":"dunglas/frankenphp:gone"}}}`
+	for name, tc := range map[string]struct {
+		files map[string]string
+		vars  []Var
+		code  deploy.ReasonCode
+	}{
+		"railpack.json":    {files: map[string]string{"railpack.json": config}, code: deploy.BuildFailed},
+		"file of the app":  {files: map[string]string{"ops/build.json": config}, vars: []Var{{Name: "RAILPACK_CONFIG_FILE", Value: "ops/build.json"}}, code: deploy.BuildFailed},
+		"another image":    {files: map[string]string{"railpack.json": `{"deploy":{"base":{"image":"debian:12"}}}`}, code: deploy.Liftoff},
+		"no configuration": {code: deploy.Liftoff},
+	} {
+		f := &fakeDocker{detect: []step{detected("0", infoOK)}, image: []step{built(missing)}}
+		opts := newBuild(t, f)
+		opts.Vars = tc.vars
+		writeFiles(t, opts.Source, tc.files)
+		var failure *deploy.Failure
+		if _, err := Build(t.Context(), f, opts); !errors.As(err, &failure) || failure.Code != tc.code {
+			t.Errorf("%s: Build = %+v, want %s", name, err, tc.code)
+		}
+	}
+}
+
 // 기준 8·16: 감지, 재시도, 이미지 만들기는 제한 시간 하나를 나눠 쓴다. 취소된 빌드도 중간 이미지를 지운다.
 func TestBuildTimeoutAndCancel(t *testing.T) {
 	for name, f := range map[string]*fakeDocker{

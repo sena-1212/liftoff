@@ -1,6 +1,5 @@
-# Java 프로젝트가 요구하는 JDK를 빌드 도구에 물어 갖춘다. /app에서 돈다.
-# build <명령>: 처음 부를 때 묻고, 고른 JDK로 명령을 실행한다. 묻지 못하면 기본 JDK로 실행한다.
-# finish: 빌드한 결과까지 보고 앱을 띄울 JDK를 정한다. 기본 JDK가 아니면 .liftoff/java에 넣는다.
+# build <명령>: 빌드 도구에 물어 고른 JDK로 명령을 실행한다.
+# finish: 앱을 띄울 JDK를 정해 시작한 JDK와 다르면 .liftoff/java에 넣고 버전을 .liftoff-jdk에 적는다.
 LIFTOFF_JAVA_DIR=${LIFTOFF_JAVA_DIR:-/liftoff/java}
 export LIFTOFF_JAVA_DIR
 dir=$LIFTOFF_JAVA_DIR
@@ -37,54 +36,53 @@ vendor() {
     esac
 }
 
+# gradle은 주어진 JDK에서 Gradle이 프로젝트를 읽을 수 있는지다.
+gradle() {
+    jdk=$1
+    shift
+    JAVA_HOME=$jdk ASDF_DATA_DIR=/mise timeout 300 sh ./gradlew -q -Pproduction -Dorg.gradle.configuration-cache=false \
+        -Dorg.gradle.unsafe.isolated-projects=false "$@" help >"$dir/log" 2>&1 </dev/null
+}
+
 ask_gradle() {
     rm -f "$dir/answer"
-    JAVA_HOME=$runner ASDF_DATA_DIR=/mise timeout 300 sh ./gradlew -q -Pproduction -Dorg.gradle.configuration-cache=false \
-        -Dorg.gradle.unsafe.isolated-projects=false -I "$dir/ask.gradle" help >"$dir/log" 2>&1 </dev/null
+    gradle "$1" -I "$dir/ask.gradle"
     [ -s "$dir/answer" ]
 }
 
+stop_gradle() { JAVA_HOME=$1 sh ./gradlew --stop >/dev/null 2>&1 </dev/null; }
+
 prepare_gradle() {
     have=$(major "$base")
-    if [ "$have" -lt "$GRADLE_OLDEST" ] || { [ "$GRADLE_NEWEST" -gt 0 ] && [ "$have" -gt "$GRADLE_NEWEST" ]; }; then
-        ! install "$GRADLE_JDK" || runner=$home
-    fi
-    first=$runner
-    if ! ask_gradle; then
-        # 이어 쓰던 옛 JDK에서는 새 플러그인이 돌지 않을 수 있다.
-        if [ -z "$PINNED" ] && [ "$(major "$runner")" -lt "$GRADLE_JDK" ] && install "$GRADLE_JDK" && runner=$home && ask_gradle; then
-            :
+    if ! ask_gradle "$base"; then
+        stop_gradle "$base"
+        if [ "$have" != "$GRADLE_JDK" ] && install "$GRADLE_JDK" && ask_gradle "$home"; then
+            runner=$home
         else
-            runner=$first
-            echo "Could not ask Gradle which JDK the project needs. Building with JDK $(major "$runner")."
+            echo "Could not ask Gradle which JDK the project needs. Building with JDK $have."
             tail -n 5 "$dir/log"
             return
         fi
     fi
     newest=0 need=0
     while read -r kind number detail; do
-        name=$number
         case $kind in
         release)
             [ "$number" -le "$need" ] || need=$number
             continue
             ;;
         missing)
-            brand=$(vendor "$detail")
-            install "$brand$number" && name=$brand$number || continue
+            install "$(vendor "$detail")$number" || continue
             ;;
         toolchain) home=$detail ;;
         *) continue ;;
         esac
-        [ "$number" -le "$newest" ] || newest=$number newest_home=$home newest_name=$name
+        [ "$number" -le "$newest" ] || newest=$number newest_home=$home
     done <"$dir/answer"
     if [ "$newest" -gt 0 ] && { [ -z "$PINNED" ] || [ "$newest" -gt "$have" ]; }; then
-        want=$newest_home want_name=$newest_name
+        want=$newest_home
     fi
-    if [ "$GRADLE_NEWEST" -eq 0 ] || [ "$need" -le "$GRADLE_NEWEST" ]; then
-        raise
-    fi
-    [ "$runner" = "$first" ] || JAVA_HOME=$first sh ./gradlew --stop >/dev/null 2>&1 </dev/null
+    raise
 }
 
 prepare_maven() {
@@ -100,25 +98,32 @@ prepare_maven() {
     raise
 }
 
-# raise는 빌드 도구를 돌리는 JDK로 컴파일하는 프로젝트가 더 새 JDK를 요구하면(need) 그것으로 돌린다.
+# raise는 프로젝트가 빌드 도구를 돌리는 JDK보다 새 JDK를 요구하면(need) 그것으로 돌린다.
 raise() {
     [ -z "$FIXED" ] && [ "$need" -gt "$(major "$runner")" ] && install "$need" || return 0
+    if [ -z "$MAVEN" ]; then
+        stop_gradle "$runner"
+        if ! gradle "$home"; then
+            stop_gradle "$home"
+            echo "The project needs JDK $need, but its Gradle does not run on it. Building with JDK $(major "$runner")."
+            return
+        fi
+    fi
     runner=$home
-    [ "$need" -le "$(major "$want")" ] || want=$home want_name=$need
+    [ "$need" -le "$(major "$want")" ] || want=$home
 }
 
 prepare() {
-    runner=$base want=$base want_name="" installed=""
     if [ -n "$MAVEN" ]; then prepare_maven; else prepare_gradle; fi
-    [ -z "$FIXED" ] || want=$base want_name=""
-    for name in runner want want_name installed; do
+    [ -z "$FIXED" ] || want=$base
+    for name in runner want installed; do
         eval "printf \"%s='%s'\\n\" $name \"\$$name\""
     done >"$dir/state"
 }
 
 base=$(property java java.home)
 base=${base%/jre}
-runner=$base want=$base want_name="" installed=""
+runner=$base want=$base installed=""
 case $1 in
 build)
     shift
@@ -143,14 +148,16 @@ finish)
                 echo "The app is compiled for release version $needs, but it would run on Java $runs."
                 exit 1
             fi
-            want=$home want_name=$needs
+            want=$home
         done
     fi
     if [ "$want" != "$base" ]; then
         rm -rf .liftoff/java
         mkdir -p .liftoff/java && cp -a "$want/." .liftoff/java/ || exit 1
-        # 다음 빌드가 이 버전으로 시작하면 이미지에 JDK가 하나만 든다.
-        sed -n "s/^$want_name \([0-9]\)/\1/p" "$dir/jdks" >.liftoff-jdk
+        case $want in
+        */installs/java/*) basename "$(readlink -f "$want")" ;;
+        *) property "$want/bin/java" java.runtime.version ;; # Gradle이 받은 JDK
+        esac >.liftoff-jdk
     fi
     echo "Runtime JDK: $(property "$want/bin/java" java.runtime.version)"
     ;;

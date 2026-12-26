@@ -1,6 +1,7 @@
 package autobuild
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,9 @@ type buildInfo struct {
 func (i buildInfo) isJava() bool {
 	return slices.Contains(strings.Split(i.Metadata.Providers, ","), "java")
 }
+
+// previousVersion은 --previous로 준 버전을 썼을 때 Railpack이 적는 출처다.
+const previousVersion = "previous installed version"
 
 // detection은 감지 한 번의 결과다.
 type detection struct {
@@ -111,6 +115,37 @@ func (d detection) missingVersion(previous map[string]string) string {
 	return ""
 }
 
+// installGone은 mise와 mise가 부르는 설치 도구가 그 버전을 받을 곳이 없을 때 쓰는 문구다.
+var installGone = regexp.MustCompile(`404 Not Found|\(404 from |no metadata found for version|definition not found|could not download nonexistent|Could not find `)
+
+// goneVersion은 이미지를 만들다 이어 쓰던 버전을 받을 곳이 없어 실패한 언어의 이름이다. 아니면 빈 문자열이다.
+func (b *build) goneVersion(d *detection, output string) string {
+	for _, name := range slices.Sorted(maps.Keys(b.Previous)) {
+		source := d.info.ResolvedPackages[name].Source
+		if source != previousVersion && (name != "rust" || source != rustVersion || b.setting(rustVersion) != "") {
+			continue
+		}
+		for line := range strings.Lines(output) {
+			_, rest, installs := strings.Cut(line, name+"@"+b.Previous[name])
+			if installs && strings.IndexAny(rest, ": ") == 0 && installGone.MatchString(rest) ||
+				name == "php" && strings.Contains(line, "dunglas/frankenphp:php"+b.Previous[name]+"-") && imageDenied.MatchString(line) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// railpackConfig는 저장소에 둔 Railpack 설정의 원문이다. 없으면 비어 있다.
+func (b *build) railpackConfig() string {
+	name := cmp.Or(b.setting("RAILPACK_CONFIG_FILE"), "railpack.json")
+	if !filepath.IsLocal(name) {
+		return ""
+	}
+	data, _ := readFile(filepath.Join(b.Source, name))
+	return string(data)
+}
+
 func hasWord(text, word string) bool {
 	return slices.ContainsFunc(strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("`'\"@:,()", r) }),
 		func(field string) bool { return strings.TrimRight(field, ".") == word })
@@ -134,15 +169,21 @@ var pullErrors = []string{"failed to resolve source metadata", "failed to do req
 // railpackImages는 Liftoff와 Railpack이 정한 이미지의 앞부분이다. 바뀌면 TestAutoBuildLanguages가 알린다.
 var railpackImages = []string{"ghcr.io/railwayapp/", "docker.io/dunglas/frankenphp/"}
 
+// RailpackImage는 이미지가 Liftoff와 Railpack이 정한 것인지다.
+func RailpackImage(ref string) bool {
+	path := strings.NewReplacer(":", "/", "@", "/").Replace(ref) + "/"
+	return slices.ContainsFunc(railpackImages, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
+}
+
 // 받지 못한 이미지는 이름이나 레지스트리 주소, 토큰 주소 가운데 하나로 오류에 나온다.
 var imageRef = regexp.MustCompile(`source metadata for ([^\s:]+(?::\d+/[^\s:]+)?)|https?://([^/\s]+)/v2/([^\s"?]+)/(?:manifests|blobs)/|https?://([^/\s]+)/token\?\S*scope=repository%3A(\S+?)%3Apull`)
 
 // imageDenied는 레지스트리가 이미지가 없거나 볼 수 없다고 답한 문구다.
 var imageDenied = regexp.MustCompile(`: not found|pull access denied|unexpected status from .*: 40[134]\b`)
 
-// imageFailure는 이미지를 받지 못한 실패를 가른다. missed면 Liftoff나 Railpack이 정한 이미지여서 다시 시도한다.
-// denied면 저장소가 정한 이미지가 없거나 비공개다. 어느 이미지인지 없는 오류는 이미지를 찾은 뒤 내려받다 끊긴 것이다.
-func imageFailure(output string) (missed, denied bool) {
+// imageFailure는 이미지를 받지 못한 실패를 가른다. missed면 Liftoff나 Railpack이 정한 이미지여서 다시 시도하고,
+// denied면 저장소가 정한(config에 이름이 있는) 이미지가 없거나 비공개다.
+func imageFailure(output, config string) (missed, denied bool) {
 	lower := strings.ToLower(output)
 	if strings.Contains(lower, "did not complete successfully: exit code") ||
 		!slices.ContainsFunc(pullErrors, func(phrase string) bool { return strings.Contains(lower, phrase) }) {
@@ -154,7 +195,7 @@ func imageFailure(output string) (missed, denied bool) {
 			ref = m[2] + m[4] + "/" + strings.ReplaceAll(m[3]+m[5], "%2F", "/")
 			ref = strings.NewReplacer("registry-1.docker.io/", "docker.io/", "auth.docker.io/", "docker.io/").Replace(ref)
 		}
-		if !slices.ContainsFunc(railpackImages, func(prefix string) bool { return strings.HasPrefix(ref+"/", prefix) }) {
+		if !RailpackImage(ref) || strings.Contains(config, strings.TrimPrefix(ref, "docker.io/")) {
 			return false, imageDenied.MatchString(output)
 		}
 	}

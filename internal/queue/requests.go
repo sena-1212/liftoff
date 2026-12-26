@@ -410,8 +410,7 @@ func (q *Queue) RequestRedeploy(ctx context.Context, appID, sourceID int64, cond
 }
 
 // RequestEnvDeploy는 서비스 중이거나 재개하려던 커밋을 저장된 환경 변수로 배포하도록 접수하고, 그 ID와 자동 배포가 멈췄는지를 돌려준다.
-// rebuild는 새로 빌드할지 고른 것이고, nil이면 시작할 때 정한다. 저장된 값을 쓰는 배포가 이미 대기 중이면 그 ID이고, 그것이 환경 변수
-// 변경이면 마지막에 고른 방법으로 바꾼다. 끝나지 않은 롤백이 있으면 거절한다.
+// rebuild는 새로 빌드할지 고른 것이고(nil이면 시작할 때 정한다), 이미 대기 중인 환경 변수 변경이 있으면 그 방법을 바꾼다.
 func (q *Queue) RequestEnvDeploy(ctx context.Context, appID int64, rebuild *bool, conditions ...AppCondition) (int64, bool, error) {
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
@@ -462,6 +461,11 @@ func (q *Queue) RequestEnvDeploy(ctx context.Context, appID int64, rebuild *bool
 	}
 	if err := tx.QueryRow(ctx, `SELECT `+store.SQLNeedsBuild+` FROM deployments d JOIN apps a ON a.id = d.app_id WHERE d.id = $1`, id).Scan(&build); err != nil {
 		return 0, false, err
+	}
+	if !build {
+		if _, err := tx.Exec(ctx, `UPDATE deployments SET reason_code = NULL WHERE id = $1 AND reason_code = 'wait_build_slot'`, id); err != nil {
+			return 0, false, err
+		}
 	}
 	if build && !built {
 		if _, err := q.st.CheckBuildBudget(ctx, tx, *app.ownerID, q.Limits); err != nil {

@@ -12,8 +12,7 @@ import (
 	"strings"
 )
 
-// 이 파일은 Java 프로젝트의 JDK와 시작할 JAR를 보완한다(railpack 이슈 736). Railpack을 올릴 때 아직 필요한지 본다.
-// 프로젝트가 요구하는 JDK는 여기서 해석하지 않고, 빌드하기 전에 java.sh가 Gradle과 Maven에 묻는다.
+// 이 파일은 Railpack이 만든 Java 프로젝트의 계획에 JDK 고르기(java.sh)와 시작할 JAR 고르기(start-jar.sh)를 더한다.
 
 const (
 	jdkVersion = "RAILPACK_JDK_VERSION"
@@ -40,7 +39,9 @@ var (
 	// mise의 JDK 이름. 배포사가 없는 것과 Gradle의 toolchain이 이름으로 요구하는 배포사만 쓴다.
 	jdkName       = regexp.MustCompile(`^((?:(?:temurin|corretto|zulu|liberica|microsoft|sapmachine|semeru-openj9|oracle|oracle-graalvm|graalvm-community|jetbrains)-)?\d+)(?:[.+][0-9A-Z.+]*(?:_openj9-[0-9.]+)?)?$`)
 	systemJDK     = regexp.MustCompile(`(?m)^\s*java\.runtime\.version\s*[=: ]\s*(\S+)`)
-	versionNumber = regexp.MustCompile(`(?:^|-)(?:1\.)?(\d+)`)
+	versionNumber = regexp.MustCompile(`(?:^|-)(\d[^-\s]*)`)
+	// Java 8까지의 표기(1.8, 1.8.0_292, 1.8.0_292-b10).
+	oldVersion    = regexp.MustCompile(`^(.*-)?1\.(\d+)(?:\.0)?(?:[._](\d+))?(?:-b0*(\d+))?$`)
 	gradleVersion = regexp.MustCompile(`(?m)^\s*distributionUrl\s*=.*gradle-(\d+)(?:\.(\d+))?`)
 	// Railpack이 스스로 정한 시작 명령. 사용자가 정한 것은 건드리지 않는다.
 	defaultJavaStart = regexp.MustCompile(`^java\s+(-D\S+=\$PORT )?\s*\$JAVA_OPTS -jar\s+(-D\S+=\$PORT )?\s*(?:target/\*jar|\$\(ls -1 \*/build/libs/\*jar \| grep -v plain\))$`)
@@ -57,6 +58,38 @@ func newestJDKs(list string) map[string]string {
 	return newest
 }
 
+// findJDK는 mise의 목록에서 version과 같거나 그 뒤가 더 자세한 것 가운데 가장 새것이다. 없으면 같은 주 버전의 최신을 주고 exact가 거짓이다.
+func findJDK(list, version string) (found string, exact bool) {
+	all := strings.Fields(list)
+	if slices.Contains(all, version) {
+		return version, true
+	}
+	name := version
+	if m := oldVersion.FindStringSubmatch(version); m != nil {
+		name = m[1] + m[2]
+		if m[3] != "" {
+			name += ".0." + m[3]
+		}
+		if m[4] != "" {
+			name += "+" + m[4]
+		}
+	}
+	if !jdkName.MatchString(name) { // mise가 모르는 이름(openjdk64-11.0.2, 21.0.13+1-LTS)
+		if m := versionNumber.FindStringSubmatch(name); m != nil {
+			name = m[1]
+		}
+	}
+	for _, v := range slices.Backward(all) {
+		if rest, ok := strings.CutPrefix(v, name); ok && jdkName.MatchString(v) && (rest == "" || strings.ContainsRune(".+", rune(rest[0]))) {
+			return v, true
+		}
+	}
+	if m := jdkName.FindStringSubmatch(name); m != nil {
+		return newestJDKs(list)[m[1]], false
+	}
+	return "", false
+}
+
 // jdk는 빌드를 시작할 JDK다.
 type jdk struct {
 	version string
@@ -65,12 +98,11 @@ type jdk struct {
 }
 
 // startJDK는 앱의 변수, 저장소의 버전 파일, 이어 쓰던 버전, 기본값 순서로 고른다.
-func (b *build) startJDK(d *detection, gradle gradleJDKs) jdk {
+func (b *build) startJDK(d *detection, gradle int) jdk {
 	chosen := d.info.ResolvedPackages["java"]
-	if b.hasSetting(jdkVersion) {
+	if b.setting(jdkVersion) != "" {
 		return jdk{version: chosen.ResolvedVersion, pinned: true, fixed: true}
 	}
-	newest := newestJDKs(d.jdks)
 	file := strings.TrimSpace(d.jdk)
 	if file == "" {
 		data, _ := readFile(filepath.Join(b.Source, "system.properties")) // Heroku의 파일이라 mise는 읽지 않는다.
@@ -79,73 +111,61 @@ func (b *build) startJDK(d *detection, gradle gradleJDKs) jdk {
 		}
 	}
 	if file != "" {
-		if m := versionNumber.FindStringSubmatch(file); m != nil && !slices.Contains(strings.Fields(d.jdks), file) && newest[m[1]] != "" {
-			file = newest[m[1]] // mise가 모르는 표기(1.8, openjdk64-11.0.2)
+		found, exact := findJDK(d.jdks, file)
+		if found == "" {
+			found = file
+		} else if !exact {
+			b.runner.Log(fmt.Sprintf("JDK %s is not available. Using %s.", file, found))
 		}
-		return jdk{version: file, pinned: true}
+		return jdk{version: found, pinned: true}
 	}
 	switch chosen.Source {
 	case "railpack default":
-		if v := newest[strconv.Itoa(gradle.preferred)]; gradle.preferred != defaultJDK && v != "" {
+		if v := newestJDKs(d.jdks)[strconv.Itoa(gradle)]; gradle != defaultJDK && v != "" {
 			return jdk{version: v}
 		}
 		return jdk{version: chosen.ResolvedVersion}
-	case "previous installed version", "Gradle <= 5":
+	case previousVersion:
+		return jdk{version: b.Previous["java"]} // Railpack의 값에는 배포사가 없다.
+	case "Gradle <= 5":
 		return jdk{version: chosen.ResolvedVersion}
 	}
 	return jdk{version: chosen.ResolvedVersion, pinned: true}
 }
 
-// gradleJDKs는 저장소의 Gradle이 돌 수 있는 JDK의 범위(newest가 0이면 끝이 없다)와 그 안에서 고른 LTS다.
-type gradleJDKs struct{ oldest, newest, preferred int }
-
-// gradleRunsOn은 Gradle 문서의 호환표를 따른다.
-func gradleRunsOn(source string) gradleJDKs {
+// gradleJDK는 저장소의 Gradle이 돌 수 있는 기본 JDK까지의 LTS 가운데 가장 새것이다.
+func gradleJDK(source string) int {
 	data, _ := readFile(filepath.Join(source, "gradle", "wrapper", "gradle-wrapper.properties"))
 	m := gradleVersion.FindSubmatch(data)
 	if m == nil {
-		return gradleJDKs{oldest: 8, preferred: defaultJDK}
+		return defaultJDK
 	}
 	major, _ := strconv.Atoi(string(m[1]))
 	minor, _ := strconv.Atoi(string(m[2]))
-	since := func(wantMajor, wantMinor int) bool {
-		return major > wantMajor || major == wantMajor && minor >= wantMinor
-	}
-	j := gradleJDKs{oldest: 8}
 	switch {
-	case since(10, 0):
-		j.oldest = 21
-	case since(9, 0):
-		j.oldest = 17
+	case major < 5:
+		return 8
+	case major < 7 || major == 7 && minor < 3:
+		return 11
+	case major < 8 || major == 8 && minor < 5:
+		return 17
 	}
-	if !since(9, 1) {
-		j.newest = 8
-		for _, support := range []struct{ jdk, major, minor int }{
-			{11, 5, 0}, {12, 5, 4}, {13, 6, 0}, {14, 6, 3}, {15, 6, 7}, {16, 7, 0}, {17, 7, 3}, {18, 7, 5}, {19, 7, 6},
-			{20, 8, 3}, {21, 8, 5}, {22, 8, 8}, {23, 8, 10}, {24, 8, 14},
-		} {
-			if since(support.major, support.minor) {
-				j.newest = support.jdk
-			}
-		}
-	}
-	for _, lts := range []int{8, 11, 17, defaultJDK} {
-		if j.newest == 0 || lts <= j.newest {
-			j.preferred = lts
-		}
-	}
-	return j
+	return defaultJDK
 }
 
-// readRuntimeJDK는 앱을 띄울 JDK를 기본 JDK와 다르게 골랐으면 그 버전을 languages에 적는다. 읽지 못하면 다음 빌드가 다시 고른다.
-func (b *build) readRuntimeJDK(ctx context.Context, languages map[string]string) error {
+// readRuntimeJDK는 앱을 띄우는 JDK의 버전을 languages에 적는다. 시작한 JDK와 다르게 띄우면 이미지에서 읽는다.
+func (b *build) readRuntimeJDK(ctx context.Context, d *detection, languages map[string]string) error {
+	maps.Copy(languages, Languages(map[string]string{"java": b.jdk}))
 	out := b.path("jdk-out")
 	r, err := b.docker(ctx, false, "build", "--progress=plain", "--output", "type=local,dest="+out, b.path("jdk"))
 	if err != nil || r.Failed {
 		return err
 	}
 	data, _ := readFile(filepath.Join(out, runtimeJDKFile))
-	maps.Copy(languages, Languages(map[string]string{"java": strings.TrimSpace(string(data))}))
+	if runtime := strings.TrimSpace(string(data)); runtime != "" {
+		found, _ := findJDK(d.jdks, runtime)
+		maps.Copy(languages, Languages(map[string]string{"java": found}))
+	}
 	return nil
 }
 
@@ -165,7 +185,7 @@ func (b *build) fixJavaPlan(plan map[string]any, d *detection) {
 		}
 	}
 
-	gradle, maven := gradleRunsOn(b.Source), ""
+	gradle, maven := gradleJDK(b.Source), ""
 	if !exists(b.Source, "gradlew") {
 		maven = "mvn"
 		if exists(b.Source, "mvnw") && exists(b.Source, ".mvn/wrapper/maven-wrapper.properties") {
@@ -173,6 +193,7 @@ func (b *build) fixJavaPlan(plan map[string]any, d *detection) {
 		}
 	}
 	start := b.startJDK(d, gradle)
+	b.jdk = start.version
 	useJDK(plan, start.version)
 	paths, _ := deployment["paths"].([]any)
 	deployment["paths"] = append([]any{"/app/.liftoff/java/bin"}, paths...)
@@ -182,8 +203,8 @@ func (b *build) fixJavaPlan(plan map[string]any, d *detection) {
 		fmt.Fprintf(&jdks, "%s %s\n", name, version)
 	}
 	flag := map[bool]string{true: "1"}
-	config := fmt.Sprintf("GRADLE_OLDEST=%d\nGRADLE_NEWEST=%d\nGRADLE_JDK=%d\nPINNED=%s\nFIXED=%s\nMAVEN='%s'\n",
-		gradle.oldest, gradle.newest, gradle.preferred, flag[start.pinned], flag[start.fixed], maven)
+	config := fmt.Sprintf("GRADLE_JDK=%d\nPINNED=%s\nFIXED=%s\nMAVEN='%s'\n",
+		gradle, flag[start.pinned], flag[start.fixed], maven)
 	commands := []any{
 		addFile(step, javaDir+"config", config),
 		addFile(step, javaDir+"jdks", jdks.String()),
@@ -205,7 +226,6 @@ func (b *build) fixJavaPlan(plan map[string]any, d *detection) {
 
 	startCommand, _ := deployment["startCommand"].(string)
 	if m := defaultJavaStart.FindStringSubmatch(startCommand); m != nil {
-		// 앱 모듈이 Spring Boot인지 Railpack은 루트의 빌드 파일로만 본다. 다른 앱은 이 속성을 읽지 않는다.
 		port := "-Dserver.port=$PORT"
 		if given := strings.TrimSpace(m[1] + m[2]); given != "" {
 			port = given

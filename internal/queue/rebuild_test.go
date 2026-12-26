@@ -119,6 +119,33 @@ func TestLastEnvDeployMethodWins(t *testing.T) {
 	}
 }
 
+// 요구 5: 빌드 자리를 기다리던 배포를 빌드하지 않게 바꾸면 그 사유만 지운다.
+func TestEnvDeployWithoutBuildStopsWaitingForSlot(t *testing.T) {
+	yes, no := true, false
+	for name, tc := range map[string]struct {
+		rebuild      *bool
+		reason, want string
+	}{
+		"without a build":            {&no, "wait_build_slot", ""},
+		"not chosen, secret only":    {nil, "wait_build_slot", ""},
+		"build again":                {&yes, "wait_build_slot", "wait_build_slot"},
+		"waiting for something else": {&no, "wait_liftoff", "wait_liftoff"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTimedFixture(t)
+			_, owner := f.people()
+			app, _ := f.servingUserApp("blog", owner)
+			f.saveEnv(app, owner, secret("KEY", "one"))
+			id := f.chooseEnv(app, owner, &yes)
+			f.exec(`UPDATE deployments SET reason_code = $2 WHERE id = $1`, id, tc.reason)
+			f.chooseEnv(app, owner, tc.rebuild)
+			if got := f.latest(app); got.ID != id || string(got.ReasonCode) != tc.want {
+				t.Errorf("deployment %d waits for %q, want %d and %q", got.ID, got.ReasonCode, id, tc.want)
+			}
+		})
+	}
+}
+
 // 기준 11: 대기 중에 일반 변수를 저장해도 "지금 배포"는 새 값으로 다시 빌드한다. 메뉴에서 빌드 없이를 골랐으면 그대로 빌드하지 않는다.
 func TestPlainVariableSavedWhileWaiting(t *testing.T) {
 	no := false

@@ -90,7 +90,7 @@ func TestBuildScriptWithoutDockerfile(t *testing.T) {
 	}
 }
 
-// 기준 4·7~9: 실패의 사유가 서버까지 그대로 온다. 끝내 받지 못한 것은 빌드 시간에 세지 않는다. 로그를 끈 빌드도 같다.
+// 기준 4·7~9: 실패의 사유와 실제 커밋이 서버까지 그대로 온다. 끝내 받지 못한 것은 빌드 시간에 세지 않는다. 로그를 끈 빌드도 같다.
 func TestBuildScriptAutomaticFailures(t *testing.T) {
 	t.Parallel()
 	failed := func(message string) string {
@@ -134,10 +134,40 @@ INFO
 			if f.Code != tc.code || f.Code.WaivesBuild() != (tc.code == deploy.Liftoff) {
 				t.Fatalf("failure = %+v, want %s", f, tc.code)
 			}
+			if result, _ := got.read(t); result.CommitSHA != got.head || result.Image != "" {
+				t.Errorf("failed build = %+v, want commit %s without an image", result, got.head)
+			}
 			if tc.output != "" && (f.Detail == nil || f.Detail.Output != tc.output) {
 				t.Errorf("detail = %+v, want output %q", f.Detail, tc.output)
 			}
 		})
+	}
+}
+
+// 요구 1: Dockerfile이 없으면 쓰이지 않는 Dockerfile.dockerignore는 막지 않고, 쓰이는 .dockerignore는 저장소 밖을 가리키면 거절한다.
+func TestBuildScriptAutomaticIgnoreLinks(t *testing.T) {
+	for link, want := range map[string]string{"Dockerfile.dockerignore": "succeeded", ".dockerignore": "failed"} {
+		got := runScript(t, scriptConfig{build: railpackDocker("", ""), noDockerfile: true, links: map[string]string{link: "/etc/passwd"},
+			env: []string{"LIFTOFF_APP_NAME=blog", "LIFTOFF_APP_ID=3", "LIFTOFF_DEPLOYMENT_ID=7", "LIFTOFF_IMAGE=registry.example.com/3-blog:7-a"}})
+		if got.result != want || want == "failed" && !strings.Contains(got.reason, link+" must not be a symbolic link to a file outside") {
+			t.Errorf("%s linked outside: result = %q %q, want %s", link, got.result, got.reason, want)
+		}
+	}
+}
+
+// 요구 9: 로그를 끈 빌드의 이유는 로그인 값의 가운데에서 잘린 줄을 빼고, 남은 줄에서 그 값을 가린다.
+func TestBuildScriptAutomaticFailureHidesCutLogin(t *testing.T) {
+	const last = "key " + scriptHubValue + " did not complete successfully: exit code: 1"
+	const cut = len(scriptHubValue) - 4 // 끝 2000바이트가 로그인 값의 다섯째 글자부터 시작한다.
+	for name, tc := range map[string]struct{ line, want string }{
+		"long output": {strings.Repeat("z", 2000-cut-len("\n"+last+"\n")) + `\n` + last, "key [redacted] did not complete successfully: exit code: 1"},
+		"one line":    {strings.Repeat("z", 2000-cut-len(last+"\n")) + last, ""},
+	} {
+		got := runAutoBuild(t, nil, "", `printf 'first\n`+scriptHubValue+tc.line+`\n'; exit 1`)
+		f := got.failure(t)
+		if f.Code != deploy.BuildFailed || f.Detail == nil || f.Detail.Output != tc.want || strings.Contains(got.reason, scriptHubValue[4:]) {
+			t.Errorf("%s: failure = %+v with %+v, want output %q", name, f, f.Detail, tc.want)
+		}
 	}
 }
 

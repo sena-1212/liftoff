@@ -1,5 +1,5 @@
-// 프로젝트가 요구하는 JDK를 answer 파일에 적는다. 빌드와 따로 실행하므로 빌드에는 영향이 없다. Gradle 4부터 읽을 수 있게 새 클래스 이름은 쓰지 않는다.
-// toolchain <버전> <경로>: 프로젝트의 설정으로 찾거나 받은 것. missing <버전> <배포사>: 찾지 못한 것. release <버전>: Gradle을 돌리는 JDK가 이 버전 이상이어야 한다.
+// 프로젝트가 요구하는 JDK를 answer 파일에 적는다. Gradle 4부터 읽을 수 있어야 한다.
+// toolchain <버전> <경로>: Gradle이 찾은 것. missing <버전> <배포사>: 찾지 못한 것. release <버전>: Gradle을 돌리는 JDK의 최소 버전.
 def attempt = { Closure read -> try { read() } catch (Throwable ignored) { null } }
 def number = { value ->
     def found = value.toString() =~ /^(?:1[._])?(\d+)$/

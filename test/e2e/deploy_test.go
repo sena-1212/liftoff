@@ -343,7 +343,11 @@ func TestFailureKeepsCurrentVersion(t *testing.T) {
 				host := app + ".localhost"
 
 				id := s.push(repo, bad)
-				rec := s.waitStatus(app, id, "failed", autoBuildWait)
+				limit := 90 * time.Second
+				if f.wantCode == "build_method_missing" {
+					limit = autoBuildWait
+				}
+				rec := s.waitStatus(app, id, "failed", limit)
 				s.wantReason(id, f.wantCode)
 				if rec.Failure == nil || rec.Failure.Stage != f.wantStage || rec.Failure.Reason == "" {
 					t.Fatalf("failure = %+v, want stage %s with a reason", rec.Failure, f.wantStage)

@@ -83,6 +83,7 @@ type build struct {
 	deadline time.Time
 	secrets  []string // 모든 변수를 주는 --secret 인자
 	settings []string // 일반 변수를 주는 railpack의 인자
+	jdk      string   // Java 프로젝트의 빌드를 시작한 JDK
 }
 
 // Build는 이미지를 만들고, 쓴 언어 버전을 돌려준다. 실패와 시간 초과는 deploy.Failure다.
@@ -93,23 +94,15 @@ func Build(ctx context.Context, runner Runner, opts Options) (map[string]string,
 		return nil, fmt.Errorf("prepare the automatic build: %w", err)
 	}
 	defer func() {
-		// 취소된 빌드도 이미지를 남겼을 수 있다.
 		_, _ = runner.Docker(context.WithoutCancel(ctx), false, cleanupTimeout, "image", "rm", "--force", b.Intermediate)
 	}()
-	d, err := b.detect(ctx)
+	d, err := b.detectAndBuild(ctx)
 	if err != nil {
-		return nil, err
-	}
-	// Railpack은 소스를 통째로 이미지에 넣는다. PHP처럼 그 폴더를 웹에 내보내는 앱이 저장소의 이력을 공개하지 않게 한다.
-	if err := os.RemoveAll(filepath.Join(b.Source, ".git")); err != nil {
-		return nil, fmt.Errorf("remove the repository history: %w", err)
-	}
-	if err := b.image(ctx); err != nil {
 		return nil, err
 	}
 	languages := d.info.languages()
 	if d.info.isJava() {
-		if err := b.readRuntimeJDK(ctx, languages); err != nil {
+		if err := b.readRuntimeJDK(ctx, d, languages); err != nil {
 			return nil, err
 		}
 	}
@@ -117,6 +110,33 @@ func Build(ctx context.Context, runner Runner, opts Options) (map[string]string,
 		return nil, err
 	}
 	return languages, nil
+}
+
+// detectAndBuild는 감지하고 이미지를 만든다. 이어 쓰던 버전의 설치 파일이 없어졌으면 그 언어의 버전을 다시 골라 만든다.
+func (b *build) detectAndBuild(ctx context.Context) (*detection, error) {
+	for {
+		d, err := b.detect(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.RemoveAll(filepath.Join(b.Source, ".git")); err != nil {
+			return nil, fmt.Errorf("remove the repository history: %w", err)
+		}
+		gone, err := b.image(ctx, d)
+		if gone == "" {
+			return d, err
+		}
+		if err := b.forget(gone); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// forget은 더는 받을 수 없는 이어 쓰던 버전을 감지의 인자에서 뺀다.
+func (b *build) forget(name string) error {
+	b.runner.Log(fmt.Sprintf("%s %s is no longer available. Choosing another version.", name, b.Previous[name]))
+	delete(b.Previous, name)
+	return b.writeArgs()
 }
 
 func (b *build) path(names ...string) string {
@@ -144,8 +164,7 @@ func (b *build) prepare() error {
 		b.secrets = append(b.secrets, "--secret", "id="+v.Name+",src="+file)
 	}
 	files := map[string]string{
-		"detect/Dockerfile": detectDockerfile,
-		// 앱의 .dockerignore가 감지에 필요한 파일을 빼지 않게 한다.
+		"detect/Dockerfile":              detectDockerfile,
 		"detect/Dockerfile.dockerignore": ".git\n",
 		"label/Dockerfile":               "FROM " + b.Intermediate + "\n",
 		"jdk/Dockerfile":                 "FROM scratch\nCOPY --from=" + b.Intermediate + " /app/" + runtimeJDKFile + " /\n",
@@ -163,7 +182,7 @@ func (b *build) writeArgs() error {
 	args := slices.Clone(b.settings)
 	settings := projectSettings(b.Source, b.Previous)
 	for _, name := range slices.Sorted(maps.Keys(settings)) {
-		if !b.hasSetting(name) {
+		if b.setting(name) == "" {
 			args = append(args, "--env", name+"="+settings[name])
 		}
 	}
@@ -173,9 +192,14 @@ func (b *build) writeArgs() error {
 	return os.WriteFile(b.path("args", "args"), []byte(strings.Join(append(args, ""), "\x00")), 0o600)
 }
 
-// hasSetting은 앱의 일반 변수로 정한 설정인지다.
-func (b *build) hasSetting(name string) bool {
-	return slices.ContainsFunc(b.Vars, func(v Var) bool { return v.Name == name && !v.Secret && v.Value != "" })
+// setting은 앱의 일반 변수로 정한 설정이다. 없으면 비어 있다.
+func (b *build) setting(name string) string {
+	for _, v := range b.Vars {
+		if v.Name == name && !v.Secret {
+			return v.Value
+		}
+	}
+	return ""
 }
 
 // detect는 docker build 안에서 railpack prepare를 실행해 이미지 계획을 만든다.
@@ -198,7 +222,6 @@ func (b *build) detectOnce(ctx context.Context) (*detection, *unavailable, error
 	if err := os.RemoveAll(out); err != nil {
 		return nil, nil, err
 	}
-	// 버전 목록은 바뀌고 실패도 캐시에 남으므로 캐시를 쓰지 않는다.
 	r, err := b.docker(ctx, false, "build", "--progress=plain", "--no-cache", "--build-arg", "RAILPACK_IMAGE="+Image,
 		"--file", b.path("detect", "Dockerfile"), "--build-context", "liftoff="+b.path("args"),
 		"--output", "type=local,dest="+out, b.Source)
@@ -213,10 +236,7 @@ func (b *build) detectOnce(ctx context.Context) (*detection, *unavailable, error
 		return nil, nil, err
 	}
 	if name := d.missingVersion(b.Previous); name != "" {
-		// 저장소가 정한 버전이 아니라 이어 쓰던 버전이 없어졌다. 그것만 빼고 다시 감지한다.
-		b.runner.Log(fmt.Sprintf("%s %s is no longer available. Choosing another version.", name, b.Previous[name]))
-		delete(b.Previous, name)
-		if err := b.writeArgs(); err != nil {
+		if err := b.forget(name); err != nil {
 			return nil, nil, err
 		}
 		return b.detectOnce(ctx)
@@ -235,7 +255,6 @@ func (b *build) detectOnce(ctx context.Context) (*detection, *unavailable, error
 }
 
 // editPlan은 모든 변수가 빌드 명령에 보이게 이미지 계획에 이름을 더하고, Railpack이 빌드하지 못하는 Java 프로젝트를 보완한다.
-// 감지에는 비밀값의 이름도 주지 않아, 비밀값으로 넣은 RAILPACK_… 이 설정으로 쓰이지 않는다.
 func (b *build) editPlan(d *detection) error {
 	path := b.path("out", "plan.json")
 	data, err := readFile(path)
@@ -264,8 +283,7 @@ func (b *build) editPlan(d *detection) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// separateLayers는 모든 단계를 빌드마다 다른 파일로 시작하게 해 빌드 명령이 늘 실행되게 한다. Docker의 층 캐시는 CacheKey로 나뉘지 않아
-// 소스가 같은 다른 앱의 결과가 들어오고, 비밀값이 바뀌어도 다시 쓰인다. --no-cache는 앱의 캐시 폴더까지 비운다.
+// separateLayers는 모든 단계를 빌드마다 다른 파일로 시작하게 해 다른 빌드의 층을 다시 쓰지 않게 한다. 앱의 캐시 폴더는 그대로 쓴다.
 func separateLayers(plan map[string]any) {
 	id := rand.Text()
 	steps, _ := plan["steps"].([]any)
@@ -288,19 +306,23 @@ func addFile(step map[string]any, path, content string) map[string]any {
 	return map[string]any{"path": path, "name": path, "customName": "create " + path}
 }
 
-// image는 이미지 계획대로 이미지를 만든다. 캐시 폴더는 CacheKey로 앱마다 나뉜다.
-func (b *build) image(ctx context.Context) error {
+// image는 이미지 계획대로 이미지를 만든다. gone은 설치 파일이 없어져 실패하게 한, 이어 쓰던 버전의 언어다.
+func (b *build) image(ctx context.Context, d *detection) (gone string, err error) {
 	args := []string{"build", "--progress=plain", "--provenance=false", "--tag", b.Intermediate,
 		"--build-arg", "BUILDKIT_SYNTAX=" + Image, "--build-arg", "cache-key=" + b.CacheKey,
 		"--file", b.path("out", "plan.json")}
 	args = append(args, b.secrets...)
 	b.runner.Log("==> docker build")
-	return b.retry(ctx, func() (*unavailable, error) {
+	config := b.railpackConfig()
+	err = b.retry(ctx, func() (*unavailable, error) {
 		r, err := b.docker(ctx, true, append(args, b.Source)...)
 		if err != nil || !r.Failed {
 			return nil, err
 		}
-		missed, denied := imageFailure(r.Raw)
+		if gone = b.goneVersion(d, r.Raw); gone != "" {
+			return nil, nil
+		}
+		missed, denied := imageFailure(r.Raw, config)
 		if missed {
 			return &unavailable{r.Summary}, nil
 		}
@@ -312,11 +334,11 @@ func (b *build) image(ctx context.Context) error {
 		}
 		return nil, deploy.BuildFailure(r.Raw, r.Summary)
 	})
+	return gone, err
 }
 
 // label은 Railpack이 무시하는 라벨을 이미지에 붙인다.
 func (b *build) label(ctx context.Context) error {
-	// --provenance=false면 containerd 저장소에서 --iidfile이 찾을 수 없는 ID를 적는다.
 	args := append([]string{"build", "--progress=plain"}, b.ImageArgs...)
 	r, err := b.docker(ctx, false, append(args, b.path("label"))...)
 	if err != nil {

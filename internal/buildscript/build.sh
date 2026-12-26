@@ -431,9 +431,10 @@ main() {
     local -a env_args=()
     get_env || return 0
     log_stage=build
-    for path in Dockerfile .dockerignore Dockerfile.dockerignore; do
+    for path in Dockerfile .dockerignore; do
         check_link "$path" || return 0
     done
+    [[ ! -e "$work/src/Dockerfile" ]] || check_link Dockerfile.dockerignore || return 0
 
     credential_access -D || return 0
     mkdir "$work/hub" "$work/registry"

@@ -19,10 +19,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sena-1212/liftoff/internal/autobuild"
 )
 
-// 이 파일은 Dockerfile이 없는 저장소의 자동 빌드(spec/user-onboarding-9-auto-build.md)를 실제 Railpack과 Docker로 시험한다.
-// 평소에는 JavaScript, Python, 정적 사이트만 빌드한다. 모든 언어는 Railpack을 올릴 때 본다:
+// 자동 빌드를 실제 Railpack과 Docker로 시험한다. 평소에는 일부 언어만 빌드하고, 모든 언어는 Railpack을 올릴 때 본다:
 // LIFTOFF_E2E_ALL_LANGUAGES=1 make e2e VERBOSE=1 RUN='^TestAutoBuild(Languages|Rails|JavaProjects)$'
 
 const autoBuildWait = 15 * time.Minute
@@ -128,7 +129,7 @@ func TestAutoBuildLanguages(t *testing.T) {
 		{name: "vite", body: "hello from vite", path: "/some/page", log: []string{"node", "npm run build"}, always: true},
 		{name: "html", body: "hello from html", always: true},
 		{name: "typescript", body: "hello from typescript", log: []string{"node", "npm run build"}},
-		{name: "java", body: "hello from java", log: []string{"java"}},
+		{name: "java", body: "hello from java", log: []string{"mvnw"}},
 		{name: "kotlin", body: "hello from kotlin", log: []string{"java", "./gradlew"}},
 		{name: "go", body: "hello from go", log: []string{"go build"}},
 		{name: "php", body: "hello from php", log: []string{"php"}},
@@ -158,6 +159,7 @@ func TestAutoBuildLanguages(t *testing.T) {
 			s.wantNoHistory(app, id)
 			log := s.buildLog(id)
 			s.wantRailpackImages(log)
+			s.wantLanguages(app, id, log)
 			for _, want := range c.log {
 				if !strings.Contains(log, want) {
 					t.Errorf("the build log does not show %q:\n%s", want, lastLines(log, 80))
@@ -176,16 +178,50 @@ func (s *system) wantNoHistory(app string, id int64) {
 	}
 	container := docker(s.t, "create", images[0])
 	defer tryDocker("rm", "--force", container)
-	list := exec.Command("sh", "-c", `docker export "$1" | tar -t | grep -E '^(app/)?\.git(/|$)' | head -n 5`, "sh", container)
-	if out, _ := list.Output(); len(out) != 0 {
-		s.t.Errorf("the image of %s has the repository history:\n%s", app, out)
+	list, err := exec.Command("bash", "-c", `set -o pipefail; docker export "$1" | tar -t`, "bash", container).Output()
+	if err != nil || len(list) == 0 {
+		s.t.Fatalf("list the files of the image of %s: %d bytes, %v", app, len(list), err)
+	}
+	if found := repositoryHistory.Find(list); found != nil {
+		s.t.Errorf("the image of %s has the repository history: %s", app, found)
 	}
 }
 
-var pulledImage = regexp.MustCompile(`docker-image://(\S+)`)
+var (
+	repositoryHistory = regexp.MustCompile(`(?m)^(app/)?\.git(/.*)?$`)
+	pulledImage       = regexp.MustCompile(`docker-image://(\S+)`)
+)
 
-// wantRailpackImages는 Railpack이 쓰는 이미지가 internal/autobuild/classify.go의 railpackImages에 있는지 본다.
-// Railpack을 올린 뒤 실패하면 그 목록에 새 이미지를 더한다.
+// wantLanguages는 로그에 이미지에 넣은 언어의 이름과 버전이 있는지, Java면 실제로 띄우는 JDK가 있는지 본다.
+func (s *system) wantLanguages(app string, id int64, log string) {
+	s.t.Helper()
+	var packages map[string]string
+	if err := s.st.Pool().QueryRow(testContext(s.t), `SELECT build_packages FROM deployments WHERE id = $1`, id).Scan(&packages); err != nil {
+		s.t.Fatal(err)
+	}
+	for name, version := range packages {
+		if name == "java" {
+			continue
+		}
+		if !regexp.MustCompile(`(?m)^.*\b` + regexp.QuoteMeta(name) + `\b.*` + regexp.QuoteMeta(version)).MatchString(log) {
+			s.t.Errorf("the build log does not show %s %s:\n%s", name, version, lastLines(log, 80))
+		}
+	}
+	if packages["java"] == "" {
+		return
+	}
+	images, err := deploymentImages(app, id)
+	if err != nil || len(images) != 1 {
+		s.t.Fatalf("images of deployment %d: %v, %v", id, images, err)
+	}
+	settings := docker(s.t, "run", "--rm", "--network", "none", "--entrypoint", "sh", images[0], "-c", "java -XshowSettings:properties -version 2>&1")
+	runtime := regexp.MustCompile(`java\.runtime\.version = (\S+)`).FindStringSubmatch(settings)
+	if runtime == nil || !strings.Contains(log, "Runtime JDK: "+runtime[1]+"\n") {
+		s.t.Errorf("the build log does not show the JDK that runs the app, %q:\n%s", runtime, lastLines(log, 40))
+	}
+}
+
+// wantRailpackImages는 Railpack이 쓰는 이미지를 분류 코드가 아는지 본다.
 func (s *system) wantRailpackImages(log string) {
 	s.t.Helper()
 	found := pulledImage.FindAllStringSubmatch(log, -1)
@@ -193,8 +229,8 @@ func (s *system) wantRailpackImages(log string) {
 		s.t.Errorf("the build log shows no image:\n%s", lastLines(log, 40))
 	}
 	for _, m := range found {
-		if !strings.HasPrefix(m[1], "ghcr.io/railwayapp/") && !strings.HasPrefix(m[1], "docker.io/dunglas/frankenphp:") {
-			s.t.Errorf("the build uses %s, which railpackImages does not have", m[1])
+		if !autobuild.RailpackImage(m[1]) {
+			s.t.Errorf("the build uses %s, which internal/autobuild does not know", m[1])
 		}
 	}
 }
@@ -355,6 +391,39 @@ console.log("build secret API_KEY: " + process.env.API_KEY);
 
 	s.webApp(owner, "DELETE", fmt.Sprintf("/api/apps/%s?id=%d", app, created.ID), "", 202)
 	eventually(t, deployWait, "the images of the deleted app to be removed", func() bool { return len(labeledImages(t, app)) == 0 })
+}
+
+var scriptPath = regexp.MustCompile(`src="(/assets/[^"]+\.js)"`)
+
+// 기준 11: Vite 앱의 일반 변수를 바꾸고 "지금 배포"를 누르면 브라우저가 받는 코드에 새 값이 있다.
+func TestAutoBuildViteVariable(t *testing.T) {
+	repo := newRepo(t)
+	repo.copyExample("vite")
+	var head atomic.Value
+	head.Store(repo.commit("app"))
+	s, _, owner := removalSystem(t, repo, &head)
+	app := uniqueName("e2e")
+	s.apps = append(s.apps, app)
+	wantBundle := func(want, gone string) {
+		t.Helper()
+		_, index := s.page(app, "/")
+		script := scriptPath.FindStringSubmatch(index)
+		if script == nil {
+			t.Fatalf("the page has no script: %s", index)
+		}
+		if status, body := s.page(app, script[1]); status != http.StatusOK || !strings.Contains(body, want) || gone != "" && strings.Contains(body, gone) {
+			t.Fatalf("GET %s: %d %.500q, want %q and not %q", script[1], status, body, want, gone)
+		}
+	}
+	created := s.webApp(owner, "POST", "/api/apps", fmt.Sprintf(`{"name":%q,"owner":"o","repo":"r","branch":"main","port":%d,"health_path":"/",
+		"env":[{"name":"VITE_COLOR","value":"first-color","secret":false}]}`, app, appPort), 201)
+	s.autoBuilt(app, s.history(app)[0].ID)
+	wantBundle("first-color", "")
+
+	s.webApp(owner, "PATCH", fmt.Sprintf("/api/apps/%s/env?id=%d", app, created.ID), `{"set":[{"name":"VITE_COLOR","value":"second-color","secret":false}]}`, 200)
+	s.webApp(owner, "POST", fmt.Sprintf("/api/apps/%s/env/deployments?id=%d", app, created.ID), "", 202)
+	s.autoBuilt(app, s.history(app)[0].ID)
+	wantBundle("second-color", "first-color")
 }
 
 // 기준 3·4·6·16: Dockerfile이 있으면 언어 파일이 있어도 그것으로, 지운 커밋은 자동으로(Procfile의 시작 명령으로) 빌드한다. 읽을 수 없는

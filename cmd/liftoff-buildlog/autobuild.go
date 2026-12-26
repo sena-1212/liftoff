@@ -29,6 +29,15 @@ func (r *spoolRunner) shipped(ok bool) {
 	}
 }
 
+// wholeLines는 원문의 끝부분에서 앞이 잘린 줄을 뺀다. 잘린 값은 나중에 가릴 수 없다.
+func wholeLines(text string) string {
+	if len(text) < deploy.LogSummaryBytes {
+		return text
+	}
+	_, rest, _ := strings.Cut(text[len(text)-deploy.LogSummaryBytes:], "\n")
+	return rest
+}
+
 func (r *spoolRunner) Docker(ctx context.Context, logged bool, timeout time.Duration, args ...string) (autobuild.Result, error) {
 	res, err := logship.Run(ctx, logship.RunOptions{Socket: r.socket, Stage: deploy.LogStageBuild, Quiet: !logged,
 		Timeout: timeout, Args: slices.Concat(r.docker, args)})
@@ -37,7 +46,7 @@ func (r *spoolRunner) Docker(ctx context.Context, logged bool, timeout time.Dura
 	}
 	r.shipped(res.Shipped)
 	if r.raw {
-		res.Summary = res.Raw
+		res.Summary = wholeLines(res.Raw)
 	}
 	return autobuild.Result{Failed: res.Outcome == logship.OutcomeFailed, TimedOut: res.Outcome == logship.OutcomeTimeout,
 		Raw: res.Raw, Summary: res.Summary}, nil
@@ -47,7 +56,7 @@ func (r *spoolRunner) Log(text string) string {
 	summary, ok := logship.WriteText(r.socket, deploy.LogStageBuild, text)
 	r.shipped(ok)
 	if r.raw {
-		return text[max(0, len(text)-deploy.LogSummaryBytes):]
+		return wholeLines(text)
 	}
 	return summary
 }

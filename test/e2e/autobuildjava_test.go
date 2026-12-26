@@ -130,6 +130,12 @@ dependencies {
 		"src/main/resources/application.properties": "quarkus.http.host=0.0.0.0\nquarkus.http.port=${PORT}\n",
 		"src/main/java/com/example/Hello.java":      "package com.example;\n\n@jakarta.ws.rs.Path(\"/\")\npublic class Hello {\n\t@jakarta.ws.rs.GET\n\tpublic String hello() {\n\t\treturn \"hello from quarkus\";\n\t}\n}\n",
 	}
+	groovy := func(gradle, more string) map[string]string {
+		files := single(gradle, "", "")
+		delete(files, "build.gradle.kts")
+		files["build.gradle"] = "plugins { id 'java' }\njar { manifest { attributes('Main-Class': 'Main') } }\n" + more
+		return files
+	}
 	withBuild := func(more string) map[string]string {
 		files := single("", "", "")
 		files["build.gradle.kts"] += more
@@ -167,6 +173,8 @@ dependencies {
 		"toolchain older than Gradle runs":  {"kotlin", single("", "11", ""), "on Java 11", ""},
 		"the same with foojay":              {"kotlin", single("", "11", foojay), "on Java 11", ""},
 		"toolchain newer than Gradle runs":  {"kotlin", single("8.14.3", "25", ""), "on Java 25", ""},
+		"release newer than Gradle's table": {"kotlin", groovy("8.4", "compileJava { options.release = 21 }\n"), "on Java 21", "Runtime JDK: 21"},
+		"JDK file newer than Gradle runs":   {"kotlin", with(groovy("9.1.0", ""), ".java-version", "26\n"), "on Java 26", "Runtime JDK: 26"},
 		"old Gradle":                        {"kotlin", single("7.6.4", "", ""), "on Java 17", ""},
 		"older Gradle":                      {"kotlin", single("6.9.4", "", ""), "on Java 11", ""},
 	} {
@@ -190,9 +198,20 @@ dependencies {
 			s.autoBuilt(app, id)
 			s.wantPage(app, "/", c.body)
 			s.wantNoHistory(app, id)
-			if log := s.buildLog(id); !strings.Contains(log, c.log) {
+			log := s.buildLog(id)
+			if !strings.Contains(log, c.log) {
 				t.Errorf("the build log does not show %q:\n%s", c.log, lastLines(log, 40))
 			}
+			s.wantLanguages(app, id, log)
+			if name != "old Gradle" {
+				return
+			}
+			_, first := s.page(app, "/")
+			repo.write("README.md", "no change to the app\n")
+			again := s.push(repo, repo.commit("readme"))
+			s.autoBuilt(app, again)
+			s.wantPage(app, "/", first) // 요구 8: 다음 배포도 같은 JDK로 뜬다.
+			s.wantLanguages(app, again, s.buildLog(again))
 		})
 	}
 }

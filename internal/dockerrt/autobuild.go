@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -70,13 +71,14 @@ func (b *Builder) RemoveIntermediateImages(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list intermediate images: %w", err)
 	}
+	var failed []error
 	for _, image := range strings.Fields(string(out)) {
 		if !strings.HasPrefix(image, b.intermediatePrefix()) {
 			continue
 		}
 		if _, err := b.query(ctx, "docker", "image", "rm", "--force", image); err != nil {
-			return fmt.Errorf("remove an intermediate image: %w", err)
+			failed = append(failed, fmt.Errorf("remove an intermediate image: %w", err))
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }

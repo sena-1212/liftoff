@@ -82,7 +82,7 @@ func TestBuildWithoutDockerfile(t *testing.T) {
 	stubRailpack(t, "", `echo "key env-secret-0123 ERROR: did not complete successfully: exit code: 1"; exit 1`)
 	got, err = b.Build(t.Context(), req)
 	var f *deploy.Failure
-	if !errors.As(err, &f) || f.Code != deploy.BuildFailed || f.Detail == nil || got.CommitSHA != sha || got.Packages != nil ||
+	if !errors.As(err, &f) || f.Code != deploy.BuildFailed || f.Detail == nil || got.CommitSHA != sha || got.Image != "" || got.Packages != nil ||
 		f.Detail.Output != "key [redacted] ERROR: did not complete successfully: exit code: 1" {
 		t.Errorf("failed Build = %+v, %+v", got, err)
 	}
@@ -132,6 +132,22 @@ func TestIntermediateImagesAreRemoved(t *testing.T) {
 	}
 	if got := readFile(t, dir, "removed"); got != mine+"\n" {
 		t.Errorf("removed %q, want only %q", got, mine)
+	}
+}
+
+// 기준 16: 다시 시작한 에이전트는 지우지 못한 중간 이미지가 있어도 나머지를 지우고 오류를 모두 알린다.
+func TestRemoveIntermediateImagesContinues(t *testing.T) {
+	b := &Builder{Scope: "server"}
+	first, second, third := b.intermediateImage(1, "aa"), b.intermediateImage(2, "bb"), b.intermediateImage(3, "cc")
+	dir := t.TempDir()
+	stubCommands(t, map[string]string{"docker": `if [ "$2" = ls ]; then printf '%s\n' '` + first + `' '` + second + `' '` + third + `'; exit; fi
+echo "$4" >> '` + dir + `/tried'; [ "$4" = '` + second + `' ] || { echo "$4 is in use" >&2; exit 1; }`})
+	err := b.RemoveIntermediateImages(t.Context())
+	if err == nil || strings.Count(err.Error(), "remove an intermediate image") != 2 {
+		t.Errorf("RemoveIntermediateImages = %v, want both failures", err)
+	}
+	if got := readFile(t, dir, "tried"); got != first+"\n"+second+"\n"+third+"\n" {
+		t.Errorf("tried to remove %q, want all three images", got)
 	}
 }
 
