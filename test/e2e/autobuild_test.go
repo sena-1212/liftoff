@@ -123,6 +123,7 @@ func TestAutoBuildLanguages(t *testing.T) {
 		name, body, path string
 		language         string // 이어 쓸 언어. 정적 파일만 있으면 비어 있다.
 		log              []string
+		tools            string // 실행 이미지에 없어야 할 컴파일러나 SDK
 		always           bool
 	}{
 		{name: "javascript", language: "node", body: "hello from javascript", log: []string{"node", "npm install"}, always: true},
@@ -130,11 +131,11 @@ func TestAutoBuildLanguages(t *testing.T) {
 		{name: "vite", language: "node", body: "hello from vite", path: "/some/page", log: []string{"node", "npm run build"}, always: true},
 		{name: "html", body: "hello from html", always: true},
 		{name: "typescript", language: "node", body: "hello from typescript", log: []string{"node", "npm run build"}},
-		{name: "java", language: "java", body: "hello from java", log: []string{"mvnw"}},
-		{name: "kotlin", language: "java", body: "hello from kotlin", log: []string{"java", "./gradlew"}},
+		{name: "java", language: "java", body: "hello from java", log: []string{"mvnw"}, tools: "javac"},
+		{name: "kotlin", language: "java", body: "hello from kotlin", log: []string{"java", "./gradlew"}, tools: "javac"},
 		{name: "go", language: "go", body: "hello from go", log: []string{"go build"}},
 		{name: "php", language: "php", body: "hello from php", log: []string{"php"}},
-		{name: "csharp", language: "dotnet", body: "hello from csharp", log: []string{"dotnet publish"}},
+		{name: "csharp", language: "dotnet", body: "hello from csharp", log: []string{"dotnet publish"}, tools: "sdk"},
 		{name: "rust", language: "rust", body: "hello from rust", log: []string{"cargo build"}},
 	} {
 		if !c.always && !allLanguages() {
@@ -158,6 +159,9 @@ func TestAutoBuildLanguages(t *testing.T) {
 				t.Errorf("GET /.git/HEAD: %d %.200q, want nothing of the repository", status, body)
 			}
 			s.wantNoHistory(app, id)
+			if c.tools != "" {
+				s.wantNoTools(app, id, c.tools)
+			}
 			log := s.buildLog(id)
 			s.wantRailpackImages(log)
 			s.wantLanguages(app, id, log, c.language)
@@ -167,6 +171,18 @@ func TestAutoBuildLanguages(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// wantNoTools는 실행 이미지에 이름이 name인 컴파일러나 SDK가 없는지 본다.
+func (s *system) wantNoTools(app string, id int64, name string) {
+	s.t.Helper()
+	images, err := deploymentImages(app, id)
+	if err != nil || len(images) != 1 {
+		s.t.Fatalf("images of deployment %d: %v, %v", id, images, err)
+	}
+	if found := docker(s.t, "run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "find", images[0], "/app", "/mise", "/root", "-name", name); found != "" {
+		s.t.Errorf("the image of %s has the tools that built it: %s", app, found)
 	}
 }
 

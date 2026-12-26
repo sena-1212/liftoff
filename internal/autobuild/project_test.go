@@ -66,3 +66,33 @@ func TestVariableOverridesProjectSettings(t *testing.T) {
 		}
 	}
 }
+
+// .NET 앱은 만들어 둔 것만 실행하면 SDK 없이 런타임만 이미지에 넣는다. 다른 언어의 파일은 빼지 않는다.
+func TestDropDotnetSDK(t *testing.T) {
+	for start, dropped := range map[string]bool{
+		"ASPNETCORE_URLS=http://0.0.0.0:${PORT:-3000} ./out/demo": true,
+		"dotnet out/demo.dll --urls http://0.0.0.0:$PORT":         true,
+		"dotnet run": false,
+		"dotnet ef database update && ./out/demo": false,
+		"./out/demo && dotnet run":                false,
+		"sh start.sh":                             false,
+	} {
+		f := &fakeDocker{detect: []step{detected("0", infoOK)}}
+		quoted, _ := json.Marshal(start)
+		f.detect[0].files["plan.json"] = `{"deploy":{"startCommand":` + string(quoted) + `,"inputs":[{"step":"packages:mise","include":["/mise/installs/dotnet/10.0"]},{"step":"build","include":["out"]}]},"steps":[]}`
+		opts := newBuild(t, f)
+		if _, err := Build(t.Context(), f, opts); err != nil {
+			t.Fatal(err)
+		}
+		var plan struct {
+			Deploy struct{ Inputs []struct{ Exclude []string } }
+		}
+		data, _ := os.ReadFile(filepath.Join(opts.Dir, "out", "plan.json"))
+		if err := json.Unmarshal(data, &plan); err != nil {
+			t.Fatal(err)
+		}
+		if got := plan.Deploy.Inputs; slices.Contains(got[0].Exclude, "sdk") != dropped || len(got[1].Exclude) != 0 {
+			t.Errorf("%q excludes %v, want the SDK dropped: %t", start, got, dropped)
+		}
+	}
+}

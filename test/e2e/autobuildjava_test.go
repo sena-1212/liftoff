@@ -203,6 +203,10 @@ dependencies {
 				t.Errorf("the build log does not show %q:\n%s", c.log, lastLines(log, 40))
 			}
 			s.wantLanguages(app, id, log, "java")
+			switch name {
+			case "Maven modules", "Maven source and target", "minimum newer than the default", "old Gradle":
+				s.wantNoTools(app, id, "javac")
+			}
 			if name != "old Gradle" {
 				return
 			}

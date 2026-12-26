@@ -276,6 +276,7 @@ func (b *build) editPlan(d *detection) error {
 	}
 	plan["secrets"] = names
 	b.fixJavaPlan(plan, d)
+	dropDotnetSDK(plan)
 	separateLayers(plan)
 	if data, err = json.Marshal(plan); err != nil {
 		return err

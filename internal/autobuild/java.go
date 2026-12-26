@@ -1,6 +1,7 @@
 package autobuild
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
@@ -88,6 +89,18 @@ func findJDK(list, version string) (found string, exact bool) {
 		return newestJDKs(list)[m[1]], false
 	}
 	return "", false
+}
+
+// findJRE는 mise의 목록에서 JDK version과 배포사와 버전이 같은 JRE다. 없으면 비어 있다.
+func findJRE(list, version string) string {
+	vendor, number := "temurin", version // 배포사를 적지 않은 JDK는 Temurin이다.
+	if i := versionNumber.FindStringSubmatchIndex(version); i != nil && i[2] > 0 {
+		vendor, number = version[:i[2]-1], version[i[2]:]
+	}
+	if jre := vendor + "-jre-" + number; slices.Contains(strings.Fields(list), jre) {
+		return jre
+	}
+	return ""
 }
 
 // jdk는 빌드를 시작할 JDK다.
@@ -194,7 +207,6 @@ func (b *build) fixJavaPlan(plan map[string]any, d *detection) {
 	}
 	start := b.startJDK(d, gradle)
 	b.jdk = start.version
-	useJDK(plan, start.version)
 	paths, _ := deployment["paths"].([]any)
 	deployment["paths"] = append([]any{"/app/.liftoff/java/bin"}, paths...)
 
@@ -235,21 +247,36 @@ func (b *build) fixJavaPlan(plan map[string]any, d *detection) {
 			addFile(step, "/liftoff/start-jar.sh", startJARScript),
 			map[string]any{"cmd": "sh /liftoff/start-jar.sh", "customName": "find the start JAR"})
 	}
+	runtime, jres := start.version, ""
+	if startCommand, _ = deployment["startCommand"].(string); runsBuiltApp(startCommand) && !start.fixed {
+		runtime = cmp.Or(findJRE(d.jdks, start.version), start.version)
+		for _, version := range newestJDKs(d.jdks) {
+			if jre := findJRE(d.jdks, version); jre != "" {
+				jres += version + " " + jre + "\n"
+			}
+		}
+	}
+	commands = append(commands, addFile(step, javaDir+"jres", jres))
+	useJDK(planStep(plan, "packages:mise"), start.version)
+	useJDK(step, start.version)
+	useJDK(planStep(plan, "packages:mise:runtime"), runtime)
+	if runtime != start.version {
+		useJDK(deployment, runtime) // 정하지 않으면 build 단계의 변수가 실행할 때도 남는다.
+	}
 	step["commands"] = append(commands, map[string]any{"cmd": "sh " + javaDir + "java.sh finish", "customName": "choose the runtime JDK"})
 }
 
-// useJDK는 mise가 저장소의 버전 파일과 Railpack이 고른 것보다 version을 쓰게 한다. 단계의 변수는 실행할 때도 남는다.
-func useJDK(plan map[string]any, version string) {
-	for _, name := range []string{"packages:mise", "build", "packages:mise:runtime"} {
-		if step := planStep(plan, name); step != nil && version != "" {
-			variables, _ := step["variables"].(map[string]any)
-			if variables == nil {
-				variables = map[string]any{}
-				step["variables"] = variables
-			}
-			variables["MISE_JAVA_VERSION"] = version
-		}
+// useJDK는 단계나 실행(deploy)에서 mise가 저장소의 버전 파일과 Railpack이 고른 것보다 version을 쓰게 한다.
+func useJDK(step map[string]any, version string) {
+	if step == nil || version == "" {
+		return
 	}
+	variables, _ := step["variables"].(map[string]any)
+	if variables == nil {
+		variables = map[string]any{}
+		step["variables"] = variables
+	}
+	variables["MISE_JAVA_VERSION"] = version
 }
 
 func planStep(plan map[string]any, name string) map[string]any {
