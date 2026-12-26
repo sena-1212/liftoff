@@ -129,9 +129,16 @@ func (b *build) goneVersion(d *detection, output string) string {
 		if source != previousVersion && (name != "rust" || source != rustVersion || b.setting(rustVersion) != "") {
 			continue
 		}
+		versions := []string{b.Previous[name]}
+		if name == "java" {
+			versions = append(versions, findJRE(d.jdks, b.Previous[name]))
+		}
 		for line := range strings.Lines(output) {
-			_, rest, installs := strings.Cut(line, name+"@"+b.Previous[name])
-			if installFailed && installs && strings.IndexAny(rest, ": ") == 0 && installGone.MatchString(rest) ||
+			gone := slices.ContainsFunc(versions, func(version string) bool {
+				_, rest, installs := strings.Cut(line, name+"@"+version)
+				return installs && strings.IndexAny(rest, ": ") == 0 && installGone.MatchString(rest)
+			})
+			if installFailed && gone ||
 				name == "php" && strings.Contains(line, "dunglas/frankenphp:php"+b.Previous[name]+"-") && strings.Contains(line, ": not found") {
 				return name
 			}

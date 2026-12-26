@@ -33,11 +33,17 @@ func withoutSettings(names []string, vars []Var) []string {
 	})
 }
 
-// builtApp은 만들어 둔 앱만 실행하는 시작 명령이다. 명령이 더 이어지거나 스크립트를 부르면 빌드 도구가 필요할 수 있다.
-var builtApp = regexp.MustCompile(`^\s*(?:\w+=\S*\s+)*(?:java|\./out/\S+|dotnet\s+\S+\.dll)(?:\s[^;&|]*)?$`)
+var (
+	// builtApp은 만들어 둔 앱만 실행하는 시작 명령이다. 명령이 더 이어지거나 스크립트를 부르면 빌드 도구가 필요할 수 있다.
+	builtApp = regexp.MustCompile(`^(?:\w+=\S*[ \t]+)*(?:exec[ \t]+)?(?:java|\./out/\S+|dotnet[ \t]+\S+\.dll)(?:[ \t][^;&|\n]*)?$`)
+	// javaSource는 소스 파일을 컴파일하며 실행하는 java 명령의 인자다.
+	javaSource = regexp.MustCompile(`\s(?:--source\b|\S+\.java(?:\s|$))`)
+)
 
 // runsBuiltApp은 이미지에 컴파일러나 SDK 없이 실행 환경만 있어도 되는 시작 명령인지다.
-func runsBuiltApp(startCommand string) bool { return builtApp.MatchString(startCommand) }
+func runsBuiltApp(startCommand string) bool {
+	return builtApp.MatchString(strings.TrimSpace(startCommand)) && !javaSource.MatchString(startCommand)
+}
 
 // dropDotnetSDK는 .NET 앱의 실행 이미지에서 SDK를 빼고 런타임만 남긴다.
 func dropDotnetSDK(plan map[string]any) {
