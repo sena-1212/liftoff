@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sena-1212/liftoff/internal/deploy"
 )
@@ -112,11 +113,13 @@ func TestIntermediateImagesAreRemoved(t *testing.T) {
 	calls := stubRailpack(t, "", "touch '"+started+"'; exec tail -f /dev/null")
 	b := &Builder{WorkDir: t.TempDir(), Scope: "server"}
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	go func() {
 		for ctx.Err() == nil {
 			if _, err := os.Stat(started); err == nil {
 				cancel()
 			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}()
 	_, err := b.Build(ctx, deploy.BuildRequest{RepoURL: repo, Branch: "main", AppName: "blog", DeploymentID: 7})

@@ -121,7 +121,7 @@ JDK를 빌드 도구에 묻게 바꾼 뒤, 2026-12-26.
 - 1, 2, 8(로그), 15(`.git`): `TestAutoBuildLanguages` 11개, `TestAutoBuildRails` PASS. 로그의 언어 이름·버전과 실제로 띄우는 JDK를 이미지와 맞춘다.
 - 요구 2(버전 파일): `TestFindJDK`, `TestStartJDK`, `TestJavaScript` PASS. 요구 8(이어 쓰기): `TestSameSourceKeepsJDK`, `TestBuildReplacesUninstallableVersion` PASS. 문구는 없는 버전을 실제로 설치해 얻었다.
 - 6(큐의 대기 사유): `TestEnvDeployWithoutBuildStopsWaitingForSlot` PASS. 9(저장소가 정한 이미지): `TestImagesOfRepositoryConfig` PASS.
-- 두 빌더: `TestBuildScriptAutomaticFailures`(커밋 SHA와 빈 이미지), `TestBuildScriptAutomaticIgnoreLinks`, `TestBuildScriptAutomaticFailureHidesCutLogin`, `TestRemoveIntermediateImagesContinues` PASS.
+- 두 빌더: `TestBuildScriptAutomaticFailures`(커밋 SHA와 빈 이미지), `TestBuildScriptAutomaticLinks`, `TestBuildScriptAutomaticFailureHidesCutLogin`, `TestRemoveIntermediateImagesContinues` PASS.
 - 11(브라우저 코드): `TestAutoBuildViteVariable` PASS. 7: `TestFailureKeepsCurrentVersion` PASS(자동 감지만 15분, 나머지는 90초).
 - 3, 4, 6, 7, 8, 10~12, 15, 16: `TestAutoBuildEnv`, `TestAutoBuildFollowsCommit`, `TestAutoBuildFailures`, `TestAutoBuildIsolation` PASS.
 - 처음에 실패한 e2e 둘과 원인: Windows의 C:가 가득 차 Docker 디스크가 읽기 전용이 되어 DB 연결이 끊겼다(비운 뒤 한 묶음씩 다시 돌림). `Quarkus`는 본 빌드의 Maven이 Maven Central에서 플러그인 하나를 받다 연결이 끊겨 실패했고(요구 7대로 빌드 실패), 다시 돌려 PASS.

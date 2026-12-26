@@ -2,6 +2,7 @@ package awsbuild
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -144,13 +145,26 @@ INFO
 	}
 }
 
-// 요구 1: Dockerfile이 없으면 쓰이지 않는 Dockerfile.dockerignore는 막지 않고, 쓰이는 .dockerignore는 저장소 밖을 가리키면 거절한다.
-func TestBuildScriptAutomaticIgnoreLinks(t *testing.T) {
-	for link, want := range map[string]string{"Dockerfile.dockerignore": "succeeded", ".dockerignore": "failed"} {
-		got := runScript(t, scriptConfig{build: railpackDocker("", ""), noDockerfile: true, links: map[string]string{link: "/etc/passwd"},
+// 요구 1, 기준 4: Dockerfile이 없으면 쓰이지 않는 Dockerfile.dockerignore는 막지 않는다. 쓰이는 .dockerignore가 저장소 밖을 가리키거나
+// Dockerfile이 깨진 링크면 서버가 사용자 코드의 실패로 읽는다.
+func TestBuildScriptAutomaticLinks(t *testing.T) {
+	for link, tc := range map[string]struct{ target, failure string }{
+		"Dockerfile.dockerignore": {"/etc/passwd", ""},
+		".dockerignore":           {"/etc/passwd", ".dockerignore must not be a symbolic link to a file outside"},
+		"Dockerfile":              {"absent", "Dockerfile is a symbolic link to a missing file"},
+	} {
+		got := runScript(t, scriptConfig{build: railpackDocker("", ""), noDockerfile: true, links: map[string]string{link: tc.target},
 			env: []string{"LIFTOFF_APP_NAME=blog", "LIFTOFF_APP_ID=3", "LIFTOFF_DEPLOYMENT_ID=7", "LIFTOFF_IMAGE=registry.example.com/3-blog:7-a"}})
-		if got.result != want || want == "failed" && !strings.Contains(got.reason, link+" must not be a symbolic link to a file outside") {
-			t.Errorf("%s linked outside: result = %q %q, want %s", link, got.result, got.reason, want)
+		err := got.readError(t)
+		if tc.failure == "" {
+			if err != nil {
+				t.Errorf("%s linked to %s: %v, want no failure", link, tc.target, err)
+			}
+			continue
+		}
+		var f *deploy.Failure
+		if !errors.As(err, &f) || f.Code != deploy.BuildFailed || !strings.Contains(f.Reason, tc.failure) {
+			t.Errorf("%s linked to %s: %+v, want %s %q", link, tc.target, err, deploy.BuildFailed, tc.failure)
 		}
 	}
 }
