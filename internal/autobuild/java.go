@@ -105,7 +105,7 @@ func (b *build) startJDK(d *detection, gradle int) jdk {
 	}
 	file := strings.TrimSpace(d.jdk)
 	if file == "" {
-		data, _ := readFile(filepath.Join(b.Source, "system.properties")) // Heroku의 파일이라 mise는 읽지 않는다.
+		data, _ := readSource(b.Source, "system.properties") // Heroku의 파일이라 mise는 읽지 않는다.
 		if m := systemJDK.FindSubmatch(data); m != nil {
 			file = string(m[1])
 		}
@@ -135,7 +135,7 @@ func (b *build) startJDK(d *detection, gradle int) jdk {
 
 // gradleJDK는 저장소의 Gradle이 돌 수 있는 기본 JDK까지의 LTS 가운데 가장 새것이다.
 func gradleJDK(source string) int {
-	data, _ := readFile(filepath.Join(source, "gradle", "wrapper", "gradle-wrapper.properties"))
+	data, _ := readSource(source, "gradle/wrapper/gradle-wrapper.properties")
 	m := gradleVersion.FindSubmatch(data)
 	if m == nil {
 		return defaultJDK
@@ -163,7 +163,7 @@ func (b *build) readRuntimeJDK(ctx context.Context, d *detection, languages map[
 	}
 	data, _ := readFile(filepath.Join(out, runtimeJDKFile))
 	if runtime := strings.TrimSpace(string(data)); runtime != "" {
-		found, _ := findJDK(d.jdks, runtime)
+		found, _ := findJDK(d.jdks, runtime) // Gradle이 받은 JDK가 목록에 없으면 다음 빌드가 설치할 수 있는 것을 적는다.
 		maps.Copy(languages, Languages(map[string]string{"java": found}))
 	}
 	return nil

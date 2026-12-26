@@ -2,7 +2,6 @@ package autobuild
 
 import (
 	"cmp"
-	"path/filepath"
 	"slices"
 )
 
@@ -21,7 +20,7 @@ func projectSettings(source string, previous map[string]string) map[string]strin
 }
 
 func exists(source, name string) bool {
-	_, err := readFile(filepath.Join(source, name))
+	_, err := readSource(source, name)
 	return err == nil
 }
 

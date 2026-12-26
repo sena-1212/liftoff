@@ -119,7 +119,7 @@ func TestLastEnvDeployMethodWins(t *testing.T) {
 	}
 }
 
-// 요구 5: 빌드 자리를 기다리던 배포를 빌드하지 않게 바꾸면 그 사유만 지운다.
+// 요구 6: 빌드 자리를 기다리던 배포를 빌드하지 않게 바꾸면 그 사유만 지운다.
 func TestEnvDeployWithoutBuildStopsWaitingForSlot(t *testing.T) {
 	yes, no := true, false
 	for name, tc := range map[string]struct {

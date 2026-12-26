@@ -362,6 +362,7 @@ func TestBuildReplacesUninstallableVersion(t *testing.T) {
 		"longer version":    {kept: true, language: "node", version: "22.9", output: "core:node@22.99.99: HTTP status client error (404 Not Found)" + failed},
 		"repository's own":  {kept: true, language: "node", version: "22.99.99", source: "package.json > engines > node", output: "core:node@22.99.99: HTTP status client error (404 Not Found)" + failed},
 		"app variable":      {kept: true, language: "rust", version: "1.80.99", source: rustVersion, vars: []Var{{Name: rustVersion, Value: "1.80.99"}}, output: "mise rust@1.80.99 error: could not download nonexistent rust version" + failed},
+		"package of an app": {kept: true, language: "node", version: "22.1.0", output: "npm error 404 Not Found - GET https://registry.npmjs.org/@types%2fnode\nnpm error 404  '@types/node@22.1.0' is not in this registry.\nnpm error @types/node@22.1.0: 404 Not Found\nERROR: failed to build: failed to solve: process \"npm install\" did not complete successfully: exit code: 1"},
 		"command of an app": {kept: true, language: "node", version: "22.99.99", output: "npm error 404 Not Found - GET https://registry.npmjs.org/none" + failed},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -393,24 +394,46 @@ func TestBuildReplacesUninstallableVersion(t *testing.T) {
 	}
 }
 
+// 요구 7·8: 이어 쓰던 PHP의 이미지를 볼 수 없다는 답은 버전이 없어진 것이 아니므로, 버전을 바꾸지 않고 다시 받는다.
+func TestBuildKeepsVersionWhenImageIsDenied(t *testing.T) {
+	const denied = "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/dunglas/frankenphp:php8.4.29-trixie: pull access denied, repository does not exist or may require authorization"
+	const info = `{"success":true,"resolvedPackages":{"php":{"resolvedVersion":"8.4.29","source":"previous installed version"}}}`
+	f := &fakeDocker{detect: []step{detected("0", info)}, image: []step{built(denied), {}}}
+	opts := newBuild(t, f)
+	opts.Previous = map[string]string{"php": "8.4.29"}
+	packages, err := Build(t.Context(), f, opts)
+	if err != nil || packages["php"] != "8.4.29" || count(f.calls, "detect") != 1 || count(f.calls, "image") != 2 {
+		t.Errorf("Build = %v, %v after %q; want the same version after a second try", packages, err, f.calls)
+	}
+}
+
 // 기준 9: 저장소의 Railpack 설정에 적은 이미지는 이름이 Railpack의 것과 같아도 사용자가 정한 이미지다.
 func TestImagesOfRepositoryConfig(t *testing.T) {
 	const missing = "ERROR: failed to build: failed to solve: failed to resolve source metadata for docker.io/dunglas/frankenphp:gone: docker.io/dunglas/frankenphp:gone: not found"
 	const config = `{"deploy":{"base":{"image":"dunglas/frankenphp:gone"}}}`
 	for name, tc := range map[string]struct {
-		files map[string]string
-		vars  []Var
-		code  deploy.ReasonCode
+		files, links map[string]string
+		vars         []Var
+		code         deploy.ReasonCode
 	}{
-		"railpack.json":    {files: map[string]string{"railpack.json": config}, code: deploy.BuildFailed},
-		"file of the app":  {files: map[string]string{"ops/build.json": config}, vars: []Var{{Name: "RAILPACK_CONFIG_FILE", Value: "ops/build.json"}}, code: deploy.BuildFailed},
-		"another image":    {files: map[string]string{"railpack.json": `{"deploy":{"base":{"image":"debian:12"}}}`}, code: deploy.Liftoff},
-		"no configuration": {code: deploy.Liftoff},
+		"linked file":            {files: map[string]string{"ops/build.json": config}, links: map[string]string{"railpack.json": "ops/build.json"}, code: deploy.BuildFailed},
+		"outside the repository": {links: map[string]string{"ops": "../outside"}, vars: []Var{{Name: "RAILPACK_CONFIG_FILE", Value: "ops/build.json"}}, code: deploy.Liftoff},
+		"name in a command":      {files: map[string]string{"railpack.json": `{"deploy":{"startCommand":"echo dunglas/frankenphp"}}`}, code: deploy.Liftoff},
+		"railpack.json":          {files: map[string]string{"railpack.json": config}, code: deploy.BuildFailed},
+		"file of the app":        {files: map[string]string{"ops/build.json": config}, vars: []Var{{Name: "RAILPACK_CONFIG_FILE", Value: "ops/build.json"}}, code: deploy.BuildFailed},
+		"another image":          {files: map[string]string{"railpack.json": `{"deploy":{"base":{"image":"debian:12"}}}`}, code: deploy.Liftoff},
+		"no configuration":       {code: deploy.Liftoff},
 	} {
 		f := &fakeDocker{detect: []step{detected("0", infoOK)}, image: []step{built(missing)}}
 		opts := newBuild(t, f)
 		opts.Vars = tc.vars
 		writeFiles(t, opts.Source, tc.files)
+		writeFiles(t, filepath.Join(opts.Source, "..", "outside"), map[string]string{"build.json": config})
+		for link, target := range tc.links {
+			if err := os.Symlink(target, filepath.Join(opts.Source, link)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		var failure *deploy.Failure
 		if _, err := Build(t.Context(), f, opts); !errors.As(err, &failure) || failure.Code != tc.code {
 			t.Errorf("%s: Build = %+v, want %s", name, err, tc.code)

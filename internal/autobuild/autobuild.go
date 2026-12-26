@@ -399,7 +399,7 @@ func (b *build) retry(ctx context.Context, attempt func() (*unavailable, error))
 	}
 }
 
-// readFile은 감지 결과나 저장소의 설정을 읽는다. 저장소의 링크는 따라가지 않는다.
+// readFile은 감지 결과를 읽는다. 링크는 따라가지 않는다.
 func readFile(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -409,4 +409,21 @@ func readFile(path string) ([]byte, error) {
 		return nil, errors.New(filepath.Base(path) + " is not a readable file")
 	}
 	return os.ReadFile(path) // #nosec G304 -- 이 빌드의 폴더 안에 있는 일반 파일이다.
+}
+
+// readSource는 저장소의 파일을 읽는다. 링크는 저장소 안을 가리킬 때만 따라간다.
+func readSource(source, name string) ([]byte, error) {
+	root, err := os.OpenRoot(source)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxDetectFile {
+		return nil, errors.New(name + " is not a readable file")
+	}
+	return root.ReadFile(name)
 }

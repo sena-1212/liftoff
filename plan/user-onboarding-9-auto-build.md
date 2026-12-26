@@ -61,12 +61,12 @@ PR 두 개로 나눈다. PR 1은 서버·빌더·에이전트(1~7), PR 2는 화�
 - 저장소가 정한 toolchain 저장소(foojay 등)가 먼저 찾고, 못 찾은 것만 mise로 설치한다. 배포사(Amazon, Azul, IBM 등)를 요구하면 mise의 그 배포사 것을 쓴다 — 이미 있는 mise의 목록으로 되고 새로 받는 곳이 생기지 않는다 — 틀렸을 때 비용: 이름을 모르는 배포사는 기본 배포사를 설치하고, Gradle이 받아들이지 않으면 전처럼 빌드 실패다.
 - 버전 파일과 `system.properties`는 적은 버전과 배포사를 그대로 쓴다. mise의 목록에 정확히 없으면 점이나 `+` 경계로 앞부분이 같은 것 가운데 가장 새것(`17.0.9` → `17.0.9+9`, `1.8` → 8의 최신)을, 그것도 없으면 같은 주 버전의 최신을 쓰고 로그에 알린다 — 없는 패치 버전 때문에 빌드를 막지 않는다 — 틀렸을 때 비용: 적은 것과 다른 패치로 뜬다. 로그에 남는다.
 - 앱을 띄울 JDK는 빌드 뒤에 정한다. 가장 새 toolchain(버전 파일이 더 새로우면 그것), 없으면 빌드를 시작한 JDK이고, 최소 버전이나 배포할 클래스가 더 새로우면 올린다. `RAILPACK_JDK_VERSION`이 가장 먼저다 — 새 JDK는 옛 코드를 실행하지만 반대는 안 된다 — 틀렸을 때 비용: 버전 파일보다 새 JDK로 뜰 수 있다. 로그의 `Runtime JDK`에 보인다.
-- 앱을 띄울 JDK가 시작한 JDK와 다르면 앱 폴더(`.liftoff/java`)에 복사하고, 그 버전을 이어 쓸 버전으로 적는다 — 다음 빌드는 그 JDK와 배포사로 시작해 이미지에 JDK가 하나만 든다. 시작한 JDK로 띄우면 Railpack이 감지한 버전이 아니라 우리가 고른 그 JDK를 적는다(고친 것이 없는 다음 배포가 같은 JDK로 뜬다) — 틀렸을 때 비용: 첫 이미지가 JDK 하나만큼 크다.
+- 앱을 띄울 JDK가 시작한 JDK와 다르면 앱 폴더(`.liftoff/java`)에 복사하고, 그 버전을 이어 쓸 버전으로 적는다 — 다음 빌드는 그 JDK와 배포사로 시작해 이미지에 JDK가 하나만 든다. 시작한 JDK로 띄우면 Railpack이 감지한 버전이 아니라 우리가 고른 그 JDK를 적는다(고친 것이 없는 다음 배포가 같은 JDK로 뜬다). Gradle이 스스로 받은 JDK가 mise의 목록에 없으면 그대로 적어도 다음에 설치할 수 없으므로 같은 주 버전의 최신을 적는다. 실제로 띄운 버전은 로그의 `Runtime JDK`에 있다 — 틀렸을 때 비용: 첫 이미지가 JDK 하나만큼 크다.
 - 고를 수 있는 JDK의 목록은 감지에서 받고, 못 받으면 요구 7대로 다시 시도하고 Liftoff 쪽 문제로 끝낸다. JDK를 설치하지 못한 것은 다른 언어의 설치 실패처럼 빌드 실패다 — 요구 7이 언어 설치 실패를 지금의 분류에 둔다 — 틀렸을 때 비용: JDK를 내려받는 곳이 잠시 멈추면 사용자의 실패로 보인다.
 - Gradle이 어느 JDK에서 도는지는 호환표가 아니라 실제로 답하는지로 정한다. 시작한 JDK에서 답하지 않으면 돌 수 있는 LTS로 묻고, 프로젝트가 더 새 JDK를 요구하면 그 JDK에서 도는지 본 뒤 돌면 그것으로 빌드한다 — 표와 실제가 다르다(실측: 8.4는 JDK 21에서 돌고, 9.1은 JDK 26에서 Groovy 스크립트를 읽지 못한다) — 틀렸을 때 비용: 더 새 JDK를 요구할 때 몇 초 더 든다. 어떤 JDK로도 안 되는 조합(8.14와 `sourceCompatibility 25`)은 까닭을 로그에 남기고 javac의 오류로 실패한다.
-- toolchain이 없는 오래된 Gradle(8.4 이하)은 돌 수 있는 LTS JDK로 빌드한다 — Railpack의 기본 JDK 21에서 돌지 못한다 — 틀렸을 때 비용: 앱도 그 JDK로 뜬다.
-- 이어 쓰던 버전이 목록에는 있는데 설치 파일이 없으면 그 언어만 빼고 다시 감지해 빌드한다. 출력의 한 줄에 `이름@버전`과 mise의 "없음" 문구(404, `no metadata found` 등)가 함께 있을 때만이다 — 요구 8을 이미지 단계까지 지키고, 네트워크 오류와 저장소가 적은 버전은 지금의 분류를 따른다 — 틀렸을 때 비용: mise의 문구가 바뀌면 전처럼 빌드 실패다. Zig는 문구를 확인하지 못했다.
-- 저장소의 Railpack 설정에 적은 이미지는 이름이 Railpack의 것과 같아도 사용자가 정한 이미지로 본다. 설정 파일의 원문에 그 이름이 있는지로 가른다 — 형식을 해석하지 않아도 된다 — 틀렸을 때 비용: 주석에만 적힌 이름도 사용자의 것으로 본다.
+- toolchain도 버전 파일도 없는 오래된 Gradle(8.4 이하)은 JDK 21이 아니라 Gradle이 공식 지원하는 LTS로 시작한다 — JDK 21은 8.5부터 공식 지원하고, 그 아래는 도는 것도 있지만(8.4) 보장되지 않는다 — 틀렸을 때 비용: 앱도 그 JDK로 뜬다.
+- 이어 쓰던 버전이 목록에는 있는데 설치 파일이 없으면 그 언어만 빼고 다시 감지해 빌드한다. 출력의 한 줄에 `이름@버전`과 mise의 "없음" 문구(404, `no metadata found` 등)가 함께 있고 실패한 명령이 `mise install`일 때만이다. PHP는 이미지의 태그가 없다는 답(`not found`)일 때만이고, 볼 수 없다는 답은 다시 받아 본다 — 요구 8을 이미지 단계까지 지키고, 네트워크 오류와 저장소가 적은 버전은 지금의 분류를 따른다 — 틀렸을 때 비용: mise의 문구가 바뀌면 전처럼 빌드 실패다. Zig는 문구를 확인하지 못했다.
+- 저장소의 Railpack 설정에 적은 이미지는 이름이 Railpack의 것과 같아도 사용자가 정한 이미지로 본다. 설정 파일에 그 이름으로 시작하는 값이 있는지로 가른다. 저장소의 파일은 저장소 안을 가리키는 링크만 따라가 읽는다 — 형식을 해석하지 않아도 되고, Railpack도 그 링크를 읽는다 — 틀렸을 때 비용: 태그까지는 비교하지 않아, 같은 이름의 Railpack 이미지를 못 받은 것이 사용자의 실패로 보일 수 있다.
 - 로그를 끈 CodeBuild의 실패 이유는 앞이 잘린 줄을 뺀다 — 잘린 로그인 값은 가릴 수 없다 — 틀렸을 때 비용: 한 줄이 2000바이트보다 길면 이유에 출력이 없다.
 - 감지는 Docker의 캐시를 쓰지 않는다 — 버전 목록은 바뀌고, 실패한 감지도 층으로 남는다 — 틀렸을 때 비용: 감지마다 버전을 다시 조회한다.
 - Railpack이 Spring Boot를 알아보지 못한 앱에도 `-Dserver.port=$PORT`를 준다 — Railpack은 루트의 빌드 파일만 본다 — 틀렸을 때 비용: 없음(다른 앱은 이 속성을 읽지 않는다).
@@ -120,7 +120,7 @@ JDK를 빌드 도구에 묻게 바꾼 뒤, 2026-12-26.
 - 1(Java): `LIFTOFF_E2E_ALL_LANGUAGES=1 … RUN='^TestAutoBuildJavaProjects$'`의 22개 예제 PASS. 새로 더한 것은 Gradle 8.4와 `options.release` 21(Java 21로 뜬다), Gradle 9.1의 Groovy 스크립트와 `.java-version` 26(Gradle은 21, 앱은 26), 두 번 배포해도 Java 17로 뜨는 Gradle 7.6(요구 8)이다. `TestAutoBuildGradleAnswers` PASS.
 - 1, 2, 8(로그), 15(`.git`): `TestAutoBuildLanguages` 11개, `TestAutoBuildRails` PASS. 로그의 언어 이름·버전과 실제로 띄우는 JDK를 이미지와 맞춘다.
 - 요구 2(버전 파일): `TestFindJDK`, `TestStartJDK`, `TestJavaScript` PASS. 요구 8(이어 쓰기): `TestSameSourceKeepsJDK`, `TestBuildReplacesUninstallableVersion` PASS. 문구는 없는 버전을 실제로 설치해 얻었다.
-- 5(큐의 대기 사유): `TestEnvDeployWithoutBuildStopsWaitingForSlot` PASS. 9(저장소가 정한 이미지): `TestImagesOfRepositoryConfig` PASS.
+- 6(큐의 대기 사유): `TestEnvDeployWithoutBuildStopsWaitingForSlot` PASS. 9(저장소가 정한 이미지): `TestImagesOfRepositoryConfig` PASS.
 - 두 빌더: `TestBuildScriptAutomaticFailures`(커밋 SHA와 빈 이미지), `TestBuildScriptAutomaticIgnoreLinks`, `TestBuildScriptAutomaticFailureHidesCutLogin`, `TestRemoveIntermediateImagesContinues` PASS.
 - 11(브라우저 코드): `TestAutoBuildViteVariable` PASS. 7: `TestFailureKeepsCurrentVersion` PASS(자동 감지만 15분, 나머지는 90초).
 - 3, 4, 6, 7, 8, 10~12, 15, 16: `TestAutoBuildEnv`, `TestAutoBuildFollowsCommit`, `TestAutoBuildFailures`, `TestAutoBuildIsolation` PASS.
@@ -130,3 +130,8 @@ JDK를 빌드 도구에 묻게 바꾼 뒤, 2026-12-26.
 - 망가뜨려 보기 2건: 고른 JDK 기록 빼기 → `TestSameSourceKeepsJDK` FAIL, 잘린 줄 버리기 빼기 → `TestBuildScriptAutomaticFailureHidesCutLogin` FAIL.
 - 전체: `bash scripts/check.sh` 모든 검사 통과, `make lint` 0 issues, `make test` 모두 ok. 바꾼 코드를 지나지 않는 다른 e2e는 다시 돌리지 않았다.
 - 남은 것: 위 "남은 것"과 같다. Zig의 없는 버전 문구는 확인하지 못했다.
+
+바뀐 부분만 다시 리뷰받아 고친 뒤, 2026-12-26.
+- 8, 9: `TestBuildReplacesUninstallableVersion`(앱의 패키지가 없는 실패), `TestBuildKeepsVersionWhenImageIsDenied`, `TestImagesOfRepositoryConfig`(저장소 안팎을 가리키는 링크, 명령에 나온 이미지 이름) PASS.
+- 1, 2, 8(로그), 15(`.git`): `TestAutoBuildLanguages` 11개, `TestAutoBuildJavaProjects`의 5개(다중 모듈, 배포사를 적은 버전 파일, toolchain보다 오래된 버전 파일, foojay, 오래된 Gradle) PASS. 저장된 언어 버전이 비었거나 띄우는 JDK와 주 버전이 다르면 실패하게 했다.
+- 전체: `bash scripts/check.sh` 모든 검사 통과, `make lint` 0 issues, `make test` 모두 ok.

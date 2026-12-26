@@ -118,8 +118,12 @@ func (d detection) missingVersion(previous map[string]string) string {
 // installGone은 mise와 mise가 부르는 설치 도구가 그 버전을 받을 곳이 없을 때 쓰는 문구다.
 var installGone = regexp.MustCompile(`404 Not Found|\(404 from |no metadata found for version|definition not found|could not download nonexistent|Could not find `)
 
+// miseInstall은 언어를 설치하는 단계가 실패했을 때 BuildKit이 쓰는 문구다.
+var miseInstall = regexp.MustCompile(`process ".*\bmise install\b.*" did not complete successfully`)
+
 // goneVersion은 이미지를 만들다 이어 쓰던 버전을 받을 곳이 없어 실패한 언어의 이름이다. 아니면 빈 문자열이다.
 func (b *build) goneVersion(d *detection, output string) string {
+	installFailed := miseInstall.MatchString(output)
 	for _, name := range slices.Sorted(maps.Keys(b.Previous)) {
 		source := d.info.ResolvedPackages[name].Source
 		if source != previousVersion && (name != "rust" || source != rustVersion || b.setting(rustVersion) != "") {
@@ -127,8 +131,8 @@ func (b *build) goneVersion(d *detection, output string) string {
 		}
 		for line := range strings.Lines(output) {
 			_, rest, installs := strings.Cut(line, name+"@"+b.Previous[name])
-			if installs && strings.IndexAny(rest, ": ") == 0 && installGone.MatchString(rest) ||
-				name == "php" && strings.Contains(line, "dunglas/frankenphp:php"+b.Previous[name]+"-") && imageDenied.MatchString(line) {
+			if installFailed && installs && strings.IndexAny(rest, ": ") == 0 && installGone.MatchString(rest) ||
+				name == "php" && strings.Contains(line, "dunglas/frankenphp:php"+b.Previous[name]+"-") && strings.Contains(line, ": not found") {
 				return name
 			}
 		}
@@ -139,10 +143,7 @@ func (b *build) goneVersion(d *detection, output string) string {
 // railpackConfig는 저장소에 둔 Railpack 설정의 원문이다. 없으면 비어 있다.
 func (b *build) railpackConfig() string {
 	name := cmp.Or(b.setting("RAILPACK_CONFIG_FILE"), "railpack.json")
-	if !filepath.IsLocal(name) {
-		return ""
-	}
-	data, _ := readFile(filepath.Join(b.Source, name))
+	data, _ := readSource(b.Source, name)
 	return string(data)
 }
 
@@ -195,11 +196,16 @@ func imageFailure(output, config string) (missed, denied bool) {
 			ref = m[2] + m[4] + "/" + strings.ReplaceAll(m[3]+m[5], "%2F", "/")
 			ref = strings.NewReplacer("registry-1.docker.io/", "docker.io/", "auth.docker.io/", "docker.io/").Replace(ref)
 		}
-		if !RailpackImage(ref) || strings.Contains(config, strings.TrimPrefix(ref, "docker.io/")) {
+		if !RailpackImage(ref) || namesImage(config, ref) {
 			return false, imageDenied.MatchString(output)
 		}
 	}
 	return true, false
+}
+
+// namesImage는 Railpack 설정에 이미지 ref로 시작하는 값이 있는지다.
+func namesImage(config, ref string) bool {
+	return strings.Contains(config, `"`+ref) || strings.Contains(config, `"`+strings.TrimPrefix(ref, "docker.io/"))
 }
 
 // languages는 이어 쓸 언어의 버전이다.

@@ -202,7 +202,7 @@ dependencies {
 			if !strings.Contains(log, c.log) {
 				t.Errorf("the build log does not show %q:\n%s", c.log, lastLines(log, 40))
 			}
-			s.wantLanguages(app, id, log)
+			s.wantLanguages(app, id, log, "java")
 			if name != "old Gradle" {
 				return
 			}
@@ -211,7 +211,7 @@ dependencies {
 			again := s.push(repo, repo.commit("readme"))
 			s.autoBuilt(app, again)
 			s.wantPage(app, "/", first) // 요구 8: 다음 배포도 같은 JDK로 뜬다.
-			s.wantLanguages(app, again, s.buildLog(again))
+			s.wantLanguages(app, again, s.buildLog(again), "java")
 		})
 	}
 }

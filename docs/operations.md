@@ -146,7 +146,7 @@ Dockerfile이 없는 저장소는 Railpack으로 빌드한다. 버전은 `intern
 3. 모든 언어를 배포해 본다: `LIFTOFF_E2E_ALL_LANGUAGES=1 make e2e VERBOSE=1 RUN='^TestAutoBuild(Languages|Rails|GradleAnswers)$$'`, 이어서 같은 명령에 `RUN='^TestAutoBuildJavaProjects$$'`(약 45분). Railpack이 새 기본 이미지를 쓰면 이 시험이 알린다. 그러면 `classify.go`의 `railpackImages`에 더한다. 빠뜨리면 그 이미지를 받지 못한 것이 다시 시도되지 않는다.
 4. `internal/autobuild`의 `project.go`와 `java.go`의 보완이 아직 필요한지 본다. Railpack의 기본 JDK가 바뀌었으면 `defaultJDK`와, 그 JDK에서 돌지 못하는 Gradle에 줄 JDK(`gradleJDK`)를 고친다. 새 언어가 생겼으면 이어 쓸 언어 목록(`languageNames`)에 더한다.
 
-언어 버전을 저장소에 적지 않은 앱은 Railpack을 올려도 전에 쓰던 버전(패치 번호까지)을 쓴다. **언어의 보안 패치를 받으려면 저장소에 버전을 적어야 한다**(예: `package.json`의 `engines.node`를 `24`로 적으면 빌드할 때마다 그 안의 최신 패치를 쓴다). 앱이 쓰는 버전은 `deployments.build_packages`에 있다.
+언어 버전을 저장소에 적지 않은 앱은 Railpack을 올려도 전에 쓰던 버전(패치 번호까지)을 쓴다. **언어의 보안 패치를 받으려면 저장소에 버전을 적어야 한다**(예: `package.json`의 `engines.node`를 `24`로 적으면 빌드할 때마다 그 안의 최신 패치를 쓴다). 앱이 쓰는 버전은 `deployments.build_packages`에 있다(Gradle이 스스로 받은 JDK는 패치가 다를 수 있고, 실제 버전은 빌드 로그의 `Runtime JDK`에 있다).
 
 ### 외부에서 받는 것
 빌드 머신에서 아래에 닿아야 한다. 받지 못하면 2분 안에서 5번까지 시도하고, 그래도 안 되면 Liftoff 쪽 문제로 끝난다(사유 `liftoff`, 사용량 면제). 같은 때 여러 앱이 이렇게 실패하면 이 가운데 하나가 멈춘 것이다.

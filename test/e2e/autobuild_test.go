@@ -121,20 +121,21 @@ func TestAutoBuildLanguages(t *testing.T) {
 	slots := make(buildSlots, 3)
 	for _, c := range []struct {
 		name, body, path string
+		language         string // 이어 쓸 언어. 정적 파일만 있으면 비어 있다.
 		log              []string
 		always           bool
 	}{
-		{name: "javascript", body: "hello from javascript", log: []string{"node", "npm install"}, always: true},
-		{name: "python", body: "hello from python", log: []string{"python", "pip install"}, always: true},
-		{name: "vite", body: "hello from vite", path: "/some/page", log: []string{"node", "npm run build"}, always: true},
+		{name: "javascript", language: "node", body: "hello from javascript", log: []string{"node", "npm install"}, always: true},
+		{name: "python", language: "python", body: "hello from python", log: []string{"python", "pip install"}, always: true},
+		{name: "vite", language: "node", body: "hello from vite", path: "/some/page", log: []string{"node", "npm run build"}, always: true},
 		{name: "html", body: "hello from html", always: true},
-		{name: "typescript", body: "hello from typescript", log: []string{"node", "npm run build"}},
-		{name: "java", body: "hello from java", log: []string{"mvnw"}},
-		{name: "kotlin", body: "hello from kotlin", log: []string{"java", "./gradlew"}},
-		{name: "go", body: "hello from go", log: []string{"go build"}},
-		{name: "php", body: "hello from php", log: []string{"php"}},
-		{name: "csharp", body: "hello from csharp", log: []string{"dotnet publish"}},
-		{name: "rust", body: "hello from rust", log: []string{"cargo build"}},
+		{name: "typescript", language: "node", body: "hello from typescript", log: []string{"node", "npm run build"}},
+		{name: "java", language: "java", body: "hello from java", log: []string{"mvnw"}},
+		{name: "kotlin", language: "java", body: "hello from kotlin", log: []string{"java", "./gradlew"}},
+		{name: "go", language: "go", body: "hello from go", log: []string{"go build"}},
+		{name: "php", language: "php", body: "hello from php", log: []string{"php"}},
+		{name: "csharp", language: "dotnet", body: "hello from csharp", log: []string{"dotnet publish"}},
+		{name: "rust", language: "rust", body: "hello from rust", log: []string{"cargo build"}},
 	} {
 		if !c.always && !allLanguages() {
 			continue
@@ -159,7 +160,7 @@ func TestAutoBuildLanguages(t *testing.T) {
 			s.wantNoHistory(app, id)
 			log := s.buildLog(id)
 			s.wantRailpackImages(log)
-			s.wantLanguages(app, id, log)
+			s.wantLanguages(app, id, log, c.language)
 			for _, want := range c.log {
 				if !strings.Contains(log, want) {
 					t.Errorf("the build log does not show %q:\n%s", want, lastLines(log, 80))
@@ -192,12 +193,16 @@ var (
 	pulledImage       = regexp.MustCompile(`docker-image://(\S+)`)
 )
 
-// wantLanguages는 로그에 이미지에 넣은 언어의 이름과 버전이 있는지, Java면 실제로 띄우는 JDK가 있는지 본다.
-func (s *system) wantLanguages(app string, id int64, log string) {
+// wantLanguages는 language의 버전이 저장됐는지, 로그에 저장된 언어의 이름과 버전이 있는지 본다.
+// Java면 로그와 저장된 버전을 이미지가 실제로 띄우는 JDK와 맞춘다.
+func (s *system) wantLanguages(app string, id int64, log, language string) {
 	s.t.Helper()
 	var packages map[string]string
 	if err := s.st.Pool().QueryRow(testContext(s.t), `SELECT build_packages FROM deployments WHERE id = $1`, id).Scan(&packages); err != nil {
 		s.t.Fatal(err)
+	}
+	if language != "" && packages[language] == "" {
+		s.t.Errorf("languages of deployment %d = %v, want %s", id, packages, language)
 	}
 	for name, version := range packages {
 		if name == "java" {
@@ -218,6 +223,13 @@ func (s *system) wantLanguages(app string, id int64, log string) {
 	runtime := regexp.MustCompile(`java\.runtime\.version = (\S+)`).FindStringSubmatch(settings)
 	if runtime == nil || !strings.Contains(log, "Runtime JDK: "+runtime[1]+"\n") {
 		s.t.Errorf("the build log does not show the JDK that runs the app, %q:\n%s", runtime, lastLines(log, 40))
+		return
+	}
+	// Gradle이 스스로 받은 JDK는 저장된 것과 패치가 다를 수 있다.
+	stored := regexp.MustCompile(`(?:^|-)(\d+)`).FindStringSubmatch(packages["java"])
+	runs := regexp.MustCompile(`java\.specification\.version = (?:1\.)?(\d+)`).FindStringSubmatch(settings)
+	if stored == nil || runs == nil || stored[1] != runs[1] {
+		s.t.Errorf("stored JDK %s, but the app runs on %s", packages["java"], runtime[1])
 	}
 }
 
