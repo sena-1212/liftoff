@@ -203,9 +203,10 @@ func imageFailure(output, config string) (missed, denied bool) {
 	return true, false
 }
 
-// namesImage는 Railpack 설정에 이미지 ref로 시작하는 값이 있는지다.
+// namesImage는 Railpack 설정에 ref와 이름이 같은(태그는 보지 않는다) 이미지가 있는지다. 설정에는 주석이 있을 수 있어 JSON으로 읽지 않는다.
 func namesImage(config, ref string) bool {
-	return strings.Contains(config, `"`+ref) || strings.Contains(config, `"`+strings.TrimPrefix(ref, "docker.io/"))
+	name, _, _ := strings.Cut(strings.TrimPrefix(ref, "docker.io/"), "@")
+	return regexp.MustCompile(`"(?:docker\.io/)?` + regexp.QuoteMeta(name) + `[:@"]`).MatchString(strings.ReplaceAll(config, `\/`, "/"))
 }
 
 // languages는 이어 쓸 언어의 버전이다.

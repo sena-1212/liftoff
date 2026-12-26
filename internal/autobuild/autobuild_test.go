@@ -418,6 +418,8 @@ func TestImagesOfRepositoryConfig(t *testing.T) {
 	}{
 		"linked file":            {files: map[string]string{"ops/build.json": config}, links: map[string]string{"railpack.json": "ops/build.json"}, code: deploy.BuildFailed},
 		"outside the repository": {links: map[string]string{"ops": "../outside"}, vars: []Var{{Name: "RAILPACK_CONFIG_FILE", Value: "ops/build.json"}}, code: deploy.Liftoff},
+		"escaped name":           {files: map[string]string{"railpack.json": `{"deploy":{"base":{"image":"docker.io\/dunglas\/frankenphp:gone"}}}`}, code: deploy.BuildFailed},
+		"longer name":            {files: map[string]string{"railpack.json": `{"deploy":{"base":{"image":"dunglas/frankenphp-dev:v1"}}}`}, code: deploy.Liftoff},
 		"name in a command":      {files: map[string]string{"railpack.json": `{"deploy":{"startCommand":"echo dunglas/frankenphp"}}`}, code: deploy.Liftoff},
 		"railpack.json":          {files: map[string]string{"railpack.json": config}, code: deploy.BuildFailed},
 		"file of the app":        {files: map[string]string{"ops/build.json": config}, vars: []Var{{Name: "RAILPACK_CONFIG_FILE", Value: "ops/build.json"}}, code: deploy.BuildFailed},
