@@ -652,6 +652,95 @@ describe('8. 적용되지 않은 변경', () => {
   });
 });
 
+// spec/user-onboarding-9-auto-build.md 요구 6과 기준 11, 12, 19.
+describe('빌드 없이 배포하거나 새로 빌드해서 배포하기', () => {
+  const REUSE = '빌드 없이 배포';
+  const REBUILD = '새로 빌드해서 배포';
+  const MENU = '배포 방법 선택';
+  beforeEach(() => {
+    server.setEnv(target, [
+      { name: 'API_KEY', value: 'old', secret: true },
+      { name: 'MODE', value: 'a', secret: false },
+    ]);
+  });
+  const changeSecret = () =>
+    server.changeEnv(target.id, { set: [{ name: 'API_KEY', value: SECRET }] });
+  const changePlain = () => server.changeEnv(target.id, { set: [{ name: 'MODE', value: 'b' }] });
+  const changeBoth = () => {
+    changeSecret();
+    changePlain();
+  };
+  const choose = async (name: string) => {
+    await click(MENU);
+    fireEvent.click(await screen.findByRole('menuitem', { name }));
+  };
+
+  test.each([
+    ['비밀값만 바꿨으면 빌드 없이', () => changeSecret(), REUSE, REBUILD],
+    ['일반 변수를 바꿨으면 새로 빌드해서', () => changePlain(), REBUILD, REUSE],
+    ['둘 다 바꿨으면 새로 빌드해서', () => changeBoth(), REBUILD, REUSE],
+  ])(
+    '%s 배포한다는 것이 누르기 전에 보이고, 방법은 서버가 정하게 한다',
+    async (_, change, how, other) => {
+      change();
+      open('/app/my-app');
+      await findText(`${how}합니다`);
+      expect(page().queryByText(`${other}합니다`)).toBeNull();
+      const described = (await button('지금 배포')).getAttribute('aria-describedby') ?? '';
+      expect(document.getElementById(described)?.textContent).toBe(`${how}합니다`);
+      await click('지금 배포');
+      await findText(DEPLOYING);
+      expect(sentTo(DEPLOY)).toBe(1);
+      expect(server.bodies.has(DEPLOY)).toBe(false);
+    },
+  );
+
+  test.each([
+    [REUSE, false],
+    [REBUILD, true],
+  ])('메뉴에서 "%s"를 고르면 그 방법으로 배포한다', async (name, rebuild) => {
+    changePlain();
+    openTab('variables');
+    await choose(name);
+    await findText(DEPLOYING);
+    expect(sentTo(DEPLOY)).toBe(1);
+    expect(server.queries(DEPLOY)).toEqual([{ id: String(target.id) }]);
+    expect(server.bodies.get(DEPLOY)).toEqual({ rebuild });
+  });
+
+  test('빌드 시간을 다 썼어도 빌드 없이 배포할 수 있고, 거절될 때 그 방법을 알린다', async () => {
+    server.usage = { ...server.usage, used_minutes: server.usage.limit_minutes };
+    changePlain();
+    openTab('variables');
+    await click('지금 배포');
+    await findText(NOT_DEPLOYED);
+    expect(page().getByText(/옆 메뉴의 ‘빌드 없이 배포’/)).toBeTruthy();
+    await choose(REUSE);
+    await findText(DEPLOYING);
+  });
+
+  test('배포한 뒤에도 반영되지 않았으면 "다시 배포"로 새로 빌드하라는 것을 누르기 전에 볼 수 있다', async () => {
+    changeSecret();
+    openTab('secrets');
+    expect(await helpOf('환경 변수 적용 정보')).toMatch(
+      /새 값이 반영되지 않았으면 ‘다시 배포’로 새로 빌드/,
+    );
+  });
+
+  test('빌드하는지 알려 주지 않는 서버에서도 배포할 수 있다', async () => {
+    changePlain();
+    const { env_needs_build: _, ...old } = (await (await fetch('/api/apps/my-app')).json()) as {
+      env_needs_build: boolean;
+    };
+    server.override.set('GET /api/apps/my-app', () => ({ status: 200, body: old }));
+    openTab('variables');
+    await click('지금 배포');
+    await waitFor(() => expect(sentTo(DEPLOY)).toBe(1));
+    expect(page().queryByText(/합니다$/)).toBeNull();
+    expect(screen.queryByRole('button', { name: MENU })).toBeNull();
+  });
+});
+
 describe('9. 배포를 시작할 수 없을 때', () => {
   const add = async () => {
     openTab('variables');

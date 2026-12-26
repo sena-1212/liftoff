@@ -116,10 +116,7 @@ function Steps() {
       <ol className={css.columns}>
         <li className={css.step}>
           <h3>저장소 연결</h3>
-          <p className={css.text}>
-            배포할 저장소와 브랜치를 골라요. 저장소에는 앱 실행 방법을 적은 Dockerfile이 있어야
-            해요.
-          </p>
+          <p className={css.text}>배포할 저장소와 브랜치를 골라요.</p>
           <Example label="저장소 선택">
             <div className={css.bar}>
               <GitHubMark />

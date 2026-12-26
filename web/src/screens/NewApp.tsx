@@ -658,16 +658,10 @@ const FIELD_ERRORS: Record<string, [Field, string]> = {
 /** 입력 칸 밖에서 알릴 만들기 오류. */
 function explainCreate(
   error: Error,
-  branch: string,
   limit: number | undefined,
 ): { title: string; description?: ReactNode } {
   const later = '잠시 후 다시 시도해 주세요.';
   switch (error instanceof ApiError && error.code) {
-    case 'dockerfile_missing':
-      return {
-        title: '저장소 루트에 Dockerfile이 없습니다',
-        description: `${branch} 브랜치에 Dockerfile을 추가한 뒤 다시 시도해 주세요.`,
-      };
     case 'app_limit_reached':
       return {
         title: limit ? `앱은 ${limit}개까지 만들 수 있습니다` : '만들 수 있는 앱 수를 넘었습니다',
@@ -1040,7 +1034,7 @@ function CreateForm({ repository, query, isHidden }: CreateFormProps) {
               <div role="alert">
                 <Banner
                   status="error"
-                  {...explainCreate(error, create.variables?.branch ?? '', apps.data?.limit)}
+                  {...explainCreate(error, apps.data?.limit)}
                   endContent={
                     code === 'github_reconnect_required' && (
                       <Button label="GitHub에 다시 연결" size="sm" href={NEW_APP_LOGIN_URL} />

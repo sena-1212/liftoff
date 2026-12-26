@@ -35,7 +35,7 @@ import { EnvPanel } from '../env/EnvPanel';
 import { EnvUnapplied } from '../env/EnvUnapplied';
 import { KINDS } from '../env/envText';
 import css from './AppDetail.module.css';
-import { appDetailQuery, explainRefusal, useDeploy } from './appDetailQueries';
+import { appDetailQuery, explainEnvRefusal, useDeploy } from './appDetailQueries';
 import { RECENT, recentQuery } from './deploymentsQueries';
 
 const TABS = {
@@ -81,7 +81,7 @@ function Screen({ me, name }: { me: Me; name: string }) {
     deploy.variables.app.id === detail?.id &&
     deploy.variables.after === detail.last_deployment?.id &&
     deploy.submittedAt >= envChangedAt
-      ? explainRefusal(deploy.error)
+      ? explainEnvRefusal(deploy.error, detail.env_needs_build !== undefined)
       : undefined;
   const retry = (
     <Button label="다시 시도" size="sm" isLoading={app.isFetching} onClick={() => app.refetch()} />
@@ -147,8 +147,13 @@ function Screen({ me, name }: { me: Me; name: string }) {
               isSending={sending === 'env'}
               refused={refused}
               isEnv={isEnv}
-              onDeploy={() =>
-                deploy.mutate({ type: 'env', app: detail, after: detail.last_deployment?.id })
+              onDeploy={(rebuild) =>
+                deploy.mutate({
+                  type: 'env',
+                  app: detail,
+                  after: detail.last_deployment?.id,
+                  rebuild,
+                })
               }
             />
           </div>
